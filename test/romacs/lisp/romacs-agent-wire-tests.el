@@ -159,6 +159,38 @@ raised: each sent field as it held it, the last of them marked :last."
 (ert-deftest romacs-agent-wire-claude-vector ()
   (romacs-agent-wire-tests--check 'claude romacs-agent-wire-tests--claude))
 
+(ert-deftest romacs-agent-wire-codex-shell-setup ()
+  (let ((setup (concat "/usr/bin/bash -lc 'export PATH=$(cat /tmp/bin):$PATH; "
+                       "export HOST=$(cat /tmp/bin)/editor; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; "
+                       "cd /tmp/tree; ")))
+    (cl-flet ((title (script)
+                (let* ((command (concat setup script))
+                       (item (romacs-mcp--object "type" "commandExecution" "command" command))
+                       (input (romacs-agent--codex-shell-input item)))
+                  (should (equal command (gethash "command" input)))
+                  (romacs-agent-shell-title input))))
+      (should (equal (title "tail -6 /tmp/check.log|cut -c1-160; git status'") "Read last 6 lines of check.log"))
+      (should (equal (title "rg '\"'Summary' /tmp/check.log|tail -3; ps -p \"'$(pgrep foo)'")
+                     "Search check.log for Summary"))
+      (should (equal (title "tail -8 /tmp/test.log; git log --format='\"'%h %G?'\"") "Read last 8 lines of test.log"))
+      (should (equal (title "# Check package versions\nmake versions'") "Check package versions"))
+      (should (equal (title "make check'") "Run make check"))
+      (should (equal (title "custom-tool file'") "custom-tool file")))))
+
+(ert-deftest romacs-agent-wire-codex-shell-arguments ()
+  (cl-flet ((title (script)
+              (romacs-agent-shell-title (romacs-mcp--object "command" (concat "export PATH=/bin:${PATH}; " script)))))
+    (should (equal (title "cd \"$WORKTREE\" && make check; git status") "Run make check"))
+    (should (equal (title "export BUILD=$(mktemp -d); git status") "Check Git status"))
+    (should (equal (title "rg 'Summary|FAIL' /tmp/*test.log|tail") "Search files ending in test.log for Summary or FAIL"))
+    (dolist (command '("tail -f log" "head -c 100 log" "make -C build check" "make -j 6 check"))
+      (should (equal (title command) command)))))
+
+(ert-deftest romacs-agent-wire-codex-command-polls ()
+  (let ((method "item/commandExecution/terminalInteraction"))
+    (should-not (romacs-agent--codex-notified nil method (romacs-mcp--object "stdin" "")))
+    (should (romacs-agent--codex-notified nil method (romacs-mcp--object "stdin" "y")))))
+
 (ert-deftest romacs-agent-wire-codex-script-and-read-titles ()
   (let* ((command "/usr/bin/bash -lc '# Count public stargazers\ngh api repos/org/repo'")
          (item (romacs-mcp--object "type" "commandExecution" "command" command))
