@@ -592,12 +592,17 @@ record STOP: the byte after it, or nil once done."
           (romacs-agent--record probe record))))))
 
 (defun romacs-agent--merge-ends (session woken found)
-  "Join FOUND, turn ends, to SESSION's own: those after WOKEN it has not,
-newest first, as its own are (ends that came meanwhile among them)."
-  (let ((ends (romacs-agent-ends session)))
+  "Merge FOUND after WOKEN into SESSION's ends, newest first.
+Keep SESSION's own results for any sequence it already has."
+  (let ((ends (romacs-agent-ends session))
+        (present (make-hash-table)))
+    (dolist (end ends) (puthash (car end) t present))
     (setf (romacs-agent-ends session)
-          (sort (append ends (cl-remove-if (lambda (end) (or (<= (car end) woken) (assoc (car end) ends))) found))
-                (lambda (a b) (> (car a) (car b)))))))
+          (sort (append ends (cl-loop for end in found
+                                      for seq = (car end)
+                                      when (and (> seq woken) (not (gethash seq present)))
+                                      collect end))
+                :key #'car :lessp #'>))))
 
 (defun romacs-agent-tools--wake-replayed (session)
   "The turn ends SESSION, a delegated task, held from its parent while it
