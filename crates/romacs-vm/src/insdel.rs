@@ -8,12 +8,11 @@
 //! no Lisp at all.
 mod edit;
 
-use super::{Value, Vm, data, tails::TailWalk};
+use super::{Value, Vm, data::{Conses, Object}};
 use crate::coordinates::{ByteOffset, CharOffset, text_count};
 use crate::known::Known;
 use crate::prim::Fault;
 use crate::properties::Key;
-use data::Object;
 
 type Faulty<T> = std::result::Result<T, Fault>;
 
@@ -76,23 +75,16 @@ struct QuietInsertion {
     deactivate: usize,
 }
 
-/// TMEM: SYMBOL is in SET, a list, or SET is any other non-nil value.
-fn tmem(vm: &Vm, symbol: Value, set: Value) -> bool {
-    if vm.cons_pair(set).is_err() {
-        return set != Value::NIL;
+impl Conses<'_> {
+    /// A non-list sticky setting names every property. A list can name
+    /// either read-only itself or the category supplying it.
+    fn read_only_sticky(self, set: Value, plist: &[(Key, Value)]) -> bool {
+        if self.pair_if(set).is_none() { return set != Value::NIL; }
+        let direct = plist.iter().any(|&(k, v)| k == Key::READ_ONLY && v != Value::NIL);
+        matches!(self.find_in_list(set, |key| {
+            key == Key::READ_ONLY.symbol() || (!direct && key == Key::CATEGORY.symbol())
+        }), Ok(Some(_)))
     }
-    let mut tail = set;
-    let mut walk = TailWalk::new(set);
-    while let Ok((item, next)) = vm.cons_pair(tail) {
-        if item == symbol {
-            return true;
-        }
-        tail = next;
-        if walk.cycle(tail) {
-            return false;
-        }
-    }
-    false
 }
 
 impl Vm {
@@ -147,24 +139,19 @@ impl Vm {
         let undo_boundary_timer_slot = self.known_slot(Known::UndoAutoCurrentBoundaryTimer);
         let undo_changed_buffers_slot = self.known_slot(Known::UndoAutoUndoablyChangedBuffers);
         let key = Value::reference(undo_quiet_key_slot + 1, 7);
-        let as_defined = |vm: &Self, function: usize| {
-            let slot = &vm.slots[function];
-            slot.function != Value::NIL && vm.plist_read(slot.plist, key) == Some(slot.function)
+        let as_defined = |function: usize| {
+            let slot = &self.slots[function];
+            slot.function != Value::NIL
+                && self.conses().find_plist_value(slot.plist, |k| k == key) == Ok(slot.function)
         };
-        if !as_defined(self, undoable_slot) || !as_defined(self, undo_timer_helper_slot) {
+        if !as_defined(undoable_slot) || !as_defined(undo_timer_helper_slot) {
             return Ok(false);
         }
         if self.change_value(undo_boundary_timer_slot)? == Value::NIL {
             return Ok(false);
         }
-        let mut tail = self.change_value(undo_changed_buffers_slot)?;
-        let limit = self.list_limit();
-        for _ in 0..limit {
-            let Ok((item, next)) = self.cons_pair(tail) else { return Ok(false) };
-            if item == buffer { return Ok(true); }
-            tail = next;
-        }
-        Ok(false)
+        let buffers = self.change_value(undo_changed_buffers_slot)?;
+        Ok(self.list_prefix(buffers).any(|item| item == buffer))
     }
 
     /// Whether a change of BUFFER, which keeps undo, calls
@@ -172,19 +159,6 @@ impl Vm {
     /// something.
     fn undo_notice_due(&mut self, buffer: Value) -> Faulty<bool> {
         Ok(self.undo_auto_bound() && !self.undo_auto_quiet(buffer)?)
-    }
-
-    /// The value KEY has on the property list PLIST, read without a write;
-    /// None for a malformed list.
-    fn plist_read(&self, mut plist: Value, key: Value) -> Option<Value> {
-        for _ in 0..self.list_limit() {
-            if plist == Value::NIL { return Some(Value::NIL); }
-            let (item, rest) = self.cons_pair(plist).ok()?;
-            let (value, next) = self.cons_pair(rest).ok()?;
-            if item == key { return Some(value); }
-            plist = next;
-        }
-        None
     }
 
     /// `prepare_to_modify_buffer_1` for a change of START..END of the current
@@ -374,26 +348,24 @@ impl Vm {
         };
         let slot = self.known_slot(Known::InhibitReadOnly);
         let inhibit = self.change_value(slot)?;
-        if inhibit == Value::NIL || self.cons_pair(inhibit).is_ok() {
-            let (read_only, category) = (Key::READ_ONLY.symbol(), Key::CATEGORY.symbol());
-            let raw = |plist: &[(Key, Value)]| plist.iter().any(|(k, v)| *k == Key::READ_ONLY && *v != Value::NIL);
-            let refused = |vm: &mut Self, value: Value| -> Faulty<bool> {
-                Ok(value != Value::NIL && vm.text_property_find(inhibit, |item| item == value)?.is_none())
+        if inhibit == Value::NIL || self.cons_pair_if(inhibit).is_some() {
+            let refused = |conses: Conses<'_>, value: Value| -> Faulty<bool> {
+                Ok(value != Value::NIL && conses.find_in_list(inhibit, |item| item == value)?.is_none())
             };
             if let Some(plist) = &after {
                 let value = self.text_property_in(plist, Key::READ_ONLY)?;
-                if refused(self, value)? {
+                if refused(self.conses(), value)? {
                     let sticky = self.text_property_in(plist, Key::FRONT_STICKY)?;
-                    if tmem(self, read_only, sticky) || (!raw(plist) && tmem(self, category, sticky)) {
+                    if self.conses().read_only_sticky(sticky, plist) {
                         return Err(self.text_read_only(value));
                     }
                 }
             }
             if let Some(plist) = &before {
                 let value = self.text_property_in(plist, Key::READ_ONLY)?;
-                if refused(self, value)? {
+                if refused(self.conses(), value)? {
                     let nonsticky = self.text_property_in(plist, Key::REAR_NONSTICKY)?;
-                    if !tmem(self, read_only, nonsticky) && (raw(plist) || !tmem(self, category, nonsticky)) {
+                    if !self.conses().read_only_sticky(nonsticky, plist) {
                         return Err(self.text_read_only(value));
                     }
                 }

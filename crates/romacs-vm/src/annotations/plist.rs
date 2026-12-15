@@ -1,25 +1,26 @@
 //! Symbol property lists and their owners.
 use super::PlistFault;
-use crate::{Result, Value, Vm, tails::TailWalk};
+use crate::{Result, Value, Vm, data::Conses, tails::TailWalk};
+
+impl Conses<'_> {
+    /// The first complete pair whose key matches, including a nil value.
+    /// A final key with no value ends the search. A dotted tail or cycle
+    /// matters only if the search reaches it.
+    pub(crate) fn find_plist_value(self, mut plist: Value, matches: impl Fn(Value) -> bool) -> Result<Value> {
+        let mut walk = TailWalk::new(plist);
+        while plist != Value::NIL {
+            let (key, rest) = self.pair(plist)?;
+            if rest == Value::NIL { break; }
+            let (value, next) = self.pair(rest)?;
+            if matches(key) { return Ok(value); }
+            if walk.cycle(next) { return Err("circular list".into()); }
+            plist = next;
+        }
+        Ok(Value::NIL)
+    }
+}
 
 impl Vm {
-    pub(crate) fn annotation_plist(&self, mut plist: Value, key: Value) -> Result<Option<Value>> {
-        for _ in 0..=self.list_limit() {
-            if plist == Value::NIL {
-                return Ok(None);
-            }
-            let (k, tail) = self.cons_pair(plist)?;
-            if tail == Value::NIL {
-                return Ok(None);
-            }
-            let (v, tail) = self.cons_pair(tail)?;
-            if k == key {
-                return Ok(Some(v));
-            }
-            plist = tail;
-        }
-        Err("circular list".into())
-    }
     /// The slot holding SYMBOL's own data (a positioned one's under the flag); nil and t's
     /// live in the slots named "nil" and "t", as their function cells do (`prim/leaf/symbol_cells.rs`).
     /// `None` means nil/t before anything was stored there, i.e. an empty plist.
@@ -64,21 +65,7 @@ impl Vm {
     /// GNU `plist_get` (fns.c:2632): `eq` keys, `FOR_EACH_TAIL_SAFE`, so a
     /// malformed or circular plist answers nil instead of signalling.
     pub(crate) fn plist_lookup(&self, plist: Value, key: Value) -> Value {
-        let mut walk = TailWalk::new(plist);
-        let mut tail = plist;
-        // A tail that is no cons ends the walk; testing the tag first spares
-        // the error `cons_pair' would format for it.
-        while tail.index_if(3).is_some() && let Ok((k, rest)) = self.cons_pair(tail) {
-            let Some((v, next)) = rest.index_if(3).and_then(|_| self.cons_pair(rest).ok()) else { break };
-            if self.lisp_eq(k, key) {
-                return v;
-            }
-            tail = next;
-            if walk.cycle(tail) {
-                break;
-            }
-        }
-        Value::NIL
+        self.conses().find_plist_value(plist, |k| self.lisp_eq(k, key)).unwrap_or(Value::NIL)
     }
     /// A property from the symbol's own plist, as VM-internal readers take
     /// it; `get` also reads `overriding-plist-environment` (`get_property`).

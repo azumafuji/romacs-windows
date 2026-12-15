@@ -175,3 +175,77 @@ fn motion_filters_other_windows_and_returns_the_buffers_own_octet_offset() {
         assert_eq!(next, Some(ByteOffset(end)));
     }
 }
+
+#[test]
+fn symbol_and_annotation_reads_follow_mutations_across_a_frozen_tail() {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(r#"
+        (let* ((symbols-with-pos-enabled t)
+               (props (cons (position-symbol 'p 7) (cons 1 (freeze '(p 2 p 3)))))
+               (default-text-properties props))
+          (setplist 'owner props)
+          (list (get 'owner 'p)
+                (get-text-property 0 'p "x")
+                (let ((overriding-plist-environment
+                       (list (list (position-symbol 'owner 9) 'p 5))))
+                  (get 'owner 'p))
+                (progn (setcar props 'other) (get 'owner 'p))
+                (progn (put 'owner 'p 4) (get 'owner 'p))
+                (get-text-property 0 'p "x")))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(1 2 5 2 4 2)");
+}
+
+#[test]
+fn annotation_queries_validate_aliases_before_a_hit_but_edits_and_overlays_stop_at_it() {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(r#"
+        (with-temp-buffer
+          (insert "x")
+          (put-text-property 1 2 'other 'ticket)
+          (let ((o (make-overlay 1 2))
+                (char-property-alias-alist '((read-only other . broken))))
+            (overlay-put o 'other 'overlay)
+            (list (condition-case e (get-text-property 1 'read-only) (error (car e)))
+                  (overlay-get o 'read-only)
+                  (condition-case e (add-text-properties 1 2 '(p 3)) (error (car e)))
+                  (let ((inhibit-read-only '(ticket . tail)))
+                    (add-text-properties 1 2 '(p 3)))
+                  (let ((inhibit-read-only '(missing . tail)))
+                    (condition-case e (add-text-properties 1 2 '(p 4)) (error e))))))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(wrong-type-argument overlay text-read-only t (wrong-type-argument listp (missing . tail)))");
+}
+
+#[test]
+fn a_malformed_plist_can_end_a_lookup_or_refuse_an_edit_before_the_range_check() {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(r#"
+        (let ((props (list 'p 1)) (s "x"))
+          (setcdr (cdr props) props)
+          (setplist 'owner props)
+          (list (get 'owner 'missing)
+                (let ((default-text-properties props))
+                  (condition-case e (get-text-property 0 'missing s) (error (car e))))
+                (condition-case e (add-text-properties 'bad 1 props s)
+                  (circular-list (eq (car (cdr e)) props)))
+                (condition-case e (set-text-properties 'bad 1 '(p) s) (error e))
+                (let ((default-text-properties '(p))) (get-text-property 0 'p s))
+                (add-text-properties 0 1 '(p 2 . tail) s)
+                (get-text-property 0 'p s)))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), r#"(nil circular-list t (error "Odd length text property list") nil t 2)"#);
+}
+
+#[test]
+fn category_stickiness_only_controls_read_only_when_it_is_inherited() {
+    let mut vm = Vm::new();
+    let value = vm.eval_source_raw(r#"
+        (with-temp-buffer
+          (insert "ab")
+          (put 'cat 'read-only 'locked)
+          (add-text-properties 1 2 '(category cat rear-nonsticky (category)))
+          (add-text-properties 2 3 '(category cat front-sticky (category)))
+          (goto-char 2)
+          (list (condition-case nil (insert "+") (text-read-only 'refused))
+                (let ((inhibit-read-only t)) (put-text-property 2 3 'read-only 'locked))
+                (progn (insert "+") (point))))"#).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(refused nil 3)");
+}
