@@ -88,11 +88,12 @@ one saying `hang' with a hundred such chunks, and no end; one saying
     (or (funcall pred) (ert-fail (list 'timeout (or what "condition"))))))
 
 (defun romacs-agent-cold-tests--drop (session)
-  "Let SESSION's attachment go, with no reattach, and forget SESSION."
+  "Wait for the host to release SESSION's attachment, then forget SESSION."
   (cl-letf (((symbol-function 'romacs-agent--reattach-later) #'ignore))
     (let ((process (romacs-agent-connection session)))
-      (when (process-live-p process) (delete-process process))
-      (romacs-agent-cold-tests--wait (lambda () (not (process-live-p (romacs-agent-connection session)))) 5 "drop")))
+      (should (process-live-p process))
+      (process-send-eof process))
+    (romacs-agent-cold-tests--wait (lambda () (null (romacs-agent-connection session))) 5 "host detach"))
   (remhash (romacs-agent-id session) romacs-agent--sessions))
 
 (defun romacs-agent-cold-tests--turns (session prompts)

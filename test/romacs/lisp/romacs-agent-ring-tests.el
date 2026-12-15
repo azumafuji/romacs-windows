@@ -633,6 +633,47 @@ while True:
          (should (string-search "reply-first" (romacs-agent-ring-tests--chat-text chat)))
          (should (with-current-buffer chat (string-search draft (buffer-string)))))))))
 
+(ert-deftest romacs-agent-ring-kept-prompt-not-replayed-after-delete-fails ()
+  "A ring has no durable journal to prove a message was already sent."
+  (romacs-agent-ring-tests--with-live
+   nil
+   (lambda (ctx)
+     (let* ((session (plist-get ctx :session)) (id (plist-get ctx :id))
+            (dir (plist-get ctx :dir)) (control (plist-get ctx :control))
+            (save (symbol-function 'romacs-agent-store--queued-write-file))
+            (writes 0) warnings
+            (romacs-agent-input-functions (cons (lambda (&rest _) (cl-incf writes)) romacs-agent-input-functions)))
+       (should (process-get (romacs-agent-connection session) 'ring-host))
+       ;; This harness speaks after its first prompt.
+       (romacs-agent-ring-tests--send-prompt session "prime")
+       (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-prime")) 5 "prime")
+       (romacs-agent-ring-tests--action control "result")
+       (romacs-agent-ring-tests--wait
+        (lambda () (and (romacs-agent--ready-p session) (eq (romacs-agent-state session) 'idle))) 5 "ready")
+       (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                  (lambda (path items)
+                    (if items (funcall save path items) (error "Disk full")))))
+         (romacs-agent-send-later session "first")
+         (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-first")) 5 "reply"))
+       (should (= writes 1))
+       (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("first")))
+       (romacs-agent-ring-tests--action control "result")
+       (romacs-agent-ring-tests--wait
+        (lambda () (equal (gethash "state" (plist-get (romacs-agent--fetch-ring session) :meta)) "idle")) 5 "idle")
+       (should-not (file-exists-p (expand-file-name "journal.jsonl" dir)))
+       (let ((romacs-agent-event-functions
+              (cons (lambda (_s event) (when (plist-get event :unsure) (push event warnings)))
+                    romacs-agent-event-functions)))
+         (dotimes (_ 2)
+           (romacs-agent-ring-tests--drop session)
+           (remhash id romacs-agent--sessions)
+           (setq session (romacs-agent--load dir))
+           (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "reattach")
+           (should (= writes 1))
+           (should-not (romacs-agent-queue session))
+           (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("first")))))
+       (should (= (length warnings) 2))))))
+
 (ert-deftest romacs-agent-ring-cold-attach-and-exit-preserve-resume ()
   "LR-07: Cold-attaching to an idle ring host preserves --resume after exit via the non-empty log."
   (romacs-agent-ring-tests--with-live

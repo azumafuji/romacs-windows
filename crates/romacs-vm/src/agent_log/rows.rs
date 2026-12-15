@@ -462,7 +462,7 @@ fn build_row(
         model: status.and_then(|s| json_str(s, "model")).or_else(|| options.and_then(|o| json_str(o, "model"))),
         title: json_str(manifest, "title"),
         cwd: json_str(manifest, "cwd"),
-        parent: options.and_then(|o| json_str(o, "parent")),
+        parent: manifest_parent(manifest).map(str::to_owned),
         state,
         last_time,
         cost: status.and_then(|s| json_f64(s, "cost")),
@@ -478,16 +478,13 @@ fn build_row(
         resume_time: json_f64(manifest, "resumeAt"),
         failed: status.is_some_and(|s| matches!(s.get("failed"), Some(Json::String(_) | Json::Bool(true)))),
         plan_offer: status.and_then(|s| json_i64(s, "planOffer")),
-        request: options.and_then(|o| json_str(o, "request")),
+        request: manifest_request(manifest).map(str::to_owned),
         config_dir: json_str(manifest, "configDir"),
         harness_session: json_str(manifest, "harnessSession"),
         imported_path: manifest.get("imported").and_then(|v| v.get("path")).and_then(Json::as_str).map(str::to_owned),
     })
 }
 
-/// Read one session directory into `SessionRow` (using validated `status.json`
-/// when `host.json` matches and the supervisor PID is live, else deriving
-/// legacy/ended state from `manifest.json`, markers, and `journal.jsonl`).
 /// Whether JSON text `buf` may hold the string `needle` as a value: its
 /// bytes appear raw, or `buf` has an escape, which only decoding can judge.
 /// Cheap rejection before a parse, never a match on its own.
@@ -495,11 +492,21 @@ fn may_hold(buf: &[u8], needle: &str) -> bool {
     memchr::memmem::find(buf, needle.as_bytes()).is_some() || memchr::memchr(b'\\', buf).is_some()
 }
 
-/// The decoded `options.parent` of a session manifest.
-fn manifest_parent(manifest: &Json) -> Option<&str> {
-    manifest.get("options").filter(|v| v.is_object()).and_then(|o| o.get("parent")).and_then(Json::as_str)
+/// The session writer names the request `clientRequestId`. Accept the
+/// legacy `request` only when that key is absent, never when malformed.
+fn manifest_request(manifest: &Json) -> Option<&str> {
+    let options = manifest.get("options")?;
+    options.get("clientRequestId").or_else(|| options.get("request"))?.as_str()
 }
 
+/// The decoded `options.parent` of a session manifest.
+fn manifest_parent(manifest: &Json) -> Option<&str> {
+    manifest.get("options")?.get("parent")?.as_str()
+}
+
+/// Read one session directory into `SessionRow` (using validated `status.json`
+/// when `host.json` matches and the supervisor PID is live, else deriving
+/// legacy/ended state from `manifest.json`, markers, and `journal.jsonl`).
 fn read_dir_row(
     root: &Path,
     root_fd: &OwnedFd,
@@ -692,29 +699,21 @@ pub fn find_requested<S: BuildHasher>(
         if exclude.contains(&id) {
             continue;
         }
-        rel.clear();
-        rel.push_str(&id);
-        rel.push_str("/manifest.json");
-        if let Some(st) = statx_mtime(&root_fd, &rel) {
+        if let Some(st) = statx_mtime(&root_fd, rel_path(&mut rel, &id, "/manifest.json")) {
             scored.push((st, id));
         }
     }
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     let mut buf = Vec::with_capacity(4096);
     for (_, id) in scored {
-        rel.clear();
-        rel.push_str(&id);
-        rel.push_str("/manifest.json");
-        if !read_bytes_at(&root_fd, &rel, &mut buf) || !may_hold(&buf, request) {
+        let path = rel_path(&mut rel, &id, "/manifest.json");
+        if !read_bytes_at(&root_fd, path, &mut buf) || !may_hold(&buf, request) {
             continue;
         }
         let Some(manifest) = serde_json::from_slice::<Json>(&buf).ok() else {
             continue;
         };
-        let options = manifest.get("options").filter(|v| v.is_object());
-        let req_match = options.and_then(|o| o.get("request")).and_then(Json::as_str) == Some(request);
-        let par_match = manifest_parent(&manifest) == parent;
-        if req_match && par_match {
+        if manifest_request(&manifest) == Some(request) && manifest_parent(&manifest) == parent {
             return Ok(Some(json_str(&manifest, "id").unwrap_or(id)));
         }
     }
@@ -1059,6 +1058,33 @@ mod tests {
         assert!(try_lock_owner(tmp.path()).unwrap().is_none());
         drop(lock1);
         assert!(try_lock_owner(tmp.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn rows_and_retries_agree_on_the_client_request() {
+        let tmp = TempDir::new().unwrap();
+        let id = "bb000001";
+        let dir = tmp.path().join(id);
+        std::fs::create_dir(&dir).unwrap();
+        let none = HashSet::new();
+        for (mut options, expected) in [
+            (json!({"clientRequestId": "new"}), Some("new")),
+            (json!({"request": "old"}), Some("old")),
+            (json!({"clientRequestId": "new", "request": "old"}), Some("new")),
+            (json!({"clientRequestId": null, "request": "old"}), None),
+            (json!({"clientRequestId": 5, "request": "old"}), None),
+        ] {
+            options["parent"] = json!("lead");
+            let manifest = json!({"id": id, "options": options});
+            std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+            let row = read_one(tmp.path(), id).unwrap().unwrap();
+            assert_eq!(row.request.as_deref(), expected);
+            for name in ["new", "old"] {
+                let found = find_requested(tmp.path(), Some("lead"), name, &none).unwrap();
+                assert_eq!(found.as_deref(), (expected == Some(name)).then_some(id));
+                assert_eq!(find_requested(tmp.path(), None, name, &none).unwrap(), None);
+            }
+        }
     }
 
     #[test]

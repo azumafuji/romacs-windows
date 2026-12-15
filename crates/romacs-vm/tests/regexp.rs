@@ -85,7 +85,7 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Searches between random edits stream across store chunks (`regexp_chunked.rs`)
+/// Searches between random edits stream across store chunks (`regexp/chunked.rs`)
 /// whose seams need not align with the accessible bounds: every assertion at a
 /// seam, a bound, a narrowing, case folding, raw bytes and `syntax-table'
 /// properties answer as GNU's whole text does.

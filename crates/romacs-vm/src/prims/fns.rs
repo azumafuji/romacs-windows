@@ -1,7 +1,7 @@
 //! List primitives from GNU `fns.c` / `data.c`, declared with `defsubr!`.
 //! Adding a primitive here touches NO shared file: build.rs discovers it.
 use super::{Fault, Leaf, Value};
-use crate::annotations::TailWalk;
+use crate::tails::TailWalk;
 
 /// GNU `FOR_EACH_TAIL_SAFE` (lisp.h:5845-5905), reproduced exactly, because
 /// Lisp observes its counts (`safe-length` on a cycle): the conses of LIST

@@ -327,8 +327,9 @@ pub(super) fn lower_function(
     // suspended at a write, with no resize after it.
     if id >= code.len() { code.resize_with(vm.functions.len().max(id + 1), Code::none); }
     if code[id].is_none() {
-        vm.materialize_pending_function(id)?;
-        let ops = &vm.functions[id].code;
+        vm.functions.materialize_pending(id, vm.slots.len())?;
+        let function = &vm.functions[id];
+        let ops = &function.code;
         // One more for the terminator: building the code moves nothing.
         let mut body = Vec::with_capacity(ops.len() + 1);
         body.extend(ops.iter().map(|&op| {
@@ -352,7 +353,7 @@ pub(super) fn lower_function(
                 }
                 inst
             }));
-        code[id] = code::validate(&vm.functions[id], body)
+        code[id] = code::validate(function, body)
             .map_err(|refusal| format!("invalid lowered code in function {id}: {refusal}"))?;
     }
     Ok(())

@@ -3,36 +3,25 @@ use crate::{coordinates::ByteOffset, data::Object, lstring::{OwnedStr, StrView},
 use search::{BufferSearch, Outcome, Subject};
 use romacs_regex::{self as regex, EmacsStr, EmacsText};
 use std::ops::Range;
-#[path = "regexp_syntax.rs"]
 mod syntax;
 pub(crate) use syntax::{parse_syntax_descriptor, VmSyntax};
 
 #[cfg(test)]
-#[path = "regexp_entry_tests.rs"]
 mod entry_tests;
-#[path = "regexp_compile.rs"]
 mod compile;
-#[path = "regexp_registers.rs"]
 mod registers;
 pub(crate) use registers::{register_position, register_value};
-#[path = "regexp_search.rs"]
 mod search;
-#[path = "regexp_matcher.rs"]
 mod matcher;
 pub(crate) use matcher::StringMatcher;
-#[path = "regexp_plain.rs"]
 mod plain;
 pub(crate) use plain::FileNamePatterns;
-#[path = "regexp_lines.rs"]
 mod lines;
 pub(crate) use lines::{LineKind, LineScan};
-#[path = "regexp_chunked.rs"]
 pub(crate) mod chunked;
 #[cfg(test)]
-#[path = "regexp_cache_tests.rs"]
 mod cache_tests;
 #[cfg(test)]
-#[path = "regexp_plain_tests.rs"]
 mod plain_tests;
 
 #[cfg(test)]

@@ -26,12 +26,8 @@ fn match_data_after_buffer_death_returns_detached_markers() {
 
 #[test]
 fn loaders_save_match_data_after_buffer_death() {
-    let scratch = std::env::var_os("TMPDIR").map_or_else(
-        || std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".hermes/cache/scratch"),
-        std::path::PathBuf::from,
-    );
-    let dir = scratch.join(format!("match-data-loaders-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
     std::fs::write(
         dir.join("md-load.el"),
         "(string-match \"z\" \"xyz\") (defun md-loaded () 'loaded) (provide 'md-load)",
@@ -43,7 +39,7 @@ fn loaders_save_match_data_after_buffer_death() {
     ] {
         let mut vm = prepared_vm();
         vm.set_collection_floor(1);
-        vm.set_load_path(std::slice::from_ref(&dir)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         vm.eval_source("(autoload 'md-loaded \"md-load\")").unwrap();
         let source = format!(
             r#"(let ((b (generate-new-buffer "md-load-buffer")))
@@ -53,5 +49,4 @@ fn loaders_save_match_data_after_buffer_death() {
         let actual = vm.eval_source(&source).unwrap().display().unwrap();
         assert_eq!(actual, expected, "DEAD_BUFFER_LOADER {call}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }

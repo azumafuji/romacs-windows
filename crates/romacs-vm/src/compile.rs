@@ -85,9 +85,9 @@ impl Vm {
             specials.union(&self.mutator.file_specials);
         }
         self.mutator.loader_order_request = true;
-        let scope = self.open_request_scope();
+        let scope = self.macro_record.open_request(self.mutator.expanding.len());
         let result = self.function(&[], &[node], outer, &specials);
-        self.close_scope(scope);
+        self.macro_record.close(scope);
         self.mutator.compile_depth -= 1;
         if self.mutator.compile_depth == 0 {
             self.mutator.pending_specials.clear();
@@ -105,9 +105,9 @@ impl Vm {
         local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
         self.mutator.gc_holds += 1;
-        let scope = self.open_function_scope();
+        let scope = self.macro_record.open_function();
         let result = self.build_function(args, body, outer, local_specials);
-        self.close_scope(scope);
+        self.macro_record.close(scope);
         self.mutator.gc_holds -= 1;
         result
     }
@@ -125,8 +125,7 @@ impl Vm {
 
     fn finish_function(&mut self, mut b: Builder, meta: FinishFn<'_>) -> Result<(usize, Vec<Name>)> {
         let FinishFn { args, body, names, outer, local_specials, source, keep_captures, arity, required, rest } = meta;
-        let macros = self.function_record();
-        let late = self.late_record().into_boxed_slice();
+        let (macros, late) = self.macro_record.function_record();
         // A forced body already has its source and fixed capture layout.
         let live = !self.mutator.compiling_unit && (!macros.is_empty() || !late.is_empty());
         let retained = if live && !self.mutator.lazy_regime && !b.loader_order {
@@ -140,7 +139,7 @@ impl Vm {
         let key = source.map(|source| {
             closure_key::of_source(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, &source)
         });
-        let id = self.install_code(Function {
+        let id = self.request_code.install_compiled(&mut self.functions, Function {
             capture_mutations, environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next), regs: b.next,
             captures: names.len(), arity, required, rest, sites: b.sites,
@@ -305,7 +304,8 @@ impl Vm {
         }
         if self.head_slot(head).is_none_or(|slot| self.function_void(slot)) {
             let slot = self.name_slot(&head.name()?);
-            self.record_late(slot);
+            let reached = (self.mutator.reached_head == Some(slot)).then(|| self.slots[slot].version);
+            self.macro_record.record_late(slot, reached);
             return self.reach_thunk(b, Node::F(f));
         }
         // REENTRY(expand_macro, held): an open compiler builder holds collection

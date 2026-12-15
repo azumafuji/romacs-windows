@@ -1,0 +1,1 @@
+The VM loads frame-host.el, word-motion.el and reader-cycles.el after prelude.el to install frame, word motion and reader primitives.

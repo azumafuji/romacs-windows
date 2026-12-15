@@ -21,13 +21,10 @@ mod keys;
 mod primitives;
 
 #[cfg(test)]
-#[path = "fixnum_hash_tests.rs"]
 mod fixnum_tag_tests;
 #[cfg(test)]
 mod slot_tests;
-#[path = "hash_walk.rs"]
 mod walk;
-#[path = "hash_kinds.rs"]
 mod kinds;
 pub(super) use kinds::{Native, Test, Weakness};
 

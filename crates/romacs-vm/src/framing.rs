@@ -251,5 +251,4 @@ fn content_length(block: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "framing_tests.rs"]
 mod tests;

@@ -262,6 +262,24 @@ fn roots() -> (Vm, u64) {
     (vm, g)
 }
 
+#[test]
+fn cycling_frames_wraps_past_excluded_frames_and_honors_minibuffer_focus() {
+    let (mut vm, _) = roots();
+    vm.eval_source(
+        "(setq H (romacs--create-frame '((no-other-frame . t)))
+               I (romacs--create-frame '((visibility . icon))))
+         (redirect-frame-focus G F)",
+    ).unwrap();
+    let choices = eval(&mut vm,
+        "(list (eq (next-frame F 0) I)
+               (eq (next-frame F 'visible) G)
+               (eq (previous-frame G) I)
+               (eq (previous-frame I) F)
+               (eq (next-frame F (minibuffer-window F)) G)
+               (eq (next-frame F (minibuffer-window H)) F))");
+    assert_eq!(choices, "(t t t t t t)");
+}
+
 /// The native host's roots: every live top-level frame by id, hidden ones
 /// listed without a window, iconified ones with a minimized one.
 #[test]
@@ -327,6 +345,32 @@ fn close_root_deletes_one_of_several_frames() {
     assert_eq!(eval(&mut vm, "(list (frame-live-p G) (length (frame-list)))"), "(nil 1)");
     assert_eq!(vm.close_root(1), Ok(false));
     assert_eq!(eval(&mut vm, "(frame-live-p F)"), "pgtk");
+}
+
+#[test]
+fn deleting_a_root_retires_its_window_tree_and_runs_only_its_hooks() {
+    let (mut vm, g) = roots();
+    vm.eval_source(
+        "(setq C (romacs--create-frame `((parent-frame . ,G)))
+               D (romacs--create-frame `((parent-frame . ,C)))
+               windows (list (frame-root-window G) (frame-root-window C)
+                             (frame-root-window D) (minibuffer-window G)))
+         (romacs--host-minibuffer D)
+         (select-frame D)",
+    ).unwrap();
+    vm.set_gc_stress(1);
+    let deleted = eval(&mut vm,
+        "(let (seen)
+           (let ((delete-frame-functions
+                  (list (lambda (f) (garbage-collect) (push (list 'before (eq f G) (eq D (selected-frame))) seen))))
+                 (after-delete-frame-functions
+                  (list (lambda (f) (push (list 'after (eq f G) (eq F (selected-frame))) seen)))))
+             (delete-frame G))
+           (list (nreverse seen) (equal (frame-list) (list F))
+                 (mapcar #'frame-live-p (list G C D)) (mapcar #'window-live-p windows)
+                 (window-live-p (minibuffer-window F))))");
+    assert_eq!(deleted, "(((before t t) (after t t)) t (nil nil nil) (nil nil nil nil) t)");
+    assert_eq!(vm.root_size(g), None);
 }
 
 #[test]

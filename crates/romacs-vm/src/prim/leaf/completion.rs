@@ -1,5 +1,6 @@
 use super::{Fault, Kind, Leaf, Value, data};
 use crate::regexp::Translation;
+use romacs_core::{fzf, orderless};
 use romacs_regex::{CaseTable, CaseTranslation};
 
 /// A canon table's case ranges: START, END and what they map to (negative: themselves).
@@ -193,11 +194,11 @@ impl Leaf<'_> {
 
 /// Orderless components compiled for one pass over candidates, during which
 /// no Lisp runs: each component's regexp, and the native matcher
-/// (`crate::orderless`) that answers for it where the native rules hold.
+/// (`orderless`) that answers for it where the native rules hold.
 /// Case folds as `CaseFold`; the completion translation, which walks the
 /// whole case table, is built only once a regexp has to run.
 pub(crate) struct OrderlessPass {
-    natives: Vec<Option<crate::orderless::Component>>,
+    natives: Vec<Option<orderless::Component>>,
     sources: Vec<Value>,
     regexps: Option<OrderlessRegexps>,
     fold: Option<CaseFold>,
@@ -238,7 +239,7 @@ pub(crate) struct OrderlessSpec {
     pub native: Option<NativeSpec>,
 }
 /// A component's native matcher: its style and its words' characters.
-pub(crate) type NativeSpec = (crate::orderless::Style, Vec<Vec<u32>>);
+pub(crate) type NativeSpec = (orderless::Style, Vec<Vec<u32>>);
 
 impl Leaf<'_> {
     /// SPECS ready to match, ignoring case when FOLD as `all-completions'
@@ -258,7 +259,7 @@ impl Leaf<'_> {
                         folded.push(codes);
                     }
                     // Word syntax a candidate's properties may change is the regexp's.
-                    crate::orderless::Component::new(style, folded)
+                    orderless::Component::new(style, folded)
                         .filter(|c| !(c.reads_words() && self.vm.string_syntax_properties()))
                 }
                 None => None,
@@ -355,37 +356,36 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// QUERY compiled to fzf terms (`crate::fzf`).  CASE is `smart` (a
+    /// QUERY compiled to fzf terms (`fzf`).  CASE is `smart` (a
     /// term with an upper-case letter respects case, others ignore it),
     /// nil (all respect it) or anything else (all ignore it).  The
     /// folding, when a term ignores case, comes back to decode the
     /// candidates with.
-    pub(crate) fn fzf_query(&mut self, query: Value, case: Value)
-        -> std::result::Result<(crate::fzf::Query, Option<CaseFold>), Fault> {
+    pub(crate) fn fzf_query(&mut self, query: Value, case: Value, mode: fzf::Mode)
+        -> std::result::Result<(fzf::Query, Option<CaseFold>), Fault> {
         let codes: Vec<u32> = self.string_view(query)?.chars().collect();
         let smart = case == self.intern("smart");
         let has_upper = |t: &[u32]| t.iter().any(|&c| char::from_u32(c).is_some_and(|ch| !ch.to_lowercase().eq([ch])));
         let sensitive = |t: &[u32]| if smart { has_upper(t) } else { case == Value::NIL };
-        let mut query = crate::fzf::parse(&codes, &sensitive);
-        let folds = query.sets.iter().flatten().any(|term| !term.sensitive);
-        let mut fold = if folds { Some(self.case_fold()?) } else { None };
-        for term in query.sets.iter_mut().flatten().filter(|term| !term.sensitive) {
-            for c in &mut term.text { *c = self.fold_code(fold.as_mut(), *c)?; }
+        let mut query = fzf::parse(&codes, mode, &sensitive);
+        let mut fold = None;
+        for code in query.folding_codes() {
+            if fold.is_none() { fold = Some(self.case_fold()?); }
+            *code = self.fold_code(fold.as_mut(), *code)?;
         }
         Ok((query, fold))
     }
 
     /// Add STRING's characters to CORPUS, folded too when FOLD.
-    pub(crate) fn fzf_decode(&mut self, corpus: &mut crate::fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
+    pub(crate) fn fzf_decode(&mut self, corpus: &mut fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
         -> std::result::Result<(), Fault> {
-        let start = corpus.original.len();
         self.fzf_extend(corpus, fold, string)?;
-        corpus.end(start);
+        corpus.end();
         Ok(())
     }
 
     /// `fzf_decode` of STRING as more of the candidate CORPUS is at.
-    pub(super) fn fzf_extend(&mut self, corpus: &mut crate::fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
+    pub(super) fn fzf_extend(&mut self, corpus: &mut fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
         -> std::result::Result<(), Fault> {
         let start = corpus.original.len();
         let view = self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?;

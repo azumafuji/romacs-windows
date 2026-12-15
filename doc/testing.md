@@ -21,16 +21,30 @@ evidence.
 
 ## Rust
 
-For example, to check the heap boundary alone or list a smaller selection
-before compiling it, run
+Use `--lib` for library tests, `--bin NAME` for a binary's unit tests and
+`--test FILE` for `crates/PACKAGE/tests/FILE.rs`. These examples run one
+layout test, check the heap boundary and list matching cases.
 
 ```sh
+cargo test --profile gate --locked --offline -p romacs-layout --lib -- \
+  differential_tests::a_rejected_header_cannot_erase_the_last_valid_header --exact
 cargo test --profile gate --locked --offline -p romacs-vm --test heap_boundary
 python3 tools/dev-loop romacs-vm --test all -E 'test(heap_boundary)' --list
 ```
 
-Append `-- TEST_NAME --exact` to Cargo for a single test. Omit `--test` on
-dev-loop to select library tests. It uses `dev-fast` by default, keeps
+Cargo matches part of a name by default. From the [architecture map](../ARCHITECTURE.md),
+take the crate and the test name. For example, to find the completion test
+and then run it by its full name, use
+
+```sh
+cargo test --profile gate --locked --offline -p romacs-core --lib -- a_stale_pass_stops --list
+cargo test --profile gate --locked --offline -p romacs-core --lib -- fzf::tests::a_stale_pass_stops --exact
+```
+
+Check the result says one test passed. A filter that matched nothing can
+also exit successfully.
+
+Omit `--test` on dev-loop to select library tests. It uses `dev-fast` by default, keeps
 `CARGO_TARGET_DIR` and accepts `--jobs` and `--threads`. Use `--profile gate`
 for compute-heavy loading and oracle tests.
 
@@ -46,9 +60,13 @@ workspace, including `clippy::pedantic`. This applies to tests, examples and
 build scripts too. Run `python3 tools/lib/smells.py report` to see distinct
 diagnostics by crate and lint.
 
-To see each warning at its source, run
+Linux pull requests run Clippy twice. The first pass checks the programs
+as built for use. The second includes tests, which enable the VM's
+`test-hooks` feature and replace some of the first pass's code.
+To run both locally, use
 
 ```sh
+cargo clippy --locked --offline --workspace -- -W clippy::pedantic -D warnings
 cargo clippy --locked --offline --workspace --all-targets -- -W clippy::pedantic -D warnings
 ```
 
@@ -62,7 +80,9 @@ Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
 - For `romacs-deftest` files in [the Romacs suite](../test/romacs/romacs-test/)
   use `python3 tools/test-elisp` with file arguments, `--test` or `--match`.
   Use `--core` for the bare VM.
-- For ERT run `make check-list` to find modules. Run one with
+- For a single ERT case, pass the file and test name to the runner, for example
+  `python3 tools/test-ert --file test/romacs/lisp/process-read-tests.el --selector '(member process-read-carries-an-unfinished-character)'`.
+- For a suite run `make check-list` to find modules. Run one with
   `make check-MODULE`. The selectors are `SELECTOR=` and `TEST_FILES=`.
   Set `JOBS=` and `EMACS_TEST_TIMEOUT=` (seconds per file) to bound work.
   Each file starts a fresh process with a private HOME. Pass `--logs DIR`

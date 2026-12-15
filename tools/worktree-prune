@@ -3,11 +3,12 @@
 
 usage: tools/worktree-prune [--apply] [PREFIX]
 
-A worktree is done when its commit is on beta and it has no changes, tracked or
-untracked (ignored files such as build outputs don't count).  PREFIX keeps the
+A worktree is done when its commit is on beta, no Git operation is pending and
+it has no tracked or untracked changes (ignored files do not count). PREFIX keeps the
 worktrees under that directory: a lane closing passes its own.  --apply removes
 each with `git worktree remove` (never forced) and deletes its branch, which is
 on beta.  The main checkout and locked worktrees are never touched.
+If a checkout or its branch changes during pruning, stop and inspect again.
 """
 from pathlib import Path
 import subprocess
@@ -22,7 +23,7 @@ def git(*args, cwd=None, check=True):
 def worktrees():
     """Each worktree's fields from `git worktree list --porcelain`."""
     entry = {}
-    for line in git('worktree', 'list', '--porcelain').stdout.splitlines() + ['']:
+    for line in git('worktree', 'list', '--porcelain', '-z').stdout.split('\0'):
         if not line:
             if entry:
                 yield entry
@@ -38,7 +39,29 @@ def done(entry, beta):
         return False
     if git('merge-base', '--is-ancestor', entry['HEAD'], beta, check=False).returncode:
         return False
-    return not git('status', '--porcelain', cwd=path).stdout
+    state = Path(git('rev-parse', '--absolute-git-dir', cwd=path).stdout.rstrip('\n'))
+    pending = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_START',
+               'rebase-apply', 'rebase-merge', 'sequencer')
+    if any((state / name).exists() for name in pending):
+        return False
+    return not git('status', '--porcelain', '--untracked-files=normal', cwd=path).stdout
+
+
+def remove(entry):
+    """Only delete the ref at the commit we checked for ancestry."""
+    path = entry['worktree']
+    if entry not in worktrees():
+        return f'{path} changed during inspection'
+    git('worktree', 'remove', path)
+    ref = entry.get('branch')
+    if not ref or ref in ('refs/heads/beta', 'refs/heads/master'):
+        return None
+    if any(w.get('branch') == ref for w in worktrees()):
+        return f'{ref} is checked out again'
+    result = git('update-ref', '--no-deref', '-d', ref, entry['HEAD'], check=False)
+    if result.returncode:
+        return f'could not remove {ref}: {result.stderr.strip()}'
+    return None
 
 
 def main(args):
@@ -57,10 +80,9 @@ def main(args):
             continue
         branch = entry.get('branch', '').removeprefix('refs/heads/')
         print(f"{path}  {branch or '(detached)'}")
-        if apply:
-            git('worktree', 'remove', str(path))
-            if branch and branch not in ('beta', 'master'):
-                git('branch', '-D', branch)
+        if apply and (problem := remove(entry)):
+            print(f'worktree-prune: {problem}; inspect again before retrying', file=sys.stderr)
+            return 1
     if not apply:
         print('(nothing removed; --apply removes these)', file=sys.stderr)
     return 0

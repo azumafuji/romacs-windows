@@ -96,5 +96,4 @@ fn code_end<T: Text>(text: &T, eol: i64, indentation: i64) -> i64 {
 }
 
 #[cfg(test)]
-#[path = "near_paren_tests.rs"]
 mod tests;

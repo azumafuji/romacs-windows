@@ -6,6 +6,8 @@ use crate::coordinates::{ByteOffset, CharOffset};
 use crate::text_access::TextRef;
 use std::ops::Range;
 
+mod region;
+
 /// The same span in the store's byte and character coordinates.
 struct BufferRange<'a> {
     text: TextRef<'a>,
@@ -248,12 +250,6 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// `char_encodable_p`: some charset of the coding system encodes C after translation.
-    fn coding_encodable(&mut self, charsets: &[usize], tables: &[Value], c: u32) -> Result<bool, Fault> {
-        let c = tables.iter().try_fold(c, |c, &table| self.translate_one_table(table, c))?;
-        Ok(self.charset_code_in_list(charsets, c)?.is_some())
-    }
-
     /// A string START's text, or the current buffer's from START to END, as
     /// internal bytes; END before START is out of range unless SWAP
     /// (`validate_region`'s order).
@@ -285,160 +281,6 @@ impl Leaf<'_> {
         Ok(BufferRange { text, bytes: from..to, chars })
     }
 
-    /// Collect distinct non-ASCII character codes in buffer byte range `from..to`
-    /// without copying the whole buffer.
-    fn collect_buffer_non_ascii(&mut self, from: usize, to: usize) -> std::result::Result<Vec<u32>, Fault> {
-        let mut seen = std::collections::HashSet::new();
-        let mut distinct = Vec::new();
-        let mut at = from;
-        while at < to {
-            let mut next_at = to;
-            {
-                let text = self.vm.current_text().map_err(Fault::Error)?;
-                let chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
-                for (slice, pos) in chunks.take(16) {
-                    next_at = pos + visit_slice(slice, true, |c| {
-                        if c >= 0x80 && seen.insert(c) { distinct.push(c); }
-                    });
-                }
-            }
-            if next_at <= at { break; }
-            at = next_at;
-            self.native_poll()?;
-        }
-        Ok(distinct)
-    }
-
-    /// Scan one store slice at a time. Release the text borrow before a
-    /// charset lookup, which can realize a lazy map.
-    fn unencodable_in_buffer(
-        &mut self, from: usize, to: usize, mut char_pos: usize, check: EncodeCheck<'_>, wanted: Option<usize>,
-    ) -> Result<Vec<Value>, Fault> {
-        let mut positions = Vec::new();
-        let mut codes = Vec::new();
-        let mut at = from;
-        while at < to && Some(positions.len()) != wanted {
-            codes.clear();
-            let next_at = {
-                let text = self.vm.current_text().map_err(Fault::Error)?;
-                let mut chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
-                let Some((slice, pos)) = chunks.next() else { break };
-                pos + visit_slice(slice, check.ascii_compatible, |c| codes.push(c))
-            };
-            if next_at <= at { break; }
-            if codes.is_empty() {
-                char_pos += next_at - at;
-            } else {
-                self.collect_unencodable(&codes, char_pos, check, wanted, &mut positions)?;
-                char_pos += codes.len();
-            }
-            at = next_at;
-            self.native_poll()?;
-        }
-        Ok(positions)
-    }
-
-    fn collect_unencodable(
-        &mut self, codes: &[u32], from: usize, check: EncodeCheck<'_>, wanted: Option<usize>, positions: &mut Vec<Value>,
-    ) -> Result<(), Fault> {
-        for (i, &c) in codes.iter().enumerate() {
-            if (c < 0x80 && check.ascii_compatible) || self.coding_encodable(check.charsets, check.tables, c)? { continue; }
-            positions.push(Value::integer(from + i).map_err(Fault::Error)?);
-            if Some(positions.len()) == wanted { break; }
-        }
-        Ok(())
-    }
-
-    /// Scan `string` character range `start..end` for up to `count` unencodable positions.
-    fn unencodable_in_string(
-        &mut self, string: Value, start: Value, end: Value, count: Value, check: EncodeCheck<'_>,
-    ) -> std::result::Result<Vec<Value>, Fault> {
-        let (size, multibyte) = self.string_shape(string)?;
-        let range = substring_range(string, start, end, size)?;
-        if !multibyte { return Ok(Vec::new()); }
-        let codes: Vec<u32> = self.string_view_from(string, range.start)?.chars().take(range.len()).collect();
-        if check.ascii_compatible && codes.iter().all(|&c| c < 0x80) { return Ok(Vec::new()); }
-        let mut out = Vec::new();
-        self.collect_unencodable(&codes, range.start, check, unencodable_count(count)?, &mut out)?;
-        Ok(out)
-    }
-
-    /// `Funencodable_char_position` (coding.c:9209) once CODING is defined:
-    /// the positions of the first COUNT characters (one when COUNT is nil,
-    /// then the position alone) of the current buffer's START..END, or of
-    /// STRING's START..END as `substring` takes them, that CODING cannot
-    /// encode; nil for raw-text, unibyte text, or ASCII text in an
-    /// ASCII-compatible coding.
-    pub(crate) fn unencodable_char_position(&mut self, start: Value, end: Value, coding: Value, count: Value, string: Value) -> super::super::Out {
-        self.coding_check(coding)?;
-        let coding = if coding == Value::NIL { self.intern("undecided") } else { coding };
-        let spec = self.coding_spec(coding)?;
-        let field = |leaf: &mut Self, v: Value, i: i64| leaf.vector_get(v, Value::expect_fixnum(i));
-        let attrs = field(self, spec, 0)?;
-        if field(self, attrs, 3)? == self.intern("raw-text") { return Ok(Value::NIL); }
-        let ascii_compatible = field(self, attrs, 5)? != Value::NIL;
-        let charsets = self.coding_charset_ids(attrs)?;
-        let tables = self.coding_encode_translation(attrs)?;
-        let check = EncodeCheck { ascii_compatible, charsets: &charsets, tables: &tables };
-        let positions = if string == Value::NIL {
-            let span = self.buffer_byte_range(start, end, true)?;
-            if !span.text.multibyte() || (ascii_compatible && span.ascii()) { return Ok(Value::NIL); }
-            let wanted = unencodable_count(count)?;
-            let (bytes, pos) = (span.bytes, span.chars.start + 1);
-            self.unencodable_in_buffer(bytes.start.0, bytes.end.0, pos, check, wanted)?
-        } else {
-            self.unencodable_in_string(string, start, end, count, check)?
-        };
-        Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.list(&positions) })
-    }
-    /// `Ffind_coding_systems_region_internal`: t when the text needs no
-    /// encoding (unibyte or ASCII), else the base coding systems of
-    /// `coding-system-list`, less EXCLUDE, that encode every character,
-    /// then `raw-text` and `no-conversion`.
-    pub(crate) fn find_coding_systems_region(&mut self, start: Value, end: Value, exclude: Value) -> super::super::Out {
-        let distinct = if let Some(view) = self.vm.str_view(start) {
-            if !view.multibyte || view.chars == view.bytes.len() { return Ok(Value::TRUE); }
-            let mut seen = std::collections::HashSet::new();
-            let mut out = Vec::new();
-            for c in view.chars() {
-                if c >= 0x80 && seen.insert(c) { out.push(c); }
-            }
-            out
-        } else {
-            let span = self.buffer_byte_range(start, end, false)?;
-            if !span.text.multibyte() || span.ascii() { return Ok(Value::TRUE); }
-            let bytes = span.bytes;
-            self.collect_buffer_non_ascii(bytes.start.0, bytes.end.0)?
-        };
-        if distinct.is_empty() { return Ok(Value::TRUE); }
-        let list = self.intern("coding-system-list");
-        let names = self.variable_value(list)?.unwrap_or(Value::NIL);
-        let excluded = if exclude == Value::NIL { Vec::new() } else { self.coding_items(exclude)? };
-        let mut candidates = Vec::new();
-        for name in self.coding_items(names)? {
-            if excluded.contains(&name) { continue; }
-            let spec = self.coding_spec(name)?;
-            if spec == Value::NIL { continue; }
-            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
-            if self.vector_get(attrs, Value::expect_fixnum(0))? != name { continue; }
-            let charsets = self.coding_charset_ids(attrs)?;
-            let tables = self.coding_encode_translation(attrs)?;
-            candidates.push((name, charsets, tables));
-        }
-        for c in distinct {
-            let mut kept = Vec::with_capacity(candidates.len());
-            for candidate in std::mem::take(&mut candidates) {
-                if self.coding_encodable(&candidate.1, &candidate.2, c)? { kept.push(candidate); }
-            }
-            candidates = kept;
-            self.native_poll()?;
-        }
-        let mut result = vec![];
-        result.extend(candidates.iter().map(|(name, _, _)| *name));
-        result.push(self.intern("raw-text"));
-        result.push(self.intern("no-conversion"));
-        Ok(self.list(&result))
-    }
     /// `Ffind_operation_coding_system` up to calling a function entry: the
     /// answer, or Err with the function to call with the argument list.
     pub(crate) fn find_operation_coding(&mut self, args: &[Value]) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
@@ -541,49 +383,52 @@ pub(super) fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
     0
 }
 
-/// Decode UTF-16 byte tokens, persisting BOM and surrogate state when STREAM is Some.
+/// Decode UTF-16, carrying a split BOM or surrogate pair across process reads.
 pub(super) fn decode_utf16_tokens(
     tokens: &[coding::CodingToken],
     big: bool,
     bom: bool,
     pass: &mut coding::Pass,
 ) -> Vec<coding::CodingToken> {
-    let unit = |a: u8, b: u8| if big { u32::from(a) << 8 | u32::from(b) } else { u32::from(b) << 8 | u32::from(a) };
+    use coding::CodingToken::{self, Byte};
+    let unit = |a, b| u32::from(if big { u16::from_be_bytes([a, b]) } else { u16::from_le_bytes([a, b]) });
     let mut at = 0;
-    let check_bom = bom && pass.stream.as_ref().is_none_or(|s| !s.state.utf16_bom_checked);
-    if check_bom {
+    if bom && pass.stream.as_ref().is_none_or(|s| !s.state.utf16_bom_checked) {
         if let Some(s) = pass.stream.as_mut() {
             if !s.last && tokens.len() < 2 { s.carryover = tokens.len(); return Vec::new(); }
             s.state.utf16_bom_checked = true;
         }
-        if let [coding::CodingToken::Byte(a), coding::CodingToken::Byte(b), ..] = tokens && unit(*a, *b) == 0xFEFF { at = 2; }
+        if let [Byte(a), Byte(b), ..] = tokens && unit(*a, *b) == 0xFEFF { at = 2; }
     }
-    let mut surrogate = pass.stream.as_ref().map_or(0, |s| s.state.utf16_surrogate);
+    let mut high = pass.stream.as_ref().map_or(0, |s| s.state.utf16_surrogate);
     let mut out = Vec::with_capacity(tokens.len() / 2);
-    let mut look = at + coding::CHUNK;
+    let mut next_poll = at + coding::CHUNK;
     while at < tokens.len() {
         // A stopped pass is thrown away whole (`Conversion::Stopped`).
-        if at >= look { look += coding::CHUNK; if !pass.check() { return out; } }
-        let coding::CodingToken::Byte(c1) = tokens[at] else { out.push(tokens[at]); at += 1; continue; };
+        if at >= next_poll { next_poll += coding::CHUNK; if !pass.check() { return out; } }
+        let Byte(a) = tokens[at] else { out.push(tokens[at]); at += 1; continue };
         let Some(&second) = tokens.get(at + 1) else {
-            if let Some(s) = pass.stream.as_mut().filter(|s| !s.last) { s.carryover = 1; } else { out.push(coding::CodingToken::Byte(c1)); }
+            if let Some(s) = pass.stream.as_mut().filter(|s| !s.last) { s.carryover = 1; } else { out.push(Byte(a)); }
             break;
         };
         at += 2;
-        let coding::CodingToken::Byte(c2) = second else { out.extend([coding::CodingToken::Byte(c1), second]); continue; };
-        let c = unit(c1, c2);
-        if surrogate != 0 {
-            if (0xDC00..=0xDFFF).contains(&c) {
-                out.push(coding::CodingToken::Character(0x10000 + (((surrogate - 0xD800) << 10) | (c - 0xDC00))));
-                surrogate = 0;
-            } else {
-                let (a, b) = if big { (surrogate >> 8, surrogate & 0xff) } else { (surrogate & 0xff, surrogate >> 8) };
-                out.extend([coding::CodingToken::decoded(a), coding::CodingToken::decoded(b)]);
-                if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(coding::CodingToken::decoded(c)); }
+        let Byte(b) = second else { out.extend([Byte(a), second]); continue };
+        let code = unit(a, b);
+        if high != 0 {
+            if (0xDC00..=0xDFFF).contains(&code) {
+                let scalar = 0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00);
+                out.push(CodingToken::Character(scalar));
+                high = 0;
+                continue;
             }
-        } else if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(coding::CodingToken::decoded(c)); }
+            // GNU emits the high half's bytes as characters but keeps it pending.
+            let (msb, lsb) = (high >> 8, high & 0xFF);
+            let bytes = if big { [msb, lsb] } else { [lsb, msb] };
+            out.extend(bytes.map(CodingToken::decoded));
+        }
+        if (0xD800..=0xDBFF).contains(&code) { high = code; } else { out.push(CodingToken::decoded(code)); }
     }
-    if let Some(s) = pass.stream.as_mut() { s.state.utf16_surrogate = if s.last { 0 } else { surrogate }; }
+    if let Some(s) = pass.stream.as_mut() { s.state.utf16_surrogate = if s.last { 0 } else { high }; }
     out
 }
 
@@ -621,25 +466,7 @@ pub(super) fn encode_utf16_tokens(tokens: &[coding::CodingToken], (big, default,
     }
 }
 
-/// Encoding rules shared by buffer and string `unencodable-char-position` scans.
-#[derive(Clone, Copy)]
-struct EncodeCheck<'a> {
-    ascii_compatible: bool,
-    charsets: &'a [usize],
-    tables: &'a [Value],
-}
-
-/// Parse `unencodable-char-position` COUNT: nil -> Some(1), 0 -> None (all), n > 0 -> Some(n).
-fn unencodable_count(count: Value) -> std::result::Result<Option<usize>, Fault> {
-    if count == Value::NIL { return Ok(Some(1)); }
-    match count.integer_value().filter(|&n| n >= 0) {
-        Some(0) => Ok(None),
-        Some(n) => Ok(usize::try_from(n).ok()),
-        None => Err(Fault::Wrong("wholenump", count)),
-    }
-}
-
-/// Visit a multibyte buffer's stored characters and return their width
+/// Visit multibyte characters and return their width
 /// in GNU internal bytes. A high raw octet occupies two internal bytes.
 fn visit_slice(slice: romacs_store::Slice<'_>, skip_ascii: bool, mut emit: impl FnMut(u32)) -> usize {
     use romacs_store::Slice;

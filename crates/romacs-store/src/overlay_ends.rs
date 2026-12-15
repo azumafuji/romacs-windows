@@ -1,73 +1,35 @@
-//! Masked end-ordered overlay treap: two lazy-tagged treaps (left-biased for
-//! non-rear-advancing ends, right-biased for rear-advancing ends) augmented
-//! with a 64-bit property-presence monoid (`subtree_prop_mask`) so both
-//! unmasked and masked `next_change` / `previous_change` run in expected
-//! O(log o) (and O(1) when the root mask excludes the query).
+//! Each overlay end carries its own property mask and the union of
+//! masks below it. A masked query skips entire irrelevant subtrees.
 
 use crate::anchors::{AnchorId, narrow};
-use crate::persist::{PMap, PVec};
-use crate::tree::slot_priority;
-
-const NIL: u32 = u32::MAX;
-
-/// A pending position transform: `assign` (`NIL` for none), then `add`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Tag {
-    assign: u32,
-    add: u32,
-}
-
-const KEEP: Tag = Tag { assign: NIL, add: 0 };
-
-impl Tag {
-    #[inline]
-    fn on(self, pos: u32) -> u32 {
-        let base = if self.assign == NIL { pos } else { self.assign };
-        base.wrapping_add(self.add)
-    }
-
-    #[inline]
-    fn then(self, later: Self) -> Self {
-        if later.assign == NIL {
-            Self { assign: self.assign, add: self.add.wrapping_add(later.add) }
-        } else {
-            later
-        }
-    }
-}
+use crate::positions::{KEEP, NIL, Payload, Positions, Tag};
 
 #[derive(Clone, Copy)]
-struct Entry {
-    l: u32,
-    r: u32,
-    p: u32,
-    pos: u32,
-    tag: Tag,
-    prop_mask: u64,
-    subtree_prop_mask: u64,
-    right: bool,
-    id: Option<AnchorId>,
+pub(super) struct Masks {
+    own: u64,
+    subtree: u64,
 }
 
-/// One owner's overlay ends, indexed by position and property-mask monoid.
-#[derive(Clone)]
-pub(crate) struct EndTree {
-    arena: PVec<Entry>,
-    slots: PMap<AnchorId, u32>,
-    roots: [u32; 2],
-    has_tags: [bool; 2],
-    free: u32,
-}
+/// One owner's overlay ends, ordered by position within each rear bias.
+pub(super) type EndTree = Positions<Masks>;
 
-impl Default for EndTree {
-    fn default() -> Self {
-        Self {
-            arena: PVec::default(),
-            slots: PMap::default(),
-            roots: [NIL; 2],
-            has_tags: [false; 2],
-            free: NIL,
+impl Payload for Masks {
+    fn including(self, new: Self) -> Option<Self> {
+        let subtree = self.subtree | new.own;
+        (subtree != self.subtree).then_some(Self { subtree, ..self })
+    }
+
+    #[inline]
+    fn recompute(index: &EndTree, slot: u32) -> Option<Self> {
+        let entry = index.entry(slot);
+        let mut subtree = entry.data.own;
+        if entry.l != NIL {
+            subtree |= index.entry(entry.l).data.subtree;
         }
+        if entry.r != NIL {
+            subtree |= index.entry(entry.r).data.subtree;
+        }
+        (subtree != entry.data.subtree).then_some(Self { subtree, ..entry.data })
     }
 }
 
@@ -78,256 +40,30 @@ fn visit() {
 }
 
 impl EndTree {
-    #[inline]
-    fn e(&self, t: u32) -> &Entry {
-        self.arena.get(t as usize)
-    }
-
-    #[inline]
-    fn e_mut(&mut self, t: u32) -> &mut Entry {
-        self.arena.get_mut(t as usize)
-    }
-
-    fn apply(&mut self, t: u32, tag: Tag) {
-        if t != NIL {
-            let e = self.e_mut(t);
-            e.pos = tag.on(e.pos);
-            e.tag = e.tag.then(tag);
+    pub(super) fn create(&mut self, id: AnchorId, pos: usize, right: bool, mask: u64) {
+        let masks = Masks { own: mask, subtree: mask };
+        if !self.put(id, pos, right, masks) {
+            self.set_prop_mask(id, mask);
         }
     }
 
-    #[inline]
-    fn push_entry(&mut self, t: u32) -> Entry {
-        let e = *self.e(t);
-        if e.tag != KEEP {
-            self.apply(e.l, e.tag);
-            self.apply(e.r, e.tag);
-            self.e_mut(t).tag = KEEP;
-        }
-        e
-    }
-
-    fn fix(&mut self, t: u32) {
-        let Entry { l, r, prop_mask, subtree_prop_mask, .. } = *self.e(t);
-        let mut sub = prop_mask;
-        if l != NIL {
-            sub |= self.e(l).subtree_prop_mask;
-        }
-        if r != NIL {
-            sub |= self.e(r).subtree_prop_mask;
-        }
-        if sub != subtree_prop_mask {
-            self.e_mut(t).subtree_prop_mask = sub;
-        }
-    }
-
-    #[inline]
-    fn set_parent(&mut self, child: u32, parent: u32) {
-        if child != NIL && self.e(child).p != parent {
-            self.e_mut(child).p = parent;
-        }
-    }
-
-    fn split(&mut self, t: u32, key: u32, tagged: bool) -> (u32, u32) {
-        if t == NIL {
-            return (NIL, NIL);
-        }
-        let Entry { l, r, pos, .. } = if tagged { self.push_entry(t) } else { *self.e(t) };
-        let out = if pos < key {
-            let (a, b) = self.split(r, key, tagged);
-            if a != r {
-                self.e_mut(t).r = a;
-                self.set_parent(a, t);
-            }
-            (t, b)
-        } else {
-            let (a, b) = self.split(l, key, tagged);
-            if b != l {
-                self.e_mut(t).l = b;
-                self.set_parent(b, t);
-            }
-            (a, t)
+    pub(super) fn set_prop_mask(&mut self, id: AnchorId, mask: u64) -> bool {
+        let Some(slot) = self.slot(id) else {
+            return false;
         };
-        self.fix(t);
-        out
-    }
-
-    fn split_for_insert(&mut self, t: u32, key: u32, slot_tie: u32, tagged: bool) -> (u32, u32) {
-        if t == NIL {
-            return (NIL, NIL);
+        if self.entry(slot).data.own != mask {
+            self.entry_mut(slot).data.own = mask;
+            self.repair_path(slot);
         }
-        let Entry { l, r, pos, .. } = if tagged { self.push_entry(t) } else { *self.e(t) };
-        let out = if (pos, t) < (key, slot_tie) {
-            let (a, b) = self.split_for_insert(r, key, slot_tie, tagged);
-            if a != r {
-                self.e_mut(t).r = a;
-                self.set_parent(a, t);
-            }
-            (t, b)
-        } else {
-            let (a, b) = self.split_for_insert(l, key, slot_tie, tagged);
-            if b != l {
-                self.e_mut(t).l = b;
-                self.set_parent(b, t);
-            }
-            (a, t)
-        };
-        self.fix(t);
-        out
-    }
-
-    fn merge(&mut self, a: u32, b: u32, tagged: bool) -> u32 {
-        if a == NIL {
-            return b;
-        }
-        if b == NIL {
-            return a;
-        }
-        let top = if slot_priority(a) > slot_priority(b) {
-            let r = if tagged { self.push_entry(a).r } else { self.e(a).r };
-            let m = self.merge(r, b, tagged);
-            if m != r {
-                self.e_mut(a).r = m;
-                self.set_parent(m, a);
-            }
-            a
-        } else {
-            let l = if tagged { self.push_entry(b).l } else { self.e(b).l };
-            let m = self.merge(a, l, tagged);
-            if m != l {
-                self.e_mut(b).l = m;
-                self.set_parent(m, b);
-            }
-            b
-        };
-        self.fix(top);
-        top
-    }
-
-    fn link_root(&mut self, tree: usize, t: u32) {
-        self.roots[tree] = t;
-        if t == NIL {
-            self.has_tags[tree] = false;
-        } else {
-            self.set_parent(t, NIL);
-        }
-    }
-
-    fn place_at(&mut self, slot: u32, pos: u32, tree: usize) {
-        let slot_prio = slot_priority(slot);
-        let tagged = self.has_tags[tree];
-        let mut cur = self.roots[tree];
-        let mut parent = NIL;
-        let mut go_left = false;
-        let mask = self.e(slot).prop_mask;
-        while cur != NIL && slot_prio <= slot_priority(cur) {
-            let Entry { l, r, pos: cur_pos, subtree_prop_mask, .. } =
-                if tagged { self.push_entry(cur) } else { *self.e(cur) };
-            if (subtree_prop_mask & mask) != mask {
-                self.e_mut(cur).subtree_prop_mask = subtree_prop_mask | mask;
-            }
-            parent = cur;
-            if (pos, slot) < (cur_pos, cur) {
-                go_left = true;
-                cur = l;
-            } else {
-                go_left = false;
-                cur = r;
-            }
-        }
-        if cur == NIL {
-            let e = self.e_mut(slot);
-            (e.p, e.subtree_prop_mask) = (parent, mask);
-        } else {
-            let (sl, sr) = self.split_for_insert(cur, pos, slot, tagged);
-            let e = self.e_mut(slot);
-            (e.l, e.r, e.p) = (sl, sr, parent);
-            self.set_parent(sl, slot);
-            self.set_parent(sr, slot);
-            self.fix(slot);
-        }
-        if parent == NIL {
-            self.roots[tree] = slot;
-        } else if go_left {
-            self.e_mut(parent).l = slot;
-        } else {
-            self.e_mut(parent).r = slot;
-        }
-    }
-
-    fn push_ancestors(&mut self, i: u32) {
-        let p = self.e(i).p;
-        if p != NIL {
-            self.push_ancestors(p);
-            let _ = self.push_entry(p);
-        }
-    }
-
-    fn detach(&mut self, i: u32) {
-        let tree = usize::from(self.e(i).right);
-        let tagged = self.has_tags[tree];
-        let Entry { l, r, p, .. } = if tagged {
-            self.push_ancestors(i);
-            self.push_entry(i)
-        } else {
-            *self.e(i)
-        };
-        self.set_parent(l, NIL);
-        self.set_parent(r, NIL);
-        let sub = self.merge(l, r, tagged);
-        if p == NIL {
-            self.link_root(tree, sub);
-        } else {
-            let e = self.e_mut(p);
-            if e.l == i { e.l = sub; } else { e.r = sub; }
-            self.set_parent(sub, p);
-            let mut x = p;
-            while x != NIL {
-                self.fix(x);
-                x = self.e(x).p;
-            }
-        }
-        let e = self.e_mut(i);
-        (e.l, e.r, e.p, e.tag) = (NIL, NIL, NIL, KEEP);
-    }
-
-    fn shift_from(&mut self, tree: usize, key: u32, add: u32) {
-        let mut t = self.roots[tree];
-        while t != NIL {
-            let Entry { l, r, pos, .. } = self.push_entry(t);
-            if pos >= key {
-                self.e_mut(t).pos = pos.wrapping_add(add);
-                if r != NIL {
-                    self.has_tags[tree] = true;
-                    self.apply(r, Tag { assign: NIL, add });
-                }
-                t = l;
-            } else {
-                t = r;
-            }
-        }
-    }
-
-    fn resolve_entry(&self, slot: u32) -> usize {
-        let e = self.e(slot);
-        let mut pos = e.pos;
-        if self.has_tags[usize::from(e.right)] {
-            let mut x = e.p;
-            while x != NIL {
-                let p = self.e(x);
-                pos = p.tag.on(pos);
-                x = p.p;
-            }
-        }
-        pos as usize
+        true
     }
 
     fn next_after_in(&self, t: u32, above: Tag, key: u32, mask: u64, tagged: bool) -> Option<u32> {
         if t == NIL {
             return None;
         }
-        let e = self.e(t);
-        if (e.subtree_prop_mask & mask) == 0 {
+        let e = self.entry(t);
+        if (e.data.subtree & mask) == 0 {
             return None;
         }
         visit();
@@ -339,7 +75,7 @@ impl EndTree {
         if let Some(found) = self.next_after_in(e.l, below, key, mask, tagged) {
             return Some(found);
         }
-        if (e.prop_mask & mask) != 0 {
+        if (e.data.own & mask) != 0 {
             return Some(p);
         }
         self.next_after_in(e.r, below, key, mask, tagged)
@@ -349,8 +85,8 @@ impl EndTree {
         if t == NIL {
             return None;
         }
-        let e = self.e(t);
-        if (e.subtree_prop_mask & mask) == 0 {
+        let e = self.entry(t);
+        if (e.data.subtree & mask) == 0 {
             return None;
         }
         visit();
@@ -362,136 +98,13 @@ impl EndTree {
         if let Some(found) = self.prev_before_in(e.r, below, key, mask, tagged) {
             return Some(found);
         }
-        if (e.prop_mask & mask) != 0 {
+        if (e.data.own & mask) != 0 {
             return Some(p);
         }
         self.prev_before_in(e.l, below, key, mask, tagged)
     }
-}
 
-impl EndTree {
-    pub(crate) fn create(&mut self, id: AnchorId, pos: usize, right: bool, prop_mask: u64) {
-        let entry = Entry {
-            l: NIL,
-            r: NIL,
-            p: NIL,
-            pos: narrow(pos),
-            tag: KEEP,
-            prop_mask,
-            subtree_prop_mask: prop_mask,
-            right,
-            id: Some(id),
-        };
-        if let Some(&old) = self.slots.get(&id) {
-            self.detach(old);
-            *self.e_mut(old) = entry;
-            self.place_at(old, entry.pos, usize::from(right));
-            return;
-        }
-        let slot = if self.free == NIL {
-            self.arena.push(entry);
-            narrow(self.arena.len() - 1)
-        } else {
-            let slot = self.free;
-            self.free = self.e(slot).l;
-            *self.e_mut(slot) = entry;
-            slot
-        };
-        self.slots.insert(id, slot);
-        self.place_at(slot, entry.pos, usize::from(right));
-    }
-
-    pub(crate) fn move_to(&mut self, id: AnchorId, pos: usize, right: bool) {
-        let Some(&slot) = self.slots.get(&id) else {
-            return;
-        };
-        if self.resolve_entry(slot) == pos && self.e(slot).right == right {
-            return;
-        }
-        self.detach(slot);
-        let e = self.e_mut(slot);
-        e.pos = narrow(pos);
-        e.right = right;
-        e.subtree_prop_mask = e.prop_mask;
-        self.place_at(slot, narrow(pos), usize::from(right));
-    }
-
-    pub(crate) fn set_prop_mask(&mut self, id: AnchorId, mask: u64) -> bool {
-        let Some(&slot) = self.slots.get(&id) else {
-            return false;
-        };
-        if self.e(slot).prop_mask == mask {
-            return true;
-        }
-        self.e_mut(slot).prop_mask = mask;
-        let mut x = slot;
-        while x != NIL {
-            let Entry { l, r, p, prop_mask, subtree_prop_mask, .. } = *self.e(x);
-            let mut sub = prop_mask;
-            if l != NIL { sub |= self.e(l).subtree_prop_mask; }
-            if r != NIL { sub |= self.e(r).subtree_prop_mask; }
-            if sub == subtree_prop_mask {
-                break;
-            }
-            self.e_mut(x).subtree_prop_mask = sub;
-            x = p;
-        }
-        true
-    }
-
-    pub(crate) fn remove(&mut self, id: AnchorId) {
-        let Some(slot) = self.slots.remove(&id) else {
-            return;
-        };
-        self.detach(slot);
-        let free = self.free;
-        let e = self.e_mut(slot);
-        (e.id, e.l) = (None, free);
-        self.free = slot;
-    }
-
-    pub(crate) fn insert(&mut self, pos: usize, len: usize, before_markers: bool) {
-        if self.slots.len() == 0 || len == 0 {
-            return;
-        }
-        let pos = narrow(pos);
-        let left = if before_markers { pos } else { pos.saturating_add(1) };
-        self.shift_from(0, left, narrow(len));
-        self.shift_from(1, pos, narrow(len));
-    }
-
-    pub(crate) fn delete(&mut self, a: usize, b: usize) {
-        if self.slots.len() == 0 || a >= b {
-            return;
-        }
-        let (a, b) = (narrow(a), narrow(b));
-        for tree in 0..2 {
-            let tagged = self.has_tags[tree];
-            let (lo, rest) = self.split(self.roots[tree], a + 1, tagged);
-            let (mid, hi) = self.split(rest, b.saturating_add(1), tagged);
-            if mid != NIL || hi != NIL {
-                self.has_tags[tree] = true;
-            }
-            self.apply(mid, Tag { assign: a, add: 0 });
-            self.apply(hi, Tag { assign: NIL, add: (b - a).wrapping_neg() });
-            let tagged = self.has_tags[tree];
-            let t = self.merge(lo, mid, tagged);
-            let root = self.merge(t, hi, tagged);
-            self.link_root(tree, root);
-        }
-    }
-
-    pub(crate) fn remap(&mut self, f: &impl Fn(usize) -> usize) {
-        let mut todo: Vec<u32> = self.roots.into_iter().filter(|&t| t != NIL).collect();
-        while let Some(t) = todo.pop() {
-            let Entry { l, r, pos, .. } = self.push_entry(t);
-            self.e_mut(t).pos = narrow(f(pos as usize));
-            todo.extend([l, r].into_iter().filter(|&c| c != NIL));
-        }
-        self.has_tags = [false; 2];
-    }
-
-    pub(crate) fn next_after_masked(&self, pos: usize, mask: u64) -> Option<usize> {
+    pub(super) fn next_after_masked(&self, pos: usize, mask: u64) -> Option<usize> {
         let key = narrow(pos);
         let mut best: Option<u32> = None;
         for (tree, &root) in self.roots.iter().enumerate() {
@@ -516,7 +129,7 @@ impl EndTree {
         let mut best: Option<u32> = None;
         while t != NIL {
             visit();
-            let e = self.e(t);
+            let e = self.entry(t);
             let p = if tagged { above.on(e.pos) } else { e.pos };
             if tagged {
                 above = e.tag.then(above);
@@ -531,7 +144,7 @@ impl EndTree {
         best
     }
 
-    pub(crate) fn prev_before_masked(&self, pos: usize, mask: u64) -> Option<usize> {
+    pub(super) fn prev_before_masked(&self, pos: usize, mask: u64) -> Option<usize> {
         if pos == 0 {
             return None;
         }
@@ -559,7 +172,7 @@ impl EndTree {
         let mut best: Option<u32> = None;
         while t != NIL {
             visit();
-            let e = self.e(t);
+            let e = self.entry(t);
             let p = if tagged { above.on(e.pos) } else { e.pos };
             if tagged {
                 above = e.tag.then(above);
@@ -783,5 +396,35 @@ pub(crate) mod tests {
             apply_mask_step(&mut ovs, &mut model, &mut len, &mut next, &mut rng);
             check_masked_model(&ovs, &model, len, rng(len + 1));
         }
+    }
+
+    #[test]
+    fn masked_ends_keep_their_snapshot_through_edits_and_slot_reuse() {
+        let mut ends = super::EndTree::default();
+        for i in 0..65_536 {
+            ends.create(id(i), 4 * i as usize, i % 3 == 0, 1);
+        }
+        let special = id(32_769);
+        let at = 4 * special.serial as usize;
+        assert!(ends.set_prop_mask(special, 2));
+        ends.insert(0, 2, true);
+        let snap = ends.clone();
+        ends.move_to(special, at + 2, true);
+        assert!(ends.set_prop_mask(special, 2));
+        assert_eq!(ends.unshared(&snap), 0);
+        ends.delete(at - 10, at + 10);
+        assert_eq!(ends.next_after_masked(0, 2), Some(at - 10));
+        ends.insert(at - 10, 7, false);
+        assert_eq!(ends.prev_before_masked(usize::MAX, 2), Some(at - 3));
+        ends.move_to(special, 13, false);
+        assert_eq!(ends.next_after_masked(0, 2), Some(13));
+        ends.remove(special);
+        ends.create(id(65_536), 14, false, 4);
+        assert_eq!(ends.next_after_masked(0, 2), None);
+        assert_eq!(ends.next_after_masked(0, 4), Some(14));
+        assert_eq!(snap.next_after_masked(0, 2), Some(at + 2));
+        assert_eq!(snap.prev_before_masked(usize::MAX, 4), None);
+        let copied = ends.unshared(&snap);
+        assert!(copied < 64, "copied {copied} of 128 chunks");
     }
 }

@@ -14,7 +14,8 @@
 ;;; Code:
 
 (eval-when-compile (require 'cl-lib))
-(require 'romacs-search)
+(require 'isearch)
+(require 'romacs-search-session)
 (require 'romacs-popup)
 (require 'romacs-truncate)
 
@@ -132,14 +133,14 @@ match ends within them, else what leaves the match its columns."
 
 (defun romacs-search-floater--plain (text)
   "TEXT with no property but its faces, and each control character a space."
-  (let ((faces nil) (at 0))
+  (let ((plain (replace-regexp-in-string "[[:cntrl:]]" " " (substring-no-properties text) t t))
+        (at 0))
     (while (< at (length text))
       (let ((next (next-single-property-change at 'face text (length text))))
-        (when-let* ((face (get-text-property at 'face text))) (push (list at next face) faces))
+        (when-let* ((face (get-text-property at 'face text)))
+          (put-text-property at next 'face face plain))
         (setq at next)))
-    (let ((plain (replace-regexp-in-string "[[:cntrl:]]" " " (substring-no-properties text) t t)))
-      (pcase-dolist (`(,from ,to ,face) faces) (put-text-property from to 'face face plain))
-      plain)))
+    plain))
 
 (defvar romacs-search-floater--legible (make-hash-table :test 'equal)
   "(FOREGROUND . BACKGROUND) -> FOREGROUND as it reads on BACKGROUND.")
@@ -176,38 +177,37 @@ match ends within them, else what leaves the match its columns."
 (defconst romacs-search-floater--context-width 72
   "The columns a floater must have for its rows to say what they are in.")
 
+(defun romacs-search-floater--matches (session)
+  "SESSION's visible matches in row order."
+  (let ((set (romacs-search--shown session)) (top (romacs-search-session-top session)))
+    (cl-loop for at from top below (+ top (romacs-search--rows session))
+             for match = (romacs-search-set-ref set at)
+             while match collect match)))
+
 (defun romacs-search-floater-rows (session width)
   "The rows SESSION's floater, WIDTH columns wide, shows, in the searched buffer."
-  (let* ((set (romacs-search--shown session)) (top (romacs-search-session-top session))
+  (let* ((matches (romacs-search-floater--matches session))
          (index (romacs-search--index session))
-         (matches (cl-loop for at from top below (+ top (romacs-search--rows session))
-                           for match = (romacs-search-set-ref set at)
-                           while match collect (cons (eql at index) match)))
-         (rows (mapcar (lambda (match)
-                         (make-romacs-search-floater-row
-                          :current (car match)
-                          :number (romacs-search-floater--line-number (cadr match))
-                          :context (and (>= width romacs-search-floater--context-width)
-                                        (romacs-search-floater--context (cadr match)))))
-                       matches))
-         (digits (romacs-search-floater--digits rows)))
-    (cl-loop for (row next) on rows while next
-             when (and (not (romacs-search-floater-row-current next))
-                       (eql (romacs-search-floater-row-number row) (romacs-search-floater-row-number next)))
-             do (setf (romacs-search-floater-row-repeat next) t))
-    (cl-loop for row in rows for (_ start . end) in matches
-             do (let ((room (- width digits 2)))
-                  (setf (romacs-search-floater-row-columns row) (romacs-search-floater--context-columns row start room))
-                  (setq room (- room (romacs-search-floater-row-columns row)))
-                  (pcase-let* ((mark (if (invisible-p start)
-                                        (propertize (concat (romacs-search-floater--glyph 'hidden) " ")
-                                                    'face 'romacs-search-number)
-                                      ""))
-                               (`(,text ,from ,to)
-                                (romacs-search-floater--text start end (max 1 (- room (string-width mark))))))
-                    (setf (romacs-search-floater-row-text row) (concat mark text)
-                          (romacs-search-floater-row-from row) (+ from (length mark))
-                          (romacs-search-floater-row-to row) (+ to (length mark))))))
+         (rows (cl-loop with previous
+                        for (start . _) in matches for at from (romacs-search-session-top session)
+                        for number = (romacs-search-floater--line-number start)
+                        for current = (eql at index)
+                        collect (make-romacs-search-floater-row
+                                 :current current :number number :repeat (and (not current) (eql previous number))
+                                 :context (and (>= width romacs-search-floater--context-width)
+                                               (romacs-search-floater--context start)))
+                        do (setq previous number))))
+    (cl-loop with room = (- width (romacs-search-floater--digits rows) 2)
+             for row in rows for (start . end) in matches
+             for columns = (romacs-search-floater--context-columns row start room)
+             for mark = (if (invisible-p start)
+                            (propertize (concat (romacs-search-floater--glyph 'hidden) " ") 'face 'romacs-search-number)
+                          "")
+             for (text from to) = (romacs-search-floater--text start end (max 1 (- room columns (string-width mark))))
+             do (setf (romacs-search-floater-row-columns row) columns
+                      (romacs-search-floater-row-text row) (concat mark text)
+                      (romacs-search-floater-row-from row) (+ from (length mark))
+                      (romacs-search-floater-row-to row) (+ to (length mark))))
     rows))
 
 (defconst romacs-search-floater--fontify-limit 4000000
@@ -216,15 +216,13 @@ match ends within them, else what leaves the match its columns."
 (defun romacs-search-floater-fontify (session)
   "Give the lines SESSION's rows show the faces their mode gives them.
 Return whether any had none, stopping when input comes."
-  (let* ((set (romacs-search--shown session)) (top (romacs-search-session-top session)) (some nil))
+  (let (some)
     (when (and jit-lock-mode (< (buffer-size) romacs-search-floater--fontify-limit))
       (while-no-input
         (save-excursion
           (cl-loop with inhibit-message = t with message-log-max = nil
-                   for at from top below (+ top (romacs-search--rows session))
-                   for match = (romacs-search-set-ref set at)
-                   while match
-                   do (goto-char (car match))
+                   for (position . _) in (romacs-search-floater--matches session)
+                   do (goto-char position)
                       (let ((start (pos-bol)) (end (pos-eol)))
                         (when (and (< (- end start) 2000) (text-property-any start end 'fontified nil))
                           (setq some t)
@@ -263,18 +261,17 @@ index of lines, which the mode line reads, where a window shows it."
          (margin (min 2 (/ (1- rows) 2)))
          (top (romacs-search-session-top session)))
     (setf (romacs-search-session-top session)
-          (max first
-               (min (max first (- (1+ last) rows))
-                    (min (- index margin) (max top (- (+ index margin 1) rows))))))))
+          (max first (min (- (1+ last) rows) (- index margin) (max top (- (+ index margin 1) rows)))))))
 
 ;;; Drawing
 
 (defun romacs-search-floater--count (session)
   "SESSION's current match's number and how many there are, as far as known."
   (let* ((set (romacs-search--shown session)) (index (romacs-search--index session))
+         (count (romacs-search-set-count set))
          (place (and index (romacs-search-set-place set index))))
-    (format "%s/%s%s" (or place (if (= (romacs-search-set-count set) 0) 0 (romacs-search-floater--glyph 'unknown)))
-            (romacs-search-floater--number (romacs-search-set-count set))
+    (format "%s/%s%s" (or place (if (zerop count) 0 (romacs-search-floater--glyph 'unknown)))
+            (romacs-search-floater--number count)
             (if (romacs-search-set-done-p set) "" (romacs-search-floater--glyph 'more)))))
 
 (defun romacs-search-floater--number (n)

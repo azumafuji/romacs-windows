@@ -4,7 +4,6 @@ use super::{HashMap, HashSet, Slot, Value, Vm, expand, prim};
 use crate::data::Object;
 use crate::slots::Home;
 #[cfg(test)]
-#[path = "obarray_tests.rs"]
 mod tests;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -169,8 +168,7 @@ impl Vm {
                 let table = self.allocate_object(Object::Obarray(Box::new(Obarray::new(0, false))));
                 if Self::image_value(value) { return Err(self.read_only_fault(value)); }
                 let i = self.writable_object(value).map_err(prim::Fault::Error)?;
-                // Through the slot-write seam (a big vector's slot 0).
-                self.update_element(i, 0, table).map_err(|_| prim::Fault::Wrong("obarrayp", value))?;
+                self.objects.update_element(i, 0, table).map_err(|_| prim::Fault::Wrong("obarrayp", value))?;
                 return Ok(table);
             }
         }

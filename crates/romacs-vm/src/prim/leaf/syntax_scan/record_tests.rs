@@ -361,7 +361,7 @@ fn a_touch_is_inside_a_pending_read_only_below_where_it_read_to() {
 }
 
 /// A read kept for a rerun that never comes (the callback quit) is dropped
-/// when the VM is brought to rest for an image (`Vm::forget_kept_reads`):
+/// when the VM is brought to rest for an image (`Table::forget_kept_reads`):
 /// no image holds one.
 #[test]
 fn a_kept_read_is_dropped_at_rest() {
@@ -373,8 +373,8 @@ fn a_kept_read_is_dropped_at_rest() {
       (set (make-local-variable 'syntax-propertize--done) 3500)
       (fset 'internal--syntax-propertize (lambda (_) (throw 'out nil)))
       (catch 'out (scan-sexps 1 1)))"#).unwrap();
-    assert_eq!(vm.forget_kept_reads(), 1, "the quit left a kept read");
-    assert_eq!(vm.forget_kept_reads(), 0, "dropped");
+    assert_eq!(vm.objects.forget_kept_reads(), 1, "the quit left a kept read");
+    assert_eq!(vm.objects.forget_kept_reads(), 0, "dropped");
 }
 
 /// What `syntax_lists.rs`'s fixed cases once bounded by "at most one leaf

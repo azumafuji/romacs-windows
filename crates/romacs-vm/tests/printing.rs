@@ -62,6 +62,41 @@ fn printer_circle_shared_and_self() {
  check("(let ((print-circle t) (x (list 'a))) (prin1-to-string (list x x)))", "\"(#1=(a) #1#)\"");
  check("(let ((print-circle t) (x (list 'a))) (setcdr x x) (prin1-to-string x))", "\"#1=(a . #1#)\"");
 }
+
+#[test]
+fn cyclic_tail_offsets_respect_print_length() {
+    check(
+        "(let ((x (list 1 2)))
+           (setcdr (cdr x) x)
+           (list (prin1-to-string x)
+                 (let ((print-length 4)) (prin1-to-string x))
+                 (let ((print-length 2) (print-circle t)) (prin1-to-string x))))",
+        r##"("(1 2 1 2 . #2)" "(1 2 1 2 ...)" "#1=(1 2 . #1#)")"##,
+    );
+    check(
+        "(let ((x (list 0 1 2 3 4)))
+           (setcdr (nthcdr 4 x) (cdr x))
+           (prin1-to-string x))",
+        r#""(0 1 2 3 4 1 2 3 4 1 . #6)""#,
+    );
+}
+
+#[test]
+fn cyclic_backtrace_arguments_distinguish_tail_offset_from_depth() {
+    check(
+        r#"(progn
+             (defun show-args (x y)
+               (backtrace-frame--internal
+                (lambda (_evald _fun args _flags) (format "%s|%S" args args))
+                0 'show-args))
+             (let ((x (list "a")) (y (list nil)))
+               (setcdr x x)
+               (setcar y y)
+               (show-args x y)))"#,
+        r#""((a . #0) (#1))|((\"a\" . #0) (#1))""#,
+    );
+}
+
 #[test]
 fn output_functions_are_indirectly_callable() {
  check("(let* ((out nil) (sink (lambda (c) (setq out (cons c out))))) (list (funcall #'prin1 7 sink) (funcall #'princ 8 sink) (funcall #'print 9 sink) (funcall #'terpri sink) (funcall #'write-char 955 sink) (nreverse out)))", "(7 8 9 t 955 (55 56 10 57 10 10 955))");

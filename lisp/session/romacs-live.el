@@ -14,8 +14,8 @@
 ;;
 ;; An update is a survey, a plan, then an apply.  The survey (git, the
 ;; files' two texts) is data and runs in a worker VM in an interactive
-;; session.  The plan reads both texts as definitions
-;; (romacs-live-forms.el) and decides, before anything loads, what each
+;; session.  The plan in romacs-live-source.el reads both texts as
+;; definitions (romacs-live-forms.el) and decides what each
 ;; changed definition needs; it refuses the whole update for a struct
 ;; whose layout changed, a runtime epoch or a `lisp/vm/' file.  The apply
 ;; loads each file by its library name from the content store
@@ -30,8 +30,8 @@
 ;; - a face nobody customized takes its new spec;
 ;; - advice and the user's hook functions stay, as `load' keeps them.
 ;; A file the session has not loaded is staged: its directory goes first
-;; on `load-path', so a later `require' gets it.  The report says what
-;; changed, file by file and definition by definition.
+;; on `load-path', so a later `require' gets it.  romacs-live-report.el
+;; shows the ledger and the changes, file by file and definition by definition.
 
 ;;; Code:
 
@@ -40,14 +40,12 @@
 (require 'romacs-live-forms)
 (require 'romacs-live-source)
 
-(declare-function romacs-runtime-epoch "crates/romacs-vm/src/prims/sysname.rs" ())
 (declare-function isolate-spawn "isolate" (function &rest args))
 (declare-function isolate-on-done "isolate" (future callback))
 (declare-function isolate-await "isolate" (future &optional timeout))
 (declare-function isolate-main-p "isolate" ())
 (declare-function romacs-mcp-defer "romacs-mcp-peer" (poll &optional deadline cleanup))
 (declare-function romacs-mcp-check-instance "romacs-mcp-peer" (arguments))
-(declare-function cl-struct-slot-info "cl-macs" (struct-type))
 
 (defgroup romacs-live nil
   "Loading changed Lisp into the running session."
@@ -71,47 +69,7 @@ updates and every hour, so a reset of another one keeps them."
 under the XDG state directory."
   :type '(choice (const nil) directory))
 
-(defface romacs-live-patched '((t :inherit (bold font-lock-constant-face)))
-  "The mark of a session running live-loaded files: an accent, not a warning.")
-(defface romacs-live-heading '((t :inherit bold))
-  "A heading in the live update's buffer.")
-(defface romacs-live-path '((t :inherit default))
-  "A file in the live update's buffer: plain, since a theme's string or
-constant colour may be its error colour.")
-(defface romacs-live-partial '((t :inherit (bold warning)))
-  "A file loaded in part, and a refusal: what wants a look, marked ◐ or ⊘
-beside it so it reads apart from an error where a theme's warning colour
-is its error colour.")
-(defface romacs-live-build '((t :inherit default))
-  "The build's commit in the live update's buffer.")
-(defface romacs-live-dim '((t :inherit shadow))
-  "Detail in the live update's buffer: blobs, sources, times, notes.")
-(defface romacs-live-ok '((t :inherit success))
-  "What went as it should.")
-(defface romacs-live-warning '((t :inherit warning))
-  "What the update left for you to look at.")
-(defface romacs-live-error '((t :inherit (bold error)))
-  "What failed or was refused.")
-
-(defvar romacs-live-ledger nil
-  "What this session runs beyond its build: a plist, `:build' (the build's
-`:commit', `:tree' and `:root') and `:entries', one plist a file: `:path'
-\(lisp/... in a Romacs tree, else absolute), `:file' (its copy in the
-content store), `:base' and `:new' (git blobs: what the session had, what
-it has), `:source', `:time' and `:state' (`loaded', `staged' or
-`partial').  Nil when no files are staged or kept for replay.")
-
-(defvar romacs-live--retired nil
-  "Deleted live paths and their load-history filenames, for re-addition.
-Local to this session.  No entry here is staged or replayed.")
-
-(defun romacs-live--retirement-warning (loaded)
-  "How to clear effects after a LOADED or merely staged file was deleted."
-  (concat (if loaded "Retired from replay. Runtime " "If loading was attempted, runtime ")
-          "effects may remain. Run romacs-session-reset to return to the installed build."))
-
-(defvar romacs-live-last-report nil
-  "The last update's report, a plist (`romacs-live-update').")
+(require 'romacs-live-report)
 
 (defvar romacs-live-mode-line nil
   "The mode line's mark of the ledger, or nil when it is empty.")
@@ -128,64 +86,6 @@ FILES; or with nil when that cannot be known.  nil: never known.")
 (defvar romacs-live-last-source nil
   "The source of the last update from one (`romacs-live-survey''s
 `:source'): where `romacs-live-test' finds the suites.")
-
-
-
-;;;; The build and what the session loaded
-
-(defun romacs-live--runtime-root ()
-  "This session's runtime root: the directory holding its build.json, else
-`ROMACS_RUNTIME_ROOT', else nil."
-  (let ((candidates (delq nil (list (getenv "ROMACS_RUNTIME_ROOT") invocation-directory
-                                    (and invocation-directory (expand-file-name ".." invocation-directory))))))
-    (or (cl-find-if (lambda (dir) (file-exists-p (expand-file-name "build.json" dir))) candidates)
-        (getenv "ROMACS_RUNTIME_ROOT"))))
-
-(defun romacs-live-build ()
-  "This session's build as a plist with `:commit', `:tree', `:root' and `:epoch'.
-The commit is nil when the runtime root has no build.json."
-  (let* ((root (romacs-live--runtime-root))
-         (file (and root (expand-file-name "build.json" root)))
-         (record (and file (file-readable-p file)
-                      (ignore-errors (with-temp-buffer (insert-file-contents file)
-                                                       (json-parse-buffer :object-type 'plist :null-object nil))))))
-    (list :commit (plist-get record :commit) :tree (plist-get record :tree) :root root
-          :epoch (and (fboundp 'romacs-runtime-epoch) (romacs-runtime-epoch)))))
-
-(defun romacs-live--lisp-roots (root)
-  "The directory names under which ROOT's Lisp tree is loaded from."
-  (delete-dups
-   (cl-loop for dir in (delq nil (list (and root (expand-file-name "lisp" root))
-                                       (and root (expand-file-name "share/romacs/lisp" root))
-                                       (and (bound-and-true-p lisp-directory) lisp-directory)))
-            when (file-directory-p dir)
-            append (list (file-name-as-directory (expand-file-name dir))
-                         (file-name-as-directory (file-truename dir))))))
-
-(defun romacs-live--relative (file roots)
-  "FILE as lisp/... when it is under one of ROOTS, else nil."
-  (cl-loop for root in roots
-           when (string-prefix-p root file) return (concat "lisp/" (substring file (length root)))))
-
-(defun romacs-live--entry (path)
-  "The ledger's entry for PATH, or nil."
-  (cl-find path (plist-get romacs-live-ledger :entries) :key (lambda (e) (plist-get e :path)) :test #'equal))
-
-(defun romacs-live--loaded (roots)
-  "A table of the files the session loaded, each path (lisp/... or
-absolute) to the name load-history has it by: the build's copy, a store
-copy of the ledger's, or a file by its own name."
-  (let ((table (make-hash-table :test #'equal))
-        (stored (make-hash-table :test #'equal)))
-    (pcase-dolist (`(,path . ,file) romacs-live--retired) (puthash file path stored))
-    (dolist (entry (plist-get romacs-live-ledger :entries))
-      (puthash (file-truename (plist-get entry :file)) (plist-get entry :path) stored))
-    (dolist (entry (reverse load-history))
-      (when-let* ((file (and (stringp (car entry)) (car entry))))
-        (puthash (or (gethash file stored) (gethash (ignore-errors (file-truename file)) stored)
-                     (romacs-live--relative file roots) file)
-                 file table)))
-    table))
 
 ;;;; The content store
 
@@ -276,189 +176,6 @@ when a session image cannot be read.  The deleted directories."
           (when (ignore-errors (delete-directory dir t) t)
             (push dir removed)))))
     removed))
-
-;;;; The survey: data, run in a worker
-
-(defun romacs-live-survey (request)
-  "What REQUEST's source has that this session lacks, as data.
-REQUEST is a plist: `:source' (`:kind' `rev' with `:repository' and
-`:rev', `worktree' with `:directory', `files' with `:files'), `:build'
-\(`romacs-live-build'), `:ledger' (an alist of path to (BLOB FILE PARTIAL)),
-`:retired' (paths to previous filenames) and `:loaded' (the paths the
-session loaded).  The value is a plist:
-`:label', `:files' (one plist a path that differs: `:path', `:base',
-`:new' and `:build-blob' blobs, `:bytes', `:old' text, `:text', `:loaded'),
-`:refusals' and `:warnings' (strings)."
-  (let* ((source (plist-get request :source))
-         (build (plist-get request :build))
-         (commit (plist-get build :commit))
-         (root (and commit (car (romacs-live--lisp-roots (plist-get build :root)))))
-         (refusals nil) (warnings nil))
-    (when (and (not commit) (not (eq (plist-get source :kind) 'files)))
-      (push (format "This session's build is unknown: no build.json in %s; name the files instead"
-                    (or (plist-get build :root) "its runtime root"))
-            refusals))
-    (if refusals
-        (list :label nil :files nil :refusals refusals :warnings nil)
-      (pcase-let* ((`(,label ,names ,epochs ,read) (if (eq (plist-get source :kind) 'files)
-                                                 (romacs-live--files-candidates (plist-get source :files))
-                                               (romacs-live--candidates source commit)))
-                   (lisp nil) (rust 0))
-        (setq refusals (romacs-live--epoch-refusals epochs (plist-get build :epoch)))
-        (dolist (name names)
-          (cond ((or (string-prefix-p "lisp/vm/" name) (equal name "lisp/bundled.json"))
-                 (push (format "%s is read by the VM itself: it needs an install" name) refusals))
-                ((and (string-suffix-p ".el" name)
-                      (or (string-prefix-p "lisp/" name) (eq (plist-get source :kind) 'files)))
-                 (push name lisp))
-                ((string-prefix-p "crates/" name) (cl-incf rust))))
-        (when (> rust 0)
-          (push (format "%d Rust files differ from build %s: Lisp that needs them waits for an install"
-                        rust (romacs-live--short commit))
-                warnings))
-        ;; A file the ledger holds is one too: the source may have it back
-        ;; as the build had it.
-        (unless (eq (plist-get source :kind) 'files)
-          (dolist (entry (append (plist-get request :ledger) (plist-get request :retired)))
-            (when (and (string-prefix-p "lisp/" (car entry)) (not (member (car entry) lisp)))
-              (push (car entry) lisp))))
-        (let ((files (cl-loop for path in (sort lisp #'string<)
-                              for file = (romacs-live--survey-file path read root request)
-                              when file collect file)))
-          (list :label label :files files :refusals (nreverse refusals) :warnings warnings))))))
-
-;;;; The plan: decisions, before anything loads
-
-(defun romacs-live--layout-now (name)
-  "The slot names struct NAME has in this session, or nil."
-  (and (get name 'cl--class) (fboundp 'cl-struct-slot-info)
-       (ignore-errors (mapcar #'car (cdr (cl-struct-slot-info name))))))
-
-(defun romacs-live--layout-refusals (path old new)
-  "Why loading NEW over OLD (forms of PATH) would break records already
-made: a struct or class whose layout changed."
-  (let ((old-defs (car (romacs-live-forms-definitions old))))
-    (cl-loop for (key . form) in (car (romacs-live-forms-definitions new))
-             when (memq (car key) '(struct class))
-             append (let* ((before (cdr (assoc key old-defs)))
-                           (now (romacs-live-forms-layout form))
-                           ;; With no old text, the slots the session's struct has.
-                           (was (if before (romacs-live-forms-layout before)
-                                  (and (eq (car key) 'struct) (romacs-live--layout-now (cadr key))
-                                       (list (car now) (romacs-live--layout-now (cadr key)) (nth 2 now)))))
-                           (names (lambda (slots) (mapcar (lambda (s) (if (consp s) (car s) s)) slots))))
-                      (when (and was (not (equal was now)))
-                        (list (format "%s: %s %s changes its layout (%s); live updates of a layout wait for live-structs, so restart onto a build"
-                                      path (car key) (cadr key)
-                                      (string-join
-                                       (or (append (mapcar (lambda (s) (format "+%s" s))
-                                                           (cl-set-difference (funcall names (cadr now)) (funcall names (cadr was))))
-                                                   (mapcar (lambda (s) (format "-%s" s))
-                                                           (cl-set-difference (funcall names (cadr was)) (funcall names (cadr now))))
-                                                   (and (not (equal (car was) (car now))) (list "parent"))
-                                                   (and (not (equal (nth 2 was) (nth 2 now))) (list "representation")))
-                                           (list "slot order or allocation"))
-                                       " "))))))))
-
-(defun romacs-live--order (records)
-  "RECORDS in the order their files' `require's give, ties by path."
-  (let* ((provider (make-hash-table :test #'eq))
-         (done nil) (visiting nil) (out nil))
-    (dolist (r records) (dolist (f (plist-get r :provides)) (puthash f r provider)))
-    (cl-labels ((visit (r)
-                  (unless (or (memq r done) (memq r visiting))
-                    (push r visiting)
-                    (dolist (f (plist-get r :requires))
-                      (when-let* ((dep (gethash f provider))) (visit dep)))
-                    (push r done)
-                    (push r out))))
-      (mapc #'visit records))
-    (nreverse out)))
-
-(defun romacs-live--history-entry (file)
-  "FILE's load-history entry, by the name it was loaded by."
-  (and file (assoc file load-history)))
-
-(defun romacs-live--dependents (records loaded)
-  "Records for the loaded files that require a feature RECORDS change a
-macro or struct of, not among RECORDS: they load again after them."
-  (let* ((features (cl-loop for r in records
-                            when (and (memq (plist-get r :action) '(load revert))
-                                      (romacs-live-forms-macro-change-p (plist-get r :diff)))
-                            append (plist-get r :provides)))
-         (paths (mapcar (lambda (r) (plist-get r :path)) records))
-         (out nil))
-    (when features
-      (maphash (lambda (path file)
-                 (unless (or (member path paths) (assoc path romacs-live--retired)
-                             (cl-find path out :key (lambda (r) (plist-get r :path)) :test #'equal))
-                   (when (cl-some (lambda (item) (and (eq (car-safe item) 'require) (memq (cdr item) features)))
-                                  (cdr (romacs-live--history-entry file)))
-                     (when-let* ((bytes (and (file-regular-p file) (romacs-live--bytes file)))
-                                 (forms (ignore-errors (romacs-live-forms-read (romacs-live--text bytes) path))))
-                       (push (list :path path :action 'dependent :bytes bytes :file file :exact file :new (plist-get (romacs-live--entry path) :new)
-                                   :forms forms :old-forms forms :diff (romacs-live-forms-diff forms forms)
-                                   :requires (romacs-live-forms-requires forms) :provides (romacs-live-forms-provides forms))
-                             out)))))
-               loaded))
-    out))
-
-(defun romacs-live-plan (survey loaded)
-  "The plan of SURVEY (`romacs-live-survey') for a session that LOADED
-\(`romacs-live--loaded'): a plist `:label', `:records' in load order,
-`:refusals' and `:warnings'.  A record is the survey's file with
-`:action' (`load', `stage', `revert', `dependent', `unstage' or `deleted'), its
-`:forms', `:old-forms', `:diff', `:requires' and `:provides'."
-  (let* ((refusals (copy-sequence (plist-get survey :refusals)))
-         (warnings (copy-sequence (plist-get survey :warnings)))
-         (records nil)
-         (parsed (cl-loop for file in (plist-get survey :files)
-                          collect (condition-case err
-                                      (list file (and (plist-get file :text)
-                                                      (romacs-live-forms-read (plist-get file :text) (plist-get file :path)))
-                                            (and (plist-get file :old)
-                                                 (ignore-errors (romacs-live-forms-read (plist-get file :old) (plist-get file :path)))))
-                                    (romacs-live-unreadable
-                                     (push (format "%s does not read at %s: %s" (nth 1 err) (nth 2 err) (nth 3 err)) refusals)
-                                     nil))))
-         ;; What the source declares holds as it is read, loaded or not.
-         (romacs-live-forms--declared (cl-loop for (_ new) in parsed append (romacs-live-forms-declarations new))))
-    (pcase-dolist (`(,file ,new ,old) (delq nil parsed))
-          (let* ((path (plist-get file :path))
-                 (action (cond ((null (plist-get file :new))
-                                ;; Gone from the source: a staged copy goes too.
-                                (if (and (romacs-live--entry path) (not (gethash path loaded))) 'unstage 'deleted))
-                               ((and (equal (plist-get file :new) (plist-get file :build-blob))
-                                     (or (romacs-live--entry path) (assoc path romacs-live--retired))) 'revert)
-                               ((plist-get file :loaded) 'load)
-                               (t 'stage))))
-            (when (memq action '(load revert))
-              (setq refusals (append refusals (romacs-live--layout-refusals path old new))))
-            (when (and (memq action '(load stage)) (romacs-live-forms-beside-itself-p new))
-              (push (format "%s reads files beside it in the installation: restart onto a build to load it" path)
-                    refusals))
-            (push (append (list :action action :forms new :old-forms old
-                                :diff (romacs-live-forms-diff old new)
-                                :requires (romacs-live-forms-requires new) :provides (romacs-live-forms-provides new))
-                          file)
-                  records)))
-    (setq records (nreverse records))
-    ;; The files that use a changed macro join the changed ones in one
-    ;; order, so a changed file that requires them loads after them.
-    (let ((dependents (romacs-live--dependents records loaded)))
-      (list :label (plist-get survey :label) :declared romacs-live-forms--declared :dropped (plist-get survey :dropped)
-            :records (romacs-live--order (append records dependents))
-            :refusals refusals
-            :warnings (append warnings (romacs-live--relocation-warnings records))))))
-
-(defun romacs-live--relocation-warnings (records)
-  "Warnings for RECORDS' files that find files beside themselves: they load
-from their store copy, where those files are not."
-  (cl-loop for r in records
-           when (and (memq (plist-get r :action) '(load stage)) (plist-get r :text)
-                     (string-match-p "\\_<load-\\(?:true-\\)?file-name\\_>" (plist-get r :text)))
-           collect (format "%s reads load-file-name: it runs from its store copy, so files it finds beside itself are looked up there"
-                           (plist-get r :path))))
 
 ;;;; Keymaps, in place
 
@@ -750,7 +467,7 @@ from the build's tree, once its copy's directory is gone."
          (name (romacs-live--load-name path roots))
          (store (and (memq action '(load stage)) (romacs-live--store-put (plist-get record :new) name (plist-get record :bytes))))
          (fields (and store (romacs-live--entry-fields record store label)))
-         (row (list :path path :action action :diff (plist-get record :diff))))
+         (row (romacs-live--report-row record action)))
     (pcase action
       ((or 'stage 'unstage)
        (romacs-live--set-entry (if fields (append fields (list :state 'staged)) (list :path path)))
@@ -773,7 +490,7 @@ from the build's tree, once its copy's directory is gone."
          (entry (romacs-live--entry path))
          (file (or (gethash path loaded) (car (romacs-live--history-entry (plist-get entry :file)))))
          (action (if (and entry (not file)) 'unstage 'deleted))
-         (row (list :path path :action action :diff (plist-get record :diff))))
+         (row (romacs-live--report-row record action)))
     (when entry
       (romacs-live--set-entry (list :path path))
       (when file (setf (alist-get path romacs-live--retired nil nil #'equal) file))
@@ -840,29 +557,19 @@ and UNBIND-GONE; the report (`romacs-live-apply')."
 (defun romacs-live--worker-p ()
   (and (not noninteractive) (fboundp 'isolate-spawn) (fboundp 'isolate-main-p) (isolate-main-p)))
 
-(defun romacs-live--request (source)
-  (let* ((build (or (plist-get romacs-live-ledger :build) (romacs-live-build)))
-         (roots (romacs-live--lisp-roots (plist-get build :root))))
-    (list :source source :build build
-          ;; A partial entry's file loads again: it has no blob to compare.
-          :ledger (mapcar (lambda (e) (list (plist-get e :path) (plist-get e :new) (plist-get e :file)
-                                            (eq (plist-get e :state) 'partial)))
-                          (plist-get romacs-live-ledger :entries))
-          :retired romacs-live--retired
-          :loaded (hash-table-keys (romacs-live--loaded roots)))))
-
 (defun romacs-live--survey-then (request callback)
   "Survey REQUEST in a worker VM, or here in batch; CALLBACK gets the
 survey, or signals' text as (:error TEXT)."
-  (let ((answer (lambda (thunk) (funcall callback (condition-case err (funcall thunk)
+  (let ((source (plist-get request :source))
+        (answer (lambda (thunk) (funcall callback (condition-case err (funcall thunk)
                                                      (error (list :error (error-message-string err))))))))
     (cond
-     ((eq (plist-get (plist-get request :source) :kind) 'ledger)
+     ((eq (plist-get source :kind) 'ledger)
       ;; A replay reads the store and the build's own files: no git.
-      (funcall answer (lambda () (romacs-live--replay-survey (plist-get (plist-get request :source) :ledger)))))
+      (funcall answer (lambda () (romacs-live--replay-survey (plist-get source :ledger)))))
      ((romacs-live--worker-p)
-        (isolate-on-done (isolate-spawn 'romacs-live-survey request :require '(romacs-live))
-                         (lambda (future) (funcall answer (lambda () (isolate-await future 0))))))
+      (isolate-on-done (isolate-spawn 'romacs-live-survey request :require '(romacs-live-source))
+                       (lambda (future) (funcall answer (lambda () (isolate-await future 0))))))
      (t (funcall answer (lambda () (romacs-live-survey request)))))))
 
 (defun romacs-live--defaults-then (plan callback)
@@ -911,20 +618,14 @@ loads) and `:unbind-gone' (as `romacs-live-apply')."
                    (funcall finish (list :refusals (list (plist-get survey :error))))
                  (let* ((roots (romacs-live--lisp-roots (plist-get (romacs-live-build) :root)))
                         (plan (romacs-live-plan survey (romacs-live--loaded roots))))
-                   (cond ((plist-get plan :refusals)
-                          (funcall finish (list :label (plist-get plan :label) :refusals (plist-get plan :refusals)
-                                                :dropped (plist-get plan :dropped))))
-                         ((plist-get options :plan-only)
-                          (funcall finish (list :label (plist-get plan :label) :plan t :warnings (plist-get plan :warnings)
-                                                :rows (mapcar (lambda (r) (list :path (plist-get r :path) :action (plist-get r :action)
-                                                                                :diff (plist-get r :diff)))
-                                                              (plist-get plan :records)))))
-                         (t (romacs-live--defaults-then
-                             plan (lambda (plan)
-                                    (funcall finish (condition-case err
-                                                        (append (romacs-live-apply plan (plist-get options :unbind-gone))
-                                                                (list :dropped (plist-get plan :dropped)))
-                                                      ((error quit) (list :stopped (romacs-live--stopped err)))))))))))
+                   (if (or (plist-get plan :refusals) (plist-get options :plan-only))
+                       (funcall finish (romacs-live--plan-report plan))
+                     (romacs-live--defaults-then
+                      plan (lambda (plan)
+                             (funcall finish (condition-case err
+                                                 (append (romacs-live-apply plan (plist-get options :unbind-gone))
+                                                         (list :dropped (plist-get plan :dropped)))
+                                               ((error quit) (list :stopped (romacs-live--stopped err))))))))))
              ((error quit) (funcall finish (list :refusals (list (romacs-live--stopped err))))))))
       ((error quit) (setq romacs-live--running nil) (signal (car err) (cdr err))))))
 
@@ -959,35 +660,6 @@ the successor puts its files back (`romacs-live-restore-ledger')."
        (cons 'romacs-live-restore-ledger (copy-tree romacs-live-ledger))))
 
 (add-hook 'warm-restart-image-part-functions #'romacs-live--image-part)
-
-(defun romacs-live--replay-survey (ledger)
-  "A survey (`romacs-live-survey''s value) that puts LEDGER's files back
-over this session's build, each from its store file while its base is
-still the build's copy.  An entry the build now has is `landed', one
-whose base the build no longer has `superseded', a partial one or one
-whose store file is gone `dropped': each left out, and said."
-  (let* ((build (romacs-live-build))
-         (roots (romacs-live--lisp-roots (plist-get build :root)))
-         (loaded (romacs-live--loaded roots))
-         (files nil) (dropped nil))
-    (dolist (entry (plist-get ledger :entries))
-      (let* ((path (plist-get entry :path))
-             (installed (and (plist-get build :commit) (string-prefix-p "lisp/" path) roots
-                             (romacs-live--read-file (expand-file-name (substring path 5) (car roots)))))
-             (store (romacs-live--read-file (plist-get entry :file)))
-             (origin (if (plist-member entry :origin) (plist-get entry :origin) (plist-get entry :base)))
-             (why (cond ((equal (car installed) (plist-get entry :new)) 'landed)
-                        ((not (equal (car installed) origin)) 'superseded)
-                        ((eq (plist-get entry :state) 'partial) 'partial)
-                        ((not (equal (car store) (plist-get entry :new))) 'lost))))
-        (if why
-            (push (list :path path :why why) dropped)
-          (push (list :path path :base origin :new (plist-get entry :new)
-                      :build-blob (car installed) :bytes (cdr store) :text (romacs-live--text (cdr store))
-                      :old (romacs-live--text (cdr installed)) :source (plist-get entry :source)
-                      :loaded (and (gethash path loaded) t))
-                files))))
-    (list :label "the ledger" :files (nreverse files) :refusals nil :warnings nil :dropped (nreverse dropped))))
 
 ;;;###autoload
 (defun romacs-live-restore-ledger (ledger done)
@@ -1040,222 +712,7 @@ the file buffers and their windows too.  The same supervised restart as
       (romacs-live-prune-store)
       (message "Resetting once the editor is idle"))))
 
-;;;; The report and the ledger, shown
-
-(defun romacs-live--key-text (key)
-  (format "%s %s" (car key) (cadr key)))
-
-(defconst romacs-live--state-width 9
-  "The width of the state column, in the ledger and the report alike, so
-paths start at one column.")
-
-(defun romacs-live--count (report what)
-  "How many of REPORT's rows WHAT is: `whole' (loaded whole), `partial',
-`staged'."
-  (cl-count-if (lambda (r)
-                 (pcase what
-                   ('whole (and (memq (plist-get r :action) '(load revert dependent)) (not (plist-get r :error))))
-                   ('partial (plist-get r :error))
-                   ('staged (eq (plist-get r :action) 'stage))))
-               (plist-get report :rows)))
-
-(defun romacs-live--outcome (report)
-  "REPORT's outcome, a symbol: `refused', `stopped', `planned', `current',
-`failed' or `done'."
-  (cond ((plist-get report :refusals) 'refused)
-        ((plist-get report :stopped) 'stopped)
-        ((plist-get report :plan) 'planned)
-        ((null (plist-get report :rows)) 'current)
-        ((plist-get report :failed) 'failed)
-        (t 'done)))
-
-(defun romacs-live--counts (report)
-  "REPORT's counts, joined by middle dots."
-  (string-join (delq nil (list (format "%d loaded" (romacs-live--count report 'whole))
-                               (let ((n (romacs-live--count report 'partial))) (and (> n 0) (format "%d partial" n)))
-                               (let ((n (romacs-live--count report 'staged))) (and (> n 0) (format "%d staged" n)))
-                               (and (plist-get report :gone) (format "%d gone" (length (plist-get report :gone))))
-                               (and (plist-get report :ms) (format "%d ms" (plist-get report :ms)))))
-               " · "))
-
-(defun romacs-live--dropped-text (report)
-  "REPORT's dropped entries, by why: \"2 landed, 1 superseded\"."
-  (let ((whys nil))
-    (dolist (d (plist-get report :dropped)) (cl-incf (alist-get (plist-get d :why) whys 0)))
-    (mapconcat (lambda (w) (format "%d %s" (cdr w) (car w))) (nreverse whys) ", ")))
-
-(defun romacs-live--summary-counts (report)
-  "REPORT's counts with the recovery advice for deleted live files."
-  (concat (romacs-live--counts report)
-          (when-let* ((warning (cl-loop for action in '(deleted unstage)
-                                       thereis (cl-loop for row in (plist-get report :rows)
-                                                        thereis (and (eq (plist-get row :action) action)
-                                                                     (car (plist-get row :warnings)))))))
-            (concat " · " warning))))
-
-(defun romacs-live-summary (report)
-  "One line saying what REPORT did."
-  (pcase (romacs-live--outcome report)
-    ('refused (format "Live update refused, nothing loaded: %s%s" (string-join (plist-get report :refusals) "; ")
-                      (if (plist-get report :dropped) (concat "; " (romacs-live--dropped-text report)) "")))
-    ('stopped (format "Live update %s" (plist-get report :stopped)))
-    ('planned (format "Live update from %s would touch %d files" (plist-get report :label) (length (plist-get report :rows))))
-    ('current (if (plist-get report :dropped)
-                  (format "Live update from %s: nothing put back; %s" (or (plist-get report :label) "the source")
-                          (romacs-live--dropped-text report))
-                (format "Live update from %s: the session has it already" (or (plist-get report :label) "the source"))))
-    ('failed (format "Live update from %s stopped at %s, its changes so far applied: %s" (plist-get report :label)
-                     (plist-get report :failed) (romacs-live--summary-counts report)))
-    (_ (format "Live update from %s: %s%s" (plist-get report :label) (romacs-live--summary-counts report)
-               (if (plist-get report :dropped) (concat "; " (romacs-live--dropped-text report)) "")))))
-
-(defun romacs-live--verb (row)
-  "What ROW's file is now, as the report's state column says it."
-  (if (plist-get row :error) "◐ partial"
-    (pcase (plist-get row :action)
-      ('load "loaded") ('stage "staged") ('revert "reverted") ('unstage "unstaged")
-      ('dependent "reloaded") (action (symbol-name action)))))
-
-(defun romacs-live--detail (kind text &optional face)
-  "Insert a detail line under its path: KIND dim, TEXT in FACE."
-  (insert (make-string (+ 3 romacs-live--state-width) ?\s)
-          (propertize (format "%-9s" kind) 'face 'romacs-live-dim)
-          (if face (propertize text 'face face) text) "\n"))
-
-(defun romacs-live--insert-row (row)
-  "Insert report ROW: its state, its path, then each change, one shape:
-KIND, the names, what happened to them."
-  (let* ((diff (plist-get row :diff))
-         ;; Definitions whose effect has its own line are said there.
-         (effects (append (mapcar (lambda (k) (plist-get k :variable)) (plist-get row :keymaps))
-                          (mapcar (lambda (v) (or (plist-get v :option) (plist-get v :face) (plist-get v :variable)))
-                                  (plist-get row :values)))))
-    (insert "  " (propertize (string-pad (romacs-live--verb row) romacs-live--state-width) 'face
-                             (if (plist-get row :error) 'romacs-live-partial 'default))
-            " " (propertize (plist-get row :path) 'face 'romacs-live-path)
-            (if (plist-get row :ms) (propertize (format "  %d ms" (plist-get row :ms)) 'face 'romacs-live-dim) "")
-            "\n")
-    (pcase-dolist (`(,part . ,verb) '((:added . "added") (:changed . "changed") (:removed . "removed")))
-      (let ((by-kind nil))
-        (dolist (key (plist-get diff part))
-          (unless (memq (cadr key) effects)
-            (push (cadr key) (alist-get (car key) by-kind))))
-        (pcase-dolist (`(,kind . ,names) (nreverse by-kind))
-          (romacs-live--detail (symbol-name kind) (format "%s %s" (mapconcat #'symbol-name (nreverse names) ", ") verb)))))
-    (dolist (k (plist-get row :keymaps))
-      (let ((name (symbol-name (plist-get k :variable))))
-        (cond ((plist-get k :kept) (romacs-live--detail "keymap" (format "%s kept: %s" name (plist-get k :kept))))
-              ((plist-get k :conflicts)
-               (romacs-live--detail "keymap" (format "%s replaced; your keys it now takes: %s" name
-                                                     (mapconcat #'key-description (plist-get k :conflicts) " "))
-                                    'romacs-live-warning))
-              ((plist-get k :unchecked)
-               (romacs-live--detail "keymap" (format "%s replaced; your own keys not checked" name) 'romacs-live-warning))
-              ((plist-get k :user)
-               (romacs-live--detail "keymap" (format "%s replaced; yours kept: %s" name
-                                                     (mapconcat #'key-description (plist-get k :user) " "))))
-              (t (romacs-live--detail "keymap" (format "%s replaced" name))))))
-    (dolist (v (plist-get row :values))
-      (let ((name (symbol-name (or (plist-get v :option) (plist-get v :face) (plist-get v :variable))))
-            (kind (cond ((plist-get v :option) "option") ((plist-get v :face) "face") (t "variable"))))
-        (cond ((plist-get v :kept) (romacs-live--detail kind (format "%s kept: %s" name (plist-get v :kept))))
-              ((plist-get v :error) (romacs-live--detail kind (format "%s: %s" name (plist-get v :error)) 'romacs-live-error))
-              ((plist-get v :respecified) (romacs-live--detail kind (format "%s takes its new spec" name)))
-              (t (romacs-live--detail kind (format "%s takes its new default" name))))))
-    (dolist (w (plist-get row :warnings))
-      (romacs-live--detail "!" w 'romacs-live-warning))
-    (when (plist-get row :error)
-      (insert (make-string (+ 3 romacs-live--state-width) ?\s)
-              (propertize (concat "✗ signalled: " (plist-get row :error)) 'face 'romacs-live-error) "\n"))))
-
-(defun romacs-live--insert-ledger ()
-  (let* ((build (or (plist-get romacs-live-ledger :build) (romacs-live-build)))
-         (entries (plist-get romacs-live-ledger :entries))
-         (partial (cl-count 'partial entries :key (lambda (e) (plist-get e :state))))
-         (width (apply #'max 0 (mapcar (lambda (e) (length (plist-get e :path))) entries))))
-    (insert (propertize "Session" 'face 'romacs-live-heading) "  "
-            (propertize "build " 'face 'romacs-live-dim)
-            (propertize (if (plist-get build :commit) (romacs-live--short (plist-get build :commit)) "unknown")
-                        'face 'romacs-live-build)
-            (cond ((and (null entries) romacs-live--retired) "  no files to replay")
-                  ((null entries) (concat "  as built " (propertize "✓" 'face 'romacs-live-ok)))
-                  (t (concat (propertize (format "  + %d live" (length entries)) 'face 'romacs-live-patched)
-                             (if (> partial 0) (propertize (format " · ◐ %d partial" partial) 'face 'romacs-live-partial) ""))))
-            "\n")
-    (if (null entries)
-        (insert "  " (substitute-command-keys "\\[romacs-live-update] loads a branch's or a worktree's Lisp into this session")
-                "\n")
-      (dolist (e entries)
-        (insert "  " (if (eq (plist-get e :state) 'partial)
-                         (propertize (string-pad "◐ partial" romacs-live--state-width) 'face 'romacs-live-partial)
-                       (string-pad (symbol-name (plist-get e :state)) romacs-live--state-width))
-                " " (propertize (string-pad (plist-get e :path) width) 'face 'romacs-live-path)
-                (format "  %s→%s  %s  " (if (plist-get e :base) (romacs-live--short (plist-get e :base)) "new      ")
-                        (romacs-live--short (plist-get e :new)) (plist-get e :source))
-                (propertize (format-time-string "%H:%M" (plist-get e :time)) 'face 'romacs-live-dim)
-                "\n")))))
-
-(defun romacs-live--insert-dropped (report)
-  "Insert a row for each ledger entry REPORT's replay left out, and why."
-  (dolist (d (plist-get report :dropped))
-    (insert "  " (propertize (string-pad (format "%s" (plist-get d :why)) romacs-live--state-width) 'face
-                             (if (eq (plist-get d :why) 'landed) 'romacs-live-ok 'romacs-live-partial))
-            " " (propertize (plist-get d :path) 'face 'romacs-live-path)
-            (propertize (pcase (plist-get d :why)
-                          ('landed "  the build has it now")
-                          ('superseded "  the build changed it since: not put back")
-                          ('partial "  it failed to load before: not put back")
-                          (_ "  its copy is gone from the store"))
-                        'face 'romacs-live-dim)
-            "\n")))
-
-(defun romacs-live--insert-report (report)
-  "Insert REPORT: its outcome first, then where it came from, then a row
-a file."
-  (insert "\n" (propertize "Last update" 'face 'romacs-live-heading) "  ")
-  (let ((from (propertize (format "  from %s" (or (plist-get report :label) "the source")) 'face 'romacs-live-dim)))
-    (pcase (romacs-live--outcome report)
-      ('refused
-       (insert (propertize "⊘ refused" 'face 'romacs-live-partial) " · nothing loaded" "\n")
-       (dolist (reason (plist-get report :refusals)) (insert "  " reason "\n"))
-       (romacs-live--insert-dropped report))
-      ('stopped (insert (propertize (concat "✗ " (plist-get report :stopped)) 'face 'romacs-live-error) "\n"))
-      (outcome
-       (insert (pcase outcome
-                 ('failed (concat (propertize "✗ stopped after a partial load" 'face 'romacs-live-error)
-                                  " · " (romacs-live--counts report)))
-                 ('current (propertize "already current" 'face 'romacs-live-ok))
-                 ('planned (propertize (format "plan · %d files" (length (plist-get report :rows))) 'face 'romacs-live-ok))
-                 (_ (romacs-live--counts report)))
-               from "\n")
-       (when (eq outcome 'failed)
-         (insert "  Forms before the error ran, so some of its changes took effect; the rows list the file's changes.\n"))
-       (dolist (row (plist-get report :rows)) (romacs-live--insert-row row))
-       (dolist (w (plist-get report :warnings)) (insert "  " (propertize (concat "! " w) 'face 'romacs-live-warning) "\n"))
-       (romacs-live--insert-dropped report)
-       (when-let* ((gone (plist-get report :gone)))
-         (insert "  " (propertize "gone " 'face 'romacs-live-dim) (mapconcat #'symbol-name gone ", ")
-                 (propertize (if (plist-get report :unbound) "  unbound" "  still defined") 'face 'romacs-live-dim)
-                 "\n"))))))
-
-(defvar-keymap romacs-live-ledger-mode-map
-  :doc "Keys of the live update's buffer."
-  :parent special-mode-map
-  "g" #'romacs-live-ledger-refresh)
-
-(define-derived-mode romacs-live-ledger-mode special-mode "Live"
-  "The session's ledger of live-loaded files and the last update's report."
-  (setq-local revert-buffer-function (lambda (&rest _) (romacs-live-ledger-refresh))
-              left-margin-width 1))
-
-(defun romacs-live-ledger-refresh ()
-  "Show the ledger and the last report again."
-  (interactive nil romacs-live-ledger-mode)
-  (let ((inhibit-read-only t))
-    (erase-buffer)
-    (romacs-live--insert-ledger)
-    (when romacs-live-last-report (romacs-live--insert-report romacs-live-last-report))
-    (goto-char (point-min))))
+;;;; Interactive updates
 
 ;;;###autoload
 (defun romacs-live-ledger ()
@@ -1273,16 +730,8 @@ store directories marked used."
   (let ((entries (plist-get romacs-live-ledger :entries)))
     (setq romacs-live-mode-line
           (and entries
-               (propertize (format " Δ%d%s " (length entries)
-                                   (if (cl-find 'partial entries :key (lambda (e) (plist-get e :state))) "!" ""))
-                           'face (if (cl-find 'partial entries :key (lambda (e) (plist-get e :state)))
-                                     'romacs-live-partial 'romacs-live-patched)
-                           'help-echo (format "Build %s + %d live files: %s\nmouse-1: the ledger"
-                                              (romacs-live--short (or (plist-get (plist-get romacs-live-ledger :build) :commit) "unknown"))
-                                              (length entries)
-                                              (mapconcat (lambda (e) (plist-get e :path)) entries ", "))
-                           'mouse-face 'mode-line-highlight
-                           'local-map (make-mode-line-mouse-map 'mouse-1 #'romacs-live-ledger))))
+               (romacs-live--mode-line-mark (plist-get romacs-live-ledger :build) entries
+                                            (make-mode-line-mouse-map 'mouse-1 #'romacs-live-ledger))))
     (when (and entries (not (and (listp global-mode-string) (memq 'romacs-live-mode-line global-mode-string))))
       ;; A list headed by a string: one headed by a symbol is a conditional.
       (setq global-mode-string (append (cond ((null global-mode-string) (list ""))
@@ -1313,24 +762,6 @@ The report is in the *romacs-live* buffer (`romacs-live-ledger')."
                                          (lambda (gone) (y-or-n-p (format "Unbind %s? " (mapconcat #'symbol-name gone ", ")))))))
 
 ;;;; As an MCP tool
-
-(defun romacs-live--json (value)
-  "VALUE, a report, as JSON values: plists as objects, lists as arrays."
-  (cond ((and (consp value) (keywordp (car value)))
-         (let ((table (make-hash-table :test #'equal)))
-           (cl-loop for (key item) on value by #'cddr
-                    unless (memq key '(:forms :old-forms :bytes :text :old))
-                    do (puthash (substring (symbol-name key) 1) (romacs-live--json item) table))
-           table))
-        ((and (consp value) (symbolp (car value)) (memq (car value) (mapcar #'cdr romacs-live-forms--kinds)))
-         (romacs-live--key-text value))
-        ((and (consp value) (vectorp (car value)) (cl-every #'vectorp value))
-         (vconcat (mapcar #'key-description value)))
-        ((consp value) (vconcat (mapcar #'romacs-live--json value)))
-        ((eq value t) t)
-        ((null value) :false)
-        ((symbolp value) (symbol-name value))
-        (t value)))
 
 ;;;###autoload
 (defun romacs-live-mcp-update (arguments)

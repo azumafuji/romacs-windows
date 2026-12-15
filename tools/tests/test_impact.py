@@ -98,6 +98,11 @@ class Select(unittest.TestCase):
         self.assertTrue(self.select(*names, 'tools/unmapped')['everything'])
         self.assertTrue(self.select('crates/romacs-display-runtime/assets/romacs.desktop')['filter'])
 
+    def test_worktree_pruning_reaches_its_isolated_git_suite(self):
+        answer = self.select('tools/worktree-prune')
+        self.assertEqual(answer['filter'], '')
+        self.assertEqual(answer['python'], ['tools/tests/test_worktree_prune.py'])
+
     def test_lint_runner_has_a_quick_suite_only(self):
         self.assertEqual(impact.python_files(['tools/romacs-lint'], quick=True), ['tools/tests/test_romacs_lint.py'])
         self.assertTrue(self.select('tools/romacs-lint')['everything'])
@@ -277,6 +282,7 @@ class Select(unittest.TestCase):
         self.assertNotIn('startup_failed', self.select('crates/romacs-vm-gui/src/fonts.rs')['harnesses'])
         self.assertIn('live_update', self.select('lisp/session/romacs-live.el')['harnesses'])
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
+        self.assertIn('agent', self.select('lisp/agents/service/romacs-agent-service-peer.el')['harnesses'])
         self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
         headless = self.select('tools/lib/headless.py')
         self.assertFalse(headless['everything'])

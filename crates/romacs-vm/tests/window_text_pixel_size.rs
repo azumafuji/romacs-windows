@@ -150,7 +150,7 @@ fn displayed_window_refuses_after_a_host_layout() {
     vm.display_apply_layout(&ends).unwrap();
     for (call, name) in [("(window-text-pixel-size)", "window-text-pixel-size"), ("(buffer-text-pixel-size)", "buffer-text-pixel-size"), ("(posn-at-point 1)", "posn-at-point")] {
         let refused = vm.eval_source(&format!("(condition-case e {call} (error (car (cdr e))))")).unwrap().display().unwrap();
-        assert_eq!(refused, format!("\"VM2 {name} in a displayed window is unsupported\""));
+        assert_eq!(refused, format!("\"Romacs VM {name} in a displayed window is unsupported\""));
     }
     assert_eq!(vm.eval_source("(condition-case e (window-text-pixel-size 'w) (error e))").unwrap().display().unwrap(), "(wrong-type-argument window-live-p w)");
 }

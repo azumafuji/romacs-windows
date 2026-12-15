@@ -3,7 +3,6 @@
 //! (`local_vars.rs`); never its Lisp-visible plist.
 
 #[cfg(test)]
-#[path = "variable_read_tests.rs"]
 mod variable_read_tests;
 
 #[cfg(test)]
@@ -38,17 +37,6 @@ pub(crate) enum Binding {
 pub(crate) struct LocalEntry {
     pub(crate) buffer: usize,
     pub(crate) at: usize,
-}
-
-/// A change to one buffer's local of a variable (`Vm::store_local`).
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum LocalStore {
-    /// Give the buffer a local with this value, unless it has one.
-    Make(Value),
-    /// Store this value in the local it has.
-    Set(Value),
-    /// Drop the local it has.
-    Kill,
 }
 
 /// Where one buffer's value of a variable is read from.
@@ -283,7 +271,7 @@ impl Vm {
         }
         if !self.localized(slot) { return Ok(Binding::Default); }
         let buffer = self.buffer_index()?;
-        let Some(found) = self.local_at(buffer, slot) else { return Ok(Binding::Default) };
+        let Some(found) = self.objects.local_at(buffer, slot) else { return Ok(Binding::Default) };
         let at = match found {
             Ok(at) => return Ok(Binding::Local(LocalEntry { buffer, at })),
             Err(at) => at,
@@ -298,44 +286,8 @@ impl Vm {
         });
         if shadowed { return Ok(Binding::Default); }
         let value = if let Some(fwd) = self.localized_forwarded(slot) { self.forwarded_value(fwd)? } else { self.var(slot) };
-        self.store_local(buffer, slot, Err(at), LocalStore::Make(value));
+        self.objects.insert_local(buffer, slot, at, value);
         Ok(Binding::Local(LocalEntry { buffer, at }))
-    }
-    /// The local value of the variable at SLOT in the buffer at object
-    /// INDEX, if it has one there.
-    #[inline]
-    fn local_here(&self, index: usize, slot: usize) -> Option<Value> {
-        self.per_buffer(index)?.locals().get(Value::reference(slot + 1, 7))
-    }
-    /// Where the variable at SLOT's local is, Ok, or would go, Err, in the
-    /// store of the buffer at object INDEX; None when INDEX is no buffer.
-    pub(super) fn local_at(&self, index: usize, slot: usize) -> Option<std::result::Result<usize, usize>> {
-        Some(self.per_buffer(index)?.locals().find(Value::reference(slot + 1, 7)))
-    }
-    /// A buffer's local value, UNBOUND when void.
-    #[inline]
-    pub(super) fn local_value(&self, local: LocalEntry) -> Value {
-        self.per_buffer(local.buffer).map_or(Value::UNBOUND, |b| b.locals().value_at(local.at))
-    }
-    /// The one way a buffer's Lisp locals change, but for a kill's
-    /// wholesale clear (`PerBuffer::retain_locals`) and an indirect clone's
-    /// copy (`Vm::clone_indirect_state`): STORE to the local of the
-    /// variable at SLOT in the buffer at object INDEX, whose entry `local_at`
-    /// found AT, with nothing changed in that store since. A store that would
-    /// change nothing (a Make where there is a local, a Set or Kill where
-    /// there is none) writes nothing.
-    pub(crate) fn store_local(&mut self, index: usize, slot: usize, at: std::result::Result<usize, usize>, store: LocalStore) {
-        if at.is_ok() == matches!(store, LocalStore::Make(_)) {
-            return;
-        }
-        let Some(per_buffer) = self.per_buffer_mut(index) else { return };
-        let (locals, symbol) = (per_buffer.locals_mut(), Value::reference(slot + 1, 7));
-        match (store, at) {
-            (LocalStore::Make(value), Err(at)) => locals.insert_at(at, symbol, value),
-            (LocalStore::Set(value), Ok(at)) => locals.set_at(at, symbol, value),
-            (LocalStore::Kill, Ok(at)) => locals.remove_at(at, symbol),
-            _ => unreachable!("returned above"),
-        }
     }
     /// NAME's value in BUFFER, nil for a void variable.
     #[inline]
@@ -370,7 +322,7 @@ impl Vm {
             };
         }
         if self.localized(slot) {
-            if let Some(value) = self.per_buffer(buffer.object_index()?).and_then(|b| b.locals().get(Value::reference(slot + 1, 7))) {
+            if let Some(value) = self.objects.local_here(buffer.object_index()?, slot) {
                 return Ok(value);
             }
             if let Some(fwd) = self.localized_forwarded(slot) {
@@ -438,11 +390,11 @@ impl Vm {
                 Some(VariableRedirect::Forwarded(fwd)) if !matches!(fwd, forwarded::Fwd::Tracked(_)) => return self.forwarded_value(fwd),
                 Some(VariableRedirect::Localized) => {
                     let buffer = self.buffer_index()?;
-                    return Ok(self.local_here(buffer, slot).unwrap_or_else(|| self.var(slot)));
+                    return Ok(self.objects.local_here(buffer, slot).unwrap_or_else(|| self.var(slot)));
                 }
                 Some(VariableRedirect::LocalizedForwarded(fwd @ (forwarded::Fwd::Bool(_) | forwarded::Fwd::Int(_) | forwarded::Fwd::Obj(_)))) => {
                     let buffer = self.buffer_index()?;
-                    return match self.local_here(buffer, slot) {
+                    return match self.objects.local_here(buffer, slot) {
                         Some(value) => Ok(value),
                         None => self.forwarded_value(fwd),
                     };
@@ -459,7 +411,7 @@ impl Vm {
         }
         let binding = self.binding(base, false)?;
         if let Binding::Local(local) = binding {
-            return Ok(self.local_value(local));
+            return Ok(self.objects.local_value(local));
         }
         match self.native_forwarding(base) {
             Some(fwd) => self.forwarded_value(fwd),
@@ -475,7 +427,7 @@ impl Vm {
         if places.buffer != self.buffer_cell() || places.epoch != self.forwarded.collection_epoch {
             return None;
         }
-        let locals = self.per_buffer(places.index)?.locals();
+        let locals = self.objects.per_buffer(places.index)?.locals();
         if locals.version() != places.version {
             return None;
         }
@@ -510,7 +462,7 @@ impl Vm {
         }
         places.index = self.buffer_index()?;
         places.buffer = self.buffer_cell();
-        places.version = self.per_buffer(places.index).map_or(0, |b| b.locals().version());
+        places.version = self.objects.per_buffer(places.index).map_or(0, |b| b.locals().version());
         places.epoch = self.forwarded.collection_epoch;
         Ok(values)
     }
@@ -551,11 +503,11 @@ impl Vm {
                 return self.set_forwarded(base, fwd, value, forwarded::SetFlag::Set).map_err(forwarded::fault_text);
             };
             let value = Self::localized_value(fwd, value).map_err(forwarded::fault_text)?;
-            self.store_local(local.buffer, base, Ok(local.at), LocalStore::Set(value));
+            self.objects.set_local(local, base, value);
             return Ok(());
         }
         match self.binding(base, true)? {
-            Binding::Local(local) => self.store_local(local.buffer, base, Ok(local.at), LocalStore::Set(value)),
+            Binding::Local(local) => self.objects.set_local(local, base, value),
             Binding::Default => self.set_var(base, value),
         }
         Ok(())
@@ -602,7 +554,7 @@ impl Vm {
             // HOST(dynamic:saved): reads saved values of a localized Boolean, which the tracking never
             // holds
             && self.mutator.dynamic.iter().any(|(bound, old, _, _)| *bound == slot && *old != Value::NIL && *old != Value::TRUE) {
-            return Err(format!("VM2 localized Boolean default requires nil or t: {}", self.symbol_names[slot]));
+            return Err(format!("Romacs VM localized Boolean default requires nil or t: {}", self.symbol_names[slot]));
         }
         if !self.localized(slot) {
             self.declare_local(slot, if explicit { Localness::Explicit } else { Localness::Automatic });
@@ -627,7 +579,7 @@ impl Vm {
         let forwarded = self.native_forwarding(base).filter(|_| local == Binding::Default);
         let binding = match (forwarded, local) {
             (Some(fwd), _) => self.forwarded_binding(base, fwd).map_err(forwarded::fault_text)?,
-            (None, Binding::Local(at)) => (base, self.local_value(at), self.buffer_cell(), Let::Local),
+            (None, Binding::Local(at)) => (base, self.objects.local_value(at), self.buffer_cell(), Let::Local),
             (None, Binding::Default) => self.default_binding(base),
         };
         if base != self.known_captured(crate::known::Known::CurrentBuffer) {
@@ -659,7 +611,7 @@ impl Vm {
             None => value,
         };
         match local {
-            Binding::Local(local) => self.store_local(local.buffer, base, Ok(local.at), LocalStore::Set(value)),
+            Binding::Local(local) => self.objects.set_local(local, base, value),
             Binding::Default => self.set_var(base, value),
         }
         Ok(())
@@ -681,8 +633,8 @@ impl Vm {
             self.declare_local(slot, Localness::Explicit);
         }
         let index = self.buffer_index()?;
-        if let Some(at) = self.local_at(index, slot) {
-            self.store_local(index, slot, at, LocalStore::Make(value));
+        if let Some(Err(at)) = self.objects.local_at(index, slot) {
+            self.objects.insert_local(index, slot, at, value);
         }
         Ok(())
     }

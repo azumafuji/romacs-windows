@@ -607,7 +607,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, b
     let mut fds = vm.input_wait_fds(vm.process_turn());
     let own = fds.len();
     // Watch parked peers too. Only an untouched prompt can lend them the VM.
-    let (buried, buried_deadline) = vm.watch_buried();
+    let (buried, buried_deadline) = vm.owner_turns.watch_buried(vm.reads.first_prompt_key());
     let watching = !buried.is_empty() || buried_deadline.is_some();
     fds.extend(buried);
     if let Some(end) = buried_deadline {
@@ -653,7 +653,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, b
 }
 
 fn only_buried_ready(vm: &mut Vm, own: &[(std::os::fd::RawFd, i16)], deadline: Option<std::time::Instant>, event: &HostEvent) -> bool {
-    vm.see_buried_ready();
+    vm.owner_turns.see_buried_ready();
     if vm.reads.first_prompt_key() { return false; }
     match event {
         HostEvent::Process => !crate::subprocess::poll_now(own).is_ok_and(|events| events.iter().any(|&event| event != 0)),
@@ -739,5 +739,4 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "host_input_tests.rs"]
 mod tests;

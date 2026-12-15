@@ -420,7 +420,7 @@ fn create_name(
 
 /// The process umask, which GNU reads once at startup (fileio.c realmask).
 pub(super) fn umask() -> std::result::Result<u32, Fault> {
-    host::umask().map_err(|e| Fault::Error(format!("VM2 umask: {e}")))
+    host::umask().map_err(|e| Fault::Error(format!("Romacs VM umask: {e}")))
 }
 
 // Fcopy_file: a regular FILE's bytes into NEWNAME, created exclusively with

@@ -63,6 +63,24 @@ fn leaf_poll_list_elements() {
 }
 
 #[test]
+fn list_elements_checks_the_cycle_before_the_first_poll() {
+    let (mut vm, signal) = busy_vm();
+    let mut cx = Leaf::new(&mut vm);
+    let last = cx.cons(Value::NIL, Value::NIL);
+    let head = (1..4096).fold(last, |tail, _| cx.cons(Value::NIL, tail));
+    assert!(cx.setcdr(last, head).is_ok());
+    assert!(signal.interrupt());
+    let outcome = cx.list_elements_into(head, vec![Value::TRUE]);
+    assert!(matches!(outcome, Err(Fault::Circular(tail)) if tail == head));
+    assert!(signal.due());
+
+    assert!(cx.setcdr(last, Value::NIL).is_ok());
+    let outcome = cx.list_elements(head).map(|_| Value::NIL);
+    assert!(quit_signalled(&mut vm, &outcome));
+    assert!(!signal.due());
+}
+
+#[test]
 fn leaf_poll_hash_bytes() {
     reaches("sxhash-equal", "(setq key (make-string 200000 ?a))", "(list key)",
             "(= (length key) 200000)");

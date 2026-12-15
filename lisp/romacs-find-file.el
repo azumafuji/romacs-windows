@@ -143,7 +143,11 @@ Romacs implementation of the GNU-conventional API, reading FILENAME with
 `read-file-name'.  Local directories open the read-only Dired browser.
 Remote handlers, wildcards and file-local evaluation are unsupported."
     (interactive (list (read-file-name "Find file: ") nil))
+    ;; The bare workspace loads this file before its buffer switcher.
+    (require 'romacs-buffer-switch)
     (let ((buffer (find-file-noselect filename nil nil wildcards)))
       (romacs-select-buffer buffer))))
+
+(provide 'romacs-find-file)
 
 ;;; romacs-find-file.el ends here

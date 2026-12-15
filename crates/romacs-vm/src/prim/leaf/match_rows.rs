@@ -3,40 +3,9 @@
 use super::completion::CaseFold;
 use super::insert_rows::ROWS_A_POLL;
 use super::{Fault, Leaf, Value};
-use crate::fzf::{Corpus, Kind, Query, Scratch};
+use romacs_core::fzf::{self, Corpus, Mode, Scratch, Word};
 
 type R<T> = std::result::Result<T, Fault>;
-
-/// A query each of whose terms is one ASCII word that must be in a row: what
-/// a row in ASCII answers by its bytes.
-struct Words(Vec<(Vec<u8>, bool)>);
-
-impl Words {
-    fn of(query: &Query, fold: Option<&CaseFold>) -> Option<Self> {
-        if fold.is_some_and(|fold| !fold.plain_ascii()) {
-            return None;
-        }
-        query.sets.iter().map(|set| match &set[..] {
-            [term] if term.kind == Kind::Exact && !term.inverse && !term.text.contains(&u32::from(b' ')) => {
-                let word = term.text.iter().map(|&c| u8::try_from(c).ok().filter(u8::is_ascii)).collect::<Option<Vec<u8>>>()?;
-                Some((word, term.sensitive))
-            }
-            _ => None,
-        }).collect::<Option<Vec<_>>>().map(Self)
-    }
-
-    /// Whether WORD is in TEXT.
-    fn holds(word: &[u8], sensitive: bool, text: &[u8]) -> bool {
-        let Some(&first) = word.first() else { return true };
-        let here = |at: usize| text.get(at..at + word.len())
-            .is_some_and(|text| if sensitive { text == word } else { text.eq_ignore_ascii_case(word) });
-        if sensitive {
-            memchr::memchr_iter(first, text).any(here)
-        } else {
-            memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), text).any(here)
-        }
-    }
-}
 
 /// Decimal digits of N in BUFFER.
 fn decimal(n: i64, buffer: &mut Vec<u8>) {
@@ -55,15 +24,11 @@ impl Leaf<'_> {
 
     fn matching_rows(&mut self, rows: Value, query: Value, cells: Value, start: usize, count: usize) -> R<Vec<Value>> {
         let case_mode = self.intern("smart");
-        let (mut query, mut fold) = self.fzf_query(query, case_mode)?;
-        // Exact mode: a bare word is exact and a quoted one fuzzy.
-        for term in query.sets.iter_mut().flatten().filter(|term| !term.inverse) {
-            term.kind = match term.kind { Kind::Fuzzy => Kind::Exact, Kind::Exact => Kind::Fuzzy, kind => kind };
-        }
+        let (query, mut fold) = self.fzf_query(query, case_mode, Mode::Exact)?;
         let cells = self.elements(cells)?.iter()
             .map(|&n| n.index_value().ok_or_else(|| Fault::Wrong("natnump", n)))
             .collect::<R<Vec<_>>>()?;
-        let words = Words::of(&query, fold.as_ref());
+        let words = if fold.as_ref().is_none_or(CaseFold::plain_ascii) { query.ascii_words() } else { None };
         let rows: Vec<Value> = self.elements(rows)?.iter().skip(start).take(count).copied().collect();
         let (mut kept, mut corpus, mut scratch) = (vec![], Corpus::default(), Scratch::default());
         for (n, row) in rows.into_iter().enumerate() {
@@ -73,7 +38,7 @@ impl Leaf<'_> {
                 matched
             } else {
                 self.row_line(&mut corpus, &mut fold, row, &cells)?;
-                crate::fzf::match_item(&mut scratch, &query, corpus.item(0), false).is_some()
+                fzf::match_item(&mut scratch, &query, corpus.item(0), false).is_some()
             };
             if matched {
                 kept.push(row);
@@ -83,10 +48,10 @@ impl Leaf<'_> {
     }
 
     /// Whether every word is in a cell of ROW, None when a cell is not ASCII.
-    fn words_in_row(&self, words: &Words, row: Value, cells: &[usize]) -> R<Option<bool>> {
+    fn words_in_row(&self, words: &[Word], row: Value, cells: &[usize]) -> R<Option<bool>> {
         let row = self.elements(row)?;
         let mut digits = vec![];
-        let mut left = words.0.len();
+        let mut left = words.len();
         let mut found = [false; 8];
         if left > found.len() {
             return Ok(None);
@@ -99,8 +64,8 @@ impl Leaf<'_> {
                 (None, None) if value == Value::NIL => continue,
                 _ => return Ok(None),
             };
-            for (found, (word, sensitive)) in found.iter_mut().zip(&words.0) {
-                if !*found && Words::holds(word, *sensitive, text) {
+            for (found, word) in found.iter_mut().zip(words) {
+                if !*found && word.occurs_in(text) {
                     *found = true;
                     left -= 1;
                 }
@@ -111,7 +76,7 @@ impl Leaf<'_> {
 
     /// CORPUS's one candidate: ROW's CELLS, a space between them.
     fn row_line(&mut self, corpus: &mut Corpus, fold: &mut Option<CaseFold>, row: Value, cells: &[usize]) -> R<()> {
-        corpus.original.clear(); corpus.folded.clear(); corpus.bounds.clear();
+        corpus.clear();
         let row = self.elements(row)?.into_owned();
         let ascii = |corpus: &mut Corpus, fold: &Option<CaseFold>, text: &[u8]| {
             for &b in text {
@@ -130,7 +95,7 @@ impl Leaf<'_> {
                 None => {}
             }
         }
-        corpus.end(0);
+        corpus.end();
         Ok(())
     }
 }

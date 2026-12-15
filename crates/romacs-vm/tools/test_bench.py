@@ -6,6 +6,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import eval_bench
 import perf_bench
 
 
@@ -20,6 +21,12 @@ class BenchmarkCommands(unittest.TestCase):
     def test_perf_cannot_summarize_an_empty_selection(self):
         with self.assertRaisesRegex(RuntimeError, 'no .*cases'):
             perf_bench.summarize(dict(complete=True, cases=[], samples=[]))
+
+    def test_eval_source_switch_accepts_the_old_spelling(self):
+        args = ['eval_bench.py', '--source', 'cases.py', '--output', 'unused']
+        for flags in ([], ['--romacs-source'], ['--vm2-source']):
+            with self.subTest(flags=flags), patch.object(sys, 'argv', args + flags):
+                self.assertEqual(eval_bench.options().romacs_source, bool(flags))
 
     def test_slope_commands_describe_their_inputs_without_a_local_setup(self):
         env = os.environ.copy()

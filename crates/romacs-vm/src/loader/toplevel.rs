@@ -45,7 +45,7 @@ impl Cursor {
         let mut depth = self.parents.last().map_or(0, |p| p.depth + 1);
         loop {
             let form = self.parents.last().map_or(root, |p| (&p.frame, 1));
-            let scope = m.leaf((), |vm, ()| vm.open_toplevel_scope());
+            let scope = m.leaf((), |vm, ()| vm.macro_record.open_toplevel(vm.mutator.expanding.len()));
             self.scope.get_or_insert(scope);
             if depth >= 128 || !eval_depth::native_stack_room() {
                 return Err("top-level macro expansion limit exceeded".into());
@@ -76,7 +76,7 @@ impl Cursor {
             m.leaf(declared, Vm::drop_frame);
             written?;
         }
-        if let Some(scope) = self.scope.take() { m.leaf(scope, Vm::close_scope); }
+        if let Some(scope) = self.scope.take() { m.leaf(scope, |vm, scope| vm.macro_record.close(scope)); }
         let Some(parent) = self.next_child(m)? else { return Ok(None) };
         let source = parent.source;
         self.descend(m, gc, root, source, out)
@@ -95,13 +95,15 @@ impl Cursor {
 
     fn leave_parent(&mut self, m: &mut Mx<'_, '_, Vm>) {
         if let Some(parent) = self.parents.pop() {
-            m.leaf(parent.frame, Vm::drop_frame);
-            m.leaf(parent.scope, Vm::close_scope);
+            m.leaf((parent.frame, parent.scope), |vm, (frame, scope)| {
+                vm.drop_frame(frame);
+                vm.macro_record.close(scope);
+            });
         }
     }
 
     pub(super) fn close(mut self, m: &mut Mx<'_, '_, Vm>) {
-        if let Some(scope) = self.scope { m.leaf(scope, Vm::close_scope); }
+        if let Some(scope) = self.scope { m.leaf(scope, |vm, scope| vm.macro_record.close(scope)); }
         while !self.parents.is_empty() { self.leave_parent(m); }
     }
 }
@@ -116,7 +118,7 @@ impl Vm {
         } else if head == self.known_symbol(Known::Prog2) {
             // Bootstrap prog2 expands to (progn A (prog1 B ...)).
             // A dotted call compiles as written.
-            let Some(items) = self.proper_list(args) else { return Ok((None, None)) };
+            let Some(items) = self.conses().proper_list(args) else { return Ok((None, None)) };
             if items.len() < 2 { return Err("prog2 has too few arguments".into()); }
             let (first, rest) = self.cons_pair(args)?;
             let prog1 = self.known_symbol(Known::Prog1);
@@ -166,12 +168,12 @@ fn expand<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form: TopForm<'_>, sou
             names.clear();
         }
         vm.mutator.propagated_escape = None;
-        vm.set_heading(true);
+        vm.macro_record.set_heading(true);
         vm.enter_load_expansion()
     });
     let expanded = crate::threaded::expand_toplevel(m, gc.by_ref(), form, source);
     m.leaf(mark, |vm, mark| {
-        vm.set_heading(false);
+        vm.macro_record.set_heading(false);
         vm.leave_load_expansion(mark);
     });
     expanded.map_err(|error| m.leaf(error, Vm::eager_expansion_failure))

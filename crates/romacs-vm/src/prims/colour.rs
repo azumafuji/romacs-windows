@@ -10,27 +10,15 @@ use super::{Fault, Leaf, Value};
 
 type Triple = [f64; 3];
 
-/// Decode a single ASCII hex digit, or None.
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// Decode two ASCII hex digits into a byte, defaulting to 0 on invalid digits.
-fn hex_byte(hi: u8, lo: u8) -> u8 {
-    match (hex_nibble(hi), hex_nibble(lo)) {
-        (Some(h), Some(l)) => (h << 4) | l,
-        _ => 0,
-    }
-}
-
-/// Decode `bytes[1..7]` of `"#rrggbb"` into `[R, G, B]`.
-fn decode_rgb(bytes: &[u8]) -> [u8; 3] {
-    [hex_byte(bytes[1], bytes[2]), hex_byte(bytes[3], bytes[4]), hex_byte(bytes[5], bytes[6])]
+/// Decode `bytes[1..7]` of `"#rrggbb"`, zeroing each invalid component.
+fn decode_rgb(bytes: &[u8]) -> Option<[u8; 3]> {
+    let digits = bytes.get(1..7)?;
+    let channel = |i: usize| {
+        let hi = char::from(digits[i]).to_digit(16)?;
+        let lo = char::from(digits[i + 1]).to_digit(16)?;
+        u8::try_from((hi << 4) | lo).ok()
+    };
+    Some([0, 2, 4].map(|i| channel(i).unwrap_or_default()))
 }
 
 /// HEX, "#rrggbb", as 8-bit sRGB channels [R, G, B].
@@ -38,11 +26,11 @@ fn rgb_bytes(cx: &mut Leaf<'_>, hex: Value) -> std::result::Result<[u8; 3], Faul
     let Some(view) = cx.string_ref(hex) else {
         return Err(Fault::Wrong("stringp", hex));
     };
-    if view.bytes.len() < 7 {
+    let Some(rgb) = decode_rgb(view.bytes) else {
         let data = cx.list(&[hex]);
         return Err(Fault::Signal(cx.intern("args-out-of-range"), data));
-    }
-    Ok(decode_rgb(view.bytes))
+    };
+    Ok(rgb)
 }
 
 /// 8-bit sRGB [R, G, B] as Oklab [L, A, B], through CIE XYZ as color.el's `color-srgb-to-oklab`.
@@ -327,12 +315,9 @@ type HexColour = (Value, [u8; 3], [u8; 7]);
 
 /// Parse a 7-byte "#rrggbb" Lisp string into (VALUE, [R, G, B], raw bytes), zero allocation.
 fn hex_colour(cx: &Leaf<'_>, v: Value) -> Option<HexColour> {
-    let view = cx.string_ref(v)?;
-    let bytes = view.bytes;
-    if bytes.len() != 7 || bytes[0] != b'#' { return None; }
-    let mut raw = [0u8; 7];
-    raw.copy_from_slice(bytes);
-    Some((v, decode_rgb(&raw), raw))
+    let raw: [u8; 7] = cx.string_ref(v)?.bytes.try_into().ok()?;
+    if raw[0] != b'#' { return None; }
+    Some((v, decode_rgb(&raw)?, raw))
 }
 
 const FACE_HAS_FG: u8 = 1;
@@ -678,15 +663,22 @@ fn xw_defined_colors(cx; optional _frame: Value) -> Value {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn invalid_hex_zeroes_only_its_own_channel() {
+        assert_eq!(super::decode_rgb(b"#aF+1C2"), Some([0xaf, 0, 0xc2]));
+        assert_eq!(super::decode_rgb(b"#a+Bb\xff9"), Some([0, 0xbb, 0]));
+    }
+
+    #[test]
     fn a_short_colour_signals() {
         let mut vm = crate::Vm::new();
         let got = vm.eval_source_raw(r##"(list (condition-case e (romacs-color-oklab "#12") (error (car e)))
                                                (condition-case e (romacs-color-luminance "") (error (car e)))
                                                (condition-case e (romacs-color-from-oklab nil) (error (car e)))
                                                (condition-case e (romacs-color--in-gamut '(0.5 0.1)) (error (car e)))
-                                               (romacs-color-from-oklab (romacs-color-oklab "#50269a")))"##).unwrap();
+                                               (romacs-color-from-oklab (romacs-color-oklab "#50269a"))
+                                               (romacs-color-from-oklab (romacs-color-oklab "#50269aff")))"##).unwrap();
         assert_eq!(vm.display(got).unwrap(),
-                   r##"(args-out-of-range args-out-of-range wrong-type-argument wrong-type-argument "#50269a")"##);
+                   r##"(args-out-of-range args-out-of-range wrong-type-argument wrong-type-argument "#50269a" "#50269a")"##);
     }
 
     #[test]

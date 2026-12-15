@@ -358,10 +358,10 @@ impl<'a> Engine<'a> {
 /// Lower the callee and enter its register file before the first poll.
 pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], once: bool) -> Result<Marks> {
     let vm = &mut *engine.vm;
-    vm.require_live_function(function)?;
+    vm.request_code.require_live(function)?;
     let function = lend::entry_code(vm, function)?;
     vm.record_expander_entry(function);
-    if let Err(error) = vm.materialize_pending_function(function) {
+    if let Err(error) = vm.functions.materialize_pending(function, vm.slots.len()) {
         vm.mutator.execution_fatal = true;
         return Err(error);
     }
