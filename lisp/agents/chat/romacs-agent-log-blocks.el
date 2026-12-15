@@ -391,17 +391,10 @@ parent call."
           count)))
 
 (defun romacs-agent-log--more (count limit whole)
-  "What a preview of LIMIT lines of WHOLE leaves out, in the note face:
-how many more lines of its COUNT, or its size when COUNT is nil (past
-what the chat reads), and the key that shows all; nil when nothing is
-left out."
-  (when (or (not count) (> count limit))
-    (propertize (concat (if count
-                            (let ((n (- count limit)))
-                              (format "... %d more line%s" n (if (= n 1) "" "s")))
-                          (format "... %s in all" (romacs-agent-rows-size whole)))
-                        (format " · %s shows all" (romacs-agent-log--key 'romacs-agent-log-open)))
-                'face 'romacs-agent-log-note)))
+  "Describe what a LIMIT-line preview leaves out of WHOLE, if anything.
+Use its size when the preview stopped before finding the line COUNT."
+  (cond ((not count) (romacs-agent-log--omission nil (romacs-agent-rows-size whole)))
+        ((> count limit) (romacs-agent-log--omission (- count limit)))))
 
 (defconst romacs-agent-log--tool-indent "  "
   "Indent of a tool row within its turn, after any subagent bars.")

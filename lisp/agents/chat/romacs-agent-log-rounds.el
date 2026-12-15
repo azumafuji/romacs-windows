@@ -111,16 +111,6 @@ inside one (unless its first word is longer)."
   "The bar what came from elsewhere is quoted behind."
   (propertize (concat (romacs-agent-glyph 'other-bar) " ") 'face 'romacs-agent-log-other-mark 'romacs-agent-decor t))
 
-(defun romacs-agent-log-rounds--more (more)
-  "Describe a cut quote with MORE lines omitted, if known."
-  (let ((key (romacs-agent-log--open-key))
-        (count (and more (> more 0))))
-    (propertize
-     (concat "..."
-             (when count (format " %d more line%s" more (if (= more 1) "" "s")))
-             (when key (concat (if count " · " " ") key " shows all")))
-     'face 'romacs-agent-log-note)))
-
 (defun romacs-agent-log-rounds--quote (incoming width &optional depth)
   "Quote the first nonempty lines of INCOMING at WIDTH in dimmed Markdown.
 A cut quote shows how to open the full message when the view supports it.
@@ -147,7 +137,7 @@ DEPTH is the subagent nesting depth (default 0) for live refreshes."
                                   (concat bar line)))
                               shown "\n")
                    (if (or (not more) (> more 0) (seq-some (lambda (line) (> (string-width line) width)) shown))
-                       (concat "\n" bar (romacs-agent-log-rounds--more more))
+                       (concat "\n" bar (romacs-agent-log--omission more))
                      ""))))
       (if has-links
           (propertize rendered 'romacs-agent-log-rounds-quote

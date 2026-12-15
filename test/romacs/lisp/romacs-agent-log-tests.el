@@ -2064,6 +2064,21 @@ none when dropped.")
       (should (string-suffix-p "... 1 more line"
                                (romacs-agent-log-rounds--quote incoming 10))))))
 
+(ert-deftest romacs-agent-log-preview-hints-require-the-open-command ()
+  (let ((romacs-agent-log-transcript-map (make-sparse-keymap))
+        (earlier (concat (romacs-agent-glyph 'earlier) " earlier turns")))
+    (define-key romacs-agent-log-transcript-map "z" 'romacs-agent-log-open)
+    (should (equal (romacs-agent-log--more 4 2 "abc") "... 2 more lines · z shows all"))
+    (should (equal (romacs-agent-log--earlier-line 17) (concat earlier " · z shows them\n")))
+    (let ((romacs-agent-log--open-command nil)
+          (size (romacs-agent-rows-size "abc")))
+      (should (equal (romacs-agent-log--more 3 2 "abc") "... 1 more line"))
+      (should (equal (romacs-agent-log--more nil 2 "abc") (format "... %s in all" size)))
+      (let ((line (romacs-agent-log--earlier-line 17)))
+        (should (equal line (concat earlier "\n")))
+        (should (eq (get-text-property 0 'face line) 'romacs-agent-log-note))
+        (should (= (get-text-property 0 'romacs-agent-log-earlier line) 17))))))
+
 ;;; A stream that starts with line breaks
 
 (ert-deftest romacs-agent-log-stream-marks-its-first-text ()

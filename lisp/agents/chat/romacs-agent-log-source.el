@@ -178,12 +178,13 @@ end, replayed into a copy so the session is not touched."
     (romacs-agent-log--close-stream)))
 
 (defun romacs-agent-log--earlier-line (from)
-  "Format the clickable earlier-turns marker line for position FROM."
-  (romacs-agent-log--sealed
-   (propertize (concat (propertize (format "%s earlier turns · %s shows them" (romacs-agent-glyph 'earlier) (romacs-agent-log--key 'romacs-agent-log-open))
-                                   'face 'romacs-agent-log-note)
-                       "\n")
-               'romacs-agent-log-earlier from 'romacs-agent-log-entry 'earlier)))
+  "Format the earlier-turns marker for position FROM."
+  (let* ((key (romacs-agent-log--open-key))
+         (text (concat (romacs-agent-glyph 'earlier) " earlier turns"
+                       (when key (concat " · " key " shows them")))))
+    (romacs-agent-log--sealed
+     (propertize (concat (propertize text 'face 'romacs-agent-log-note) "\n")
+                 'romacs-agent-log-earlier from 'romacs-agent-log-entry 'earlier))))
 
 (defun romacs-agent-log--read-imported (session imported)
   "Read for SESSION the end of the harness transcript IMPORTED names (:path,
