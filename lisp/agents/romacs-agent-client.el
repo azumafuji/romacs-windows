@@ -150,6 +150,11 @@ whatever follows a session through it."
   (romacs-agent-rpc-object "code" -32603 "message" "The service connection ended"
                            "data" (romacs-agent-rpc-object "kind" "disconnected")))
 
+(defun romacs-agent-client--error-kind (error)
+  "Return ERROR's protocol kind, or nil if the service gave none."
+  (let ((data (and error (gethash "data" error))))
+    (and (hash-table-p data) (gethash "kind" data))))
+
 (defun romacs-agent-client-request (client method params callback)
   "Ask CLIENT's service METHOD with PARAMS; CALLBACK is called with the
 result and nil, or nil and the error, once its reply comes; with the
@@ -422,46 +427,52 @@ from where a reply stopped asks no more at a time.")
   (when (romacs-agent-client-live-p client) (romacs-agent-client-close-session client id))
   (romacs-agent-client--tell client id (list 'failed error)))
 
+(defun romacs-agent-client--current-p (client id follow generation)
+  "Whether ID on CLIENT still has this FOLLOW and its open GENERATION."
+  (and (eq (gethash id (romacs-agent-client-follows client)) follow)
+       (= generation (romacs-agent-client--follow-generation follow))))
+
+(defun romacs-agent-client--next-generation (follow)
+  "Discard replies and held notices from FOLLOW's previous generation."
+  (cl-incf (romacs-agent-client--follow-generation follow))
+  (setf (romacs-agent-client--follow-pulling follow) t
+        (romacs-agent-client--follow-held follow) nil))
+
+(defun romacs-agent-client--opened (client id follow reply)
+  "Read ID's pending requests from REPLY before its history on CLIENT.
+Only the current open of FOLLOW can publish either of them."
+  (romacs-agent-client--next-generation follow)
+  (let ((generation (romacs-agent-client--follow-generation follow))
+        (row (gethash "row" reply)))
+    (setf (romacs-agent-client--follow-cursor follow) (gethash "cursor" reply)
+          (romacs-agent-client--follow-seq follow) 0)
+    (when (hash-table-p row) (romacs-agent-client--tell client id (list 'row row)))
+    (romacs-agent-client--pages
+     client (gethash "pending" reply) (gethash "more" reply) "pending"
+     (lambda () (romacs-agent-client--current-p client id follow generation))
+     (lambda (requests error)
+       (cond
+        ((not error)
+         (setf (romacs-agent-client--follow-stale follow) 0)
+         (let ((pending (romacs-agent-client--follow-pending follow))
+               (upto (gethash "seq" (gethash "cursor" reply))))
+           (clrhash pending)
+           (dolist (request requests) (puthash (gethash "id" (gethash "handle" request)) request pending))
+           (romacs-agent-client--read
+            client id follow generation 'drawn upto
+            (romacs-agent-rpc-object "upto" upto "turns" (romacs-agent-client--follow-turns follow)
+                                     "records" (romacs-agent-client--follow-records follow)))))
+        ((and (equal (romacs-agent-client--error-kind error) "stale")
+              (< (cl-incf (romacs-agent-client--follow-stale follow)) 3))
+         (romacs-agent-client-open client id))
+        (t (romacs-agent-client--end-follow client id error)))))))
+
 (defun romacs-agent-client--followed (client id notice)
   "What came of session ID's open on CLIENT, applied to its following."
   (when-let* ((follow (gethash id (romacs-agent-client-follows client))))
     (pcase notice
-      ('(opening)
-       ;; What the open before it reads is no longer drawn.
-       (cl-incf (romacs-agent-client--follow-generation follow))
-       (setf (romacs-agent-client--follow-pulling follow) t (romacs-agent-client--follow-held follow) nil))
-      (`(opened ,reply)
-       (let ((generation (cl-incf (romacs-agent-client--follow-generation follow))))
-         (setf (romacs-agent-client--follow-cursor follow) (gethash "cursor" reply)
-               (romacs-agent-client--follow-seq follow) 0
-               (romacs-agent-client--follow-pulling follow) t
-               (romacs-agent-client--follow-held follow) nil)
-         (when (hash-table-p (gethash "row" reply)) (romacs-agent-client--tell client id (list 'row (gethash "row" reply))))
-         (romacs-agent-client--pages
-          client (gethash "pending" reply) (gethash "more" reply) "pending"
-          (lambda () (and (eq (gethash id (romacs-agent-client-follows client)) follow)
-                          (= generation (romacs-agent-client--follow-generation follow))))
-          (lambda (requests error)
-            (cond
-             (error
-              ;; Its pages gone (a token that expired): opened again; else
-              ;; not followed.
-              (if (and (let ((data (gethash "data" error))) (and (hash-table-p data) (equal (gethash "kind" data) "stale")))
-                       (< (cl-incf (romacs-agent-client--follow-stale follow)) 3))
-                  (romacs-agent-client-open client id)
-                (romacs-agent-client--end-follow client id error)))
-             (t
-              (setf (romacs-agent-client--follow-stale follow) 0)
-              ;; Told with its history, once that is read: what waits is
-              ;; never drawn without what came before it.
-              (let ((pending (romacs-agent-client--follow-pending follow)))
-                (clrhash pending)
-                (dolist (request requests) (puthash (gethash "id" (gethash "handle" request)) request pending)))
-              (romacs-agent-client--read
-               client id follow generation 'drawn (gethash "seq" (gethash "cursor" reply))
-               (romacs-agent-rpc-object "upto" (gethash "seq" (gethash "cursor" reply))
-                                        "turns" (romacs-agent-client--follow-turns follow)
-                                        "records" (romacs-agent-client--follow-records follow)))))))))
+      ('(opening) (romacs-agent-client--next-generation follow))
+      (`(opened ,reply) (romacs-agent-client--opened client id follow reply))
       (`(,(and kind (or 'event 'pending-added 'pending-resolved)) ,params)
        (if (romacs-agent-client--follow-pulling follow)
            (push (cons kind params) (romacs-agent-client--follow-held follow))
@@ -513,34 +524,48 @@ past what is drawn passed on."
       (setf (romacs-agent-client--follow-seq follow) seq)
       (romacs-agent-client--tell client id (list 'more (list params)))))))
 
+(defun romacs-agent-client--read-through (client id follow generation upto params callback &optional earlier)
+  "Read ID's history on CLIENT through UPTO, starting with PARAMS.
+Continue short replies in bounded ranges, keeping the first FROM.
+EARLIER, when supplied, is (UNITS . FROM) already read.  Call CALLBACK
+as in `romacs-agent-client-earlier' only while FOLLOW and GENERATION hold."
+  (let ((parts (and earlier (list (car earlier)))) (from (cdr earlier)))
+    (cl-labels
+        ((read-part (request)
+           (romacs-agent-client-history client id request #'received
+                                        (romacs-agent-client--follow-cursor follow)))
+         (received (result)
+           (when (romacs-agent-client--current-p client id follow generation)
+             (pcase result
+               (`(error ,_) (funcall callback result))
+               (`(,_ ,_ t ,_) (funcall callback '(reset)))
+               (`(,units ,cursor ,_ ,start)
+                (unless parts (setq from start))
+                (push units parts)
+                (let ((stopped (gethash "seq" cursor)))
+                  (if (and (integerp stopped) (< stopped upto) units)
+                      (read-part (romacs-agent-rpc-object
+                                  "after" stopped "upto" (min upto (+ stopped romacs-agent-client--catch-up))))
+                    (funcall callback (list (apply #'append (nreverse parts)) from)))))))))
+      (read-part params))))
+
 (defun romacs-agent-client--read (client id follow generation kind upto params &optional earlier)
-  "Read session ID's history PARAMS asks for, to UPTO, a reply that stops
-short read on from where it stopped; then tell it as KIND (`drawn' or
-`more') and apply the live notices held.  EARLIER is what was read
-before it stopped, (UNITS . FROM).  A reset, or history of another epoch
-or adapter, opens it again."
-  (romacs-agent-client-history
-   client id params
+  "Draw ID's history through UPTO as KIND (`drawn' or `more').
+Release held live notices after drawing.  A reset opens the session
+again, an error ends the follow."
+  (romacs-agent-client--read-through
+   client id follow generation upto params
    (lambda (result)
-     (when (and (eq (gethash id (romacs-agent-client-follows client)) follow)
-                (= generation (romacs-agent-client--follow-generation follow)))
-       (pcase result
-         (`(error ,error) (romacs-agent-client--end-follow client id error))
-         (`(,_ ,_ t ,_) (romacs-agent-client-open client id))
-         (`(,read ,cursor ,_ ,from)
-          (let ((units (append (car earlier) read)) (from (if earlier (cdr earlier) from))
-                (stopped (gethash "seq" cursor)))
-            (if (and (integerp stopped) (< stopped upto) read)
-                (romacs-agent-client--read client id follow generation kind upto
-                                           (romacs-agent-rpc-object "after" stopped
-                                                                    "upto" (min upto (+ stopped romacs-agent-client--catch-up)))
-                                           (cons units from))
-              (setf (romacs-agent-client--follow-seq follow) (max upto (romacs-agent-client--follow-seq follow)))
-              (when (eq kind 'drawn)
-                (romacs-agent-client--tell client id (list 'pending (romacs-agent-client--follow-pending follow))))
-              (romacs-agent-client--tell client id (if (eq kind 'drawn) (list 'drawn units from) (list 'more units)))
-              (romacs-agent-client--release client id follow)))))))
-   (romacs-agent-client--follow-cursor follow)))
+     (pcase result
+       (`(error ,error) (romacs-agent-client--end-follow client id error))
+       ('(reset) (romacs-agent-client-open client id))
+       (`(,units ,from)
+        (setf (romacs-agent-client--follow-seq follow) (max upto (romacs-agent-client--follow-seq follow)))
+        (when (eq kind 'drawn)
+          (romacs-agent-client--tell client id (list 'pending (romacs-agent-client--follow-pending follow))))
+        (romacs-agent-client--tell client id (if (eq kind 'drawn) (list 'drawn units from) (list 'more units)))
+        (romacs-agent-client--release client id follow))))
+   earlier))
 
 (defun romacs-agent-client--release (client id follow)
   "Apply the live notices FOLLOW held while its history was read, in
@@ -559,26 +584,9 @@ on to UPTO: CALLBACK is called with (UNITS FROM), or (error ERROR), or
 \(reset) when that history is gone; with nothing, should the session be
 opened again meanwhile."
   (when-let* ((follow (gethash id (romacs-agent-client-follows client))))
-    (let ((generation (romacs-agent-client--follow-generation follow)) (units nil) (from nil) (first t))
-      (cl-labels ((read (params)
-                    (romacs-agent-client-history
-                     client id params
-                     (lambda (result)
-                       (when (and (eq (gethash id (romacs-agent-client-follows client)) follow)
-                                  (= generation (romacs-agent-client--follow-generation follow)))
-                         (pcase result
-                           (`(error ,_) (funcall callback result))
-                           (`(,_ ,_ t ,_) (funcall callback '(reset)))
-                           (`(,read ,cursor ,_ ,read-from)
-                            (when first (setq from read-from first nil))
-                            (setq units (append units read))
-                            (let ((stopped (gethash "seq" cursor)))
-                              (if (and (integerp stopped) (< stopped upto) read)
-                                  (read (romacs-agent-rpc-object "after" stopped
-                                                                 "upto" (min upto (+ stopped romacs-agent-client--catch-up))))
-                                (funcall callback (list units from))))))))
-                     (romacs-agent-client--follow-cursor follow))))
-        (read (romacs-agent-rpc-object "upto" upto "turns" turns "records" records))))))
+    (romacs-agent-client--read-through
+     client id follow (romacs-agent-client--follow-generation follow) upto
+     (romacs-agent-rpc-object "upto" upto "turns" turns "records" records) callback)))
 
 (provide 'romacs-agent-client)
 ;;; romacs-agent-client.el ends here
