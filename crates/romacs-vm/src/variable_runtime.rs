@@ -3,7 +3,6 @@
 //! (`local_vars.rs`); never its Lisp-visible plist.
 
 #[cfg(test)]
-#[path = "variable_read_tests.rs"]
 mod variable_read_tests;
 
 #[cfg(test)]

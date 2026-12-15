@@ -1,5 +1,4 @@
 //! Text property lookup, range validation, hooks, undo and installation.
-#[path = "face_prop.rs"]
 mod face_prop;
 
 use super::{plan::{Change, Region}, PropertyEdit, PropertyPlan};

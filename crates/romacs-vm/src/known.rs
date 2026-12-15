@@ -5,7 +5,6 @@
 use super::{Value, Vm};
 
 #[cfg(test)]
-#[path = "known_tests.rs"]
 mod known_tests;
 
 macro_rules! known {
@@ -60,7 +59,7 @@ known! {
     // A macro's function cell head (`Vm::define_function`).
     Macro = "macro",
     Autoload = "autoload",
-    // What window queries and window-change read (window.rs, window_change.rs).
+    // What window queries and window-change read (window.rs, window/change.rs).
     ModeLineFormat = "mode-line-format",
     HeaderLineFormat = "header-line-format",
     None = "none",
@@ -549,7 +548,7 @@ known! {
     CompletionInRegionMode = "completion-in-region-mode",
     DebugOnQuit = "debug-on-quit",
     // What every key's redisplay and its frame and pane walks read
-    // (frame.rs, host_input.rs, window/layout.rs, mini_window.rs, display/).
+    // (frame.rs, host_input.rs, window/layout.rs, display/mini_window.rs, display/).
     FrameList = crate::frame::FRAME_LIST,
     PaneHeader = "romacs-pane-header",
     PaneHeaderDerived = "romacs-pane-header--derived",

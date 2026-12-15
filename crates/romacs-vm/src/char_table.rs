@@ -12,7 +12,6 @@ mod flat_tests;
 #[cfg(test)]
 mod literal_tests;
 #[cfg(test)]
-#[path = "char_table/table_tests.rs"]
 mod tests;
 
 /// Table versions share immutable nodes. A write replaces the nodes along

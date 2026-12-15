@@ -16,11 +16,10 @@ pub(crate) const UNREAD_SWITCH_FRAME: &str = "#:vm2-unread-switch-frame";
 pub(crate) const DEFAULT_FRINGE: u32 = 8;
 /// Live frames, newest first: GNU's `Vframe_list` (frame.c:1438).
 pub(crate) const FRAME_LIST: &str = "#:vm2-frame-list";
-#[path = "frame_geometry.rs"]
 mod geometry;
 pub(super) use geometry::TopGeometry;
 pub(crate) use geometry::{PaneHeaderLineMode, PaneHeaderParams, PaneHeaderStyle};
-#[path = "frame_buffers.rs"] mod buffers;
+mod buffers;
 mod roots; pub use roots::NativeRoot;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameVisibility { Visible, Hidden, Iconified }
@@ -79,7 +78,7 @@ pub(super) struct Frame {
     pub pane_header: PaneHeaderParams,
     /// A top-level frame's native geometry.
     pub native: TopGeometry,
-    /// Its own buffer order, its `buffer-list` parameters (`frame_buffers.rs`).
+    /// Its own buffer order, its `buffer-list` parameters (`frame/buffers.rs`).
     pub buffers: buffers::FrameBuffers,
 }
 impl Frame {

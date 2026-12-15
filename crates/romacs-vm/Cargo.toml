@@ -60,7 +60,7 @@ writeable = "=0.6.4"
 # map, for maps keyed by names that Lisp, files and the network supply.
 rustc-hash = "2"
 foldhash = "0.2"
-# The vectorised newline search that finds where rows end (src/redisplay.rs).
+# The vectorised newline search that finds where rows end (src/window/redisplay.rs).
 memchr.workspace = true
 # fzf scoring split across threads over many candidates (src/fzf.rs), and the
 # collector's threads (src/gc_mark.rs), which share chunks through a deque.

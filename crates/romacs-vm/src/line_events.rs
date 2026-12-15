@@ -1,7 +1,7 @@
 //! Native plans for the line commands: the deletions `keep-lines`,
 //! `flush-lines` and `delete-duplicate-lines` would make, found in one
 //! forward pass over the unchanged text, with no Lisp run and nothing
-//! written. The regexp reader is `regexp_lines.rs`; the
+//! written. The regexp reader is `regexp/lines.rs`; the
 //! duplicate-line producer and the read-only check of a plan's spans
 //! against the text they will lie in are here. replace.el's
 //! `replace--apply-line-plan` applies a plan.

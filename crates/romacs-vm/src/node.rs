@@ -342,5 +342,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "node/lowering_tests.rs"]
 mod tests;

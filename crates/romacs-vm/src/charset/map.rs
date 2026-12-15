@@ -65,7 +65,7 @@ mod tests {
     use super::*;
     #[test]
     fn pinned_latin_two_entries_preserve_code_positions() {
-        let entries = read_entries(include_bytes!("../../../etc/charsets/8859-2.map"), 0, 255);
+        let entries = read_entries(include_bytes!("../../../../etc/charsets/8859-2.map"), 0, 255);
         let at = |code| entries.iter().find(|e| e.from <= code && code <= e.to).map(|e| e.character + code - e.from);
         assert_eq!((at(0), at(160), at(161), at(255)), (Some(0), Some(160), Some(260), Some(729)));
     }

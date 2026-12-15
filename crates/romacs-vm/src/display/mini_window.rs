@@ -3,7 +3,7 @@
 //! (`load_overlay_strings`), and the height that display takes
 //! (`resize_mini_window`). Completion UIs such as icomplete show their
 //! candidates this way. Other windows do not show overlay strings yet:
-//! their point visibility and scrolling (redisplay.rs) count buffer lines,
+//! their point visibility and scrolling (window/redisplay.rs) count buffer lines,
 //! not display lines.
 use crate::{data::Object, overlay_order::OverlayEntry, Result, Value, Vm, coordinates, overlay_order};
 use crate::width_rule::WidthRule;

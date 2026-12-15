@@ -2,11 +2,8 @@
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
 use super::{HashMap, Known, Result, Value, Vm, char_table, coordinates, data, hash, lstring, prim};
-#[path = "print_body.rs"]
 mod print_body;
-#[path = "print_options.rs"]
 mod print_options;
-#[path = "print_shorthand.rs"]
 mod print_shorthand;
 use print_options::{PrintFlag, PrintOption};
 use std::fmt::Write as _;

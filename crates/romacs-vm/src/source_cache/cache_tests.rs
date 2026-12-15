@@ -1,6 +1,6 @@
 //! A collection keeps a `(lambda ...)` list's compiled closure
 //! (`lambda_lists`) while the list lives, moved with what it holds when the
-//! heap moves. The mode-line segments' forms: `display_tests.rs`.
+//! heap moves. The mode-line segments' forms: `display/tests.rs`.
 use super::*;
 
 /// The value of the variable NAME.

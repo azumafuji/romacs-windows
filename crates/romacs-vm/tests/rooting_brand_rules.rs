@@ -24,8 +24,8 @@ fn converted() -> impl Iterator<Item = String> {
     [
         "autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs",
         "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs",
-        "host_input.rs", "window_change.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs",
-        "reader/input.rs", "reader/escape.rs", "threaded.rs",
+        "host_input.rs", "window/change.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs",
+        "reader/parse/input.rs", "reader/parse/escape.rs", "threaded.rs",
     ].into_iter().map(str::to_owned)
         .chain(rust_files("command_loop/keyseq"))
         .chain(rust_files("threaded").into_iter().filter(|file| !file.ends_with("_tests.rs")))

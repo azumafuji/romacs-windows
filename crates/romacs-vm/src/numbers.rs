@@ -7,7 +7,6 @@ use std::cmp::Ordering;
 pub(crate) mod decimal;
 pub(super) use decimal::print_float;
 
-#[path = "bignum_ops.rs"]
 pub(crate) mod bignum_ops;
 use bignum_ops::{Bignum, IntRef, IntResult, NumRef};
 

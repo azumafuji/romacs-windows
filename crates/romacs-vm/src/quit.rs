@@ -21,8 +21,8 @@
 //! `inhibit-quit` first, GNU's forced quit for a graphical frame.
 use crate::{Known, Value, Vm};
 mod poll;
-#[path = "quit_wake.rs"] mod wake;
-#[path = "quit_activity.rs"] mod activity;
+mod wake;
+mod activity;
 
 /// `quit-flag`, `inhibit-quit` and `throw-on-input`, the variables the
 /// evaluator's quit polls read, resolved as the VM starts.
@@ -774,7 +774,6 @@ pub(crate) enum ReadQuit {
 }
 
 #[cfg(test)]
-#[path = "quit/signal_tests.rs"]
 mod tests;
 
 #[cfg(test)]

@@ -708,8 +708,6 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "gc_tests.rs"]
 mod tests;
 #[cfg(test)]
-#[path = "catching_tests.rs"]
 mod catching_tests;

@@ -34,7 +34,7 @@ Follow a row from left to right. Links to tests open the examples.
 | --- | --- |
 | Window events | [`romacs-vm-gui`](crates/romacs-vm-gui/src/main.rs) → [native events](crates/romacs-vm-gui/src/native.rs) → [keymaps](crates/romacs-vm/src/keymap.rs) and [commands](crates/romacs-vm/src/command.rs) |
 | Key sequences | [Translation order](crates/romacs-vm/src/command_loop/keyremap.rs) → [replay and prefix help](crates/romacs-vm/src/command_loop/keyseq.rs) → [keyboard hooks](lisp/vm/keyboard.el) and [popup cards](lisp/ui/romacs-popup.el) · [menu tests](crates/romacs-vm-gui/tests/menus.rs) |
-| Windows and bars | [Window tree](crates/romacs-vm/src/window.rs), [frames](crates/romacs-vm/src/frame.rs), [mode line](crates/romacs-vm/src/mode_line.rs) |
+| Windows and bars | [Window tree](crates/romacs-vm/src/window.rs), [frames](crates/romacs-vm/src/frame.rs), [mode line](crates/romacs-vm/src/display/mode_line.rs) |
 | One frame | [`romacs-display-protocol`](crates/romacs-display-protocol/src/lib.rs) → [`romacs-layout-input`](crates/romacs-layout-input/src/lib.rs) → [`romacs-layout`](crates/romacs-layout/src/lib.rs) |
 | Redraw | [Frame reuse](crates/romacs-layout/src/frame.rs) and [bar layout](crates/romacs-layout/src/bars.rs) · [incremental vs fresh layout tests](crates/romacs-layout/src/differential_tests.rs) |
 | Drawing | [`romacs-scene`](crates/romacs-scene/src/lib.rs) → [render thread](crates/romacs-display-runtime/src/render_thread/) in [`romacs-display-runtime`](crates/romacs-display-runtime/src/lib.rs) → [`romacs-renderer-wgpu`](crates/romacs-renderer-wgpu/src/lib.rs) |

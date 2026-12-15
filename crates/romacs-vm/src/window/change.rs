@@ -207,7 +207,7 @@ impl Windows<'_> {
 impl Vm {
     /// `redisplay_internal`'s `run_window_change_functions`, which every
     /// redisplay's frame snapshot runs first (display.rs). The diff is
-    /// native (`window_change.rs`); Lisp (lisp/vm/window-change.el, once it
+    /// native (`window/change.rs`); Lisp (lisp/vm/window-change.el, once it
     /// is installed) runs only the calls a change made due, then the
     /// record is taken however they end. The signature gate skips even the
     /// diff while nothing it covers changed.

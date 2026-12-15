@@ -102,7 +102,6 @@ fn unreached(color: u8, sticky: u8) -> bool {
 }
 
 #[cfg(test)]
-#[path = "table_storage_tests.rs"]
 mod storage_tests;
 
 /// What a sweep of entries did (`RawTable::sweep_range`): how many it freed,
@@ -764,9 +763,7 @@ impl<T> Table<T> {
 }
 
 #[cfg(test)]
-#[path = "table_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "table_image_tests.rs"]
 mod image_tests;

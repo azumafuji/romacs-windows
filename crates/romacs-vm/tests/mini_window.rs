@@ -1,4 +1,4 @@
-//! The mini-window's display (display.rs, `mini_window.rs`): its buffer with
+//! The mini-window's display (display.rs, `display/mini_window.rs`): its buffer with
 //! the overlay strings xdisp.c delivers there, and the height
 //! `resize_mini_window` gives it. An 800x400 frame of 20-pixel lines: the
 //! default `max-mini-window-height` 0.25 allows five lines.

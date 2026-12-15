@@ -11,21 +11,13 @@ use crate::{coordinates::CharOffset, data::Object, Known, Result, Value, Vm};
 use romacs_display_protocol::px;
 use romacs_layout_input::Face;
 
-#[path = "spec.rs"]
 mod spec;
-#[path = "indicators.rs"]
 mod indicators;
-#[path = "render.rs"]
 mod render;
-#[path = "click.rs"]
 mod click;
-#[path = "headers.rs"]
 mod headers;
-#[path = "embed.rs"]
 mod embed;
-#[path = "cut.rs"]
 mod cut;
-#[path = "float.rs"]
 mod float;
 pub(crate) use headers::HeaderRecord;
 

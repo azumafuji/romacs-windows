@@ -1,7 +1,6 @@
 use super::{Fault, HashSet, Kind, Leaf, Value};
 use crate::repr::low_word;
 
-#[path = "charset_define.rs"]
 mod definition;
 
 pub(super) fn charset_character(value: Value) -> Option<u32> {

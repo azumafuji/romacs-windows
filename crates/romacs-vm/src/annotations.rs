@@ -6,7 +6,6 @@ mod text;
 pub(crate) use text::{Place, PropertyRuns, PropertyText, key_boundary};
 mod yank;
 #[cfg(test)]
-#[path = "annotations/property_tests.rs"]
 mod tests;
 
 use defaults::{YANK_EXCLUDED, annotation_definition};

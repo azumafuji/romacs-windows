@@ -16,7 +16,6 @@
 //! is read by the scanner.
 use crate::syntax_scan::{Forw, ForwAt, Pos, Scan, ScanAt};
 
-#[path = "lists_backward.rs"]
 pub(crate) mod backward;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]

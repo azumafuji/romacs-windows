@@ -17,7 +17,7 @@
 #[cfg(test)] mod locals_ownership_tests;
 #[cfg(test)] mod plist_tests;
 #[cfg(test)] mod rest_tests;
-#[cfg(test)] #[path = "window_tests.rs"] mod window_tests;
+#[cfg(test)] mod window_tests;
 mod repr;
 mod ir;
 mod compile;
@@ -315,7 +315,7 @@ pub struct Vm {
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
     // GC_CLASS(Free)
     treesit_queries: treesit::query_memo::Memo,
-    /// The compiled `file-name-handler-alist` patterns (`regexp_plain.rs`).
+    /// The compiled `file-name-handler-alist` patterns (`regexp/plain.rs`).
     #[snapshot(at_rest)]
     // Compiled file-name patterns: no Value, so no collection drops them.
     // GC_CLASS(Free)

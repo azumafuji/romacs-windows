@@ -790,5 +790,4 @@ fn builder_status(status: std::process::ExitStatus) -> Result<String, String> {
 
 // World images require the Linux arena.
 #[cfg(all(test, target_os = "linux"))]
-#[path = "store/store_tests.rs"]
 mod tests;

@@ -6,7 +6,6 @@ use crate::char_table::{
 };
 use crate::prim::{Fault, Leaf};
 #[cfg(test)]
-#[path = "map_keymap_gc_tests.rs"]
 mod gc_tests;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]

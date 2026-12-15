@@ -5,15 +5,12 @@ use super::{Closure, Form, Result, Value, Vm, annotations, bytes, char_table, co
 pub(crate) use crate::bool_vector::BoolVector;
 pub(crate) use crate::numbers::bignum_ops::Bignum;
 #[cfg(test)]
-#[path = "string_cursor_tests.rs"]
 mod string_cursor_tests;
 mod arrays;
 pub(super) use arrays::ArraySource;
 mod lists;
 mod strings;
-#[path = "str_bytes.rs"]
 mod str_bytes;
-#[path = "string_cursor.rs"]
 mod string_cursor;
 pub(crate) use str_bytes::{INLINE_BYTES, StrBytes};
 

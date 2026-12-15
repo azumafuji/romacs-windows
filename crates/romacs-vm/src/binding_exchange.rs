@@ -145,5 +145,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "binding_exchange_tests.rs"]
 mod binding_exchange_tests;

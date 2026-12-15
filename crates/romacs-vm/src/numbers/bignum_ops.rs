@@ -793,5 +793,4 @@ pub(crate) fn bignum_add_i64(x: &Bignum, y: i64) -> IntResult {
 }
 
 #[cfg(test)]
-#[path = "bignum_ops_tests.rs"]
 mod tests;

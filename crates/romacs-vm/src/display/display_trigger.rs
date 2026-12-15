@@ -127,7 +127,7 @@ impl Vm {
         self.display_diagnostic(format!("display-trigger: a frame found current changed: {why}"));
     }
     /// Whether the host should build the frame a check found current, to
-    /// verify it (`romacs-display-check`, `display_check.rs`).
+    /// verify it (`romacs-display-check`, `display/display_check.rs`).
     pub fn trigger_verified(&mut self) -> bool {
         self.display_check()
     }

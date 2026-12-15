@@ -4,7 +4,6 @@ use super::{HashMap, HashSet, Slot, Value, Vm, expand, prim};
 use crate::data::Object;
 use crate::slots::Home;
 #[cfg(test)]
-#[path = "obarray_tests.rs"]
 mod tests;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]

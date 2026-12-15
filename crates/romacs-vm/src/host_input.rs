@@ -739,5 +739,4 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "host_input_tests.rs"]
 mod tests;
