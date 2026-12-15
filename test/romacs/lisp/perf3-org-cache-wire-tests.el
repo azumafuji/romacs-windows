@@ -175,6 +175,7 @@ Final paragraph line 2.
   (with-temp-buffer
     (insert "First.\n\nSecond.\n")
     (org-mode)
+    (org-element-cache-map #'identity :granularity 'element)
     (goto-char (point-min))
     (forward-line 2)
     (let* ((paragraph (org-element-at-point))
