@@ -465,18 +465,17 @@ impl Leaf<'_> {
         } else {
             let mut found = (u32::from(encoder.default), 1);
             for (rec_idx, slot) in &mut encoder.encoders {
-                if let Some(enc) = slot.as_ref() {
-                    if let Some(code) = self.encode_via_fast(enc, c)? {
-                        found = (code, enc.dim);
-                        break;
-                    }
-                    continue;
-                }
-                let code_point = self.charset_encode(*rec_idx, c)?;
-                *slot = self.snapshot_fast_charset(*rec_idx, false);
-                if let Some(code) = code_point {
-                    let dim = self.vm.charsets.records[*rec_idx].codes.dimension;
-                    found = (code, dim);
+                let (code, width) = if let Some(enc) = slot.as_ref() {
+                    (self.encode_via_fast(enc, c)?, enc.dim)
+                } else {
+                    let code = self.charset_encode(*rec_idx, c)?;
+                    *slot = self.snapshot_fast_charset(*rec_idx, false);
+                    (code, self.vm.charsets.records[*rec_idx].codes.dimension)
+                };
+                if let Some(code) = code {
+                    // A redefined charset can still match code zero with no
+                    // bytes to emit. Cache the default for that match too.
+                    if width != 0 { found = (code, width); }
                     break;
                 }
             }
@@ -635,6 +634,27 @@ mod tests {
             .unwrap(),
             Value::TRUE,
         );
+    }
+
+    #[test]
+    fn redefined_zero_width_charset_emits_the_default_even_on_cache_hits() {
+        let mut vm = Vm::new();
+        // Code zero encodes A as NUL until the width disappears. RAW uses
+        // tokens. WIDE takes the direct path and U+0141 evicts A's cache slot.
+        let result = vm.eval_source_raw(
+            r#"(progn
+                (define-charset-internal 'single 1 [0 255 0 0 0 0 0 0] nil nil nil nil nil nil nil nil ?A nil nil nil nil nil)
+                (define-coding-system-internal 'probe-single ?S 'charset '(single) nil nil nil nil nil ?X nil nil 'unix)
+                (let* ((raw (unibyte-string ?A ?A))
+                       (wide (string ?A ?A #x141 ?A ?A))
+                       (before (encode-coding-string raw 'probe-single)))
+                  (define-charset-internal 'single nil [0 0 0 0 0 0 0 0] nil nil nil nil nil nil nil nil ?A nil nil nil nil nil)
+                  (equal (list (vconcat before)
+                               (encode-coding-string raw 'probe-single)
+                               (encode-coding-string wide 'probe-single))
+                         '([0 0] "XX" "XXXXX"))))"#,
+        );
+        assert_eq!(result.unwrap(), Value::TRUE);
     }
 
     #[test]
