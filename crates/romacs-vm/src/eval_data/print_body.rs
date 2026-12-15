@@ -1,7 +1,7 @@
 //! The body of a printed Lisp value. Recursive elements go back through
 //! `print_object` for graph labels, nesting and quit checks.
 use super::{PrintFlag, PrintOptions, Unreadable};
-use crate::{HashSet, Result, Value, Vm, data, lstring};
+use crate::{Result, Value, Vm, data, lstring};
 use std::fmt::Write;
 
 impl Vm {
@@ -59,25 +59,36 @@ impl Vm {
 
     fn print_list_body(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
         if options.level.is_some_and(|n| depth + 1 > n) { return Ok("...".into()); }
-        let (car, cdr) = self.cons_pair(value)?;
-        if options.enabled(PrintFlag::Quoted) && let Ok((arg, end)) = self.cons_pair(cdr) && end == Value::NIL
+        let (mut car, mut cdr) = self.cons_pair(value)?;
+        if options.enabled(PrintFlag::Quoted) && let Some((arg, Value::NIL)) = self.cons_pair_if(cdr)
             && let Some(printed) = self.print_shorthand(car, arg, quoted, options, depth) { return printed; }
-        let mut parts = Vec::new();
-        let mut tail = value;
-        let mut seen = HashSet::default();
-        while tail.tag() == 3 {
-            if options.length.is_some_and(|n| parts.len() >= n) { parts.push("...".into()); return Ok(format!("({})", parts.join(" "))); }
-            if !seen.insert(tail.0) { return Err("circular list printing requires print-circle".into()); }
-            let (car, cdr) = self.cons_pair(tail)?;
-            parts.push(self.print_object(car, quoted, options, depth + 1)?);
-            tail = cdr;
-            if tail.tag() == 3 && options.graph.borrow().shared((0, tail.0)) {
-                parts.push(format!(". {}", self.print_object(tail, quoted, options, depth + 1)?));
-                tail = Value::NIL;
+        if options.length == Some(0) { return Ok("(...)".into()); }
+        let circle = options.enabled(PrintFlag::Circle);
+        let (mut tortoise, mut offset) = (value, 0);
+        let mut out = String::new();
+        out.push('(');
+        for count in 1usize.. {
+            out.push_str(&self.print_object(car, quoted, options, depth + 1)?);
+            if cdr == Value::NIL { break; }
+            out.push(' ');
+            if !cdr.tag_is(3) || (circle && options.graph.borrow().shared((0, cdr.0))) {
+                out.push_str(". ");
+                out.push_str(&self.print_object(cdr, quoted, options, depth + 1)?);
+                break;
             }
+            if options.length == Some(count) { out.push_str("..."); break; }
+            // print.c moves the tortoise at offsets 0, 2, 6, 14, ... before
+            // checking for a repeat. The offset itself is what Lisp sees.
+            if (count + 2).is_power_of_two() {
+                (tortoise, offset) = (cdr, count);
+            } else if cdr == tortoise {
+                let _ = write!(out, ". #{offset}");
+                break;
+            }
+            (car, cdr) = self.cons_pair(cdr)?;
         }
-        if tail != Value::NIL { parts.push(format!(". {}", self.print_object(tail, quoted, options, depth + 1)?)); }
-        Ok(format!("({})", parts.join(" ")))
+        out.push(')');
+        Ok(out)
     }
 
     fn print_atom(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
