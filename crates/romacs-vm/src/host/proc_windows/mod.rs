@@ -18,7 +18,7 @@ mod quote;
 mod registry;
 mod spawn;
 
-pub(crate) use children::{TERMINATED, ended, exited_now, forget, interrupt, terminate};
-pub(crate) use pipe::pipe;
+pub(crate) use children::{TERMINATED, ended, exited_now, forget, interrupt, let_go, terminate, wait, watch};
+pub(crate) use pipe::{child_input, pipe};
 pub(crate) use registry::{abort, add_null, add_reader, add_wake, add_writer, close, poll, read, wake, write};
 pub(crate) use spawn::{Spawn, spawn};

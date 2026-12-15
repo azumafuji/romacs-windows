@@ -71,8 +71,11 @@ fn every_byte_comes_before_the_end_and_none_hides_behind_would_block() {
     let mut theirs = std::fs::File::from(pipe.theirs);
     for size in [1, 4096, 40_000, 1] { theirs.write_all(&vec![b'x'; size]).unwrap(); }
     drop(theirs);
-    // Drained as `romacs--status-drain` drains: no wait between reads, until
-    // the first answer that is not a count of bytes.
+    // Readable first, as the drain runs once a source said so (the first
+    // read's completion comes on the reactor's thread, which a read at once
+    // can precede); then drained as `romacs--status-drain` drains: no wait
+    // between reads, until the first answer that is not a count of bytes.
+    assert_eq!(registry.poll(&[(key, READABLE)], 5_000), [READABLE]);
     let mut total = 0;
     let mut buf = [0; 4096];
     let end = loop {

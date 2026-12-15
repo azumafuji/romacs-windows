@@ -1162,7 +1162,6 @@ pub(crate) enum Select {
 }
 
 /// Where call_process sends a child stream.
-#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows makes a child yet"))]
 pub(crate) enum CallOutput {
     Pipe,
     Discard,

@@ -26,8 +26,10 @@ const CONTROL_C_EXIT: u32 = 0xC000_013A;
 impl Drop for Table {
     /// shut_down_emacs's kill_buffer_processes at the VM's end: each live
     /// child's job ends what it holds, as Unix hangs up a live child's
-    /// group, and the deleted children's handles close.
+    /// group, a `call-process` child's too (`end_waits`), and the deleted
+    /// children's handles close.
     fn drop(&mut self) {
+        self.end_waits();
         for channel in self.channels.values() {
             if channel.pidfd.is_some() && let Ok(pid) = u32::try_from(channel.pid) {
                 proc_windows::forget(pid);
@@ -40,9 +42,17 @@ impl Drop for Table {
 }
 
 impl Table {
-    /// A session's end: no `call-process` child is waited for yet.
-    #[expect(clippy::unused_self, reason = "the table is what Unix ends the waits of")]
-    pub(crate) fn end_waits(&mut self) {}
+    /// The `call-process` children parked turns wait for, ended at the
+    /// session's or the VM's end with their jobs, as Unix hangs up their
+    /// groups (SIGHUP), and let go.
+    pub(crate) fn end_waits(&mut self) {
+        for child in std::mem::take(&mut self.waits).into_values() {
+            if let Ok(pid) = u32::try_from(child.pid) {
+                let _ = proc_windows::terminate(pid, HUP);
+                proc_windows::forget(pid);
+            }
+        }
+    }
 }
 
 /// Whether PID is no longer Romacs's child to wait for: its exit taken now,
@@ -67,9 +77,14 @@ pub(crate) fn wait_status(pid: i32, _: bool) -> Option<i32> {
     Some(code.cast_signed())
 }
 
-/// Wait for PID to end: `call-process`'s, not available yet.
-pub(crate) fn wait_blocking(_: i32) -> io::Result<i32> {
-    Err(unavailable("Waiting for a process to end is"))
+/// Wait for child PID to end, in place, and take its exit code: what
+/// `call-process` asks once its wait saw the end.
+///
+/// # Errors
+/// PID is no child of Romacs's: ECHILD, as `waitpid` says.
+pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
+    let code = u32::try_from(pid).ok().and_then(proc_windows::wait).ok_or_else(|| crate::host::c_error(libc::ECHILD))?;
+    Ok(code.cast_signed())
 }
 
 /// SIGNAL to child PID (or its group, PID negated, which is the same here):

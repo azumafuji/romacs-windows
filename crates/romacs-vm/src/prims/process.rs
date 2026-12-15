@@ -416,12 +416,14 @@ fn byte_list(cx: &Leaf<'_>, list: Value) -> std::result::Result<Vec<Vec<u8>>, Fa
     Ok(out)
 }
 
+// VERBATIM non-nil: the program is a shell Lisp names (`w32-system-shells`),
+// which takes a switch and one command as written on Windows.
 defsubr! { name = "romacs--proc-spawn", gnu = "process.c:2201", effect = Global,
-fn proc_spawn(cx, process: Value, argv: Value, env: Value, dir: Value, stderrproc: Value) {
+fn proc_spawn(cx, process: Value, argv: Value, env: Value, dir: Value, stderrproc: Value; optional verbatim: Value) {
     let argv = byte_list(cx, argv)?;
     let env = byte_list(cx, env)?;
     let dir = cx.string_view(dir)?.bytes().to_vec();
-    cx.process_spawn(process, &argv, &env, &dir, stderrproc)
+    cx.process_spawn(process, &argv, &env, &dir, stderrproc, verbatim != Value::NIL)
 }}
 
 defsubr! { name = "romacs--proc-pty", gnu = "process.c:2380", effect = Global,
@@ -640,17 +642,17 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 // OUTPUT: `pipe', nil (discard) or a file name; ERROR: t (with output), nil
 // or a file name; TOKEN: the caller's fresh cons, registered as its quit's
 // token if the wait quits with output read, so the caller owns it before
-// the wait can publish it (`romacs--call-process-retire').  Its waits are
-// parks (prim/leaf/call_process_wait.rs).
+// the wait can publish it (`romacs--call-process-retire'); VERBATIM as
+// `romacs--proc-spawn''s.  Its waits are parks (prim/leaf/call_process_wait.rs).
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
-fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Step {
-    crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, token], call_process_spawn)
+fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value; optional verbatim: Value) -> Step {
+    crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, verbatim, token], call_process_spawn)
 }}
 
 /// `romacs--call-process-run''s child, spawned from its ARGS: its pid and
 /// output pipe, or None when the call does not wait for it.
 fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<Option<(i32, Option<crate::subprocess::endpoint::Endpoint>)>, Fault> {
-    let &[argv, env, dir, infile, output, error, wait, token] = args else { unreachable!("eight arguments") };
+    let &[argv, env, dir, infile, output, error, wait, verbatim, token] = args else { unreachable!("nine arguments") };
     if !matches!(cx.kind(token), Kind::Cons) { return Err(Fault::Wrong("consp", token)); }
     let argv = byte_list(cx, argv)?;
     let env = byte_list(cx, env)?;
@@ -658,7 +660,7 @@ fn call_process_spawn(cx: &mut Leaf<'_>, args: &[Value]) -> std::result::Result<
     let infile = cx.string_view(infile)?.bytes().to_vec();
     let output = if output == Value::TRUE { CallOutput::Pipe } else { call_output(cx, output)? };
     let error = call_output(cx, error)?;
-    cx.call_process_spawn(&argv, &env, &dir, &infile, output, error, wait != Value::NIL)
+    cx.call_process_spawn(&argv, &env, &dir, &infile, output, error, wait != Value::NIL, verbatim != Value::NIL)
 }
 
 // The quit `romacs--call-process-run' took in its wait, raised again once

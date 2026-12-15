@@ -15,6 +15,8 @@
 //!   resumed; a child that cannot be assigned is ended before it runs.
 //! - **The program is the full path Lisp resolved** (`exec-path`,
 //!   `exec-suffixes`), given as the application name: nothing is searched.
+//!   A batch file runs through this system's cmd.exe, as Windows would run
+//!   it, by std's rule for its line (`quote`).
 //! - Its own process group, so Ctrl-Break reaches it alone; the editor's
 //!   console when it has one, else a hidden one of its own.
 use super::{children, job, quote, registry};
@@ -28,6 +30,7 @@ use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HAN
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CSTR_LESS_THAN, CompareStringOrdinal};
 use windows_sys::Win32::System::Console::GetConsoleProcessList;
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, InitializeProcThreadAttributeList,
@@ -47,6 +50,9 @@ pub(crate) struct Spawn<'a> {
     pub dir: &'a [u8],
     /// The child's standard input, output and error.
     pub stdio: [&'a OwnedHandle; 3],
+    /// The program is a shell Lisp names (`w32-system-shells`): given a
+    /// switch and one command, that command goes as written (`command`).
+    pub verbatim: bool,
 }
 
 /// Romacs's spawns, one at a time, so none sees another's inheritable
@@ -59,8 +65,8 @@ static SPAWNING: Mutex<()> = Mutex::new(());
 /// returns, its job with it.
 ///
 /// # Errors
-/// A name or argument Windows cannot be given; a batch file or cmd.exe,
-/// whose own rules a later phase follows; Windows's error from the calls.
+/// A name or argument Windows cannot be given, or that its program's rule
+/// cannot carry (`quote`); Windows's error from the calls.
 // HOST(acquisition): starts a child process
 pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<(u32, SourceKey)> {
     crate::host::record::gate(|| format!("run {}", String::from_utf8_lossy(spec.program)))?;
@@ -82,11 +88,9 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<(u32, SourceKey)> {
 /// `CreateProcessW` for SPEC, in JOB: the child's process handle and id.
 fn start(spec: &Spawn<'_>, job: &OwnedHandle) -> io::Result<(OwnedHandle, u32)> {
     let program = program_path(spec.program)?;
-    refuse_interpreters(&program)?;
     let args = spec.args.iter().map(|arg| units(arg).ok_or_else(|| refused("an argument is not text Windows can take")))
         .collect::<io::Result<Vec<Vec<u16>>>>()?;
-    let mut line = quote::command_line(&program, &args)?;
-    let mut application = program;
+    let (mut application, mut line) = command(spec.program, program, &args, spec.verbatim)?;
     application.push(0);
     let mut dir = plain(spec.dir).ok_or_else(|| refused("the working directory has no name a program takes"))?;
     dir.push(0);
@@ -149,16 +153,43 @@ fn program_path(name: &[u8]) -> io::Result<Vec<u16>> {
     to_windows(name).map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, why.to_string()))
 }
 
-/// A batch file or cmd.exe refused: each reads its line by cmd's rules, not
-/// the C runtime's, and Romacs gives them their own line later (T-PROC-C).
-fn refuse_interpreters(program: &[u16]) -> io::Result<()> {
-    let file = program.rsplit(|&unit| unit == u16::from(b'\\')).next().unwrap_or(program);
+/// What `CreateProcessW` runs for PROGRAM (NAME's form), and its line: a
+/// batch file through this system's cmd.exe by std's rule, its plain name
+/// in the line (cmd reads no verbatim one); a shell Lisp names (VERBATIM)
+/// given a switch and one command, that command as written; any other, a
+/// shell given other arguments too, by the C runtime's rule, each argument
+/// whole.
+fn command(name: &[u8], program: Vec<u16>, args: &[Vec<u16>], verbatim: bool) -> io::Result<(Vec<u16>, Vec<u16>)> {
+    let file = program.rsplit(|&unit| unit == u16::from(b'\\')).next().unwrap_or(&program);
     let file = String::from_utf16_lossy(file);
-    let batch = std::path::Path::new(&file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"));
-    if batch || file.eq_ignore_ascii_case("cmd.exe") {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "Running batch files and cmd.exe as processes is not available on Windows yet"));
+    if std::path::Path::new(&file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd")) {
+        let script = plain(name).ok_or_else(|| refused("a batch file has no name cmd.exe can read"))?;
+        return Ok((command_prompt()?, quote::batch_line(&script, args)?));
     }
-    Ok(())
+    let line = match args {
+        [switch, command] if verbatim => quote::verbatim_line(&program, switch, command)?,
+        args => quote::command_line(&program, args)?,
+    };
+    Ok((program, line))
+}
+
+/// This system's cmd.exe, in the system folder Windows reports, as std
+/// finds it to run a batch file: never by `PATH` or the environment.
+fn command_prompt() -> io::Result<Vec<u16>> {
+    let mut folder = vec![0u16; 260];
+    loop {
+        let size = u32::try_from(folder.len()).map_err(io::Error::other)?;
+        // UNSAFE(std does not report the system folder)
+        // SAFETY: a buffer of SIZE units, which the call writes at most.
+        let written = unsafe { GetSystemDirectoryW(folder.as_mut_ptr(), size) } as usize;
+        if written == 0 { return Err(io::Error::last_os_error()); }
+        if written < folder.len() {
+            folder.truncate(written);
+            folder.extend("\\cmd.exe".encode_utf16());
+            return Ok(folder);
+        }
+        folder.resize(written, 0);
+    }
 }
 
 fn refused(why: &str) -> io::Error {

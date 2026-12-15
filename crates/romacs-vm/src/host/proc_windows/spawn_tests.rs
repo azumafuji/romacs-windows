@@ -1,6 +1,6 @@
 //! What a child is given: its environment by Lisp's precedence and
 //! Windows's comparison, the plain names a working directory takes, and the
-//! programs refused until their own rules come.
+//! program and line each kind of program gets.
 use super::*;
 
 fn block(entries: &[&str]) -> Vec<String> {
@@ -33,10 +33,24 @@ fn a_plain_name_is_given_only_where_it_names_the_same_file() {
 }
 
 #[test]
-fn batch_files_and_cmd_are_refused_until_their_own_rules_come() {
-    let wide = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
-    for program in ["C:\\x\\run.BAT", "C:\\x\\run.cmd", "C:\\Windows\\System32\\CMD.EXE"] {
-        assert!(refuse_interpreters(&wide(program)).is_err(), "{program}");
+fn each_kind_of_program_gets_its_own_line() {
+    let text = |units: &[u16]| String::from_utf16(units.strip_suffix(&[0]).unwrap_or(units)).unwrap();
+    let run = |name: &str, verbatim: bool| {
+        let (application, line) = command(name.as_bytes(), plain(name.as_bytes()).unwrap(), &[b"/c".map(u16::from).to_vec(), "echo \"a b\"".encode_utf16().collect()], verbatim).unwrap();
+        (text(&application), text(&line))
+    };
+    // A batch file, whatever case its suffix has: this system's cmd.exe, by std's rule.
+    for name in ["c:/x/run.BAT", "c:/x/run.cmd"] {
+        let (application, line) = run(name, false);
+        assert!(application.to_ascii_lowercase().ends_with("\\system32\\cmd.exe"), "{application}");
+        assert!(line.starts_with("cmd.exe /e:ON /v:OFF /d /c \"\"C:\\x\\run."), "{line}");
     }
-    assert!(refuse_interpreters(&wide("C:\\x\\cmdline.exe")).is_ok());
+    // A shell Lisp names: its command verbatim; the same program not named, by the C runtime's rule.
+    assert_eq!(run("c:/Windows/System32/CMD.EXE", true).1, r#""C:\Windows\System32\CMD.EXE" /s /c "echo "a b"""#);
+    assert_eq!(run("c:/Windows/System32/CMD.EXE", false).1, r#""C:\Windows\System32\CMD.EXE" /c "echo \"a b\"""#);
+    assert_eq!(run("c:/x/cmdline.exe", false).0, "C:\\x\\cmdline.exe");
+    // A shell given more than a switch and a command: each argument whole, never joined into one line.
+    let (_, line) = command(b"c:/Windows/System32/CMD.EXE", plain(b"c:/Windows/System32/CMD.EXE").unwrap(),
+                            &[b"/c".map(u16::from).to_vec(), "dir".encode_utf16().collect(), r"C:\Program Files".encode_utf16().collect(), Vec::new()], true).unwrap();
+    assert_eq!(text(&line), r#""C:\Windows\System32\CMD.EXE" /c dir "C:\Program Files" """#);
 }

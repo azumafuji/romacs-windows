@@ -15,7 +15,7 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 
 /// The exit codes Romacs ends a child with: this, with the signal (1, 9 or
 /// 15) in the low byte. A Romacs code (NTSTATUS's customer bit, "RM"), so a
@@ -140,6 +140,38 @@ pub(crate) fn terminate(pid: u32, signal: i32) -> io::Result<()> {
     job::kill(&child.job, TERMINATED | (signal.cast_unsigned() & 0xff))?;
     child.ended_by = Some(signal);
     Ok(())
+}
+
+/// A new wait source for child PID's exit, as a pidfd is on Linux: its own
+/// registration of a duplicate of the child's process handle, owned by the
+/// caller. None for a pid that is no child of Romacs's.
+// HOST(acquisition): a duplicate handle and its registration
+pub(crate) fn watch(pid: u32) -> Option<io::Result<SourceKey>> {
+    let process = children().get(&pid).map(|child| child.process.try_clone())?;
+    Some(process.and_then(registry::add_process))
+}
+
+/// Child PID, started not to be waited for (`call-process`'s destination
+/// 0), let go of now: its job no longer ends it when closed, so it outlives
+/// the call and this session, as Linux's does. If Windows refuses, it stays
+/// one this session ends, and the refusal is reported.
+// HOST(escape): a child's processes no longer end with its job
+pub(crate) fn let_go(pid: u32) {
+    let released = children().get(&pid).map(|child| job::release(&child.job));
+    if let Some(Err(error)) = released {
+        let _ = writeln!(io::stderr(), "romacs: child {pid} could not be let go ({error}); it ends with this session");
+    }
+}
+
+/// Child PID's exit code, waited for in place: `ended`'s, once it exited.
+/// None for a pid that is no child of Romacs's.
+// HOST(block): waits for a child to exit
+pub(crate) fn wait(pid: u32) -> Option<u32> {
+    let process = children().get(&pid).map(|child| child.process.try_clone())?.ok()?;
+    // UNSAFE(std's Child alone waits on a process handle, and this one is no Child)
+    // SAFETY: a duplicate of the child's process handle, open while it is waited on.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), INFINITE) };
+    ended(pid)
 }
 
 /// Let go of child PID at its VM's end: its handles close, and its job, if

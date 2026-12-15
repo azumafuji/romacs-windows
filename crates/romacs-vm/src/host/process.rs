@@ -343,11 +343,17 @@ pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
     rustix::process::pidfd_open(rustix::process::Pid::from_raw(pid)?, rustix::process::PidfdFlags::empty()).ok()
 }
 
-/// No endpoint tells a process's end on Windows yet.
-// HOST(pure): does nothing
+/// A wait source for child PID's exit, readable once it exits, as Linux's
+/// pidfd: its own registration, owned by the caller
+/// (`proc_windows::watch`). None for no child of Romacs's, or a watch that
+/// failed: its wait then asks every tick.
+// HOST(acquisition): a wait source made
 #[cfg(windows)]
-pub fn pidfd_open(_: i32) -> Option<crate::subprocess::endpoint::Endpoint> {
-    None
+pub fn pidfd_open(pid: i32) -> Option<crate::subprocess::endpoint::Endpoint> {
+    use crate::subprocess::endpoint::{Endpoint, Registration};
+    gate(|| format!("pidfd {pid}")).ok()?;
+    let key = super::proc_windows::watch(u32::try_from(pid).ok()?)?.ok()?;
+    Some(Endpoint::Source(Registration(key)))
 }
 
 /// The process umask, from /proc/self/status (GNU reads it once at

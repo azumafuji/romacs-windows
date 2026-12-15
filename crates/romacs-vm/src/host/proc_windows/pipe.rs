@@ -62,3 +62,13 @@ pub(crate) fn pipe(ours_reads: bool) -> io::Result<Pipe> {
     let theirs = unsafe { OwnedHandle::from_raw_handle(theirs) };
     Ok(Pipe { ours, theirs })
 }
+
+/// A file a child reads as its standard input, PATH (`host::file_path`'s):
+/// this process reads none of it, as Unix's `open_child_input`. Not
+/// inheritable, as every handle Romacs keeps: the spawn gives the child its
+/// own duplicate.
+// HOST(acquisition): opens a file a child reads as its standard input
+pub(crate) fn child_input(path: &std::path::Path) -> io::Result<OwnedHandle> {
+    crate::host::record::gate(|| format!("child input {}", path.display()))?;
+    std::fs::File::open(path).map(OwnedHandle::from)
+}

@@ -1,8 +1,8 @@
 //! What makes a process or a pipe on Windows, and signals or ends one: a
 //! child started with `CreateProcessW` on pipes, as Unix's
-//! (`make_unix.rs`) on its descriptors. A terminal, a socket and
-//! `call-process` are refused yet, with the `file-error` a failed one
-//! signals.
+//! (`make_unix.rs`) on its descriptors, and `call-process`'s child on its
+//! input file and its output. A terminal and a socket are refused yet, with
+//! the `file-error` a failed one signals.
 //!
 //! A process asked for with a pseudoterminal gets pipes, as on Unix when no
 //! pty can be allocated: `process-tty-name` then says nil.
@@ -26,8 +26,9 @@ impl Leaf<'_> {
     }
     /// create_process: spawn ARGV (encoded strings, the program's absolute
     /// name first) with ENV in DIR, on pipes; STDERRPROC's pipe takes the
-    /// child's standard error, else its output does.
-    pub(crate) fn process_spawn(&mut self, proc: Value, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], stderrproc: Value) -> Out {
+    /// child's standard error, else its output does. VERBATIM: the program
+    /// is a shell Lisp names, a switch and one command taken as written.
+    pub(crate) fn process_spawn(&mut self, proc: Value, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], stderrproc: Value, verbatim: bool) -> Out {
         self.process(proc)?;
         let Some((program, args)) = argv.split_first() else { return Err(Fault::Error("No program to run".into())) };
         let input = proc_windows::pipe(false).map_err(|e| self.file_errno("Creating pipe", &e))?;
@@ -39,7 +40,7 @@ impl Leaf<'_> {
         let run = self.sym("run");
         self.process_mut(proc).set(Slot::Status, run);
         let stdio = [&input.theirs, &output.theirs, error.as_ref().unwrap_or(&output.theirs)];
-        let spec = proc_windows::Spawn { program, args, env, dir, stdio };
+        let spec = proc_windows::Spawn { program, args, env, dir, stdio, verbatim };
         let (pid, exit) = proc_windows::spawn(&spec).map_err(|e| self.file_errno("Spawning child process", &e))?;
         // The child's ends close here once it has its own, so the end of its output can come.
         drop((input.theirs, output.theirs, error));
@@ -102,11 +103,56 @@ impl Leaf<'_> {
         self.process(proc)?;
         Err(self.refused(if server { "make server process failed" } else { "make client process failed" }, "Network connections are", contact))
     }
-    /// call_process's child: refused yet.
+    /// call_process's child, as Unix's (`make_unix.rs`): ARGV with ENV in
+    /// DIR reading INFILE (a Lisp name, `null-device` too), its output to a
+    /// pipe, the null device or a file made anew, its errors with it or to
+    /// their own; in a job of its own. Its pid and output pipe; or None when
+    /// the call does not WAIT (destination 0): its job lets go at once, so it
+    /// outlives the call and this session, as Linux's, and the reaper of
+    /// deleted children takes its exit. Its wait watches its exit by a
+    /// source of its own (`host::pidfd_open`), the spawn's closed here.
     #[expect(clippy::too_many_arguments, reason = "Unix's, which takes them all")]
-    pub(crate) fn call_process_spawn(&mut self, _: &[Vec<u8>], _: &[Vec<u8>], _: &[u8], _: &[u8],
-                                     _: CallOutput, _: CallOutput, _: bool) -> Result<Option<(i32, Option<Endpoint>)>> {
-        Err(self.refused("Spawning child process", "Synchronous processes are", Value::NIL))
+    pub(crate) fn call_process_spawn(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
+                                     output: CallOutput, error: CallOutput, wait: bool, verbatim: bool) -> Result<Option<(i32, Option<Endpoint>)>> {
+        let Some((program, rest)) = argv.split_first() else { return Err(Fault::Error("No program to run".into())) };
+        let input = crate::host::file_path(infile.to_vec()).and_then(|path| proc_windows::child_input(&path)).map_err(|e| {
+            let name = self.make_string(infile.to_vec(), false);
+            self.file_errno_value("Opening process input file", &e, name)
+        })?;
+        let mut reader = None;
+        let out = if let Some(handle) = self.child_output(output, "Opening process output file")? { handle } else {
+            let pipe = proc_windows::pipe(true).map_err(|e| self.file_errno("Creating process pipe", &e))?;
+            reader = Some(self.source(proc_windows::add_reader(pipe.ours), "Creating process pipe")?);
+            pipe.theirs
+        };
+        let err = match error { CallOutput::Same => None, spec => self.child_output(spec, "Cannot redirect stderr")? };
+        let stdio = [&input, &out, err.as_ref().unwrap_or(&out)];
+        let spec = proc_windows::Spawn { program, args: rest, env, dir, stdio, verbatim };
+        let (pid, exit) = proc_windows::spawn(&spec).map_err(|e| self.file_errno("Spawning child process", &e))?;
+        drop((input, out, err, Registration(exit)));
+        let Ok(pid) = i32::try_from(pid) else {
+            proc_windows::forget(pid);
+            return Err(Fault::Error("A child's process id out of range".into()));
+        };
+        if !wait {
+            proc_windows::let_go(pid.cast_unsigned());
+            self.vm.subprocesses.deleted.push((pid, None));
+            return Ok(None);
+        }
+        Ok(Some((pid, reader)))
+    }
+    /// A call-process child's output end for SPEC: the null device for a
+    /// discard, the file SPEC names made anew (the error of WHAT if it
+    /// cannot be), or None for a pipe.
+    fn child_output(&mut self, spec: CallOutput, what: &str) -> Result<Option<OwnedHandle>> {
+        Ok(match spec {
+            CallOutput::Discard => Some(crate::host::open_output(r"\\.\NUL", crate::host::OpenOptions::new().write(true))
+                .map_err(|e| self.file_errno("Opening null device", &e))?.into()),
+            CallOutput::File(name) => Some(crate::host::file_path(name.clone())
+                .and_then(|path| crate::host::open_output(path, crate::host::OpenOptions::new().write(true).create(true).truncate(true)))
+                .map_err(|e| { let file = self.make_string(name, false); self.file_errno_value(what, &e, file) })?.into()),
+            CallOutput::Pipe | CallOutput::Same => None,
+        })
     }
     /// process_send_signal: SIGNO to PROC's child, if it runs, through what
     /// Windows has for it (`subprocess::signal`); a signal with no

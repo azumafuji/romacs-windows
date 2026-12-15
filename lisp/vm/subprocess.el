@@ -266,7 +266,7 @@ GNU process.c Fmake_process."
                 (romacs--setup-process-coding-systems proc)
                 (romacs--proc-spawn proc (nreverse argv)
                                     (romacs--environment-block current-dir)
-                                    (romacs--encode-file current-dir) stderrproc))
+                                    (romacs--encode-file current-dir) stderrproc (and (fboundp 'w32-system-shell-p) (w32-system-shell-p program))))
             (romacs--setup-process-coding-systems proc)
             (romacs--proc-pty proc)))
       ;; start_process_unwind: a process that did not start is removed.
@@ -1112,7 +1112,7 @@ GNU callproc.c Fcall_process."
                     (let ((name (expand-file-name infile (romacs--current-directory))))
                       (or (stringp name) (signal 'wrong-type-argument (list 'stringp name)))
                       name)
-                  "/dev/null")))
+                  (if (eq system-type 'windows-nt) "//./NUL" "/dev/null")))) ; callproc.c's NULL_DEVICE
     (setq infile (romacs--remove-slash-colon infile))
     (if (not (file-readable-p infile))
         ;; emacs_open failing: report_file_error ("Opening process input file").
@@ -1195,7 +1195,7 @@ what `find-operation-coding-system' sees after the operation."
             (progn
               (setq result (romacs--call-process-run argv (romacs--environment-block current-dir)
                                                      (romacs--encode-file current-dir) infile
-                                                     output stderr (not (integerp buffer)) token))
+                                                     output stderr (not (integerp buffer)) token (and (fboundp 'w32-system-shell-p) (w32-system-shell-p program))))
               (if (integerp buffer)
                   nil
                 (save-current-buffer
@@ -1276,7 +1276,7 @@ GNU callproc.c Fcall_process_region."
               (if (null start)
                   (progn (widen) (delete-region (point-min) (point-max)))
                 (delete-region start end)))
-          (romacs--call-process program (romacs--encode-file (or infile "/dev/null"))
+          (romacs--call-process program (romacs--encode-file (or infile (if (eq system-type 'windows-nt) "//./NUL" "/dev/null")))
                                 buffer display args
                                 (cons program (cons infile (cons buffer (cons display args))))))
       (if tempfile (delete-file tempfile)))))

@@ -179,6 +179,19 @@ impl Vm {
             let suffixes: Vec<Value> = [".exe", ".com", ".bat", ".cmd", ".btm", ""].iter().map(|s| vm.make_lisp_string(s.as_bytes().to_vec(), false)).collect();
             let suffixes = vm.list_value(&suffixes);
             vm.declare_special_raw("exec-suffixes", suffixes);
+            // init_callproc's shell is SHELL, else /bin/sh (forwarded.rs).
+            // With no SHELL, Windows names its command interpreter in
+            // ComSpec, else cmd.exe found on `exec-path`; such a system
+            // shell takes `/c`, the first value of `shell-command-switch`,
+            // which simple.el's defcustom keeps. A SHELL set keeps both.
+            if crate::host::per_process_env("SHELL").is_none() {
+                let shell = crate::host::per_process_env("ComSpec").map_or_else(|| b"cmd.exe".to_vec(), |path| crate::host::lisp_name(&path));
+                let multibyte = !shell.is_ascii();
+                let shell = vm.make_lisp_string(shell, multibyte);
+                vm.declare_special_raw("shell-file-name", shell);
+                let switch = vm.make_lisp_string(b"/c".to_vec(), false);
+                vm.declare_special_raw("shell-command-switch", switch);
+            }
         }
         // keyboard.c:13843: the command that entered the innermost
         // minibuffer, which read_minibuf binds (lisp/vm/minibuf.el).

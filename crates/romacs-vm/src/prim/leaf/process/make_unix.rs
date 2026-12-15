@@ -6,9 +6,11 @@ use std::os::fd::{AsFd, OwnedFd};
 
 impl Leaf<'_> {
     /// create_process: spawn ARGV (encoded strings) with ENV in DIR, wiring
-    /// pipes or a pty per PROC's pty flags and STDERRPROC's pipe.
+    /// pipes or a pty per PROC's pty flags and STDERRPROC's pipe. A child
+    /// takes its arguments as a vector here: Windows's verbatim shell line
+    /// (the last argument) has no Unix counterpart.
     // SMELL(long-function): GNU's create_process, as it was before it moved here
-    pub(crate) fn process_spawn(&mut self, proc: Value, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], stderrproc: Value) -> Out {
+    pub(crate) fn process_spawn(&mut self, proc: Value, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], stderrproc: Value, _: bool) -> Out {
         let (pty_in, pty_out) = { let p = self.process(proc)?; (p.pty_in, p.pty_out) };
         let mut pty = None;
         if pty_in || pty_out {
@@ -307,8 +309,10 @@ impl Leaf<'_> {
     /// output), nil (discard) or a file. With WAIT nil, record the child
     /// for reaping and return None; else its pid and the pipe its output
     /// comes from (OUTPUT `pipe'), for `call_process_wait'.
+    /// Windows's verbatim shell line (the last argument) has no counterpart.
+    #[expect(clippy::too_many_arguments, reason = "the call's own: Windows also takes its shell line")]
     pub(crate) fn call_process_spawn(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
-                                     output: CallOutput, error: CallOutput, wait: bool) -> Result<Option<(i32, Option<OwnedFd>)>> {
+                                     output: CallOutput, error: CallOutput, wait: bool, _: bool) -> Result<Option<(i32, Option<OwnedFd>)>> {
         use std::os::unix::ffi::OsStrExt;
         let path = |b: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b));
         let input = crate::host::open_child_input(path(infile)).map_err(|e| {
