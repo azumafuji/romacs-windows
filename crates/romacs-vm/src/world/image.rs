@@ -51,7 +51,7 @@ impl Vm {
         }
         // A leaf read kept for a list scan's rerun belongs to one live
         // stop for Lisp, whose id means nothing after a restore.
-        self.forget_kept_reads();
+        self.objects.forget_kept_reads();
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.

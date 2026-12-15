@@ -767,12 +767,12 @@ impl Leaf<'_> {
     }
 }
 
-impl Vm {
+impl crate::table::Table<data::Object> {
     /// Drop every buffer's leaf read kept for a list scan's rerun
     /// (`syntax_index::forward`): one belongs to a live stop for Lisp, and
     /// an image holds none. How many there were.
     pub(crate) fn forget_kept_reads(&self) -> usize {
-        self.objects.iter().filter(|object| match object {
+        self.iter().filter(|object| match object {
             data::Object::Buffer(buffer) => {
                 let text: &crate::text::Text = buffer;
                 text.syntax.borrow_mut().forget_kept_read()

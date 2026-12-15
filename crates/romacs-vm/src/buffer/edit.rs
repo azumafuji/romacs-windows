@@ -439,7 +439,7 @@ impl Vm {
         if let Some(o) = replacement {
             self.objects.treesit_replace_buffer(index, buffer, o);
             self.adopt_overlays(buffer, overlays)?;
-            self.setup_buffer_process_decoder(buffer)?;
+            crate::prim::Leaf::new(self).setup_buffer_process_decoder(buffer)?;
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
     }
