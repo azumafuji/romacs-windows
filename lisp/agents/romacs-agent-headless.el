@@ -29,10 +29,6 @@
 
 (require 'romacs-init-load)
 
-(declare-function romacs--activate-packages "romacs-loadup-bootstrap" ())
-(declare-function romacs--after-init "romacs-loadup-bootstrap" ())
-(defvar romacs-loadup-delayed-init-variables)
-
 (defconst romacs-agent-headless--failure-most 4096
   "The most characters of what failed that hello tells: a welcome stays
 far below the protocol's message limit.")
@@ -47,47 +43,17 @@ service (`romacs-agent-service-init-failure', cut to
     (setq romacs-agent-service-init-failure
           (substring all 0 (min (length all) romacs-agent-headless--failure-most)))))
 
-(defmacro romacs-agent-headless--step (what &rest body)
-  "Run BODY, a startup step; an error in it is said as WHAT failing
-\(`romacs-agent-headless--failed') and the next step goes on."
-  (declare (indent 1))
-  `(condition-case err (progn ,@body)
-     (error (romacs-agent-headless--failed ,what (error-message-string err)))))
-
-(defun romacs-agent-headless--load-init ()
-  "Take the GUI's per-user steps before its first frame: its per-user
-directory (`romacs-init-directory') as `user-emacs-directory', the
-settings computed from it again (`romacs-loadup-delayed-init-variables',
-the packages' directory among them), the saved settings, the installed
-packages, its init.el through `romacs-init-load', then the end of
-initialization (`romacs--after-init'), which a batch start took before
-any of them: only what they put on `after-init-hook' runs now.  A step
-that fails is said (`romacs-agent-headless--failed') and the next goes
-on."
-  (let ((file (expand-file-name "init.el" (romacs-init-directory)))
-        (after-init-hook nil))
-    (setq user-emacs-directory (romacs-init-directory) user-init-file file)
-    (romacs-agent-headless--step "per-user settings"
-      (let ((user-emacs-directory-warning nil))
-        (mapc #'custom-reevaluate-setting romacs-loadup-delayed-init-variables)))
-    (romacs-agent-headless--step "packages"
-      (when (fboundp 'romacs--activate-packages) (romacs--activate-packages)))
-    (when (file-exists-p file)
-      (when-let* ((said (romacs-init-load file)))
-        (romacs-agent-headless--failed "init" said)))
-    (romacs-agent-headless--step "after-init-hook" (romacs--after-init))))
-
 ;;;###autoload
 (defun romacs-agent-headless-run ()
   "Serve this machine's agent sessions with no frame, until killed.
-Load the user's init files (`romacs-agent-headless--load-init'), start
+Load the user's init files (`romacs-init-load-for-batch'), start
 the agents service on its sockets unless the init did
 \(`romacs-agent-service-start'), restore the recorded sessions a turn at
 a time, attaching to each whose host runs (`romacs-agent-restore-soon';
 a failure is reported and serving goes on), then wait for input forever,
 so that connections, hosts and timers are served.  A socket a kill left
 is replaced as stale at the next start."
-  (romacs-agent-headless--load-init)
+  (romacs-init-load-for-batch #'romacs-agent-headless--failed)
   (unless romacs-agent-service--listeners
     (romacs-agent-service-start))
   (message "romacs-agent-headless: serving %s" (romacs-agent-service-socket))
