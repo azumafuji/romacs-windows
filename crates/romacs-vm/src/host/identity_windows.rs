@@ -16,10 +16,10 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, ACL_REVISION, AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken, InitializeAcl, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
-    GetSecurityDescriptorLength,
+    GetSecurityDescriptorControl, GetSecurityDescriptorLength,
     GetTokenInformation, LookupAccountSidW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, SecurityIdentification, SetKernelObjectSecurity, TOKEN_DUPLICATE, TOKEN_QUERY, TokenUser,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SecurityIdentification, SetKernelObjectSecurity,
+    SetSecurityDescriptorControl, TOKEN_DUPLICATE, TOKEN_QUERY, TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
@@ -397,6 +397,8 @@ pub(in super::super) fn rules_text(file: &File) -> io::Result<String> {
 /// this may let others in, as a mode never does; but a text with no list,
 /// which lets everyone do everything, or of no file is refused. If the file
 /// does not have just these after, it gets those it had, and it is an error.
+/// Entries marked inherited stay as given, those of another folder too,
+/// until the folder the file is in passes its own down again.
 // HOST(escape): changes a file's metadata others see
 pub(in super::super) fn set_rules_text(file: &File, text: &str) -> io::Result<()> {
     let wanted = described(text)?;
@@ -420,9 +422,28 @@ fn described(text: &str) -> io::Result<Allocated> {
     Ok(descriptor)
 }
 
-/// Give FILE the list of DESCRIPTOR, which TEXT writes.
+/// Give FILE the list of DESCRIPTOR, which TEXT writes. A list that says it
+/// follows its folder's by automatic inheritance (`D:AI`, as Windows gives
+/// most files) keeps saying so only when DESCRIPTOR asks for it:
+/// `SetKernelObjectSecurity` sets the entries as given but drops that mark,
+/// and a list read back without it is not the one given.
 fn give(file: &File, descriptor: &Allocated, text: &str) -> io::Result<()> {
+    keep_auto_inherited(descriptor)?;
     set(file, descriptor.0, if text.starts_with("D:P") { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION })
+}
+
+/// Have DESCRIPTOR, when its list is marked as inherited automatically, ask
+/// that the mark be kept (`SE_DACL_AUTO_INHERIT_REQ`). The entries are set as
+/// given either way, and what a folder holds keeps its own.
+fn keep_auto_inherited(descriptor: &Allocated) -> io::Result<()> {
+    let (mut control, mut revision) = (0, 0);
+    // UNSAFE(std has no access rules: a descriptor's control bits are read by a system call)
+    // SAFETY: DESCRIPTOR is a whole one Windows made; CONTROL and REVISION are live locals the call fills.
+    status(unsafe { GetSecurityDescriptorControl(descriptor.0, &raw mut control, &raw mut revision) })?;
+    if control & SE_DACL_AUTO_INHERITED == 0 { return Ok(()); }
+    // UNSAFE(std has no access rules: a descriptor's control bits are set by a system call)
+    // SAFETY: DESCRIPTOR is a whole one Windows made, which outlives the call; only the bit asked for changes.
+    status(unsafe { SetSecurityDescriptorControl(descriptor.0, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ) })
 }
 
 /// A directory checked and held (`hold_private_dir`). While it is held
