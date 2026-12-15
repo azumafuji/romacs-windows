@@ -49,3 +49,61 @@ fn symlink_attributes_preserve_non_utf8_target_bytes() {
         assert_eq!(printed(&mut vm, &form), expected, "{name}");
     }
 }
+
+#[test]
+fn file_attribute_names_are_private_to_the_requested_path() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude()?;
+    vm.eval_source(&format!("(setq fixture {})", serde_json::to_string(dir.path())?))?;
+    assert_eq!(printed(&mut vm, r#"(progn (file-attributes fixture 'string)
+                                          (intern-soft "romacs--file-attribute-names"))"#), "nil");
+    vm.eval_source("(defvar romacs--file-attribute-names nil)
+                    (setq users (make-hash-table :test 'eq) groups (make-hash-table :test 'eq)
+                          ids (file-attributes fixture 'integer)
+                          original (file-attributes fixture 'string))")?;
+    let populated = "(let* ((romacs--file-attribute-names (cons fixture (cons users groups)))
+                            (attrs (file-attributes fixture 'string)))
+                       (list (equal (gethash (nth 2 ids) users) (nth 2 attrs))
+                             (equal (gethash (nth 3 ids) groups) (nth 3 attrs))
+                             (eq (gethash (nth 2 ids) users) (nth 2 attrs))
+                             (eq (gethash (nth 3 ids) groups) (nth 3 attrs))))";
+    assert_eq!(printed(&mut vm, populated), "(t t nil nil)");
+    let reused = r#"(let ((romacs--file-attribute-names (cons fixture (cons users groups))))
+                      (puthash (nth 2 ids) "uλ" users)
+                      (puthash (nth 3 ids) "group" groups)
+                      (let ((attrs (file-attributes fixture 'string)))
+                        (list (nth 2 attrs) (nth 3 attrs)
+                              (eq (nth 2 attrs) (gethash (nth 2 ids) users))
+                              (eq (nth 3 attrs) (gethash (nth 3 ids) groups))
+                              (equal (file-attributes (copy-sequence fixture) 'string) original)
+                              (equal (file-attributes fixture t) original)
+                              (equal (file-attributes fixture 'integer) ids))))"#;
+    assert_eq!(printed(&mut vm, reused), r#"("uλ" "group" nil nil t t t)"#);
+    assert_eq!(printed(&mut vm, "(equal (file-attributes fixture 'string) original)"), "t");
+    Ok(())
+}
+
+#[test]
+fn malformed_file_attribute_name_tables_fall_back_to_host_names() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude()?;
+    vm.eval_source(&format!("(setq fixture {})", serde_json::to_string(dir.path())?))?;
+    vm.eval_source(r#"(defvar romacs--file-attribute-names nil)
+                      (setq users (make-hash-table :test 'eq) groups (make-hash-table :test 'eq)
+                            ids (file-attributes fixture 'integer)
+                            original (file-attributes fixture 'string))
+                      (puthash (nth 2 ids) "wrong" users)"#)?;
+    for tables in ["nil", "(cons users users)", "(cons users 1)", "(cons users (make-hash-table :test 'equal))"] {
+        let form = format!("(let ((romacs--file-attribute-names (cons fixture {tables})))
+                              (equal (file-attributes fixture 'string) original))");
+        assert_eq!(printed(&mut vm, &form), "t", "{tables}");
+    }
+    let invalid = "(let ((romacs--file-attribute-names (cons fixture (cons users groups))))
+                     (puthash (nth 2 ids) (string 0) users)
+                     (puthash (nth 3 ids) t groups)
+                     (equal (file-attributes fixture 'string) original))";
+    assert_eq!(printed(&mut vm, invalid), "t");
+    Ok(())
+}

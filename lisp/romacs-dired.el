@@ -20,6 +20,11 @@
   "Dired rows in display order, each (FILENAME-POSITION PATH LINE-START).")
 (defvar romacs-dired-return-buffer nil
   "Buffer to return to when quitting this Dired buffer.")
+(defvar romacs--file-attribute-names nil
+  "When non-nil, (FILE USERS . GROUPS) for a local `file-attributes' call.
+Dired binds this for FILE itself, matched by `eq', when requesting names.
+USERS and GROUPS are separate `eq' tables mapping numeric IDs to names
+for the duration of one directory listing.")
 (defvar dired-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map [110] 'dired-next-line)
@@ -110,10 +115,13 @@
 (defun romacs-dired--records (directory entries)
   "Return column widths and (NAME PATH ATTRIBUTES FIELDS) records for ENTRIES.
 The variable-width fields are link count, owner, group and size."
-  (let ((widths (make-vector 4 1)) records)
+  (let ((widths (make-vector 4 1))
+        (names (cons (make-hash-table :test 'eq) (make-hash-table :test 'eq)))
+        records)
     (dolist (name entries)
       (let* ((path (romacs-dired--entry-path name directory))
-             (attributes (file-attributes path 'string)))
+             (attributes (let ((romacs--file-attribute-names (cons path names)))
+                           (file-attributes path 'string))))
         (when attributes
           (let ((fields (mapcar (lambda (i) (format "%s" (nth i attributes))) '(1 2 3 7)))
                 (column 0))
