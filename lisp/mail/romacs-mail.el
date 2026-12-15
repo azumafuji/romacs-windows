@@ -139,32 +139,15 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
         abs-dir)))
    (t (directory-file-name maildir))))
 
-(defun romacs-mail--expand-smtp (spec address user pass tls)
-  "Expand SMTP endpoint SPEC into a JSON object or `:null'."
+(defun romacs-mail--expand-endpoint (spec default-port user pass tls)
+  "Expand SPEC with DEFAULT-PORT, USER, PASS and TLS, or return `:null'."
   (if (null spec)
       :null
-    (pcase-let* ((`(,host . ,port) (romacs-mail--parse-host-port spec 587))
-                 (tls-mode (or (and tls (romacs-mail--mode-string tls))
-                               (romacs-mail--default-tls port))))
+    (pcase-let ((`(,host . ,port) (romacs-mail--parse-host-port spec default-port)))
       (romacs-agent-rpc-object
-       "host" host "port" port "tls" tls-mode
-       "user" (or user address "")
-       "pass" (or pass :null)))))
-
-(defun romacs-mail--expand-imap (spec address user pass tls sync folders idle)
-  "Expand IMAP endpoint SPEC into a JSON object or `:null'."
-  (if (null spec)
-      :null
-    (pcase-let* ((`(,host . ,port) (romacs-mail--parse-host-port spec 993))
-                 (tls-mode (or (and tls (romacs-mail--mode-string tls))
-                               (romacs-mail--default-tls port))))
-      (romacs-agent-rpc-object
-       "host" host "port" port "tls" tls-mode
-       "user" (or user address "")
-       "pass" (or pass :null)
-       "sync" (romacs-mail--mode-string (or sync 'two-way))
-       "folders" (romacs-mail--expand-folders folders)
-       "idle" (or idle :null)))))
+       "host" host "port" port
+       "tls" (or (and tls (romacs-mail--mode-string tls)) (romacs-mail--default-tls port))
+       "user" user "pass" (or pass :null)))))
 
 (defun romacs-mail--expand-account (entry root)
   "Expand account ENTRY (NAME . PLIST) against ROOT into wire JSON."
@@ -175,24 +158,23 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
          (display (or (plist-get plist :name) ""))
          (maildir (romacs-mail--normalize-maildir name (plist-get plist :maildir) root))
          (pass (plist-get plist :pass))
-         (imap-spec (romacs-mail--plist-get-or plist :imap defs))
-         (smtp-spec (romacs-mail--plist-get-or plist :smtp defs))
-         (sent (romacs-mail--plist-get-or plist :sent defs "Sent"))
-         (idle (romacs-mail--plist-get-or plist :idle defs "INBOX")))
+         (smtp (romacs-mail--expand-endpoint
+                (romacs-mail--plist-get-or plist :smtp defs) 587
+                (or (plist-get plist :smtp-user) address)
+                (or (plist-get plist :smtp-pass) pass)
+                (plist-get plist :smtp-tls)))
+         (imap (romacs-mail--expand-endpoint
+                (romacs-mail--plist-get-or plist :imap defs) 993
+                (or (plist-get plist :imap-user) address)
+                (or (plist-get plist :imap-pass) pass)
+                (plist-get plist :imap-tls))))
+    (when (hash-table-p imap)
+      (puthash "sync" (romacs-mail--mode-string (or (plist-get plist :sync) 'two-way)) imap)
+      (puthash "folders" (romacs-mail--expand-folders (plist-get plist :folders)) imap)
+      (puthash "idle" (or (romacs-mail--plist-get-or plist :idle defs "INBOX") :null) imap))
     (romacs-agent-rpc-object
      "name" name "address" address "display" display "maildir" maildir
-     "smtp" (romacs-mail--expand-smtp smtp-spec address
-                                      (plist-get plist :smtp-user)
-                                      (or (plist-get plist :smtp-pass) pass)
-                                      (plist-get plist :smtp-tls))
-     "imap" (romacs-mail--expand-imap imap-spec address
-                                      (plist-get plist :imap-user)
-                                      (or (plist-get plist :imap-pass) pass)
-                                      (plist-get plist :imap-tls)
-                                      (plist-get plist :sync)
-                                      (plist-get plist :folders)
-                                      idle)
-     "sent" sent)))
+     "smtp" smtp "imap" imap "sent" (romacs-mail--plist-get-or plist :sent defs "Sent"))))
 
 (defun romacs-mail--configure-params ()
   "Build the `configure' RPC parameter table from current options."
