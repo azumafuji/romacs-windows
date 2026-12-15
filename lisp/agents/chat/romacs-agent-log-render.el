@@ -580,7 +580,7 @@ more (`romacs-agent-log--offer-moved')."
     (when (or force (not (equal doing romacs-agent-log--state))
               (not (equal-including-properties rows romacs-agent-log--rows)))
       (setq romacs-agent-log--state doing romacs-agent-log--rows rows)
-      (let ((on (get-text-property (point) 'romacs-agent-log-queued)))
+      (let ((on (romacs-agent-log-queue--item-at)))
         (romacs-agent-log--writing
           (save-restriction
             (widen)
@@ -589,9 +589,7 @@ more (`romacs-agent-log--offer-moved')."
               ;; composer stays there, one at the transcript's end stays there.
               (romacs-agent-log--write-separator (romacs-agent-log--divider-text doing) rows)))
           (romacs-agent-log-attach-place))
-      ;; Point on a queued row stays on it while it waits.
-      (when-let* ((on) (at (text-property-any romacs-agent-log--end romacs-agent-log--input 'romacs-agent-log-queued on)))
-        (goto-char at)))
+        (when on (romacs-agent-log-queue--goto on)))
       ;; The thread moves as the session does, drawn by the display.
       (romacs-working-set (current-buffer) (romacs-agent-log--work doing)))))
 

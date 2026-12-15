@@ -24,8 +24,6 @@
 (require 'romacs-agent-log)
 (require 'romacs-key-hint)
 
-(defface romacs-agent-log-queued '((t :inherit romacs-agent-log-note))
-  "A message waiting for the turn under way to end.")
 (defface romacs-agent-log-queued-mark '((t :inherit romacs-working-waiting :weight bold))
   "A queued message's place: the theme's colour for what waits.")
 (defface romacs-agent-log-queued-label '((t :inherit default :weight bold))
@@ -164,21 +162,12 @@ anew when the messages are others, even ones that read the same."
 
 ;;; Moving among them
 
-(defun romacs-agent-log-queue--item-at (&optional pos)
-  "The queued message on the row at POS (point by default), or nil."
-  (get-text-property (or pos (point)) 'romacs-agent-log-queued))
-
-(defun romacs-agent-log-queue--goto (item)
-  "Point to ITEM's row; nil when it shows none."
-  (when-let* ((at (text-property-any romacs-agent-log--end romacs-agent-log--input 'romacs-agent-log-queued item)))
-    (goto-char at)))
-
 (defun romacs-agent-log-queue--target ()
   "The queued message on the row at point, by identity; a `user-error'
-when point is on none (n and p reach them), or it went meanwhile."
+when point is on none or the message has since left the queue."
   (let ((item (or (romacs-agent-log-queue--item-at)
                   (user-error (if (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session)
-                                  "Move to a queued message first (n, p)"
+                                  "Move to a queued message first"
                                 "Nothing is queued")))))
     (unless (memq item (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session))
       (user-error "That message is no longer waiting"))
@@ -194,10 +183,10 @@ when point is on none (n and p reach them), or it went meanwhile."
   "Point to the queued row DIRECTION (1 or -1) from point's."
   (let* ((items (romacs-agent-log-source-queue romacs-agent-log--source romacs-agent-log--session))
          (at (cl-position (romacs-agent-log-queue--item-at) items))
-         (to (if at (+ at direction) (if (> direction 0) 0 (1- (length items))))))
-    (if (and items (<= 0 to) (< to (length items)))
-        (romacs-agent-log-queue--goto (nth to items))
-      (user-error (if items "No more queued messages that way" "Nothing is queued")))))
+         (to (if at (+ at direction) (if (> direction 0) 0 (1- (length items)))))
+         (item (and (>= to 0) (nth to items))))
+    (or (and item (romacs-agent-log-queue--goto item))
+        (user-error (if items "No more queued messages that way" "Nothing is queued")))))
 
 (defun romacs-agent-log-queue-next ()
   "Move to the next queued message."

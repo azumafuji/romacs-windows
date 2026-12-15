@@ -106,6 +106,8 @@ user's own spec still wins."
 (add-hook 'disable-theme-functions #'romacs-agent-log--derive)
 (defface romacs-agent-log-note '((t :inherit shadow))
   "A status line: what the harness or Romacs says of the session.")
+(defface romacs-agent-log-queued '((t :inherit romacs-agent-log-note))
+  "A message waiting for the turn under way to end.")
 (defface romacs-agent-log-rule '((t :inherit shadow))
   "A turn's end, and the separator above the composer.")
 (defface romacs-agent-log-rule-line '((t :inherit romacs-agent-log-rule :strike-through t :extend t))
@@ -592,6 +594,17 @@ known to n and p."
     (when-let* ((at (and (not (eq (plist-get event :type) 'seam)) (plist-get event :at))))
       (put-text-property 0 (length text) 'romacs-agent-log-at at text))
     text))
+
+(defun romacs-agent-log-queue--item-at (&optional pos)
+  "The queued message on the row at POS (point by default), or nil."
+  (get-text-property (or pos (point)) 'romacs-agent-log-queued))
+
+(defun romacs-agent-log-queue--goto (item)
+  "Move to ITEM's row inside the narrowing, returning nil if it is hidden."
+  (let* ((start (max (point-min) romacs-agent-log--end))
+         (end (min (point-max) romacs-agent-log--input))
+         (at (and (< start end) (text-property-any start end 'romacs-agent-log-queued item))))
+    (when at (goto-char at))))
 
 (defun romacs-agent-log--entry-at (pos)
   "The transcript entry holding POS, as (START . END)."
