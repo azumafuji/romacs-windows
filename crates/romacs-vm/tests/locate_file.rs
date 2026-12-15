@@ -5,6 +5,14 @@ mod template;
 #[path = "support/own_test.rs"]
 mod own_test;
 
+fn assert_matches_gnu(vm: &mut Vm, source: &str) {
+    let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
+    let output = std::process::Command::new(oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
+    assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
+    let expected = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(eval_display(vm, source).as_deref(), Ok(expected.as_str()), "{source}");
+}
+
 #[test]
 fn locate_file_searches_paths_and_suffixes_without_loading() {
     let root = std::env::temp_dir().join(format!("romacs-locate-file-{}", std::process::id()));
@@ -57,15 +65,8 @@ fn locate_file_function_predicates_match_pinned_gnu() {
     }
     cases.push(format!("(locate-file-internal \"lib\" {path} nil #'file-exists-p)"));
     cases.push(format!("(condition-case e (locate-file-internal \"lib\" {path} nil -1) (error (car e)))"));
-    let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let mut vm = Vm::new();
-    for source in cases {
-        let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
-        assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
-        let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = eval_display(&mut vm, &source);
-        assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
-    }
+    for source in cases { assert_matches_gnu(&mut vm, &source); }
     let bare = vm.eval_source("(fboundp 'locate-file)").unwrap().display().unwrap();
     assert_eq!(bare, "nil", "locate-file must come from GNU's files.el, never from the substrate");
     std::fs::remove_dir_all(root).unwrap();
@@ -91,15 +92,8 @@ fn locate_file_access_mode_predicates_match_pinned_gnu() {
         }
     }
     cases.push(format!("(locate-file-internal \"tool\" {path} '(\".sh\" \"\") 1)"));
-    let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let mut vm = Vm::new();
-    for source in cases {
-        let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
-        assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
-        let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = eval_display(&mut vm, &source);
-        assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
-    }
+    for source in cases { assert_matches_gnu(&mut vm, &source); }
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -107,29 +101,47 @@ fn locate_file_access_mode_predicates_match_pinned_gnu() {
 fn locate_file_reaches_the_last_candidate_after_long_miss_runs() {
     if !own_test::alone(module_path!(), "locate_file_reaches_the_last_candidate_after_long_miss_runs") { return; }
     let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("empty")).unwrap();
     let target = dir.path().join("lib.el");
     std::fs::write(&target, "").unwrap();
     let mut vm = Vm::new();
     let source = format!(r#"(let ((root {:?}) (file-name-handler-alist nil))
-        (list (locate-file-internal "lib" (append (make-list 4096 (concat root "/empty")) (list root)) '(".el"))
+        (list (locate-file-internal "lib" (append (make-list 65536 (concat root "/empty")) (list root)) '(".el"))
               (locate-file-internal "lib" (list root) (append (make-list 8192 ".miss") '(".el")))))"#, dir.path());
     assert_eq!(eval_display(&mut vm, &source), Ok(format!("({target:?} {target:?})")));
 }
 
 #[test]
-fn locate_file_resumes_with_the_same_candidates_across_collection() {
+fn locate_file_follows_mutated_tails_across_collection() {
     let mut vm = Vm::new();
+    vm.set_gc_moving(true);
     let source = r#"(let ((roots (list "/a" "/b")) (suffixes (list ".one" ".two")) seen)
         (list (locate-file-internal "lib" roots suffixes
                 (lambda (path)
-                  (setcdr roots nil)
-                  (setcdr suffixes nil)
+                  (unless seen
+                    (setcdr roots (list "/c"))
+                    (setcdr suffixes (list ".new")))
                   (setq seen (cons path seen))
                   (garbage-collect)
-                  (and (equal path "/b/lib.two") 'dir-ok)))
+                  (and (equal path "/c/lib.new") 'dir-ok)))
               seen))"#;
-    assert_eq!(eval_display(&mut vm, source).as_deref(),
-        Ok(r#"("/b/lib.two" ("/b/lib.two" "/b/lib.one" "/a/lib.two" "/a/lib.one"))"#));
+    assert_matches_gnu(&mut vm, source);
+    assert!(vm.heap_stats().collections > 0);
+}
+
+#[test]
+fn locate_file_checks_the_name_then_every_suffix_before_expansion_or_predicate() {
+    let mut vm = Vm::new();
+    for call in [
+        r#"(locate-file-internal 42 '("/a") '(nil))"#,
+        r#"(locate-file-internal "lib" 'ignored '(".ok" []))"#,
+        r#"(locate-file-internal "lib" '("/a") '(".ok" 3) (lambda (_) (setq seen t) 'dir-ok))"#,
+        r#"(let ((file-name-handler-alist '(("[" . bad))))
+              (locate-file-internal "lib" '("/a") '(".ok" 3)))"#,
+    ] {
+        let source = format!("(let (seen) (list (condition-case err {call} (error err)) seen))");
+        assert_matches_gnu(&mut vm, &source);
+    }
 }
 
 #[test]
@@ -143,4 +155,17 @@ fn locate_file_stops_at_dotted_and_circular_ends() {
         seen)"#;
     assert_eq!(eval_display(&mut vm, source).as_deref(),
         Ok(r#"("/c/lib.z" "/b/lib.y" "/b/lib.x" "/a/lib.y" "/a/lib.x")"#));
+}
+
+#[test]
+fn locate_file_uses_gnu_cycle_detection_after_a_noncyclic_prefix() {
+    let mut vm = Vm::new();
+    for (roots, suffixes) in [("walk", r#"'(".1")"#), (r#"'("/a")"#, "walk")] {
+        let source = format!(r#"(let ((walk (list "/a" "/b" "/c")) (count 0))
+            (setcdr (cdr (cdr walk)) (cdr walk))
+            (locate-file-internal "lib" {roots} {suffixes}
+              (lambda (_) (setq count (1+ count)) (and (> count 5000) 'dir-ok)))
+            count)"#);
+        assert_matches_gnu(&mut vm, &source);
+    }
 }

@@ -77,3 +77,24 @@ fn invalid_handler_regexp_signals_without_destroying_match_data() {
     assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "(invalid-regexp t)");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn expansion_and_readability_handlers_can_change_both_search_lists() {
+    let mut vm = Vm::new();
+    vm.set_gc_moving(true);
+    for operations in ["(expand-file-name)", "(file-exists-p file-readable-p)"] {
+        let source = format!(r#"(let ((file-name-handler-alist '(("lib" . handler)))
+                                      (roots (list "/a" "/b")) (suffixes (list ".one" ".two")))
+            (put 'handler 'operations '{operations})
+            (defalias 'handler
+              (lambda (op name &optional dir)
+                (setcdr roots (list "/c"))
+                (setcdr suffixes (list ".new"))
+                (garbage-collect)
+                (if (eq op 'expand-file-name) (concat dir "/" name) (equal name "/c/lib.new"))))
+            (locate-file-internal "lib" roots suffixes
+              (and (memq 'expand-file-name '{operations})
+                   (lambda (file) (and (equal file "/c/lib.new") 'dir-ok)))))"#);
+        assert_eq!(vm.eval_source(&source).unwrap().display().unwrap(), r#""/c/lib.new""#, "{source}");
+    }
+}

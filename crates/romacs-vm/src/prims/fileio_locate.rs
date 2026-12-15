@@ -4,76 +4,82 @@ use super::{Fault, Leaf, Next, Step, Value, expand_file_name};
 use super::fileio::{find_file_name_handler, open_for_reading};
 use crate::prim::Then;
 use crate::quit::Steps;
+use crate::tails::{next_tail, tail_poll_due};
 
 defsubr! { name = "locate-file-internal", gnu = "lread.c:1590", effect = Global,
 fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Value, predicate: Value) -> Next {
     cx.string_shape(filename)?;
-    let roots = Items::read(cx, path)?;
-    let suffixes = if suffixes == Value::NIL { Items::Native(vec![cx.string("")]) } else { Items::read(cx, suffixes)? };
+    // GNU checks every suffix before expanding any root or calling a predicate.
+    let mut walk = Cursor::new(suffixes);
+    while let Some((suffix, _)) = cx.pair(walk.tail) {
+        cx.string_shape(suffix)?;
+        walk.advance(cx);
+        if tail_poll_due(walk.steps) { cx.quittable(Leaf::native_poll)?; }
+    }
+    let suffixes = if suffixes == Value::NIL {
+        let empty = cx.string("");
+        cx.cons(empty, Value::NIL)
+    } else { suffixes };
     // A nil PATH tries NAME itself. A nil element expands against the buffer directory.
     let start = if path == Value::NIL { Start::Expanded(filename) } else { Start::Root };
-    Search { filename, predicate, roots, suffixes, root: 0 }.run(cx, start)
+    Search { filename, predicate, roots: Cursor::new(path), suffixes }.run(cx, start)
 }}
 
-/// Snapshot the input list spines once, stopping at a dot or a repeated
-/// cons. Only a call to Lisp moves these values into traced vectors.
-enum Items {
-    Native(Vec<Value>),
-    Saved(Value),
+/// GNU `FOR_EACH_TAIL_SAFE`. Read the cdr after the loop body: a handler
+/// or predicate can change either list while the search is suspended.
+struct Cursor {
+    tail: Value,
+    tortoise: Value,
+    steps: i64,
 }
 
-impl Items {
-    fn read(cx: &mut Leaf<'_>, mut tail: Value) -> Result<Self, Fault> {
-        let mut elements = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut steps = Steps::default();
-        while let Some((element, rest)) = cx.pair(tail) {
-            if !seen.insert(tail.0) { break; }
-            if steps.tick() { cx.quittable(Leaf::native_poll)?; }
-            elements.push(element);
-            tail = rest;
-        }
-        Ok(Self::Native(elements))
+impl Cursor {
+    fn new(tail: Value) -> Self {
+        Self { tail, tortoise: tail, steps: 0 }
     }
 
-    fn get(&self, cx: &Leaf<'_>, index: usize) -> Option<Value> {
-        let elements = match self {
-            Self::Native(values) => values.as_slice(),
-            Self::Saved(vector) => cx.vector_slots(*vector)?,
-        };
-        elements.get(index).copied()
+    fn advance(&mut self, cx: &Leaf<'_>) {
+        let next = cx.pair(self.tail).and_then(|(_, rest)| next_tail(rest, self.tortoise, self.steps));
+        if let Some((tail, tortoise, steps)) = next {
+            *self = Self { tail, tortoise, steps };
+        } else {
+            self.tail = Value::NIL;
+        }
     }
 
-    fn take(&mut self, cx: &mut Leaf<'_>) -> Value {
-        match self {
-            Self::Native(values) => cx.vector_from(std::mem::take(values)),
-            Self::Saved(vector) => *vector,
-        }
+    fn registers(&self) -> [Value; 3] {
+        [self.tail, self.tortoise, Value::expect_fixnum(self.steps)]
+    }
+
+    fn resume(saved: &[Value]) -> Self {
+        let Some(steps) = saved[2].integer_value() else { unreachable!("saved list walk count") };
+        Self { tail: saved[0], tortoise: saved[1], steps }
     }
 }
 
 struct Search {
     filename: Value,
     predicate: Value,
-    roots: Items,
-    suffixes: Items,
-    root: usize,
+    roots: Cursor,
+    suffixes: Value,
 }
 
 enum Start {
     Root,
     Expanded(Value),
-    Suffix(Value, usize),
+    Suffix(Value, Cursor),
 }
 
 impl Search {
-    fn save(&mut self, cx: &mut Leaf<'_>) -> Vec<Value> {
-        vec![self.filename, self.predicate, self.roots.take(cx), self.suffixes.take(cx), Value::expect_fixnum(self.root)]
+    fn save(&self) -> Vec<Value> {
+        let mut saved = Vec::with_capacity(11);
+        saved.extend([self.filename, self.predicate, self.suffixes]);
+        saved.extend(self.roots.registers());
+        saved
     }
 
     fn resume(saved: &[Value]) -> Self {
-        Self { filename: saved[0], predicate: saved[1], roots: Items::Saved(saved[2]),
-               suffixes: Items::Saved(saved[3]), root: saved[4].saved_index() }
+        Self { filename: saved[0], predicate: saved[1], suffixes: saved[2], roots: Cursor::resume(&saved[3..]) }
     }
 
     fn run(mut self, cx: &mut Leaf<'_>, mut start: Start) -> Next {
@@ -82,10 +88,9 @@ impl Search {
             if steps.tick() { cx.quittable(Leaf::native_poll)?; }
             start = match start {
                 Start::Root => {
-                    let Some(root) = self.roots.get(cx, self.root) else { return Ok(Step::Done(Value::NIL)) };
-                    self.root += 1;
+                    let Some((root, _)) = cx.pair(self.roots.tail) else { return Ok(Step::Done(Value::NIL)) };
                     let Some(name) = expand_file_name::expand(cx, self.filename, root)? else {
-                        let saved = self.save(cx);
+                        let saved = self.save();
                         return Ok(expand_file_name::recurse(cx, self.filename, root, expanded, saved));
                     };
                     Start::Expanded(name)
@@ -93,39 +98,43 @@ impl Search {
                 Start::Expanded(name) if cx.string_char(name, 0)? != Some(u32::from('/')) => {
                     let dir = cx.variable_or_nil("default-directory")?;
                     let Some(name) = expand_file_name::expand(cx, name, dir)? else {
-                        let saved = self.save(cx);
+                        let saved = self.save();
                         return Ok(expand_file_name::recurse(cx, name, dir, absolute, saved));
                     };
-                    Start::Suffix(name, 0)
+                    Start::Suffix(name, Cursor::new(self.suffixes))
                 }
-                Start::Expanded(name) => Start::Suffix(name, 0),
-                Start::Suffix(name, index) => {
-                    if let Some(step) = self.try_suffixes(cx, name, index, &mut steps)? { return Ok(step); }
+                Start::Expanded(name) => Start::Suffix(name, Cursor::new(self.suffixes)),
+                Start::Suffix(name, walk) => {
+                    if let Some(step) = self.try_suffixes(cx, name, walk, &mut steps)? { return Ok(step); }
+                    self.roots.advance(cx);
                     Start::Root
                 }
             };
         }
     }
 
-    fn try_suffixes(&mut self, cx: &mut Leaf<'_>, name: Value, mut index: usize, steps: &mut Steps) -> Result<Option<Step>, Fault> {
+    fn try_suffixes(&self, cx: &mut Leaf<'_>, name: Value, mut walk: Cursor, steps: &mut Steps) -> Result<Option<Step>, Fault> {
         if cx.string_char(name, 0)? != Some(u32::from('/')) { return Ok(None); }
         let multibyte = cx.string_shape(self.filename)?.1;
         let mut path = cx.string_text(name)?;
         let base = path.len();
         let prefix = if path.starts_with("/:") && base > 2 { 2 } else { 0 };
-        while let Some(suffix) = self.suffixes.get(cx, index) {
+        // On resumption NAME already holds a private copy of the base.
+        let private = (walk.steps != 0).then_some(name);
+        while let Some((suffix, _)) = cx.pair(walk.tail) {
             if steps.tick() { cx.quittable(Leaf::native_poll)?; }
             let view = cx.string_ref(suffix).ok_or(Fault::Wrong("stringp", suffix))?;
             path.push_str(view.as_str().ok_or(Fault::NotUnicode(suffix))?);
             let result = probe(cx, &path[prefix..], multibyte, self.predicate)?;
             path.truncate(base);
-            index += 1;
             match result {
-                Candidate::Miss => (),
+                Candidate::Miss => walk.advance(cx),
                 Candidate::Found(value) => return Ok(Some(Step::Done(value))),
                 Candidate::Call(f, then, value) => {
-                    let mut saved = self.save(cx);
-                    saved.extend([cx.make_string(path.into_bytes(), true), Value::expect_fixnum(index), value]);
+                    let mut saved = self.save();
+                    let base = private.unwrap_or_else(|| cx.make_string(path.into_bytes(), true));
+                    saved.extend([base, value]);
+                    saved.extend(walk.registers());
                     return Ok(Some(Step::Call { f, args: vec![value], then, saved }));
                 }
             }
@@ -167,7 +176,9 @@ fn expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
 }
 
 fn absolute(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
-    Search::resume(saved).run(cx, Start::Suffix(name, 0))
+    let search = Search::resume(saved);
+    let walk = Cursor::new(search.suffixes);
+    search.run(cx, Start::Suffix(name, walk))
 }
 
 /// A non-nil predicate result accepts a file. A directory needs `dir-ok`.
@@ -182,5 +193,7 @@ fn not_directory(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
 
 fn verdict(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
     if result != Value::NIL { return Ok(Step::Done(saved[7])); }
-    Search::resume(saved).run(cx, Start::Suffix(saved[5], saved[6].saved_index()))
+    let mut walk = Cursor::resume(&saved[8..]);
+    walk.advance(cx);
+    Search::resume(saved).run(cx, Start::Suffix(saved[6], walk))
 }
