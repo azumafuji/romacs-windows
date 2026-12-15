@@ -17,6 +17,11 @@ GUI_MODULES = (
 
 
 
+VERTICO_SOURCE = (
+    ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
+    ('derived from vertico.el by', 'vertico commit c60d802'),
+)
+
 # Owned Lisp derived from FSF-copyrighted code, which keeps that notice as
 # the GPL requires: file -> ((notice, the tree file it comes from, if any),
 # ...) and the lines naming what it was adapted from. Every other owned
@@ -48,9 +53,9 @@ DERIVED_LISP = {
     'lisp/completion/romacs-orderless.el': (
         ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
         ('derived from orderless.el by', 'orderless commit e271a8e')),
-    'lisp/completion/romacs-complete.el': (
-        ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
-        ('derived from vertico.el by', 'vertico commit c60d802')),
+    'lisp/completion/romacs-complete.el': VERTICO_SOURCE,
+    'lisp/completion/romacs-complete-state.el': VERTICO_SOURCE,
+    'lisp/completion/romacs-complete-panel.el': VERTICO_SOURCE,
     'lisp/ui/romacs-theme.el': (
         ((';; Portions Copyright (C) 2010-2026 Free Software Foundation, Inc., from\n;; GNU Emacs lisp/color.el', None),),
         ()),
