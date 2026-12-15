@@ -146,3 +146,45 @@ fn a_live_entry_is_traced_once_per_collection() {
     assert!(vm.lambda_lists.contains_key(&late.0), "the last round's list was traced, so kept");
 }
 
+/// A constant expander returns its literal by identity. Changing it leaves
+/// the macro's function cell untouched, but invalidates both kinds of call.
+#[test]
+fn changing_an_expansion_in_place_invalidates_source_and_prepared_calls() {
+    let mut vm = Vm::new();
+    vm.eval_source("(defmacro sc-constant () '(+ 1 2))").unwrap();
+    let slot = vm.slot("sc-constant");
+    let version = vm.slots[slot].version;
+    let ordinary = |vm: &mut Vm| vm.eval_source_raw("(sc-constant)").unwrap().as_integer().unwrap();
+    let handle = vm.prepare_source("(lambda () (sc-constant))").unwrap();
+    let prepared = |vm: &mut Vm| vm.invoke_prepared_raw(handle, &[]).unwrap().as_integer().unwrap();
+    assert_eq!((ordinary(&mut vm), prepared(&mut vm)), (3, 3));
+    let before = vm.source_cache_stats();
+    assert_eq!((ordinary(&mut vm), prepared(&mut vm)), (3, 3));
+    assert_eq!(vm.source_cache_stats().hits, before.hits + 1);
+    assert_eq!(vm.source_cache_stats().compilations, before.compilations);
+
+    vm.eval_source("(setcar (cdr (macroexpand '(sc-constant))) 40)").unwrap();
+    assert_eq!(vm.slots[slot].version, version);
+    let stale = vm.source_cache_stats();
+    assert_eq!((ordinary(&mut vm), prepared(&mut vm)), (42, 42));
+    let fresh = vm.source_cache_stats();
+    assert_eq!(fresh.invalidations, stale.invalidations + 2);
+    assert_eq!(fresh.compilations, stale.compilations + 2);
+}
+
+#[test]
+fn clearing_lookups_keeps_prepared_code_and_the_lisp_counters() {
+    let mut vm = Vm::new();
+    let handle = vm.prepare_source("(lambda () '(kept))").unwrap();
+    vm.eval_source("(+ 40 2)").unwrap();
+    vm.eval_source("(+ 40 2)").unwrap();
+    vm.source_cache.stats.disk_hits = 9;
+    let stats = vm.source_cache_stats();
+    vm.cache_primitive(Primitive::CacheClear, 0).unwrap();
+    vm.collect_garbage();
+    let value = vm.invoke_prepared_raw(handle, &[]).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(kept)");
+    let counters = vm.cache_primitive(Primitive::CacheStats, 0).unwrap();
+    assert_eq!(vm.display(counters).unwrap(), format!("[{} {} {} 9 0]", stats.hits, stats.compilations, stats.invalidations));
+    assert_eq!(vm.prepared_ir(PreparedHandle(handle.0 + 1)).unwrap_err(), "invalid prepared handle");
+}
