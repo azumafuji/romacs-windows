@@ -728,5 +728,4 @@ mod lists;
 pub(crate) mod near_paren;
 
 #[cfg(test)]
-#[path = "syntax_scan_tests.rs"]
 pub(crate) mod tests;

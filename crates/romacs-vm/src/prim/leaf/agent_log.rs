@@ -9,8 +9,6 @@ use crate::agent_log::rows::{self, SessionRow, SincePlace};
 use crate::agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
 use crate::agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Fault>;
@@ -83,7 +81,7 @@ impl Leaf<'_> {
             let end = if end == Value::NIL { None } else {
                 Some(end.as_integer().ok().and_then(|end| u64::try_from(end).ok()).ok_or_else(|| Fault::Wrong("natnump", end))?)
             };
-            Ok(Log { path: PathBuf::from(OsString::from_vec(self.file_name_bytes(file)?)), end })
+            Ok(Log { path: self.file_name_path(file)?, end })
         }).collect()
     }
 
@@ -144,9 +142,29 @@ impl Leaf<'_> {
     /// The turns the `journal.jsonl` at PATH saw end.
     pub(crate) fn agent_journal_turns(&mut self, path: Value) -> Out {
         gated()?;
-        let path = PathBuf::from(OsString::from_vec(self.file_name_bytes(path)?));
+        let path = self.file_name_path(path)?;
         let count = crate::agent_log::journal::count_turns(&path).map_err(|e| Fault::Error(e.to_string()))?;
         number(count)
+    }
+
+    /// Which of IDS the journal at PATH names as inputs.
+    pub(crate) fn agent_journal_inputs(&mut self, path: Value, ids: Value) -> Out {
+        gated()?;
+        let path = self.file_name_path(path)?;
+        let mut steps = super::quit_poll::Steps::default();
+        let mut pending = HashSet::new();
+        for id in self.list_elements(ids)? {
+            if steps.tick() { self.native_poll()?; }
+            pending.insert(self.string_text(id)?);
+        }
+        let (complete, matched) = crate::agent_log::journal::inputs(&path, pending, || self.native_poll())?;
+        let mut result = Value::NIL;
+        for id in matched {
+            if steps.tick() { self.native_poll()?; }
+            let value = self.string(&id);
+            result = self.cons(value, result);
+        }
+        Ok(self.cons(Value::from_bool(complete), result))
     }
 
     /// PAGE as `romacs--harness-log-fill` gives it.
@@ -184,11 +202,6 @@ impl Leaf<'_> {
             plist.push(value);
         }
         Ok(self.vm.list_value(&plist))
-    }
-
-    /// Parse ROOT as a filesystem path.
-    fn agent_rows_root(&self, root: Value) -> Result<PathBuf> {
-        Ok(PathBuf::from(OsString::from_vec(self.file_name_bytes(root)?)))
     }
 
     /// Parse an optional Lisp string.
@@ -288,7 +301,7 @@ impl Leaf<'_> {
         include_settled: bool,
     ) -> Next {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let exclude = self.agent_rows_exclude(exclude)?;
         let offset = usize::try_from(offset.max(0)).unwrap_or(0);
         let limit = usize::try_from(limit.max(0)).unwrap_or(0);
@@ -324,7 +337,7 @@ impl Leaf<'_> {
     /// Read every non-excluded session row under ROOT (optionally matching PARENT).
     pub(crate) fn agent_rows_all(&mut self, root: Value, parent: Value, exclude: Value) -> Next {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let exclude = self.agent_rows_exclude(exclude)?;
         self.agent_rows_scan(move |stop| {
@@ -335,7 +348,7 @@ impl Leaf<'_> {
     /// Read one session row by ID under ROOT.
     pub(crate) fn agent_rows_one(&mut self, root: Value, id: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let id = self.string_text(id)?;
         match rows::read_one(&root, &id).map_err(|e| Fault::Error(format!("Agent rows: {e}")))? {
             Some(row) => self.agent_row_value(&row),
@@ -346,7 +359,7 @@ impl Leaf<'_> {
     /// List session IDs under ROOT matching optional PREFIX.
     pub(crate) fn agent_rows_ids(&mut self, root: Value, prefix: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let prefix = self.agent_rows_opt_str(prefix)?;
         let ids = rows::list_ids(&root, prefix.as_deref())
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
@@ -377,7 +390,7 @@ impl Leaf<'_> {
     /// Return `(IDS . NEXT-PLACE)` for sessions changed since PLACE.
     pub(crate) fn agent_rows_since(&mut self, root: Value, place: Value) -> Next {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let since = self.decode_since_place(place)?;
         self.agent_rows_scan(move |stop| Scanned::Since(rows::rows_since(&root, since.as_ref(), stop)))
     }
@@ -401,7 +414,7 @@ impl Leaf<'_> {
     /// Return the newest session ID matching PARENT and REQUEST under ROOT.
     pub(crate) fn agent_rows_requested(&mut self, root: Value, parent: Value, request: Value, exclude: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let request = self.string_text(request)?;
         let exclude = self.agent_rows_exclude(exclude)?;
@@ -416,7 +429,7 @@ impl Leaf<'_> {
     /// Manage exclusive `owner.lock` ownership for an agents state root.
     pub(crate) fn agent_owner_lock(&mut self, root: Value, action: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         // HOST(std::fs, pure): normalize agents state root path for owner-lock key
         let key = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         match self.symbol_name_ref(action)? {
@@ -454,7 +467,7 @@ impl Leaf<'_> {
     /// Incrementally describe one Claude/Codex transcript file up to 1 MiB.
     pub(crate) fn agent_transcript_describe(&mut self, path: Value, size: i64, harness: Value) -> Out {
         gated()?;
-        let path = self.agent_rows_root(path)?;
+        let path = self.file_name_path(path)?;
         let size = u64::try_from(size.max(0)).unwrap_or(0);
         let head = transcripts::describe_file(&path, size, self.parse_transcript_harness(harness)?);
         let id = self.opt_str(head.id.as_deref());
@@ -472,7 +485,7 @@ impl Leaf<'_> {
                 return Err(Fault::Error("Transcript place must be (DIR HARNESS PROVIDER CONFIG-DIR)".into()));
             }
             out.push(TranscriptPlace {
-                dir: self.agent_rows_root(parts[0])?,
+                dir: self.file_name_path(parts[0])?,
                 harness: self.parse_transcript_harness(parts[1])?,
                 provider: self.string_text(parts[2])?,
                 config_dir: self.agent_rows_opt_str(parts[3])?,
@@ -660,4 +673,21 @@ mod tests {
         assert_eq!(text(&mut vm, "(length all-rows)"), "2");
         assert!(vm.agent_logs.scans.is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn journal_inputs_reports_partial_results_and_signals_argument_errors() -> crate::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.jsonl");
+    std::fs::write(&path, b"{\"in\":{\"romacsQueued\":\"sent\"}}\ntorn").unwrap();
+    let mut vm = crate::Vm::new();
+    let path = serde_json::to_string(&path).unwrap();
+    let query = format!(r#"(equal (romacs--journal-inputs {path} '("sent" "other" "sent")) '(nil "sent"))"#);
+    assert!(vm.eval_source(&query)?.is_t());
+    for args in ["nil nil", r#""" '("id" . 1)"#, r#""" '(42)"#] {
+        let query = format!("(condition-case nil (romacs--journal-inputs {args}) (wrong-type-argument t))");
+        assert!(vm.eval_source(&query)?.is_t(), "{args}");
+    }
+    Ok(())
 }

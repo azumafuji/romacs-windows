@@ -246,7 +246,7 @@ level, that colour's alone."
                   (setq-local romacs-list-redraw-function
                               (lambda (&optional _)
                                 (push (current-buffer) draws)
-                                (setq romacs-list--width (romacs-list-columns (current-buffer)))))))
+                                (setq romacs-list-drawn-width (romacs-list-columns (current-buffer)))))))
               (set-window-buffer (selected-window) one)
               (romacs--run-window-change-functions)
               (setq draws nil)

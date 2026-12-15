@@ -3,7 +3,8 @@
 //! no traffic at all. Signal the current waiters once and retire the
 //! descriptor. No reader drains another's wake. The last wait to resume
 //! drops it, and later waits start with a fresh, unsignalled descriptor.
-use super::{Exit, HashMap, Isolates, Kind, Report, Result, Worker, report_frame};
+use super::peer::Report;
+use super::{Exit, HashMap, Isolates, Result, Worker};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
 /// Read what worker ID's socket holds: its subprocess reports into its
@@ -101,7 +102,7 @@ impl Isolates {
             self.forked.remove(&pid);
             reaped = true;
             if let Some(parent) = &self.parent {
-                let _ = parent.send_bytes(&report_frame(Kind::Reaped, 0, &[pid, status]), None, true);
+                let _ = parent.report_exit(pid, status);
             }
         }
         reaped

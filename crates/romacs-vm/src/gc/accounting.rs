@@ -1,6 +1,6 @@
 //! Heap accounting and the allocation limits set by embedders and workers.
 use super::{metrics::{CollectionLog, GcTimes, HeapStats}, stress::Stress};
-use crate::{Value, Vm, forwarded::Forwarded};
+use crate::{Value, Vm, forwarded::Forwarded, request_code::RequestCode};
 
 /// Bytes charged per heap object against `gc-cons-threshold`: GNU's cons.
 const CONS_BYTES: u8 = 16;
@@ -131,10 +131,12 @@ pub(crate) struct Accounting {
     /// The collections since the usage log last read them.
     pub(crate) collection_log: CollectionLog,
     pub(crate) retained: usize,
-    /// Payload bytes (string text, vector slots) allocated since the last
-    /// collection, which GNU charges to `consing_until_gc` with the objects
-    /// themselves (alloc.c `make_uninit_multibyte_string`, `allocate_vectorlike`).
-    pub(crate) payload_bytes: usize,
+    /// Payload charged to the next full, including string text and vector
+    /// slots (GNU alloc.c `make_uninit_multibyte_string`, `allocate_vectorlike`).
+    pub(super) payload_bytes: usize,
+    /// The part promoted in this process since the last full.
+    #[snapshot(fresh)]
+    payload_settled: usize,
     /// The payload (`data::payload_bytes`) the last full's mark traced:
     /// with `retained`, the live heap the proportional rule paces by, so
     /// a big kept vector or string spaces out the collections that trace it.
@@ -169,6 +171,33 @@ impl Accounting {
     pub(crate) fn reset_counters(&mut self) {
         self.stats.elapsed_ns = 0;
         self.collection_log = CollectionLog::default();
+    }
+
+    #[inline]
+    pub(crate) fn charge_payload(&mut self, bytes: usize) {
+        self.payload_bytes = self.payload_bytes.saturating_add(bytes);
+    }
+
+    /// Replace the nursery's allocation charges with the payload its survivors
+    /// hold now. Old entries read again by the mark count as no growth.
+    pub(super) fn retain_young_payload(&mut self, marked: usize, rescanned: usize) {
+        self.payload_bytes = self.payload_settled;
+        self.charge_payload(marked.saturating_sub(rescanned));
+    }
+
+    /// Everything still charged after a minor or a promote-all is old.
+    pub(super) fn promote_payload(&mut self) {
+        self.payload_settled = self.payload_bytes;
+    }
+
+    pub(crate) fn reset_promotions(&mut self) {
+        self.payload_settled = 0;
+    }
+
+    pub(super) fn settle_full(&mut self, retained: usize) {
+        self.retained = retained;
+        self.payload_bytes = 0;
+        self.reset_promotions();
     }
 
     /// Moving collections and jobs with their own budget require a full.
@@ -248,6 +277,14 @@ impl Accounting {
     }
 }
 
+impl RequestCode {
+    /// The request code compiled since the last collection over its threshold.
+    fn collection_share(&self) -> f64 {
+        let (used, limit) = self.budget();
+        metric(used as u64) / metric(limit as u64)
+    }
+}
+
 impl Vm {
     /// A primitive's return can act on a request only when this engine
     /// is free to collect. A held request survives for a later poll.
@@ -287,18 +324,14 @@ impl Vm {
     /// Only a collection at a request boundary can retire request code.
     pub(crate) fn collection_share(&self) -> f64 {
         let (allocated, budget) = self.collection_budget();
-        (allocated / budget).max(self.code_share())
+        (allocated / budget).max(self.request_code.collection_share())
     }
     /// Has the share passed 1/FACTOR? With `OBJECTS_ONLY`, ignore code.
     pub(crate) fn collection_share_over(&self, factor: f64, objects_only: bool) -> bool {
-        if !objects_only && factor * self.code_share() > 1.0 { return true; }
+        if !objects_only && factor * self.request_code.collection_share() > 1.0 { return true; }
         if self.gc.under_threshold(self.heap_objects(), &self.forwarded, factor) { return false; }
         let (allocated, budget) = self.collection_budget();
         factor * allocated / budget > 1.0
-    }
-    /// The code share of the next idle collection.
-    fn code_share(&self) -> f64 {
-        metric(self.request_code.since_collection as u64) / metric(self.code_collection_threshold() as u64)
     }
     /// Objects past the automatic trigger now (`CollectionRecord::late`):
     /// a minor's, `MINOR_BYTES` since the last collection, or a full's.
@@ -314,6 +347,39 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_charges_saturate_before_and_after_a_minor() {
+        let mut gc = Accounting::default();
+        gc.charge_payload(usize::MAX - 1);
+        gc.promote_payload();
+        gc.charge_payload(2);
+        assert_eq!(gc.payload_bytes, usize::MAX);
+        gc.retain_young_payload(2, 3);
+        assert_eq!(gc.payload_bytes, usize::MAX - 1);
+        gc.retain_young_payload(5, 3);
+        assert_eq!(gc.payload_bytes, usize::MAX);
+    }
+
+    #[test]
+    fn promoted_payload_counts_once_until_the_next_full() {
+        use crate::prim::Leaf;
+        let mut vm = Vm::new();
+        vm.collect(&mut []);
+        let vector = Leaf::new(&mut vm).vector(&[Value::NIL; 2]);
+        vm.promote_all();
+        let young = vm.make_lisp_string(vec![b'x'; 32], false);
+        assert!(Leaf::new(&mut vm).vector_set(vector, Value::expect_fixnum(0), young).is_ok());
+        vm.make_lisp_string(vec![b'y'; 64], false);
+        for _ in 0..2 {
+            assert!(vm.collect_minor(&[vector]));
+            assert_eq!(vm.gc.payload_bytes, 2 * size_of::<Value>() + 32, "the old vector and the string it now holds");
+        }
+        vm.collect(&mut []);
+        assert_eq!(vm.gc.payload_bytes, 0);
+        assert!(vm.collect_minor(&[]));
+        assert_eq!(vm.gc.payload_bytes, 0);
+    }
 
     #[test]
     fn gc_metrics_round_large_counts_and_keep_whole_slots() {

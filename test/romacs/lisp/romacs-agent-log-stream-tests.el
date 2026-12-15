@@ -2,13 +2,29 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 (require 'ert)
-(require 'cl-lib)
-(require 'romacs-mcp)
+(require 'romacs-agent-log-blocks)
 
-(let ((romacs-mcp-call-function romacs-mcp-call-function)
-      (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
-  (require 'romacs-agent)
-  (require 'romacs-agent-log))
+(ert-deftest romacs-agent-log-stream-closing-a-pending-table ()
+  "Only a retained reply draws its final table.  Both release the stream."
+  (dolist (discard '(nil discard))
+    (with-temp-buffer
+      (setq romacs-agent-log--end (copy-marker (point-min) t))
+      (let ((text "| Name |\n|---|\n| **one** |"))
+        (romacs-agent-log--stream-root 'text text)
+        (let ((stream (romacs-agent-log--reply-stream)))
+          (should (memq #'romacs-agent-log-faces--before-redisplay pre-redisplay-functions))
+          (romacs-agent-log--close-stream discard)
+          (should-not (memq #'romacs-agent-log-faces--before-redisplay pre-redisplay-functions))
+          (should-not romacs-agent-log--stream)
+          (should-not (marker-buffer (romacs-agent-log-stream-start stream)))
+          (should-not (marker-buffer (romacs-agent-log-stream-at stream))))
+        (should-not (text-property-not-all (point-min) (point-max) 'read-only t))
+        (if discard
+            (progn
+              (should-not (text-property-not-all (point-min) (point-max) 'face nil))
+              (should (equal (buffer-string) (concat text "\n"))))
+          (should (get-text-property (point-min) 'romacs-agent-log-table))
+          (should (equal (romacs-agent-log--undecorated (buffer-string)) (concat text "\n"))))))))
 
 (ert-deftest romacs-agent-log-stream-splits-off-line-breaks ()
   (should (equal (romacs-agent-log--stream-split "\n\nab\n\ncd\n") '(2 "ab\n\ncd" 1)))

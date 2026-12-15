@@ -424,7 +424,7 @@ fn resume_prefix(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 fn unsupported(what: &str) -> Fault {
-    Fault::Error(format!("call-interactively: {what} is not supported in VM2 yet"))
+    Fault::Error(format!("call-interactively: {what} is not supported in Romacs VM yet"))
 }
 
 fn push(cx: &mut Leaf<'_>, saved: &mut [Value], arg: Value, history: Value) {

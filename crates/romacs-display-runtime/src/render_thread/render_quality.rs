@@ -7,7 +7,7 @@ use std::time::Duration;
 /// not. No adapter yet counts as hardware.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct RenderBackendProfile {
-    software: bool,
+    pub(super) software: bool,
 }
 
 impl RenderBackendProfile {

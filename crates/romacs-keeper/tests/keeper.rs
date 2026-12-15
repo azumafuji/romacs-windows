@@ -247,6 +247,54 @@ fn a_spawn_that_cannot_exec_is_refused_with_the_reason() {
     assert!(keeper.client().list().unwrap().is_empty());
 }
 
+#[test]
+fn refused_requests_neither_leak_descriptors_nor_break_the_link() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let (mut reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let truncated = romacs_record::Error::Truncated.to_string();
+    assert_eq!(client.request(proto::kind::STORE, &[], &[writer.as_fd()]).unwrap_err(), truncated);
+    drop(writer);
+    reader.set_nonblocking(true).unwrap();
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0, "the refused descriptor was closed");
+    assert_eq!(client.request(proto::kind::SPAWN, &[], &[]).unwrap_err(), truncated);
+    let stored = client.store("test", 7, b"still here", false, &[]).unwrap();
+    assert_eq!(stored.handle.raw(), 2, "STORE reserves a handle, SPAWN waits for a child");
+    assert_eq!(client.request(proto::kind::CLOSE, &0_u64.to_le_bytes(), &[]).unwrap_err(), "no handle 0");
+    assert_eq!(client.request(proto::kind::CLOSE, &stored.handle.raw().to_le_bytes(), &[]).unwrap_err(), truncated);
+    assert_eq!(client.signal(stored.handle, 0, false).unwrap_err(), "handle 2 has no child");
+    assert_eq!(client.list().unwrap(), [stored]);
+}
+
+#[test]
+fn the_child_reports_setup_failures_before_exec() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let missing = Spec { cwd: keeper.dir.join("missing").as_os_str().as_encoded_bytes().to_vec(), ..shell("exit 0") };
+    let oversized = Spec { fds: vec![(0, End::Null); 65], ..shell("exit 0") };
+    for (spec, errno) in [(missing, libc::ENOENT), (oversized, libc::E2BIG)] {
+        let refusal = client.spawn("test", 1, b"", false, &spec).unwrap_err();
+        assert_eq!(refusal, format!("spawn /bin/sh: {}", std::io::Error::from_raw_os_error(errno)));
+    }
+    assert!(client.list().unwrap().is_empty());
+}
+
+#[test]
+fn sparse_targets_keep_slot_order_and_share_one_controlling_terminal() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let spec = Spec {
+        fds: vec![(7, End::Null), (7, End::Writes), (2, End::Pty), (0, End::Pty), (1, End::Writes)],
+        setsid: true,
+        ..shell("test -t 0 && test -t 2 && : </dev/tty && printf seven >&7 && printf one")
+    };
+    let (row, fds) = client.spawn("test", 1, b"", false, &spec).unwrap();
+    assert_eq!(status_event(&mut client, row.handle, Status::ended), Status::Exited(0));
+    assert_eq!((row.open, fds.len()), (0b111, 3));
+    assert_eq!(read_all(&fds[0]), "seven");
+    assert_eq!(read_all(&fds[2]), "one");
+}
+
 /// The session dies with -9 while its child writes: the child blocks,
 /// alive, and a second session reads the rest, in order, then the status.
 #[test]
@@ -712,6 +760,7 @@ fn release_clears_owner_so_another_session_can_claim_without_supersedes() {
     assert_eq!(released.owner, 0, "release must clear owner");
     assert!(!released.owner_alive, "released handle has no live owner");
     assert_eq!(other.ask(&format!("claim {}", spawned.handle)), "Running");
+    first.release(spawned.handle).unwrap();
     let claimed = row(&mut first, spawned.handle).unwrap();
     assert_eq!(claimed.owner, other.pid);
     assert!(claimed.owner_alive);

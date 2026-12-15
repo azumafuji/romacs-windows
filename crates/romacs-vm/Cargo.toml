@@ -60,11 +60,10 @@ writeable = "=0.6.4"
 # map, for maps keyed by names that Lisp, files and the network supply.
 rustc-hash = "2"
 foldhash = "0.2"
-# The vectorised newline search that finds where rows end (src/redisplay.rs).
+# The vectorised newline search that finds where rows end (src/window/redisplay.rs).
 memchr.workspace = true
-# fzf scoring split across threads over many candidates (src/fzf.rs), and the
-# collector's threads (src/gc_mark.rs), which share chunks through a deque.
-rayon = "1.12"
+# Worker pools for GC and documents. The collector shares chunks through a deque.
+rayon.workspace = true
 crossbeam-deque.workspace = true
 # CommonMark with GFM tables, for romacs-markdown (src/markdown/): pure Rust.
 pulldown-cmark = { version = "=0.13.6", default-features = false }

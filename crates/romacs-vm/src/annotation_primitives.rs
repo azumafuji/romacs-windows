@@ -3,13 +3,11 @@
 mod changes;
 mod keys;
 mod markers;
-#[path = "overlay_mask.rs"]
 mod overlay_mask;
 mod overlays;
 mod properties;
 mod runs;
 #[cfg(test)]
-#[path = "annotation_primitives/primitive_tests.rs"]
 mod tests;
 
 use crate::{

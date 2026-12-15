@@ -106,7 +106,7 @@ impl Vm {
         let present = if lisp_local { self.owner_local(slot, owner).is_some() } else {
             match self.forwarding_ref(slot) {
                 Some(forwarded::Fwd::Buffer(i)) if !default => self.live_buffer_value(owner)
-                    && owner.index_if(0).is_some_and(|index| self.per_buffer_local_p(index - 1, i)),
+                    && owner.index_if(0).is_some_and(|index| self.objects.per_buffer_local_p(index - 1, i)),
                 Some(forwarded::Fwd::Stream(_)) => self.binding_stream(slot, owner).is_some(),
                 _ => true,
             }
@@ -116,7 +116,7 @@ impl Vm {
             return Ok(());
         }
         let current = match lisp_local.then(|| self.owner_local(slot, owner)).flatten() {
-            Some(local) => self.local_value(local),
+            Some(local) => self.objects.local_value(local),
             None => self.backtrace_live_value(slot, owner, default)?,
         };
         let frame = self.root_frame(&[current]);
@@ -145,5 +145,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "binding_exchange_tests.rs"]
 mod binding_exchange_tests;

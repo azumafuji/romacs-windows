@@ -21,7 +21,7 @@
 (require 'vc)
 (require 'romacs-sections)
 (require 'romacs-ui)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-key-hint)
 (require 'vc-change)
 (require 'vc-commit)

@@ -19,9 +19,14 @@ impl Vm {
         // host's, and GNU shows `*scratch*' afresh at each startup
         // (window.c `init_window_once_for_pdumper'), stamping its own.
         if !crate::host::in_recipe() {
-            let now = self.lisp_time_now()?;
-            self.set_per_buffer_of(index, "buffer-display-time", now);
+            self.stamp_display_time(index)?;
         }
+        Ok(())
+    }
+
+    fn stamp_display_time(&mut self, index: usize) -> Result<()> {
+        let now = crate::prim::Leaf::new(self).current_time_value().map_err(crate::forwarded::fault_text)?;
+        self.set_per_buffer_of(index, "buffer-display-time", now);
         Ok(())
     }
 
@@ -42,8 +47,7 @@ impl Vm {
             let buffer = self.window(window)?.buffer;
             if buffer == Value::NIL { continue; }
             let index = buffer.object_index()?;
-            let now = self.lisp_time_now()?;
-            self.set_per_buffer_of(index, "buffer-display-time", now);
+            self.stamp_display_time(index)?;
         }
         Ok(())
     }

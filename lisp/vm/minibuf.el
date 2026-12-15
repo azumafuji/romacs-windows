@@ -1,4 +1,3 @@
-(progn
 ;;; minibuf.el --- Reading from the minibuffer  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
@@ -15,6 +14,7 @@
 
 ;;; Code:
 
+(progn
 (defvar romacs--minibuf-level 0)
 ;; minibuf.c minibuf_prompt and, per active minibuffer, the command loop
 ;; level it was entered at (minibuf_c_loop_level); innermost first.
@@ -149,155 +149,145 @@ stays, else the first visible top-level frame's, else MINI's frame's."
       (romacs--resize-mini-window))
     (select-window (romacs--minibuf-return-window calling-window mini))))
 
+(defun romacs--minibuf-enter (buffer level prompt default histvar prompts loop-levels)
+  "Register BUFFER at LEVEL and set up this read's command and history.
+File completion uses `lambda' for this read and nil for a nested read."
+  (unless (boundp histvar) (set histvar nil))
+  (romacs--minibuffer-made buffer level)
+  (setq minibuffer-default default current-minibuffer-command this-command
+        romacs--minibuf-level level
+        romacs--minibuf-prompts (cons (copy-sequence prompt) prompts)
+        romacs--minibuf-loop-levels (cons romacs--command-loop-level loop-levels)
+        minibuffer-history-variable histvar minibuffer-history-position 0)
+  (when minibuffer-completing-file-name
+    (setq minibuffer-completing-file-name
+          (unless (eq minibuffer-completing-file-name 'lambda) 'lambda))))
+
+(defun romacs--minibuf-select (buffer level mini calling-window directory)
+  "Prepare BUFFER for LEVEL and select it in the minibuffer window MINI."
+  (set-buffer buffer)
+  (romacs--minibuffer-afresh)
+  (when (fboundp 'minibuffer-mode) (minibuffer-mode))
+  (set (make-local-variable 'truncate-lines) nil)
+  (set (make-local-variable 'default-directory)
+       (if (stringp directory) directory
+         (let ((buffers (buffer-list)) found)
+           (while (and buffers (not found))
+             (let ((dir (buffer-local-value 'default-directory (pop buffers))))
+               (when (stringp dir) (setq found dir))))
+           found)))
+  (set-window-buffer mini buffer)
+  (when (or (= level 1) (not (eq mini calling-window)))
+    (setq romacs--minibuf-selected-window calling-window))
+  (select-window mini)
+  (set-buffer buffer)
+  (setq mark-active nil))
+
+(defun romacs--minibuf-insert-prompt (prompt)
+  "Replace the minibuffer text with PROMPT and return the input start."
+  (let ((inhibit-read-only t)
+        (inhibit-modification-hooks t))
+    (erase-buffer)
+    (insert prompt)
+    (when (> (point) 1)
+      (put-text-property 1 (point) 'front-sticky t)
+      (put-text-property 1 (point) 'rear-nonsticky t)
+      (put-text-property 1 (point) 'field t)
+      (let ((props minibuffer-prompt-properties))
+        (while (and (consp props) (consp (cdr props)))
+          (let* ((key (pop props))
+                 (value (pop props)))
+            (if (eq key 'face)
+                (add-face-text-property 1 (point) value t)
+              (put-text-property 1 (point) key value)))))))
+  (point))
+
+(defun romacs--minibuf-read-input (buffer prompt keymap initial pos input-method)
+  "Run the command loop for PROMPT and return the answer from BUFFER."
+  (let ((prompt-end (romacs--minibuf-insert-prompt prompt)))
+    (when initial
+      (insert initial)
+      (forward-char pos))
+    (message nil)
+    (use-local-map keymap)
+    (when (and (stringp input-method) (fboundp 'activate-input-method))
+      (activate-input-method input-method))
+    (when (and minibuffer-setup-hook (fboundp 'run-hooks))
+      (run-hooks 'minibuffer-setup-hook))
+    (romacs--recursive-edit-1)
+    (set-buffer buffer)
+    (if minibuffer-allow-text-properties
+        (buffer-substring prompt-end (point-max))
+      (buffer-substring-no-properties prompt-end (point-max)))))
+
+(defun romacs--minibuf-end-command (buffer keys prefix)
+  "Run the exit hook in BUFFER before restoring the caller's KEYS and PREFIX."
+  (when (buffer-live-p buffer)
+    (set-buffer buffer)
+    (romacs--safe-run-hooks 'minibuffer-exit-hook))
+  (romacs--set-command-keys keys)
+  (setq current-prefix-arg prefix prefix-arg nil))
+
+(defun romacs--minibuf-leave (buffer mini mini-buffer calling-window calling-buffer)
+  "Release BUFFER for reuse and return to the caller if it is still live."
+  (set-buffer buffer)
+  (let ((inhibit-read-only t)
+        (inhibit-modification-hooks t)
+        (old-deactivate-mark deactivate-mark))
+    (erase-buffer)
+    (setq deactivate-mark old-deactivate-mark))
+  (romacs--release-claim buffer)
+  (romacs--minibuf-restore-window mini mini-buffer calling-window)
+  (condition-case nil (set-buffer calling-buffer) (error nil)))
+
+(defun romacs--minibuf-record-history (histvar val default)
+  "Add VAL or its string DEFAULT to HISTVAR in the caller's buffer."
+  (let ((histstring (cond ((> (length val) 0) val)
+                          ((stringp default) default)
+                          ((and (consp default) (stringp (car default))) (car default)))))
+    (when (and history-add-new-input histstring (fboundp 'add-to-history))
+      (add-to-history histvar histstring))))
+
 (defun romacs--read-minibuf (prompt keymap initial pos histvar default inherit)
   "minibuf.c read_minibuf (minibuf.c:573) after its argument checks.
 INHERIT is INHERIT-INPUT-METHOD."
   (romacs--minibuf-enter-check)
-  ;; read_minibuf specbinds `minibuffer-default' and
-  ;; `current-minibuffer-command' and increments
-  ;; minibuf_level; all are restored by the unwind below. (setq, not let:
-  ;; this whole file is compiled as one form, before its defvars run.)
+  ;; This whole file is compiled as one form, before its defvars run.
   (let* ((outer-prefix current-prefix-arg)
          (outer-default minibuffer-default)
          (outer-command current-minibuffer-command)
          (outer-level romacs--minibuf-level)
-         ;; minibuf_save_list and the specbind of
-         ;; `minibuffer-completing-file-name' (minibuf.c:602, 727).
          (outer-history-variable minibuffer-history-variable)
          (outer-history-position minibuffer-history-position)
          (outer-completing-file-name minibuffer-completing-file-name)
-         (ambient-directory default-directory)
-         ;; window.c:8428: the entry's window configuration saves the caller
-         ;; only inside a minibuffer, and its restore puts it back.
+         (directory default-directory)
          (outer-selected (and (> outer-level 0) romacs--minibuf-selected-window))
          (outer-prompts romacs--minibuf-prompts)
-         ;; minibuf.c:750: the caller's command keys, put back after.
          (outer-keys (this-command-keys-vector))
          (outer-loop-levels romacs--minibuf-loop-levels)
          (level (1+ outer-level))
          (buffer (get-buffer-create (format " *Minibuf-%d*" level)))
          (calling-buffer (current-buffer))
          (calling-window (selected-window))
-         ;; minibuf.c:783: `current-input-method' is buffer local.
          (input-method (and inherit (boundp 'current-input-method) current-input-method))
          (mini (minibuffer-window))
          (mini-buffer (window-buffer mini))
-         (prompt-end 1)
          val)
-    ;; minibuf.c:794: an unbound history variable starts as nil.
-    (unless (boundp histvar) (set histvar nil))
-    (romacs--minibuffer-made buffer level)
-    (setq minibuffer-default default current-minibuffer-command this-command
-          romacs--minibuf-level level
-          romacs--minibuf-prompts (cons (copy-sequence prompt) outer-prompts)
-          romacs--minibuf-loop-levels (cons romacs--command-loop-level outer-loop-levels)
-          minibuffer-history-variable histvar minibuffer-history-position 0)
-    ;; minibuf.c:602, 765: a caller's file name reading is `lambda' here,
-    ;; nil in a minibuffer this one opens.
-    (when (eq minibuffer-completing-file-name 'lambda)
-      (setq minibuffer-completing-file-name nil))
-    (when minibuffer-completing-file-name
-      (setq minibuffer-completing-file-name 'lambda))
+    (romacs--minibuf-enter buffer level prompt default histvar outer-prompts outer-loop-levels)
     (unwind-protect
         (progn
-          (set-buffer buffer)
-          (romacs--minibuffer-afresh)
-          ;; set_minibuffer_mode: `minibuffer-mode' resets its local state.
-          (when (fboundp 'minibuffer-mode) (minibuffer-mode))
-          ;; minibuf.c:796-822: lines never truncate, and the directory is
-          ;; the caller's, or the first live buffer's that has one.
-          (set (make-local-variable 'truncate-lines) nil)
-          (set (make-local-variable 'default-directory)
-               (if (stringp ambient-directory) ambient-directory
-                 (let ((buffers (buffer-list)) found)
-                   (while (and buffers (not found))
-                     (let ((directory (buffer-local-value 'default-directory (car buffers))))
-                       (when (stringp directory) (setq found directory)))
-                     (setq buffers (cdr buffers)))
-                   found)))
-          (set-window-buffer mini buffer)
-          ;; minibuf.c:827.
-          (when (or (= level 1) (not (eq mini calling-window)))
-            (setq romacs--minibuf-selected-window calling-window))
-          (select-window mini)
-          (set-buffer buffer)
-          (setq mark-active nil)
-          ;; minibuf.c:274: the erase and the prompt bypass read-only text
-          ;; and change hooks.
-          (let ((inhibit-read-only t)
-                (inhibit-modification-hooks t))
-            (erase-buffer)
-            (insert prompt)
-            (when (> (point) 1)
-              (put-text-property 1 (point) 'front-sticky t)
-              (put-text-property 1 (point) 'rear-nonsticky t)
-              (put-text-property 1 (point) 'field t)
-              (let ((list minibuffer-prompt-properties))
-                (while (consp list)
-                  (let ((key (car list)))
-                    (setq list (cdr list))
-                    (when (consp list)
-                      (let ((value (car list)))
-                        (setq list (cdr list))
-                        (if (eq key 'face)
-                            (add-face-text-property 1 (point) value t)
-                          (put-text-property 1 (point) key value)))))))))
-          (setq prompt-end (point))
-          (when initial
-            (insert initial)
-            (forward-char pos))
-          ;; minibuf.c:905 clear_message: the minibuffer replaces the echo
-          ;; area's message.
-          (message nil)
-          (use-local-map keymap)
-          (when (and (stringp input-method) (fboundp 'activate-input-method))
-            (activate-input-method input-method))
-          (when (and minibuffer-setup-hook (fboundp 'run-hooks))
-            (run-hooks 'minibuffer-setup-hook))
-          ;; keyboard.el's command loop, reading the macro or the host.
-          (romacs--recursive-edit-1)
-          (set-buffer buffer)
-          (setq val (if minibuffer-allow-text-properties
-                        (buffer-substring prompt-end (point-max))
-                      (buffer-substring-no-properties prompt-end (point-max)))))
-      ;; run_exit_minibuf_hook, before read_minibuf_unwind, in the minibuffer.
-      (when (buffer-live-p buffer)
-        (set-buffer buffer)
-        (romacs--safe-run-hooks 'minibuffer-exit-hook))
-      ;; read_minibuf_unwind (minibuf.c:1111). The level and the default are
-      ;; restored FIRST and unconditionally: if a later step signalled, a
-      ;; stale level would refuse every future prompt as recursive. Then
-      ;; empty this level's buffer, give the window back its idle buffer and
-      ;; reselect the caller while it is live and shown (a command at the
-      ;; prompt may have deleted or hidden it; GNU's
-      ;; record_unwind_current_buffer restores the buffer only if live).
-      (romacs--set-command-keys outer-keys)
-      (setq current-prefix-arg outer-prefix prefix-arg nil
-            minibuffer-default outer-default romacs--minibuf-level outer-level
+          (romacs--minibuf-select buffer level mini calling-window directory)
+          (setq val (romacs--minibuf-read-input buffer prompt keymap initial pos input-method)))
+      (romacs--minibuf-end-command buffer outer-keys outer-prefix)
+      (setq minibuffer-default outer-default romacs--minibuf-level outer-level
             current-minibuffer-command outer-command
             romacs--minibuf-selected-window outer-selected
             romacs--minibuf-prompts outer-prompts romacs--minibuf-loop-levels outer-loop-levels
             minibuffer-history-variable outer-history-variable
             minibuffer-history-position outer-history-position
             minibuffer-completing-file-name outer-completing-file-name)
-      (set-buffer buffer)
-      ;; minibuf.c:1186: past the read-only prompt, with no hooks, and
-      ;; leaving deactivate-mark alone.
-      (let ((inhibit-read-only t)
-            (inhibit-modification-hooks t)
-            (old-deactivate-mark deactivate-mark))
-        (erase-buffer)
-        (setq deactivate-mark old-deactivate-mark))
-      ;; This read is done with its buffer, which the next one reuses.
-      (romacs--release-claim buffer)
-      (romacs--minibuf-restore-window mini mini-buffer calling-window)
-      (condition-case nil (set-buffer calling-buffer) (error nil)))
-    ;; minibuf.c:1077-1096: history, through GNU's own subr.el function.
-    (let ((histstring (cond ((> (length val) 0) val)
-                            ((stringp default) default)
-                            ((and (consp default) (stringp (car default))) (car default)))))
-      (when (and history-add-new-input histstring (fboundp 'add-to-history))
-        (add-to-history histvar histstring)))
+      (romacs--minibuf-leave buffer mini mini-buffer calling-window calling-buffer))
+    (romacs--minibuf-record-history histvar val default)
     val))
 
 ;;;; minibuf.c's queries over the active minibuffers

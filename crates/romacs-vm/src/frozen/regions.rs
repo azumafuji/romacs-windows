@@ -38,16 +38,15 @@ impl Backing {
     }
 }
 
-/// The VM's frozen regions by id. Id 0 is the VM's own heap and never a
-/// region, so a VM starts with that slot alone, and holds that at rest:
-/// what a restored VM remakes (`romacs_snapshot::Schema::renew`).
+/// Frozen regions by id. Slot zero is reserved for the executable image
+/// and stays empty. A new or restored VM starts with that slot alone.
 ///
 /// The table grows to the most regions ever live at once and is never
 /// truncated, so a sum over its slots costs every slot ever used. What
 /// the attached regions add up to is kept as regions are placed and
 /// removed instead: `Vm::list_limit` reads their conses on every list walk,
 /// and the collector's pacing their weight at every poll.
-/// Reads go through `Deref`; the table changes only here.
+/// `Deref` exposes the slots for scans. Only this module writes them.
 pub(crate) struct Regions {
     slots: Vec<Option<Box<Region>>>,
     totals: Totals,
@@ -144,7 +143,7 @@ impl Regions {
             self.release(id);
         }
         self.age();
-        self.collect_at = pressure::collect_at(self.totals.regions);
+        self.collect_at = pressure::collect_at(self.live());
     }
 
     /// A minor read every store that could name a young region. Only a
@@ -155,6 +154,20 @@ impl Regions {
             if !live.get(id).copied().unwrap_or(false) { self.release(id); }
         }
         self.age();
+    }
+
+    /// Object indices start at one. Region zero belongs to the executable image.
+    pub(crate) fn object(&self, payload: usize) -> Option<&Object> {
+        let id = region_of(payload);
+        if id == 0 { return None; }
+        let region = self.slots.get(id)?.as_deref()?;
+        region.objects.get((payload & INDEX_MASK).checked_sub(1)?)
+    }
+
+    pub(crate) fn cons_pair(&self, payload: usize) -> Result<(Value, Value)> {
+        let region = self.slots.get(region_of(payload)).and_then(Option::as_deref)
+            .ok_or("frozen region is not attached")?;
+        region.conses.get(payload & INDEX_MASK).copied().ok_or_else(|| "frozen cons index out of range".into())
     }
 
     /// The symbols a live region keeps alive are roots for the collector.
@@ -184,7 +197,26 @@ impl Regions {
         self.slots[id].as_mut().expect("placed region").objects[i] = object;
     }
 
+    pub(crate) fn none_attached(&self) -> bool {
+        self.live() == 0
+    }
+
+    /// Attached regions, excluding empty slots and the executable image.
+    pub(super) fn live(&self) -> usize {
+        self.totals.regions
+    }
+
+    /// The pressure all attached regions put on the collector (`Region::weight`).
+    pub(crate) fn weight(&self) -> usize {
+        self.totals.weight
+    }
+
+    pub(crate) fn conses(&self) -> usize {
+        self.totals.conses
+    }
+
     /// What the attached regions add up to, kept as regions come and go.
+    #[cfg(test)]
     pub(super) fn totals(&self) -> Totals {
         self.totals
     }
@@ -269,18 +301,6 @@ impl Place {
 }
 
 impl Vm {
-    pub(crate) fn frozen_object(&self, payload: usize) -> Option<&Object> {
-        let id = region_of(payload);
-        if id == 0 { return None; }
-        self.regions.get(id)?.as_ref()?.objects.get((payload & INDEX_MASK).checked_sub(1)?)
-    }
-
-    pub(crate) fn frozen_cons(&self, payload: usize) -> Result<(Value, Value)> {
-        let id = region_of(payload);
-        self.regions.get(id).and_then(|r| r.as_ref()).ok_or("frozen region is not attached")?
-            .conses.get(payload & INDEX_MASK).copied().ok_or_else(|| "frozen cons index out of range".into())
-    }
-
     /// GNU's `CHECK_IMPURE` error for a write to a frozen object: the signal
     /// is left pending and the text returned for the refusing primitive.
     pub(crate) fn refuse_read_only(&mut self, object: Value) -> String {
@@ -299,24 +319,6 @@ impl Vm {
         let message = self.allocate_object(Object::String(Box::new(data::LispString::new(READ_ONLY))));
         let condition = self.intern("error");
         (condition, self.list_value(&[message, object]))
-    }
-
-    pub(crate) fn regions_empty(&self) -> bool {
-        self.regions.totals().regions == 0
-    }
-
-    /// Live region ids, excluding the executable image.
-    pub(super) fn region_count(&self) -> usize {
-        self.regions.totals().regions
-    }
-
-    /// The pressure every region puts on the collector (`Region::weight`).
-    pub(crate) fn region_weight(&self) -> usize {
-        self.regions.totals().weight
-    }
-
-    pub(crate) fn region_conses(&self) -> usize {
-        self.regions.totals().conses
     }
 
     /// Freeze ROOT: the same value when it is a region's root already, else
@@ -359,7 +361,7 @@ impl Vm {
         self.allocation.allocated += profiled as u64;
         self.allocation.consed.conses += conses.len() as u64;
         self.conses.extend(conses);
-        self.charge_payload(payload);
+        self.gc.charge_payload(payload);
         self.objects.extend(objects);
         for PendingTable { index, test, entries } in tables {
             let table = self.table_from_entries(test, &entries);
@@ -373,10 +375,10 @@ impl Vm {
         Ok(())
     }
 
-    /// Attach BACKING as a new region: its root value. Signals when every
-    /// id is live. The region raises the collector's count through
-    /// `region_weight`, not `Allocation::allocated`, so it asks the engine
-    /// for no poll: the budget's poll bounds what it makes due.
+    /// Attach BACKING as a new region and return its root. Signals when
+    /// every id is live. The collector counts the region through
+    /// `Regions::weight` at the next budget poll, so the region itself
+    /// needs no allocation charge or extra poll.
     pub(super) fn attach(&mut self, backing: Backing) -> Result<Value> {
         let bytes = backing.bytes().map_err(|e| e.to_string())?;
         let decoded = decode(&bytes)?;
@@ -420,7 +422,7 @@ impl Vm {
             let table = self.table_from_entries(test, &entries);
             self.regions.set_object(id, index, Object::HashTable(Box::new(table)));
         }
-        if self.region_count() >= self.regions.collect_at { self.allocation.request_full_collection(); }
+        if self.regions.live() >= self.regions.collect_at { self.allocation.request_full_collection(); }
         Ok(root)
     }
 

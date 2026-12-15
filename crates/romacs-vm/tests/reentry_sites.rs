@@ -200,8 +200,12 @@ fn calls(source: &str) -> Vec<(String, String, usize)> {
     found
 }
 
+fn test_file(file: &str) -> bool {
+    file.ends_with("_tests.rs") || file.rsplit('/').next() == Some("tests.rs")
+}
+
 fn production(file: &str) -> bool {
-    !file.starts_with("bin/") && !file.ends_with("_tests.rs") && file != "main.rs"
+    !file.starts_with("bin/") && !test_file(file) && file != "main.rs"
 }
 
 fn annotations(source: &str, calls: &[(String, String, usize)]) -> Vec<String> {
@@ -321,11 +325,9 @@ fn every_reentry_call_site_is_classified() {
     assert!(problems.is_empty(), "classify each site with a REENTRY annotation:\n{}", problems.join("\n"));
 }
 
-/// The `#[cfg(test)]` modules declared in SOURCE whose own file isn't named
-/// `*_tests.rs`, by that file: the scan skips test code by that name or by a
-/// `#[cfg(test)]` inside the file, so such a module's calls would be read as
-/// production sites. Attributes are taken on the lines before the `mod`.
-fn misnamed_test_modules(source: &str) -> Vec<String> {
+/// Check both directions. A test module needs a name the scanner recognizes.
+/// A production module with that name would escape the reentry check.
+fn misnamed_test_modules(parent: &str, source: &str) -> Vec<String> {
     let mut out = vec![];
     let mut attributes: Vec<String> = vec![];
     for line in source.lines().map(str::trim) {
@@ -339,10 +341,10 @@ fn misnamed_test_modules(source: &str) -> Vec<String> {
             continue;
         }
         let item = ["pub(crate) ", "pub(super) ", "pub "].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest);
-        if let Some(name) = item.strip_prefix("mod ").and_then(|m| m.strip_suffix(';'))
-            && attributes.iter().any(|a| a == "cfg(test)") {
+        if let Some(name) = item.strip_prefix("mod ").and_then(|m| m.strip_suffix(';')) {
+            let guarded = test_file(parent) || attributes.iter().any(|a| a == "cfg(test)" || a.starts_with("cfg(all(test,"));
             let file = attributes.iter().find_map(|a| a.strip_prefix("path=")).map_or(format!("{name}.rs"), |p| p.trim_matches('"').to_owned());
-            if !file.rsplit('/').next().unwrap_or(&file).ends_with("_tests.rs") {
+            if guarded != test_file(&file) {
                 out.push(file);
             }
         }
@@ -351,16 +353,23 @@ fn misnamed_test_modules(source: &str) -> Vec<String> {
     out
 }
 
-/// A test module in a file of its own is named `*_tests.rs`, so the scan
-/// above skips it as the test code it is.
+/// Only test modules may live in `tests.rs` or `*_tests.rs`.
 #[test]
 fn a_test_module_in_its_own_file_is_named_for_its_tests() {
     let files = sources();
     let problems: Vec<String> = files.iter()
-        .flat_map(|(file, text)| misnamed_test_modules(text).into_iter().map(move |m| format!("{file}: #[cfg(test)] mod in {m}, not *_tests.rs")))
+        .flat_map(|(file, text)| misnamed_test_modules(file, text).into_iter().map(move |m| format!("{file}: {m} disagrees with its test guard")))
         .collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     let control = "#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod good_tests;\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod x;\n\
                    #[path = \"y.rs\"]\n#[cfg(test)]\npub(crate) mod y;\n#[cfg(test)] mod z;\n#[cfg(test)]\nmod inline {}\nmod plain;\n";
-    assert_eq!(misnamed_test_modules(control), ["tests.rs", "y.rs", "z.rs"]);
+    assert_eq!(misnamed_test_modules("lib.rs", control), ["y.rs", "z.rs"]);
+    let unguarded = "mod tests;\nmod lost_tests;\n#[path = \"some/tests.rs\"] pub mod alias;\n";
+    assert_eq!(misnamed_test_modules("lib.rs", unguarded), ["tests.rs", "lost_tests.rs", "some/tests.rs"]);
+    let hooks = "#[cfg(any(test, feature = \"test-hooks\"))]\nmod hooks_tests;\n";
+    assert_eq!(misnamed_test_modules("lib.rs", hooks), ["hooks_tests.rs"]);
+    assert!(misnamed_test_modules("lib.rs", "#[cfg(all(test, unix))] mod tests;").is_empty());
+    assert!(misnamed_test_modules("tests.rs", "mod more_tests;").is_empty());
+    assert!(production("some/contests.rs"));
+    assert!(!production("some/tests.rs"));
 }

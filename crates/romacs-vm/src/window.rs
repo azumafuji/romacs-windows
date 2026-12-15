@@ -3,12 +3,9 @@
 //! responsibilities are split across submodules under `window/`.
 use crate::{data::Object, prim::Fault, Known, Result, Value, Vm, annotations, coordinates};
 
-#[path = "redisplay.rs"]
 mod redisplay;
 pub(crate) use redisplay::{line_start, newlines, shown_bytes};
-#[path = "window_config.rs"]
 mod config;
-#[path = "window_change.rs"]
 mod change;
 mod frames;
 mod layout;

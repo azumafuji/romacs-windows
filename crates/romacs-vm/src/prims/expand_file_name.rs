@@ -33,7 +33,7 @@ fn handler_value(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     else { Err(Fault::Error("Invalid handler in ‘file-name-handler-alist’".into())) }
 }
 
-fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Step {
+pub(super) fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Step {
     let f = cx.intern("expand-file-name");
     Step::Call { f, args: vec![name, default], then, saved }
 }
@@ -149,7 +149,7 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
         // GNU would make an ill-formed multibyte string here, from a
         // multibyte HOME and a unibyte non-ASCII NAME.
         Some(bytes) if multibyte && !well_formed(&bytes) => {
-            return Err(Fault::Error("VM2 expand-file-name ill-formed multibyte result is unsupported".into()));
+            return Err(Fault::Error("Romacs VM expand-file-name ill-formed multibyte result is unsupported".into()));
         }
         Some(bytes) => (cx.make_string(bytes, multibyte), false),
     })
@@ -207,7 +207,7 @@ fn decode_file(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fau
     let mut coding = cx.variable_or_nil("file-name-coding-system")?;
     if coding == Value::NIL { coding = cx.variable_or_nil("default-file-name-coding-system")?; }
     if coding == Value::NIL {
-        return Err(Fault::Error("VM2 expand-file-name undecoded non-ASCII HOME is unsupported".into()));
+        return Err(Fault::Error("Romacs VM expand-file-name undecoded non-ASCII HOME is unsupported".into()));
     }
     // convert_string_nocopy does not record the coding system.
     let last = cx.intern("last-coding-system-used");

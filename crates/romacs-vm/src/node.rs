@@ -71,22 +71,11 @@ impl Vm {
     fn node_items<'a>(&self, node: Node<'a>) -> Result<Vec<Node<'a>>> {
         match node {
             Node::F(form) => Ok(form_nodes(form.list()?)),
-            Node::V(value) => self.value_items(value).ok_or_else(|| "list required".into()),
+            Node::V(value) => match self.conses().take_list(value, LENGTH) {
+                Ok((items, Value::NIL)) => Ok(items),
+                _ => Err("list required".into()),
+            },
         }
-    }
-
-    /// The macro expander wants values and the compiler wants nodes. Build
-    /// either list in one pass with the same bound on long or circular input.
-    fn value_items<T: From<Value>>(&self, mut tail: Value) -> Option<Vec<T>> {
-        let mut items = vec![];
-        while let Some((item, next)) = self.cons_pair_if(tail) {
-            if items.len() == LENGTH {
-                return None;
-            }
-            items.push(T::from(item));
-            tail = next;
-        }
-        (tail == Value::NIL).then_some(items)
     }
 
     /// NODE as a variable's name, spelled as `datum_form` spells a symbol.
@@ -211,7 +200,7 @@ impl Vm {
         if let Some(head_slot) = head.index_if(7).and_then(|slot| slot.checked_sub(1)) {
             // REENTRY(call_macro, held): an open compiler builder holds collection
             if let Some((slot, function)) = self.call_macro(head_slot)? {
-                let Some(arguments) = self.value_items(args) else {
+                let Ok((arguments, Value::NIL)) = self.conses().take_list(args, LENGTH) else {
                     return self.expr_converted(b, Node::V(value));
                 };
                 if head_slot == self.known_slot(Known::Backquote) && self.standard_backquote(function) {
@@ -223,7 +212,7 @@ impl Vm {
                 return self.expr_value(b, expanded);
             }
         }
-        let Some(items) = self.value_items(value) else {
+        let Ok((items, Value::NIL)) = self.conses().take_list(value, LENGTH) else {
             return self.expr_converted(b, Node::V(value));
         };
         self.expr_call(b, Node::V(value), &items)
@@ -342,5 +331,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "node/lowering_tests.rs"]
 mod tests;

@@ -14,8 +14,9 @@ Checks and runners for branches and builds.
   `all`, or `gnu` for VM tests that boot GNU Lisp. Use `targets PACKAGE` to
   list the build targets.
 - `tools/gate` runs its frozen inner script outside the tree. That script
-  imports nothing from `tools/lib/`. The gate and dev-check can read missing
-  tool paths from environment.d/40-romacs-pins.conf. Explicit settings win.
+  imports nothing from `tools/lib/`. The gate, dev-check, dev-loop and
+  check-derived read missing tool paths from environment.d/40-romacs-pins.conf.
+  Explicit settings win.
 
 ## Contracts
 - A finding gives where, what and after `; fix:` how, on one line.

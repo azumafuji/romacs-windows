@@ -1,7 +1,7 @@
 //! GNU process.c and callproc.c primitives that need no Lisp callback
-//! (state in `prim/leaf/process.rs`, descriptors in `subprocess.rs`). What
-//! runs filters, sentinels, timers or hooks is Lisp in lisp/vm/subprocess.el,
-//! composed from the `romacs--proc-*` leaves below.
+//! (state in `prim/leaf/process.rs`, descriptors in `subprocess.rs`). The
+//! Lisp preludes lisp/vm/process-creation.el and lisp/vm/subprocess.el
+//! use these leaves for process setup, callbacks and synchronous calls.
 use super::{Fault, Integer, Kind, Leaf, Out, Step, Value};
 use crate::quit::WaitRecord;
 use crate::prim::{CallOutput, CallSpec};
@@ -175,7 +175,7 @@ fn set_process_filter(cx, process: Value, filter: Value) {
 }}
 
 // setup_process_coding_systems: decode PROCESS's output as its filter and
-// buffer now ask (`setup_process_decoder').  For subprocess.el.
+// buffer now ask (`setup_process_decoder').  For process-creation.el.
 defsubr! { name = "romacs--proc-setup-decoder", gnu = "romacs:process", effect = Global,
 fn proc_setup_decoder(cx, process: Value) {
     cx.setup_process_decoder(process)?;
@@ -336,7 +336,7 @@ fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional 
     Ok(Value::expect_fixnum(result))
 }}
 
-// Internal leaves for lisp/vm/subprocess.el.
+// Internal leaves for lisp/vm/process-creation.el and lisp/vm/subprocess.el.
 
 // The process NAME stands for: a process, a process's or buffer's name, a buffer (its
 // process), or nil for the current buffer's.  Signals an error when there is none.
@@ -345,7 +345,7 @@ fn romacs_get_process(cx, name: Value) { get_process(cx, name) }}
 
 // Make a new process object named NAME, made unique, with status `run', the default
 // filter and sentinel, and no child or channel yet; push it onto the process list and
-// return it.  For subprocess.el.
+// return it.  For process-creation.el.
 defsubr! { name = "romacs--proc-make", gnu = "romacs:process", effect = Global,
 fn proc_make(cx, name: Value) { cx.make_process(name) }}
 
@@ -355,7 +355,7 @@ fn proc_make(cx, name: Value) { cx.make_process(name) }}
 // or not a pty opened, nil while there is none) or `nbytes-read'; or t or nil for `alive',
 // `infd' and `outfd' (whether that channel is open), `raw-status-new' and the flags
 // `romacs--proc-set' sets.  For `status', the status is brought up to date first.  Any
-// other FIELD signals an error.  For subprocess.el.
+// other FIELD signals an error.
 defsubr! { name = "romacs--proc-get", gnu = "romacs:process", effect = Reads,
 fn proc_get(cx, process: Value, field: Value) {
     let name = cx.symbol_name_ref(field)?;
@@ -369,7 +369,7 @@ fn proc_get(cx, process: Value, field: Value) {
 // that `romacs--proc-get' reads; the flags `kill-without-query', `inherit-coding', `pty-in'
 // and `pty-out', on when VALUE is non-nil; or `reading', to start reading PROCESS's output
 // when VALUE is non-nil and stop when it is nil.  Any other FIELD signals an error.
-// Returns VALUE.  For subprocess.el.
+// Returns VALUE.
 defsubr! { name = "romacs--proc-set", gnu = "romacs:process", effect = Global,
 fn proc_set(cx, process: Value, field: Value, value: Value) {
     let name = cx.symbol_name(field)?;
@@ -425,8 +425,8 @@ fn proc_accept(cx, server: Value) { cx.process_accept(server) }}
 
 // Give PROCESS the accepted network connection CONNECTION, a serial number, in place
 // of the channel it had, and read its output unless PROCESS's filter is t.  Returns
-// PROCESS; a CONNECTION that names no channel signals an error.  For subprocess.el's
-// servers.
+// PROCESS; a CONNECTION that names no channel signals an error.  For the servers in
+// process-creation.el.
 defsubr! { name = "romacs--proc-attach", gnu = "romacs:process", effect = Global,
 fn proc_attach(cx, process: Value, connection: Integer) { cx.process_attach(process, connection.0) }}
 

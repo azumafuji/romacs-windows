@@ -55,6 +55,7 @@ covers dependent packages and the standard harnesses. Unmapped paths still
 return everything for the caller to handle.
 """
 import argparse
+import functools
 import json
 import pathlib
 import re
@@ -156,7 +157,7 @@ HARNESSES = ('world', 'autoloads', 'completion', 'fontify', 'timers', 'popup', '
 HARNESS_RULES = (
     # The agent client end to end (sessions, selections and restarts, relays, tools),
     # its board a list (romacs-list.el), and its private compositor core (tools/lib/headless.py).
-    (re.compile(r'^(?:lisp/agents/romacs-(?:agent|mcp)[^/]*\.el|lisp/ui/romacs-list\.el|crates/romacs-mcp/'
+    (re.compile(r'^(?:lisp/agents/.*\.el$|lisp/ui/romacs-list\.el|crates/romacs-mcp/'
                 r'|crates/romacs-vm-gui/harness/(?:agent_live|fake_[a-z]+)\.py|tools/lib/headless\.py$)'), 'agent'),
     # A startup that fails holds its screen until the window is closed: the evaluator's end
     # (main.rs, exit.rs), the screen (loading.rs) and the Lisp errors it shows (startup.rs).
@@ -205,6 +206,7 @@ PYTHON_ONLY = {
     'tools/install.sh': ('tools/tests/test_install.py', 'tools/tests/test_cef_packaging.py'),
     'tools/dev-loop': ('tools/tests/dev_loop_test.py',),
     'tools/git-setup': ('tools/tests/test_git_setup.py',),
+    'tools/worktree-prune': ('tools/tests/test_worktree_prune.py',),
 }
 # The fast loop can test the gate itself without recursively running a gate.
 # These paths still reach everything for acceptance.
@@ -340,6 +342,7 @@ def select(paths, root, metadata, landing=False, *, direct=False):
     def owner(path):
         return next(((name, d) for name, d in by_dir if path.startswith(d + '/')), (None, None))
 
+    @functools.cache
     def readers(tree):
         nonlocal sources
         sources = sources or rust_sources(root, dirs)

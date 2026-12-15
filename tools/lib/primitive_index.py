@@ -47,33 +47,32 @@ def legacy_rows(src: pathlib.Path) -> Iterator[tuple[pathlib.Path, int, str, str
 
 def primitives(src: pathlib.Path = VM) -> dict[str, dict[str, str]]:
     """{name: declaration record} for both routes in the source tree SRC."""
-    rel = lambda path: path.relative_to(src.parents[2]).as_posix()  # noqa: E731
+    root = src.parents[2]
     entries = {}
-    for source, line, name, variant in legacy_rows(src):
+
+    def register(source: pathlib.Path, line: int, name: str, variant: str | None = None) -> None:
         if name in entries:
             raise ValueError('duplicate primitive: ' + name)
-        entries[name] = {
-            'name': name, 'implementation': 'vm2',
-            'variant': 'Primitive::' + variant,
-            'registered_at': f'{rel(source)}:{line}',
-        }
+        row = {'name': name, 'implementation': 'romacs-vm'}
+        if variant is not None:
+            row['variant'] = 'Primitive::' + variant
+        row['registered_at'] = f'{source.relative_to(root).as_posix()}:{line}'
+        entries[name] = row
+
+    for row in legacy_rows(src):
+        register(*row)
     if not entries:
         raise ValueError('legacy primitive source index is empty')
     declaration = re.compile(r'^[ \t]*defsubr!\s*\{\s*name\s*=\s*"([^"]+)"', re.M)
     declarations = 0
     for source in sorted((src / 'prims').rglob('*.rs')):
         text = source.read_text()
-        for match in declaration.finditer(text):
-            name = match[1]
-            if name in entries:
-                raise ValueError('duplicate primitive: ' + name)
-            entries[name] = {
-                'name': name, 'implementation': 'vm2',
-                'registered_at': f'{rel(source)}:{text[:match.start()].count(chr(10)) + 1}',
-            }
-            declarations += 1
-        if len(re.findall(r'^[ \t]*defsubr!\s*\{', text, re.M)) != len(list(declaration.finditer(text))):
-            raise ValueError('unrecognized primitive declaration in ' + rel(source))
+        matches = list(declaration.finditer(text))
+        for match in matches:
+            register(source, text.count('\n', 0, match.start()) + 1, match[1])
+        if len(re.findall(r'^[ \t]*defsubr!\s*\{', text, re.M)) != len(matches):
+            raise ValueError('unrecognized primitive declaration in ' + source.relative_to(root).as_posix())
+        declarations += len(matches)
     if not declarations:
         raise ValueError('defsubr! primitive source index is empty')
     return dict(sorted(entries.items()))

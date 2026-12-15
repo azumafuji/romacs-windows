@@ -20,7 +20,7 @@ impl Leaf<'_> {
         self.vm.seed_build(roots, table, limit).map_err(Fault::Error)
     }
     pub(crate) fn request_code_counts(&mut self) -> Value {
-        let count = Value::fixnum(self.vm.request_code_counts()).unwrap_or(Value::NIL);
+        let count = Value::fixnum(self.vm.request_code.live_requests()).unwrap_or(Value::NIL);
         self.cons(count, Value::NIL)
     }
     pub(crate) fn frozen_regions(&mut self) -> Value {

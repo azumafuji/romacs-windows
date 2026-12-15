@@ -18,7 +18,7 @@ impl Leaf<'_> {
             Some(crate::threaded::Escape::Signal(..) | crate::threaded::Escape::Error { .. }) => Fault::Escape,
             Some(crate::threaded::Escape::Throw(..)) => {
                 self.vm.mutator.propagated_escape = None;
-                Fault::Error("VM2 throw out of a variable watcher of a native write is unsupported".into())
+                Fault::Error("Romacs VM throw out of a variable watcher of a native write is unsupported".into())
             }
             _ => Fault::Error(text),
         }

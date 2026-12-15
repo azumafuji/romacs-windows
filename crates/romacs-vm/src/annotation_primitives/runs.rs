@@ -91,7 +91,7 @@ impl Vm {
         let Some(name) = Key::of(prop) else { return Ok(None) };
         if runs.has_prop_key(store_key(Key::CATEGORY)) { return Ok(None); }
         let (alist, defaults) = self.textget_variables();
-        if defaults != Value::NIL && self.annotation_plist(defaults, prop)?.is_some_and(|v| v != Value::NIL) {
+        if defaults != Value::NIL && self.conses().find_plist_value(defaults, |k| k == prop)? != Value::NIL {
             return Ok(None);
         }
         if alist != Value::NIL {

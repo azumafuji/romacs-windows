@@ -175,6 +175,28 @@ fn reading_tables_answers_as_the_whole_file_does() {
     assert_eq!(found, 9, "one face of each whole font, two of each collection");
 }
 
+#[test]
+fn last_record_wins_and_a_valid_prefix_cannot_rescue_a_truncated_table() {
+    let read = |bytes: &[u8]| {
+        let font = Fixture::new(bytes);
+        let capability = read_capability(font.path(), 0).unwrap();
+        assert_eq!(capability, otf_capability_from_bytes(bytes, 0));
+        capability
+    };
+    let mut bytes = sfnt(0, *b"liga");
+    // The second record now declares another GSUB, with GPOS's kern feature.
+    bytes[28..32].copy_from_slice(b"GSUB");
+    let capability = read(&bytes).unwrap();
+    assert_eq!(capability.gsub[0].lang_syses[0].features, ["kern"]);
+    assert!(capability.gpos.is_empty());
+
+    // Extend that record past EOF, then the mandatory head record after it.
+    bytes[40..44].copy_from_slice(&1000u32.to_be_bytes());
+    assert_eq!(read(&bytes), Some(OtfCapability::default()));
+    bytes[56..60].copy_from_slice(&1000u32.to_be_bytes());
+    assert_eq!(read(&bytes), None);
+}
+
 /// A layout table declared larger than any font's, in a sparse file that
 /// holds it, is absent rather than read.
 #[test]

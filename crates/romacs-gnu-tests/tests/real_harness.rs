@@ -73,6 +73,46 @@ const HARNESS: &str = r#"
     (error "TARGET-LOAD-SEMANTICS")))
 "#;
 #[test]
+fn invalid_options_report_usage_before_output_redirection_or_plan_loading() {
+    let fixture = Fixture::new();
+    let plan = fixture.0.join("missing.json");
+    let run = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_romacs-gnu-ert"))
+            .args(["--harness", "unreachable.el", "--plan"])
+            .arg(&plan)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for options in [
+        &["--load-path"][..],
+        &["--harness-kind", "unknown"],
+        &["--selector", "something"],
+        &["--world-trace-child", "child"],
+        &["--harness-kind", "real", "--audit", "audit.el"],
+        &["--harness-kind", "real", "--probe", "t"],
+        &[
+            "--harness-kind", "real", "--world-trace", "trace",
+            "--world-trace-child", "child", "--world-store", "store",
+        ],
+    ] {
+        let output = run(options);
+        assert_eq!(output.status.code(), Some(2), "{options:?}");
+        assert!(output.stdout.is_empty(), "{options:?}");
+        assert!(output.stderr.starts_with(b"usage: romacs-gnu-ert "), "{options:?}");
+    }
+    let valid = run(&[
+        "--selector", "--plan", "--selector", "t",
+        "--ert-adapter", "romacs-batch", "--ert-adapter", "none",
+    ]);
+    assert_eq!(valid.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&valid.stderr),
+        format!("romacs-gnu-ert: unreadable plan {}\n", plan.display())
+    );
+}
+
+#[test]
 fn real_mode_loads_target_and_runs_reporter_without_mini_accessors() {
     let f = Fixture::new();
     let output = f.run(

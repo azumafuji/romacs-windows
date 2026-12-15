@@ -184,7 +184,7 @@ fn copied(m: u32, edit: impl Fn(&mut Anchors)) -> usize {
             "the snapshot moved"
         );
     }
-    t.arena.unshared(&snap.arena)
+    t.index.unshared(&snap.index)
 }
 
 #[test]
@@ -255,4 +255,46 @@ fn moving_on_delete_excludes_stationary_boundary_anchors() {
         b.create(id(200 + i), 20, Bias::Right);
     }
     assert!(b.moving_on_delete(10, 20).is_empty());
+}
+
+#[test]
+fn detached_deep_marker_resolves_pending_edits_and_keeps_birth_on_move() {
+    // Decreasing priorities down one right spine put the last marker
+    // beyond the short path kept on the stack when detaching.
+    let mut slots: Vec<_> = (0..130).collect();
+    slots.sort_by_key(|&slot| std::cmp::Reverse(crate::tree::slot_priority(slot)));
+    let mut t = Anchors::default();
+    for serial in 0..130 {
+        let rank = slots.iter().position(|&slot| slot == serial).expect("slot");
+        t.create(id(serial), rank, Bias::Left);
+    }
+    let deep = id(slots[129]);
+    t.insert(0, 7, true);
+    let snap = t.clone();
+    assert_eq!(t.remove_with_pos(deep), Some(136));
+    assert_eq!(snap.resolve(deep), Some(136));
+    let moved = id(slots[128]);
+    t.create(moved, 3, Bias::Right);
+    assert_eq!(t.birth(moved), snap.birth(moved));
+    assert_eq!(t.resolve(moved), Some(3));
+    assert_eq!(snap.resolve(moved), Some(135));
+    assert_eq!(snap.bias(moved), Some(Bias::Left));
+    t.create(deep, 7, Bias::Left);
+    assert_eq!(t.birth(deep), Some(130));
+}
+
+#[test]
+fn collapsed_markers_at_the_byte_limit_split_by_bias() {
+    let end = crate::buffer::MAX_LEN;
+    let mut t = Anchors::default();
+    for i in 0..96 {
+        let bias = if i % 2 == 0 { Bias::Left } else { Bias::Right };
+        t.create(id(i), end - i as usize, bias);
+    }
+    t.delete(end - 96, end);
+    t.insert(end - 96, 96, false);
+    for i in 0..96 {
+        let pos = if i % 2 == 0 { end - 96 } else { end };
+        assert_eq!(t.resolve(id(i)), Some(pos));
+    }
 }

@@ -4,7 +4,7 @@
 //! once a store into a cell any of them watches, or a collection, makes
 //! the kind stale. A list of other shapes than Custom makes is walked as
 //! GNU walks it.
-use super::{Kind, Stamp, Watch};
+use super::{Conses, Kind, Stamp, Watch};
 use crate::{Value, Vm};
 use std::collections::{HashMap, HashSet};
 
@@ -90,10 +90,10 @@ impl Theme {
     }
 }
 
-impl Vm {
-    fn custom_entry(&self, cell: Value, entry: Value) -> Option<Entry> {
-        let (first, rest) = self.cons_pair_if(entry)?;
-        let (second, tail) = self.cons_pair_if(rest)?;
+impl<'a> Conses<'a> {
+    fn custom_entry(self, cell: Value, entry: Value) -> Option<Entry> {
+        let (first, rest) = self.pair_if(entry)?;
+        let (second, tail) = self.pair_if(rest)?;
         Some(Entry {
             key: (first.0, second.0),
             cells: [cell, entry, rest],
@@ -101,13 +101,15 @@ impl Vm {
         })
     }
 
-    fn custom_entries(&self, head: Value, stop: Value) -> impl Iterator<Item = Option<Entry>> + '_ {
-        self.index_cells(head, stop).map(|pair| {
+    fn custom_entries(self, head: Value, stop: Value) -> impl Iterator<Item = Option<Entry>> + 'a {
+        self.index_cells(head, stop).map(move |pair| {
             let (cell, entry) = pair.ok()?;
             self.custom_entry(cell, entry)
         })
     }
+}
 
+impl Vm {
     /// Whether GROUP's MEMBERS hold (OPTION WIDGET), and their last cell
     /// (nil when none); None when MEMBERS have no index.
     pub(crate) fn group_member(&mut self, group: Value, members: Value, [option, widget]: [Value; 2]) -> Option<(bool, Value)> {
@@ -120,7 +122,7 @@ impl Vm {
             .is_none_or(|index| index.head != members || self.cons_pair_if(index.last).is_some_and(|(_, rest)| rest != Value::NIL));
         if rebuild {
             let mut watched = Vec::new();
-            let index = Group::build(members, self.custom_entries(members, Value::NIL), &mut watched)?;
+            let index = Group::build(members, self.conses().custom_entries(members, Value::NIL), &mut watched)?;
             self.change_watches(Kind::Groups, watched.iter().copied(), Watch::watch);
             self.list_indexes.groups.watched.extend(watched);
             self.list_indexes.groups.by_owner.insert(group.0, index);
@@ -131,7 +133,7 @@ impl Vm {
 
     /// GROUP's members are HEAD now, CELL holding ENTRY last.
     pub(crate) fn group_added(&mut self, group: Value, [head, cell, entry]: [Value; 3]) {
-        let Some(item) = self.custom_entry(cell, entry) else { return };
+        let Some(item) = self.conses().custom_entry(cell, entry) else { return };
         let Some(index) = self.list_indexes.groups.by_owner.get_mut(&group.0) else { return };
         index.members.insert(item.key);
         (index.head, index.last) = (head, cell);
@@ -150,7 +152,7 @@ impl Vm {
         let mut watched = Vec::new();
         let current = self.list_indexes.themes.by_owner.remove(&theme.0).and_then(|index| {
             let index = if index.head == settings { index } else {
-                let entries = self.custom_entries(settings, index.head);
+                let entries = self.conses().custom_entries(settings, index.head);
                 index.prepend(settings, entries, &mut watched)?
             };
             // Another theme sharing the list may have spliced this cell out.
@@ -162,7 +164,7 @@ impl Vm {
         let (index, found) = if let Some(current) = current { current } else {
             watched.clear();
             let empty = Theme { head: Value::NIL, cells: HashMap::new(), previous: HashMap::new() };
-            let index = empty.prepend(settings, self.custom_entries(settings, Value::NIL), &mut watched)?;
+            let index = empty.prepend(settings, self.conses().custom_entries(settings, Value::NIL), &mut watched)?;
             let found = index.location(key);
             (index, found)
         };

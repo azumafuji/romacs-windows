@@ -9,11 +9,9 @@ use crate::lstring::MAX_5_BYTE_CHAR;
 use crate::{Result, Vm};
 use std::collections::BTreeMap;
 
-#[path = "input.rs"]
 mod input;
 pub(super) use input::Input;
 use input::Lookahead;
-#[path = "escape.rs"]
 mod escape;
 
 const NESTING_LIMIT: usize = 256;
@@ -631,5 +629,4 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
 }
 
 #[cfg(test)]
-#[path = "parse_tests.rs"]
 mod tests;

@@ -174,7 +174,7 @@ impl Vm {
             Object::Buffer(b) if b.base != Value::NIL => b.base,
             Object::Buffer(_) => base,
             // DIVERGENCES.md VM2-INDIRECT1.
-            Object::ByteBuffer(_) => return Err("VM2 has no indirect buffer of a unibyte buffer".into()),
+            Object::ByteBuffer(_) => return Err("Romacs VM has no indirect buffer of a unibyte buffer".into()),
             _ => return Err("buffer required".into()),
         };
         let Object::Buffer(b) = &self.objects[arena(base)?] else { unreachable!("base buffer") };

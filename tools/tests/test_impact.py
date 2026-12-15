@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
@@ -97,6 +98,11 @@ class Select(unittest.TestCase):
         self.assertEqual(mixed['filter'], self.select('crates/romacs-vm/src/gc.rs')['filter'])
         self.assertTrue(self.select(*names, 'tools/unmapped')['everything'])
         self.assertTrue(self.select('crates/romacs-display-runtime/assets/romacs.desktop')['filter'])
+
+    def test_worktree_pruning_reaches_its_isolated_git_suite(self):
+        answer = self.select('tools/worktree-prune')
+        self.assertEqual(answer['filter'], '')
+        self.assertEqual(answer['python'], ['tools/tests/test_worktree_prune.py'])
 
     def test_lint_runner_has_a_quick_suite_only(self):
         self.assertEqual(impact.python_files(['tools/romacs-lint'], quick=True), ['tools/tests/test_romacs_lint.py'])
@@ -237,6 +243,26 @@ class Select(unittest.TestCase):
         self.assertEqual(found['lisp'], ['lisp/session/x.el'])
         self.assertEqual(set(found['harnesses']), set(impact.HARNESSES))
 
+    def test_select_scans_sources_once_per_data_tree_per_call(self):
+        paths = ('lisp/z.el', 'test/b.el', 'lisp/a.el', 'test/a.el')
+        dirs, _ = impact.workspace(self.metadata)
+
+        def packages():
+            sources = Mock(wraps=impact.rust_sources(self.root, dirs))
+            with patch.object(impact, 'rust_sources', return_value=sources):
+                found = self.select(*paths, landing=True)
+            self.assertEqual(found['lisp'], sorted(paths))
+            self.assertEqual(sources.items.call_count, 2)
+            return found['packages']
+
+        first = packages()
+        self.assertEqual(first['romacs-vm'], 'reads lisp/ (lisp/a.el)')
+        self.assertEqual(first['romacs-display-runtime'], 'reads test/ (test/a.el)')
+        reader = self.root / 'crates/romacs-vm/tests/support/gnu_lisp.rs'
+        self.addCleanup(reader.write_text, reader.read_text())
+        reader.write_text('')
+        self.assertNotIn('romacs-vm', packages())
+
     def test_a_gated_test_runs_only_for_its_paths(self):
         gated, install = 'romacs-vm-gui::lisp_tree_compiles', 'romacs-vm-gui::compiled_lisp_install'
         both = f'{impact.test_file(install)} | {impact.test_file(gated)}'
@@ -277,6 +303,7 @@ class Select(unittest.TestCase):
         self.assertNotIn('startup_failed', self.select('crates/romacs-vm-gui/src/fonts.rs')['harnesses'])
         self.assertIn('live_update', self.select('lisp/session/romacs-live.el')['harnesses'])
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
+        self.assertIn('agent', self.select('lisp/agents/service/romacs-agent-service-peer.el')['harnesses'])
         self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
         headless = self.select('tools/lib/headless.py')
         self.assertFalse(headless['everything'])

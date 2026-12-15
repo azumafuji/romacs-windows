@@ -12,7 +12,7 @@
 (require 'romacs-mail)
 
 (declare-function romacs-list-row "romacs-list" ())
-(declare-function romacs-mail-show--compute-body-data "romacs-mail-show" (msg))
+(declare-function romacs-mail-show--compute-body-data "romacs-mail-message" (msg))
 (declare-function romacs-mail-show-flat "romacs-mail-show" (thread-id &optional keep-unread terms))
 (declare-function romacs-mail-show "romacs-mail-show" (thread-id &optional query single terms))
 (declare-function romacs-mail-send-context "romacs-mail-send" (&optional buf))
@@ -44,7 +44,7 @@
 
 (defun romacs-mail-decode-body (msg)
   "Return (:text :sig-status :sig-info) for daemon `show' message MSG."
-  (require 'romacs-mail-show)
+  (require 'romacs-mail-message)
   (romacs-mail-show--compute-body-data msg))
 
 (defun romacs-mail-view-context (buffer)

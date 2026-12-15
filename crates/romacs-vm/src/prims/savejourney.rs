@@ -35,10 +35,10 @@ fn file_attributes(cx, filename: Value; optional id_format: Value) -> Next {
     // Qnil, Qt, Fidentity): any condition, a handler's among them, is the
     // value, and a value that is not a string answers nil.
     match super::expand_file_name::expand(cx, filename, Value::NIL) {
-        Ok(Some(expanded)) => attributes_expanded(cx, expanded, &[id_format]),
+        Ok(Some(expanded)) => attributes_expanded(cx, expanded, &[id_format, filename]),
         Ok(None) => {
             let form = catching_expansion(cx, filename);
-            Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: attributes_expanded, saved: vec![id_format] })
+            Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: attributes_expanded, saved: vec![id_format, filename] })
         }
         Err(_) => Ok(Step::Done(Value::NIL)),
     }
@@ -72,7 +72,7 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         if id_format != Value::NIL { args.push(id_format); }
         return Ok(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] });
     }
-    Ok(Step::Done(native_attributes(cx, &path, id_format)?))
+    Ok(Step::Done(native_attributes(cx, &path, id_format, Some(saved[1]))?))
 }
 
 /// Decode a link target like any other file name, including raw bytes.
@@ -84,7 +84,7 @@ fn symlink_target(cx: &mut Leaf<'_>, path: &std::path::Path) -> Option<Value> {
 
 /// The attributes of the file PATH names, not following a symlink, in
 /// ID-FORMAT; nil when it cannot be examined.
-pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value) -> Out {
+pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value, filename: Option<Value>) -> Out {
     use std::os::unix::fs::MetadataExt;
     let integer = cx.intern("integer");
     let named = id_format != Value::NIL && id_format != integer;
@@ -98,8 +98,13 @@ pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_fo
         Value::NIL
     };
     let links = cx.bigint(metadata.nlink().into());
-    let uid = cx.file_attribute_identity(metadata.uid(), false, named);
-    let gid = cx.file_attribute_identity(metadata.gid(), true, named);
+    let (uid, gid) = if named {
+        let (users, groups) = filename.filter(|_| cx.symbol_key(id_format) == Some("string"))
+            .and_then(|file| cx.file_attribute_name_tables(file)).unzip();
+        (cx.file_attribute_identity(metadata.uid(), false, users)?, cx.file_attribute_identity(metadata.gid(), true, groups)?)
+    } else {
+        (Value::expect_fixnum(metadata.uid()), Value::expect_fixnum(metadata.gid()))
+    };
     let atime = cx.lisp_time(super::time_value::nanos(metadata.atime(), metadata.atime_nsec()))?;
     let mtime = cx.lisp_time(super::time_value::nanos(metadata.mtime(), metadata.mtime_nsec()))?;
     let ctime = cx.lisp_time(super::time_value::nanos(metadata.ctime(), metadata.ctime_nsec()))?;

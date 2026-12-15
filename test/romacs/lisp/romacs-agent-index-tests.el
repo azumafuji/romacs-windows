@@ -352,6 +352,26 @@
         (should (equal (car (romacs-agent-index-since place))
                        '("bb000002-0000-4000-8000-000000000002")))))))
 
+(ert-deftest romacs-agent-index-request-id-survives-loading ()
+  (pcase-dolist (`(,current ,legacy) '(("client" nil) ("client" "old") (:null "old") (17 "old")))
+    (romacs-agent-index-tests--with-no-sqlite
+      (let* ((session (romacs-agent-index-tests--seed (romacs-agent--state-root) 1 'claude 'idle
+                                                     :parent "lead" :request current))
+             (id (romacs-agent-id session))
+             (options (romacs-agent--options-object (romacs-agent-options session))))
+        (should (equal (gethash "clientRequestId" options) current))
+        (when legacy (puthash "request" legacy options))
+        (romacs-agent--manifest-put session "options" options)
+        (should-not (romacs-agent-requested "lead" "old"))
+        (let ((found (romacs-agent-requested "lead" "client"))
+              (loaded (romacs-agent-get id)))
+          (should loaded)
+          (should (eq found (and (stringp current) loaded)))
+          (should (eq found (romacs-agent-requested "lead" "client")))
+          (should-not (romacs-agent-requested "lead" "old"))
+          (should (equal (plist-get (romacs-agent-options loaded) :request)
+                         (and (stringp current) current))))))))
+
 (ert-deftest romacs-agent-index-order-follows-activity-after-rename ()
   "Renaming an older thread does not reorder it ahead of newer activity."
   (romacs-agent-index-tests--with-no-sqlite

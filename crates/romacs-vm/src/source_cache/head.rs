@@ -86,7 +86,8 @@ impl Vm {
         // move it before the expander roots it. An improper or circular one
         // is no macro call here, as a dotted form is none; converting the
         // form reports it.
-        let Some(arguments) = self.proper_list(self.cons_pair(form)?.1) else {
+        let (_, args) = self.cons_pair(form)?;
+        let Some(arguments) = self.conses().proper_list(args) else {
             return Ok(Expanded::No);
         };
         // A list expander first needs the native lambda compiler.

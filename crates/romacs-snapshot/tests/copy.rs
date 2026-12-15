@@ -4,7 +4,7 @@
 use romacs_snapshot::{Copier, Disarm, EMPTY_HASH_TABLE, Notes, Partial, Schema, Walk};
 use serde_json::Value as Json;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 #[derive(romacs_snapshot::Snapshot, PartialEq, Debug)]
@@ -102,8 +102,18 @@ fn census(scene: &Scene) -> Json {
     walk.census()
 }
 
-fn copier() -> Copier {
-    Copier::new()
+/// Expire the deadline at the first clock check in each step.
+fn stepped<T: Schema>(source: &T) -> (T, usize) {
+    let mut copier = Copier::new();
+    copier.until(Some(std::time::Instant::now()));
+    let mut partial = Partial::default();
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        if let Some(copy) = source.copy_step(&mut partial, &mut copier) {
+            return (copy, steps);
+        }
+    }
 }
 
 /// Each kind's count, which a copy keeps.
@@ -141,27 +151,31 @@ fn check_copy(source: &Scene, copy: &Scene) {
 #[test]
 fn a_copy_holds_what_its_source_holds_and_shares_nothing_with_it() {
     let source = scene();
-    let copy = source.copy(&mut copier());
+    let copy = source.copy(&mut Copier::new());
     check_copy(&source, &copy);
 }
 
-/// A clock that is always spent ends every step at its first look: the
-/// copy is made in many steps, and comes out as the whole one does.
 #[test]
 fn a_copy_in_steps_is_the_whole_copy() {
     let source = scene();
-    let mut copier = Copier::new();
-    copier.until(Some(std::time::Instant::now()));
-    let mut partial = Partial::default();
-    let mut steps = 0;
-    let copy = loop {
-        steps += 1;
-        if let Some(copy) = source.copy_step(&mut partial, &mut copier) {
-            break copy;
-        }
-    };
-    assert!(steps > 10, "the map's 1000 entries take a step per 64: {steps}");
+    let (copy, steps) = stepped(&source);
+    assert!(steps > 10, "the map's 1000 entries took only {steps} steps");
     check_copy(&source, &copy);
+}
+
+#[test]
+fn maps_and_sets_keep_every_entry_across_steps() {
+    fn check<T: Schema + PartialEq + std::fmt::Debug>(source: &T) {
+        let (copy, steps) = stepped(source);
+        assert!(steps > 1);
+        assert_eq!(&copy, source);
+    }
+    let keys = 0..512u32;
+    let entries = keys.clone().map(|k| (k, k + 1));
+    check(&entries.clone().collect::<HashMap<_, _>>());
+    check(&entries.collect::<BTreeMap<_, _>>());
+    check(&keys.clone().collect::<HashSet<_>>());
+    check(&keys.collect::<BTreeSet<_>>());
 }
 
 /// A value is large by what it holds at any depth, not by its length: an
@@ -174,15 +188,7 @@ fn a_value_large_inside_is_copied_in_steps() {
     assert!(nested[0].large(), "16 lists of 100 hold 1,600");
     assert!(!small[0].large(), "16 lists of 4 hold 64");
     let steps = |source: &Vec<Vec<Vec<Shape>>>| {
-        let mut copier = Copier::new();
-        copier.until(Some(std::time::Instant::now()));
-        let (mut partial, mut steps) = (Partial::default(), 0);
-        let copy = loop {
-            steps += 1;
-            if let Some(copy) = source.copy_step(&mut partial, &mut copier) {
-                break copy;
-            }
-        };
+        let (copy, steps) = stepped(source);
         assert_eq!(copy[0].iter().map(Vec::len).collect::<Vec<_>>(), source[0].iter().map(Vec::len).collect::<Vec<_>>());
         steps
     };
@@ -195,15 +201,21 @@ fn a_value_large_inside_is_copied_in_steps() {
 #[test]
 fn text_is_copied_in_steps() {
     let text = "añb€😀".repeat(100_000);
-    let mut copier = Copier::new();
-    copier.until(Some(std::time::Instant::now()));
-    let (mut partial, mut steps) = (Partial::default(), 0);
-    let copy = loop {
-        steps += 1;
-        if let Some(copy) = text.copy_step(&mut partial, &mut copier) {
-            break copy;
-        }
-    };
+    let (copy, steps) = stepped(&text);
     assert_eq!(copy, text);
     assert!(steps > 1, "{} bytes in one step", text.len());
+}
+
+#[test]
+fn buffers_resume_at_internal_byte_offsets() {
+    use romacs_store::{Buffer, Piece};
+    let raw = [0x80, b'a', 0xff].repeat(100_000);
+    for multibyte in [true, false] {
+        let source = Buffer::<()>::new(&Piece::from_raw(raw.clone(), multibyte), multibyte);
+        let (copy, steps) = stepped(&source);
+        assert!(steps > 1);
+        assert_eq!(copy.text().is_multibyte(), multibyte);
+        let bytes = |b: &Buffer<()>| b.text().internal(0..b.text().len_bytes());
+        assert_eq!(bytes(&copy), bytes(&source));
+    }
 }

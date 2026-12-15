@@ -5,8 +5,9 @@
 ;;; Commentary:
 
 ;; The `fzf' completion style: fzf's extended search syntax and its v2
-;; scoring, matched in Rust (src/fzf.rs, a port of fzf commit 26ff936d
-;; under fzf's MIT license).  It is opt-in:
+;; scoring, matched in Rust (crates/romacs-core/src/fzf.rs, a port of
+;; fzf commit 26ff936d under its MIT license).  Romacs uses this style
+;; by default when available.  To add the basic style as a fallback, use
 ;;
 ;;   (setq completion-styles '(fzf basic))
 ;;

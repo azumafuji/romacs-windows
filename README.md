@@ -3,7 +3,7 @@
 
 **An experiment in unconstrained personal computing.**
 
-[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#comparison-with-similar-programs) · [Build from source](#build-and-run)
+[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#comparison-with-similar-programs) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
@@ -105,6 +105,10 @@ Method, per-task results and losses: [crates/romacs-vm-gui/harness/README.md](cr
 </details>
 
 ## Install
+
+**Windows users** — [@fatfingererr](https://github.com/fatfingererr) is working
+on a [native Windows port of Romacs](https://github.com/fatfingererr/romacs-windows).
+It's an independent downstream fork, currently in developer preview. Go check it out!
 
 You'll need Linux (x86_64 or aarch64), glibc 2.39 or newer, a Vulkan driver,
 and a Wayland or X11 session.

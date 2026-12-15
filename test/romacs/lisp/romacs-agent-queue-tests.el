@@ -644,7 +644,7 @@ error event raised on a session, newest first, and `sent' each line written."
         (romacs-agent-send-later again "urgent" t)
         (setf (romacs-agent-state again) 'idle)
         ;; Its harness ready: the first goes at once, let go.
-        (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))
+        (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil))
         (should (equal (gethash "content" (gethash "message" (car sent))) "urgent"))
         (should (equal (mapcar #'car (romacs-agent-queue again)) '("first" "a" "b" "meanwhile")))
         (should (cl-every (lambda (item) (eq (romacs-agent-item-kind item) 'next)) (romacs-agent-queue again)))
@@ -675,7 +675,7 @@ error event raised on a session, newest first, and `sent' each line written."
       (romacs-agent-send-later session "the ruling" nil nil nil (list message))
       (let ((again (romacs-agent--make :id id :harness 'claude :state 'idle :title "kept")))
         (romacs-agent-test-attach again t)
-        (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))
+        (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil))
         (should (= (length sent) 1))
         (should (string-match-p (format "<romacs-message id=\"%s\"[^>]*>\nthe ruling\n</romacs-message>"
                                         (plist-get message :id))
@@ -733,7 +733,7 @@ error event raised on a session, newest first, and `sent' each line written."
         (should (= (length (romacs-agent-store-queued id)) 1))
         (let ((again (funcall make)))
           (romacs-agent--moved again "claude" "claude2" '(:provider "claude"))
-          (romacs-agent-store--requeue again nil)
+          (romacs-agent--restore-queue again nil)
           (should (equal (mapcar #'romacs-agent-item-id (romacs-agent-queue again)) '("limit-continue-84")))
           (should (= (length (romacs-agent-store-queued id)) 1)))
         (should (equal told '(("claude" . "claude2") ("claude" . "claude2"))))
@@ -778,7 +778,7 @@ error event raised on a session, newest first, and `sent' each line written."
                    (puthash "k" session romacs-agent--sessions)
                    (cl-letf (((symbol-function 'romacs-agent-store-queued) (lambda (_) (list item)))
                              ((symbol-function 'romacs-agent-settled-p) (lambda (_) settled)))
-                     (romacs-agent-store--requeue session nil))
+                     (romacs-agent--restore-queue session nil))
                    (mapcar #'car (romacs-agent-queue session))))))
     (cl-letf (((symbol-function 'romacs-agent--sent-queued) (lambda (&rest _) '(nil)))
               ((symbol-function 'romacs-agent--open) (lambda (_) (cl-incf opened))))
@@ -831,13 +831,128 @@ error event raised on a session, newest first, and `sent' each line written."
           (when (eq where 'store)
             (should (romacs-agent-test-import again t)))
           (unless (eq where 'journal) (should (romacs-agent-events-p again)))
-          (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil))
+          (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil))
           (should-not sent)
           (should-not (romacs-agent-queue again)))
         (should-not (romacs-agent-store-queued id))))))
 
+(ert-deftest romacs-agent-queue-restores-joined-inputs-in-one-write ()
+  ;; The harness accepted a group just before a restart.  Publish the
+  ;; recovered queue once, without an intermediate copy for each item.
+  (romacs-agent-test-with-store
+    (let* ((id "8a716a0b-0000-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir :harness 'claude :state 'idle))
+           (file (romacs-agent-store--queued-file id))
+           (write-queue (symbol-function 'romacs-agent-store--queued-write-file))
+           (writes 0))
+      (romacs-agent-store--queued-write-file
+       file (cl-loop for name in '("first" "second" "third") for n from 1
+                     collect (romacs-agent-item name :position n :id name)))
+      (write-region "{\"seq\":1,\"in\":{\"romacsQueued\":\"first\",\"romacsJoined\":[\"second\",\"third\"]}}\n"
+                    nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+      (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                 (lambda (path items)
+                   (cl-incf writes)
+                   (funcall write-queue path items))))
+        (romacs-agent--restore-queue session nil))
+      (should-not (romacs-agent-queue session))
+      (should-not (romacs-agent-store-queued id))
+      (should (= writes 1)))))
+
+(ert-deftest romacs-agent-queue-failed-recovery-keeps-the-mark ()
+  (romacs-agent-test-with-store
+    (let* ((id "8a716a0b-0000-4000-8000-000000000001")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir :state 'idle :harness 'claude))
+           (mark (expand-file-name (concat id ".queued") (romacs-agent--marks-dir))))
+      (romacs-agent-mark id 'queued t)
+      (romacs-agent-store--queued-write-file
+       (romacs-agent-store--queued-file id) (list (romacs-agent-item "sent" :position 1 :id "sent")))
+      (write-region "{\"seq\":1,\"in\":{\"romacsQueued\":\"sent\"}}\n"
+                    nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+      (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                 (lambda (_path _items) (error "Disk full"))))
+        (romacs-agent--restore-queue session nil))
+      (should (file-exists-p mark))
+      (should-not (romacs-agent-queue session))
+      (should (romacs-agent-store-queued id))
+      (romacs-agent--restore-queue session nil)
+      (should-not (file-exists-p mark))
+      (should-not (romacs-agent-store-queued id)))))
+
+(ert-deftest romacs-agent-queue-ring-fails-before-a-write ()
+  ;; A failed reservation never sends the message.  If the connection
+  ;; refuses a write, make its queued item eligible for another try.
+  (romacs-agent-test-with-store
+    (let* ((id "f031eb3d-0000-4000-8000-000000000001")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent-test-attach
+                     (romacs-agent--make :id id :dir dir :title "ring" :harness 'claude :state 'running) t))
+           (sent nil))
+      (make-directory dir t)
+      (process-put (romacs-agent-connection session) 'ring-host t)
+      (romacs-agent-send-later session "retry")
+      (setf (romacs-agent-state session) 'idle)
+      (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                 (lambda (_path _items) (error "Disk full"))))
+        (romacs-agent-queue-tests--writing sent
+          (should-error (romacs-agent--dispatch session) :type 'user-error)))
+      (should-not sent)
+      (cl-letf (((symbol-function 'romacs-agent--line) (lambda (&rest _) (error "Gone"))))
+        (should-error (romacs-agent--dispatch session)))
+      (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("retry")))
+      (let ((again (romacs-agent-test-attach
+                    (romacs-agent--make :id id :dir dir :title "ring" :harness 'claude :state 'idle) t)))
+        (process-put (romacs-agent-connection again) 'ring-host t)
+        (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil)))
+      (should (= (length sent) 1))
+      (should-not (romacs-agent-store-queued id)))))
+
+(ert-deftest romacs-agent-delivery-uses-only-direct-input-ids ()
+  ;; Output and quoted metadata can include the exact ID of a pending
+  ;; message.  They must not make it disappear from the restored queue.
+  (romacs-agent-test-with-store
+    (let* ((id "83780000-0000-4000-8000-000000000001")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir))
+           (journal (expand-file-name "journal.jsonl" dir))
+           (ids '("old" "new" "joined" "nested" "quoted" "echo" "waiting")))
+      (make-directory dir t)
+      (romacs-agent-test-old-records
+       session '("{\"seq\":1,\"in\":{\"romacsQueued\": \"old\"}}"
+                 "{\"seq\":2,\"in\":{\"meta\":{\"romacsQueued\":\"nested\"}}}"))
+      (write-region (concat "{\"seq\":3,\"out\":{\"romacsQueued\":\"echo\"}}\n"
+                            "{\"seq\":4,\"in\":{\"meta\":{\"romacsJoined\":[\"quoted\"]}}}\n"
+                            "{\"seq\":5,\"in\":{\"romacsQueued\": \"new\",\"romacsJoined\":[\"j\\u006fined\"]}}\n")
+                    nil journal nil 'silent)
+      (let ((found (romacs-agent--sent-queued session ids)))
+        (should (equal (sort (car found) #'string<) '("joined" "new" "old")))
+        (should-not (cdr found))))))
+
+(ert-deftest romacs-agent-delivery-keeps-evidence-across-a-broken-record ()
+  (romacs-agent-test-with-store
+    (let* ((id "83780000-0000-4000-8000-000000000002")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir))
+           (journal (expand-file-name "journal.jsonl" dir))
+           (ids '("old" "new" "waiting")))
+      (make-directory dir t)
+      (romacs-agent-test-old-records session '("{\"seq\":1,\"in\":{\"romacsQueued\":\"old\"}}"))
+      (write-region "torn\n{\"seq\":3,\"in\":{\"romacsQueued\":\"new\"}}\n" nil journal nil 'silent)
+      (let ((found (romacs-agent--sent-queued session ids)))
+        (should (equal (sort (car found) #'string<) '("new" "old")))
+        (should (equal (cdr found) '("waiting"))))
+      (write-region "{\"seq\":3,\"in\":{\"romacsQueued\":\"new\"}}\n" nil journal nil 'silent)
+      (romacs-agent-test--store-write
+       (lambda (db)
+         (sqlite-execute db "insert into events values (?, 2, 1, 'in', 'torn')" (list id))))
+      (let ((found (romacs-agent--sent-queued session ids)))
+        (should (equal (sort (car found) #'string<) '("new" "old")))
+        (should (equal (cdr found) '("waiting")))))))
+
 (ert-deftest romacs-agent-a-kept-message-unsure-waits ()
-  ;; Its lookup failed (grep unable to read its journal): not sent now,
+  ;; Its lookup failed (its journal path is a directory): not sent now,
   ;; its row kept for the next load, and said as an error (its parent's
   ;; to be told).
   (romacs-agent-test-with-store
@@ -845,7 +960,7 @@ error event raised on a session, newest first, and `sent' each line written."
     (let* ((id "b3b3b3b3-0000-4000-8000-000000000000")
            (dir (expand-file-name id (romacs-agent--state-root)))
            (session (progn (make-directory dir t)
-                           (write-region "" nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+                           (make-directory (expand-file-name "journal.jsonl" dir))
                            (romacs-agent-test-attach
                             (romacs-agent--make :id id :harness 'claude :state 'running :title "unsure" :dir dir)
                             t)))
@@ -855,8 +970,7 @@ error event raised on a session, newest first, and `sent' each line written."
                     (romacs-agent--make :id id :harness 'claude :state 'idle :title "unsure" :dir dir) t)))
         (let* ((said nil)
                (romacs-agent-event-functions (list (lambda (_s event) (when (plist-get event :unsure) (push event said))))))
-          (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 2)))
-            (romacs-agent-queue-tests--writing sent (romacs-agent-store--requeue again nil)))
+          (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil))
           (should (equal (mapcar (lambda (e) (plist-get e :type)) said) '(error)))
           (should (string-match-p (format "task %s (unsure) may not have reached it.*\"maybe\".*none is sent twice" id)
                                   (plist-get (car said) :text))))
@@ -895,7 +1009,7 @@ error event raised on a session, newest first, and `sent' each line written."
         (should-error (romacs-agent-store-queued id) :type 'romacs-agent-store-unread)
         (should (funcall (cdr (assq 'queued romacs-agent-mark-kinds)) (expand-file-name id (romacs-agent--state-root)) nil))
         (setf (romacs-agent-item-kept (cadr (romacs-agent-queue session))) nil)
-        (romacs-agent--unkeep-item session (car (romacs-agent-queue session))))
+        (romacs-agent--unkeep-items session (list (car (romacs-agent-queue session)))))
       (should (file-exists-p mark)))))
 
 (ert-deftest romacs-agent-queue-an-unread-store-is-no-empty-one ()
@@ -911,7 +1025,7 @@ error event raised on a session, newest first, and `sent' each line written."
       (let ((again (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'idle :title "u") t)))
         (cl-letf (((symbol-function 'json-parse-buffer) (lambda (&rest _) (error "disk I/O error"))))
           (should-error (romacs-agent-store-queued id) :type 'romacs-agent-store-unread)
-          (romacs-agent-store--requeue again nil))
+          (romacs-agent--restore-queue again nil))
         (should-not (romacs-agent-queue again))
         (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("kept")))
         (should (file-exists-p mark))))))
@@ -944,7 +1058,7 @@ error event raised on a session, newest first, and `sent' each line written."
         (romacs-agent-store-queued-delete id (romacs-agent-item-id a)))
       (should-not (romacs-agent-store-queued id))
       (let ((again (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'idle :title "s") t)))
-        (romacs-agent-store--requeue again nil))
+        (romacs-agent--restore-queue again nil))
       (should-not (file-exists-p mark)))))
 
 (ert-deftest romacs-agent-queue-a-mark-stays-while-the-store-keeps-rows ()
@@ -1215,7 +1329,7 @@ error event raised on a session, newest first, and `sent' each line written."
                 (romacs-agent-queue-tests--resuming resumed
                   (cl-letf (((symbol-function 'run-at-time)
                              (lambda (_time _repeat function &rest args) (push (cons function args) later))))
-                    (romacs-agent-store--requeue again nil))
+                    (romacs-agent--restore-queue again nil))
                   (should (equal (mapcar #'car (romacs-agent-queue again)) '("kept")))
                   (dolist (call later) (apply (car call) (cdr call)))
                   (setq later nil)

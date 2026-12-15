@@ -245,6 +245,6 @@ fn insert_file_contents_keeps_the_text_a_change_hook_inserted_as_gnu() {
     let refused = romacs(&mut vm, &shared);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    let expected = r#"("VM2 insert-file-contents unibyte toggle of a buffer sharing its text is unsupported" "hook" nil)"#;
+    let expected = r#"("Romacs VM insert-file-contents unibyte toggle of a buffer sharing its text is unsupported" "hook" nil)"#;
     assert_eq!(refused, serde_json::to_string(expected).unwrap());
 }

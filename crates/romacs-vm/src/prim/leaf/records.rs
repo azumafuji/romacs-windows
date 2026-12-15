@@ -43,7 +43,7 @@ impl Leaf<'_> {
             return Err(Fault::Wrong("recordp", record));
         }
         let object = self.writable_object(record)?;
-        self.vm.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index).unwrap()))
+        self.vm.objects.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index).unwrap()))
     }
 
     /// The private records whose slot 0 is one of TAGS, in table order: one
@@ -104,7 +104,7 @@ impl Leaf<'_> {
             let entry = self.vm.objects.entry_mut(i);
             let grown = slots.len().saturating_sub(match entry { data::Object::Record(old) => old.len(), _ => 0 });
             *entry = data::Object::Record(slots);
-            self.vm.charge_payload(grown * std::mem::size_of::<Value>());
+            self.vm.gc.charge_payload(grown * std::mem::size_of::<Value>());
         }
         Ok(reshaped)
     }

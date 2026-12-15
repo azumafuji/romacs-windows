@@ -1,5 +1,4 @@
 //! Byte-to-charset tables and the Shift-JIS and Big5 decoders.
-#[path = "fast.rs"]
 mod fast;
 
 use super::{CHUNK, CharsetRun, CodingToken, Decoded, Fault, Kind, Leaf, Pass, R, Value, coding_safe};

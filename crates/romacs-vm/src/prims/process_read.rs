@@ -30,11 +30,11 @@ fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Next {
 /// `romacs--process-dispatches` spent, `deactivate-mark` as it was. Only
 /// with `fast-read-process-output`, as GNU's `read_and_insert_process_output`.
 /// `disposed_quietly`, as a filter's write: one that claims nothing for
-/// the running turn (`Vm::borrowed_filter`).
+/// the running turn (`Vm::claiming_turn`).
 fn quiet_filter(cx: &mut Leaf<'_>, proc: Value, n: i64, text: Value) -> Faulty<bool> {
-    cx.vm_mut().set_quiet_filter(true);
+    cx.vm_mut().turn_claims.set_quiet_filter(true);
     let quiet = disposed_quietly(cx, proc, n, text);
-    cx.vm_mut().set_quiet_filter(false);
+    cx.vm_mut().turn_claims.set_quiet_filter(false);
     quiet
 }
 

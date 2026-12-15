@@ -9,7 +9,7 @@ use num_integer::Integer as _;
 
 defsubr! { name = "current-time", gnu = "timefns.c:1817", effect = Global,
 fn current_time(cx) {
-    cx.lisp_time(now_nanos())
+    cx.current_time_value()
 }}
 
 // GNU sysdep.c:4527: the user and system time the process has used, as

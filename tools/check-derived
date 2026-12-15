@@ -16,6 +16,8 @@ def main():
     if not (root / '.git').exists():
         sys.exit(f'check-derived: {root} is not a worktree')
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / 'lib'))
+    from gate_loader import load_gate
+    load_gate().prepare_shell()
     import gnu_oracle
     checks = [('generated', ['tools/lib/generated_files.py', 'check', '--root', str(root)]),
               ('tests', ['tools/lib/python_tests.py', '--root', str(root)]),

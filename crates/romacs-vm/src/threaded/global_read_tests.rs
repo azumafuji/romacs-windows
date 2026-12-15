@@ -16,6 +16,27 @@ fn plain_global_read_bypasses_cold_dispatch() {
 }
 
 #[test]
+fn get_uses_the_forwarded_nil_environment_until_a_call_is_observed() -> Result<()> {
+    let mut vm = Vm::new();
+    let read = vm.compile_source("(get 'owner 'p)")?;
+    let mut args = [vm.intern("owner"), vm.intern("p")];
+    assert_eq!(vm.get_kernel(args[0], args[1]), Value::UNBOUND);
+    assert_eq!(vm.execute_rooted(read, &mut args)?, Value::NIL);
+    assert_eq!(vm.get_kernel(args[0], args[1]), Value::NIL);
+
+    vm.mutator.backtrace.observe();
+    vm.sync_call_flags();
+    assert_eq!(vm.execute_raw(read)?, Value::NIL);
+    let calls = vm.mutator.backtrace.observed();
+    vm.sync_call_flags();
+    assert!(calls.contains(&vm.slot("get")));
+
+    vm.eval_source_raw("(set (make-local-variable 'overriding-plist-environment) '((owner p t)))")?;
+    assert_eq!(vm.execute_raw(read)?, Value::TRUE);
+    Ok(())
+}
+
+#[test]
 fn warmed_global_reads_observe_localization_and_live_values() {
     let mut vm = Vm::new();
     assert_eq!(text(&mut vm, "(defvar global-hot-value 17) (defun global-hot-read () global-hot-value) (global-hot-read) (global-hot-read)"), "17");

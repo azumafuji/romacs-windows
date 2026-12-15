@@ -676,7 +676,7 @@ See `find-composition' for more details."
                      (or (and (> from (if string 0 (point-min)))
                               (get-text-property (1- from) 'composition string))
                          (/= (previous-single-property-change from 'composition string to) to)))))
-      (error "VM2 find-composition-internal on a static composition is unsupported"))
+      (error "Romacs VM find-composition-internal on a static composition is unsupported"))
     (when (and (if string (multibyte-string-p string) enable-multibyte-characters)
                auto-composition-mode
                (get-buffer-window (current-buffer)))
@@ -687,7 +687,7 @@ See `find-composition' for more details."
              (i head))
         (while (< i end)
           (when (aref composition-function-table (if string (aref string i) (char-after i)))
-            (error "VM2 find-composition-internal with automatic composition is unsupported"))
+            (error "Romacs VM find-composition-internal with automatic composition is unsupported"))
           (setq i (1+ i)))))
     nil))
 
