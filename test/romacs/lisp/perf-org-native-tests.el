@@ -499,6 +499,45 @@ Final paragraph with <<target>> and _under_ +strike+.
         (should (eq (org-element-type (org-element-property :parent el))
                     'footnote-definition))))))
 
+(ert-deftest perf-org-native-nested-block-double-blank-in-list-and-footnote ()
+  "Nested blocks with double blank lines in list items and footnotes match GNU."
+  (let ((org-romacs-native-engine t)
+        (inhibit-message t))
+    ;; Both < 64 KiB (n=100) and > 64 KiB (n=1700) sections.
+    (dolist (n '(100 1700))
+      (with-temp-buffer
+        (dotimes (i n)
+          (insert (format "Filler paragraph %d with some words here.\n\n" i)))
+        (insert "- item\n  #+begin_quote\n  quoted\n\n\n  still quoted\n  #+end_quote\n  after quote\n\nafter\n")
+        (org-mode)
+        (search-backward "still")
+        (should (eq (org-element-type (org-element-property :parent (org-element-at-point)))
+                    'quote-block))
+        (org-fill-paragraph)
+        (should (string-match-p "\n  #\\+end_quote\n" (buffer-string)))
+        (goto-char (point-max))
+        (search-backward "after quote")
+        (should (eq (org-element-type (org-element-property :parent (org-element-at-point)))
+                    'item))
+        (when (fboundp 'romacs-org--element-at)
+          (should (zerop org-element--cache-size)))))
+    ;; Footnote definition with quote block (1 blank line stays inside, 2 terminates fn).
+    (with-temp-buffer
+      (insert "[fn:1] intro\n#+begin_quote\na\n\nb\n#+end_quote\n\nafter fn\n")
+      (org-mode)
+      (search-backward "after fn")
+      (should (eq (org-element-type (org-element-property :parent (org-element-at-point)))
+                  'footnote-definition))
+      (search-backward "b")
+      (should (eq (org-element-type (org-element-property :parent (org-element-at-point)))
+                  'quote-block)))
+    (with-temp-buffer
+      (insert "[fn:1] intro\n#+begin_quote\na\n\n\nb\n#+end_quote\n\nafter fn\n")
+      (org-mode)
+      (search-backward "after fn")
+      (should (eq (org-element-type (org-element-property :parent (org-element-at-point)))
+                  'section)))))
+
 (ert-deftest perf-org-native-link-abbrevs-pure-and-dynamic ()
   "Pure-string (`%s`, `%h`, prefix) and dynamic (`%(fn)`, symbol) abbrevs match GNU."
   (let ((inhibit-message t))

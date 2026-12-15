@@ -86,15 +86,22 @@ pub(super) fn bounded_section_window(
     }
     let probe_end = byte_pos.saturating_add(1).min(sec_end);
     let anchor = index.fontify_window(byte_pos, probe_end, doc_len);
-    let seed_start = anchor.start.clamp(body_start, byte_pos);
-    let seed_end = anchor.end.clamp(probe_end, sec_end);
+    let mut seed_start = anchor.start.clamp(body_start, byte_pos);
+    let mut seed_end = anchor.end.clamp(probe_end, sec_end);
     let stop_col0 = !index.has_footnote_def_in(body_start, probe_end);
-    let cand_start = scan_back_double_blank(text, body_start, seed_start, stop_col0, stop)?;
-    let cand_end = scan_fwd_double_blank(text, seed_end, sec_end, stop_col0, stop)?;
-    let expanded = index.fontify_window(cand_start, cand_end, doc_len);
-    let win_start = expanded.start.clamp(body_start, cand_start);
-    let win_end = expanded.end.clamp(cand_end, sec_end);
-    Ok(win_start..win_end)
+    for _ in 0..4 {
+        let cand_start = scan_back_double_blank(text, body_start, seed_start, stop_col0, stop)?;
+        let cand_end = scan_fwd_double_blank(text, seed_end, sec_end, stop_col0, stop)?;
+        let expanded = index.fontify_window(cand_start, cand_end, doc_len);
+        let next_start = expanded.start.clamp(body_start, cand_start);
+        let next_end = expanded.end.clamp(cand_end, sec_end);
+        seed_start = next_start;
+        seed_end = next_end;
+        if next_start >= cand_start && next_end <= cand_end {
+            break;
+        }
+    }
+    Ok(seed_start..seed_end)
 }
 
 /// One chunk of a fontification pass: parse window, clipped write range, and
@@ -179,9 +186,18 @@ fn snap_chunk_end(
     if let Some(h_beg) = snapped {
         return Ok(h_beg.min(limit));
     }
-    let split = scan_fwd_single_blank(text, target, limit, stop)?;
-    let expanded = index.fontify_window(cur, split, doc_len);
-    Ok(expanded.end.max(split).min(limit))
+    let stop_col0 = !index.has_footnote_def_in(cur, limit);
+    let mut split = target;
+    for _ in 0..4 {
+        let cand = scan_fwd_double_blank(text, split, limit, stop_col0, stop)?;
+        let expanded = index.fontify_window(cur, cand, doc_len);
+        let next = expanded.end.max(cand).min(limit);
+        split = next;
+        if next <= cand || next >= limit {
+            break;
+        }
+    }
+    Ok(split)
 }
 
 fn ends_with_newline(
@@ -300,15 +316,6 @@ fn scan_fwd_double_blank(
     stop: Option<&NativeStop>,
 ) -> R<usize> {
     scan_fwd_blanks(text, from, ceil, 2, stop_on_col0, stop)
-}
-
-fn scan_fwd_single_blank(
-    text: &romacs_store::Text,
-    from: usize,
-    ceil: usize,
-    stop: Option<&NativeStop>,
-) -> R<usize> {
-    scan_fwd_blanks(text, from, ceil, 1, false, stop)
 }
 
 fn scan_fwd_blanks(
