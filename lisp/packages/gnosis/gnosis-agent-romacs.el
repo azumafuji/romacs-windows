@@ -24,7 +24,6 @@
 (declare-function romacs-agent-instances "romacs-agent-providers" (&optional constraints))
 (declare-function romacs-agent--models "romacs-agent-providers" (instance))
 (declare-function romacs-agent--efforts-of "romacs-agent-providers" (instance model))
-(declare-function romacs-agent--read-provider "romacs-agent" ())
 (declare-function romacs-agent-show "romacs-agent-log" (session &optional action source))
 (declare-function documents-current-page "documents" ())
 (declare-function gnosis-org-get-id "gnosis-org" ())
