@@ -19,6 +19,7 @@
 (require 'keymap-popup)
 (require 'romacs-working)
 (require 'romacs-agent-log)
+(require 'romacs-agent-log-queue)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-status)
 (require 'romacs-attach)

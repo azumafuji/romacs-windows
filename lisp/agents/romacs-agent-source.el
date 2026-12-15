@@ -3,8 +3,9 @@
 
 ;;; Commentary:
 ;; Every source answers the same questions about a session.  Local
-;; implementations live in romacs-agent-log-source.el and remote ones
-;; in romacs-agent-remote.el.
+;; implementations live in romacs-agent-log-source.el and, for queued
+;; messages, romacs-agent-log-queue.el. See romacs-agent-remote.el for
+;; sessions on another machine.
 
 ;;; Code:
 
@@ -35,6 +36,16 @@ request, as `romacs-agent-approvals' is.")
   "Submit INTENT, the user's draft, to SESSION through SOURCE, and call
 CALLBACK with the answer, as `romacs-agent-submit' does: once, after
 this returns, refusals included.")
+
+(cl-defgeneric romacs-agent-log-source-queue (_source _session)
+  "The messages waiting for SESSION, in order, as SOURCE knows them; none
+by default: a followed chat's queue is where it runs."
+  nil)
+
+(cl-defgeneric romacs-agent-log-source-queue-change (_source _session _op _item &rest _args)
+  "Change ITEM, waiting for SESSION, by OP (`hold', `edit', `drop',
+`move') with ARGS, through SOURCE; non-nil when it was still waiting."
+  (user-error "A followed chat's queue is changed where it runs"))
 
 (cl-defgeneric romacs-agent-log-source-interrupt (source session)
   "Interrupt SESSION's turn under way, through SOURCE.")

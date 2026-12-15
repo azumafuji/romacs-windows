@@ -37,16 +37,6 @@
 
 ;;; The source's queue
 
-(cl-defgeneric romacs-agent-log-source-queue (_source _session)
-  "The messages waiting for SESSION, in order, as SOURCE knows them; none
-by default: a followed chat's queue is where it runs."
-  nil)
-
-(cl-defgeneric romacs-agent-log-source-queue-change (_source _session _op _item &rest _args)
-  "Change ITEM, waiting for SESSION, by OP (`hold', `edit', `drop',
-`move') with ARGS, through SOURCE; non-nil when it was still waiting."
-  (user-error "A followed chat's queue is changed where it runs"))
-
 (cl-defmethod romacs-agent-log-source-queue ((_source romacs-agent-log-local-source) session)
   ;; What waits for it when it is loaded: shown, never loaded to be shown.
   (when-let* ((live (romacs-agent-loaded (romacs-agent-id session))))

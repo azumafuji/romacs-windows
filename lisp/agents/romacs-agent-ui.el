@@ -29,6 +29,7 @@
 (require 'romacs-agent-ask)
 (require 'romacs-markdown)
 (require 'romacs-agent-log)
+(require 'romacs-agent-log-queue)
 (require 'romacs-agent-menu)
 
 ;;;###autoload

@@ -12,14 +12,15 @@
 ;; - `romacs-agent-log-source': local source methods, replay, paging.
 ;; - `romacs-agent-log-draft': draft editing, submission, prompt recall.
 ;; - `romacs-agent-log': live-event adapter, chat lifecycle, desktop restore,
-;;   interactive commands, keymap bindings, `romacs-agent-log-mode', and
-;;   companion chat submodules.
+;;   commands, keys and `romacs-agent-log-mode'. The agent UI adds the
+;;   queue editor and the actions menu.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-agent-log-core)
+(require 'romacs-agent-source)
 (require 'romacs-agent-log-blocks)
 (require 'romacs-agent-log-tables)
 (require 'romacs-agent-log-rounds)
@@ -41,7 +42,6 @@
 
 (declare-function romacs-chrome-root-frame "romacs-chrome" (&optional frame-or-window))
 (declare-function romacs-agents "romacs-agent-board" ())
-(declare-function romacs-agent-log-source-queue "romacs-agent-log-queue" (source session))
 
 ;;; Events
 
@@ -769,5 +769,4 @@ On the transcript's text:
 (setq romacs-agent-log-page-init-function #'romacs-agent-log-mode)
 
 (provide 'romacs-agent-log)
-(require 'romacs-agent-log-queue)
 ;;; romacs-agent-log.el ends here
