@@ -1297,7 +1297,13 @@ mod tests {
         let again = OpenOptions::new().write(true).open(dir.join("host.lock")).unwrap();
         assert!(matches!(again.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(held);
-        assert!(again.try_lock().is_ok());
+        // A child another test forks holds the lock's descriptor until it
+        // execs: the lock is free once that child has.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while again.try_lock().is_err() {
+            assert!(std::time::Instant::now() < end, "a dropped lock stays held");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
