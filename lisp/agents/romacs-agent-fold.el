@@ -586,22 +586,36 @@ listening, serve their relays, sweep what ended processes left, and say so."
 (defun romacs-agent--unsure-text (id title texts)
   "Warning message for task ID (TITLE) whose kept TEXTS could not be checked."
   (format "Messages queued for task %s (%s) may not have reached it, delivery unconfirmed: %s.  They stay saved until delivery can be checked; none is sent twice."
-          id title (mapconcat (lambda (text) (format "%S" (car (split-string (or text "") "\n")))) texts ", ")))
+          id title
+          (mapconcat (lambda (text)
+                       (let ((body (or text "")))
+                         (format "%S" (substring body 0 (string-search "\n" body)))))
+                     texts ", ")))
+
+(defun romacs-agent--queued-id-set (ids)
+  "Index queued message IDS for lookup by value, or return nil for none."
+  (when ids
+    (let ((known (make-hash-table :test #'equal)))
+      (dolist (id ids known) (puthash id t known)))))
 
 (defun romacs-agent--delivery-status (session kept)
-  "What SESSION's records say of KEPT, messages kept for it, as
-`romacs-agent--sent-queued' says."
-  (let* ((in-flight (lambda (item) (eq (romacs-agent-item-held item) 'sending)))
-         (unknown (mapcar #'romacs-agent-item-id (cl-remove-if-not in-flight kept)))
-         (check (mapcar #'romacs-agent-item-id (cl-remove-if in-flight kept)))
+  "Return (SENT . UNSURE) for messages KEPT for SESSION.
+Warn once in queue order.  Messages in flight always stay uncertain."
+  (let* ((sending nil)
+         (check (cl-loop for item in kept
+                         for id = (romacs-agent-item-id item)
+                         if (eq (romacs-agent-item-held item) 'sending) do (push id sending)
+                         else collect id))
          (records (and check (romacs-agent--sent-queued session check)))
-         (found (cons (car records) (append unknown (cdr records)))))
-    (when-let* ((unsure (cl-remove-if-not (lambda (item) (member (romacs-agent-item-id item) (cdr found))) kept)))
-      (romacs-agent--raise session (list :type 'error :unsure t
-                                         :text (romacs-agent--unsure-text
-                                                (romacs-agent-id session) (romacs-agent-title session)
-                                                (mapcar #'romacs-agent-item-text unsure)))))
-    found))
+         (unsure (nconc (nreverse sending) (cdr records))))
+    (when-let* ((ids (romacs-agent--queued-id-set unsure))
+                (texts (cl-loop for item in kept
+                                when (gethash (romacs-agent-item-id item) ids)
+                                collect (romacs-agent-item-text item))))
+      (romacs-agent--raise
+       session (list :type 'error :unsure t
+                     :text (romacs-agent--unsure-text (romacs-agent-id session) (romacs-agent-title session) texts))))
+    (cons (car records) unsure)))
 
 (defun romacs-agent--restore-queue (session _manifest)
   "Restore queued messages for loaded SESSION, preserving order."
@@ -617,10 +631,9 @@ listening, serve their relays, sweep what ended processes left, and say so."
 
 (defun romacs-agent--queued-except (items ids)
   "Keep ITEMS in order except for those named by IDS."
-  (if (or (null items) (null ids)) items
-    (let ((known (make-hash-table :test #'equal)))
-      (dolist (id ids) (puthash id t known))
-      (cl-remove-if (lambda (item) (gethash (romacs-agent-item-id item) known)) items))))
+  (if-let* ((known (and items (romacs-agent--queued-id-set ids))))
+      (cl-loop for item in items unless (gethash (romacs-agent-item-id item) known) collect item)
+    items))
 
 (defun romacs-agent--recover-queue (session saved)
   "Recover only messages from SAVED known to be unsent and new to SESSION."
