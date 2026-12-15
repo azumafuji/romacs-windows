@@ -118,7 +118,7 @@ impl Vm {
         } else if head == self.known_symbol(Known::Prog2) {
             // Bootstrap prog2 expands to (progn A (prog1 B ...)).
             // A dotted call compiles as written.
-            let Some(items) = self.proper_list(args) else { return Ok((None, None)) };
+            let Some(items) = self.conses().proper_list(args) else { return Ok((None, None)) };
             if items.len() < 2 { return Err("prog2 has too few arguments".into()); }
             let (first, rest) = self.cons_pair(args)?;
             let prog1 = self.known_symbol(Known::Prog1);
