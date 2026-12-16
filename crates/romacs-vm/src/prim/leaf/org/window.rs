@@ -8,6 +8,7 @@ use super::{POLL_STRIDE, R, align_byte_ceil, align_byte_floor, read_byte_slice};
 use crate::buffer::bulk_runs::{ChunkControl, ChunkVisitError, for_each_text_chunk};
 use crate::org::Index;
 use crate::org::elements::{is_blank_line, line_bounds, parse_list_item_start, skip_indent};
+use crate::org::scanner::RangeStart;
 use crate::prim::Fault;
 use crate::quit::NativeStop;
 
@@ -20,6 +21,12 @@ pub(super) const FONTIFY_CHUNK_BYTES: usize = 512 * 1024;
 
 /// Streaming chunk step for backward/forward blank-line and newline scans.
 const SCAN_STEP: usize = 4096;
+
+/// Longest section prefix a parse window is pulled back over to start at the
+/// section body.  GNU admits planning and a property drawer only right after a
+/// headline line or a top comment, so the scanner must see that start; a
+/// window further in starts as [`RangeStart::Body`].
+const SECTION_HEAD_REACH: usize = SCAN_STEP;
 
 /// Widen `[beg, end)` to whole lines within `[floor, ceil]`.
 pub(super) fn widen_to_lines(
@@ -110,15 +117,18 @@ pub(super) fn bounded_section_window(
             break;
         }
     }
+    if seed_start.saturating_sub(body_start) <= SECTION_HEAD_REACH {
+        seed_start = body_start;
+    }
     Ok(seed_start..seed_end)
 }
 
 /// One chunk of a fontification pass: parse window, clipped write range, and
-/// whether `parse_win.start` sits immediately after a headline line.
+/// the parse state at `parse_win.start`.
 pub(super) struct FontifyChunk {
     pub(super) parse_win: Range<usize>,
     pub(super) write_chunk: Range<usize>,
-    pub(super) after_headline: bool,
+    pub(super) start: RangeStart,
 }
 
 /// Split `write_range` into [`FontifyChunk`]s of ~512 KiB each, snapping chunk
@@ -131,9 +141,8 @@ pub(super) fn plan_fontify_chunks(
     stop: Option<&NativeStop>,
 ) -> R<Vec<FontifyChunk>> {
     if write_range.len() <= FONTIFY_CHUNK_BYTES {
-        let parse_win = aligned_fontify_window(index, text, write_range.start, write_range.end, doc_len);
-        let after_headline = is_immediately_after_headline(index, text, parse_win.start, stop);
-        return Ok(vec![FontifyChunk { parse_win, write_chunk: write_range, after_headline }]);
+        let (parse_win, start) = fontify_parse_window(index, text, write_range.start, write_range.end, doc_len, stop);
+        return Ok(vec![FontifyChunk { parse_win, write_chunk: write_range, start }]);
     }
     let mut out = Vec::with_capacity(write_range.len() / FONTIFY_CHUNK_BYTES + 2);
     let mut cur = write_range.start;
@@ -147,9 +156,8 @@ pub(super) fn plan_fontify_chunks(
         } else {
             snap_chunk_end(index, text, cur, target, write_range.end, doc_len, stop)?
         };
-        let parse_win = aligned_fontify_window(index, text, cur, chunk_end, doc_len);
-        let after_headline = is_immediately_after_headline(index, text, parse_win.start, stop);
-        out.push(FontifyChunk { parse_win, write_chunk: cur..chunk_end, after_headline });
+        let (parse_win, start) = fontify_parse_window(index, text, cur, chunk_end, doc_len, stop);
+        out.push(FontifyChunk { parse_win, write_chunk: cur..chunk_end, start });
         cur = chunk_end;
     }
     Ok(out)
@@ -167,24 +175,42 @@ fn aligned_fontify_window(
     align_byte_floor(text, raw.start)..align_byte_ceil(text, raw.end)
 }
 
-fn is_immediately_after_headline(
+/// [`aligned_fontify_window`] pulled back by [`section_parse_start`].
+fn fontify_parse_window(
+    index: &Index,
+    text: &romacs_store::Text,
+    beg: usize,
+    end: usize,
+    doc_len: usize,
+    stop: Option<&NativeStop>,
+) -> (Range<usize>, RangeStart) {
+    let win = aligned_fontify_window(index, text, beg, end, doc_len);
+    let (start, state) = section_parse_start(index, text, win.start, stop);
+    (start..win.end, state)
+}
+
+/// Pull `win_start` back to its section body when that is at most
+/// [`SECTION_HEAD_REACH`] bytes before it, returning the start and its state.
+fn section_parse_start(
     index: &Index,
     text: &romacs_store::Text,
     win_start: usize,
     stop: Option<&NativeStop>,
-) -> bool {
+) -> (usize, RangeStart) {
     let Some(h) = index.heading_at_or_before(win_start) else {
-        return false;
+        if win_start <= SECTION_HEAD_REACH {
+            return (0, RangeStart::Document);
+        }
+        return (win_start, RangeStart::Body);
     };
-    if win_start <= h.beg {
-        return false;
-    }
-    if h.line_end.saturating_add(1) == win_start {
-        return true;
-    }
     let cr_end = align_byte_ceil(text, h.line_end.saturating_add(1));
-    h.line_end.saturating_add(2) == win_start
-        && read_byte_slice(text, align_byte_floor(text, h.line_end)..cr_end, stop).ok().as_deref() == Some(b"\r")
+    let crlf = read_byte_slice(text, align_byte_floor(text, h.line_end)..cr_end, stop).ok().as_deref() == Some(b"\r");
+    let body = h.line_end.saturating_add(if crlf { 2 } else { 1 });
+    if win_start > h.beg && win_start >= body && win_start - body <= SECTION_HEAD_REACH {
+        (body, RangeStart::Headline)
+    } else {
+        (win_start, RangeStart::Body)
+    }
 }
 
 fn snap_chunk_end(

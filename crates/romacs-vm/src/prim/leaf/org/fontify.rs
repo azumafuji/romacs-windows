@@ -165,7 +165,7 @@ impl Leaf<'_> {
                 &slice,
                 chunk.parse_win.start,
                 chunk.write_chunk.clone(),
-                chunk.after_headline,
+                chunk.start,
                 &cfg.org,
                 &mut poll,
             ) else {

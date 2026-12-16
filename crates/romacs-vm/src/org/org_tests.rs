@@ -874,14 +874,14 @@ fn org_export_snippet_linear_and_polled_mid_scan_quit() {
     let (res_elem, polls_elem) = crate::quit::query_polls::count(Some(2), || {
         let mut cache = super::scanner_cache::ScanCache::default();
         let mut poll = super::OrgPoll::new(Some(&stop));
-        super::scanner::parse_elements_in_range(big_bytes, 0, 0..big_bytes.len(), false, &cfg, &mut cache, &mut poll)
+        super::scanner::parse_elements_in_range(big_bytes, 0, 0..big_bytes.len(), super::scanner::RangeStart::Document, &cfg, &mut cache, &mut poll)
     });
     assert_eq!(res_elem, Err(super::OrgInterrupted));
     assert_eq!(polls_elem, 2);
 
     let (res_chain, polls_chain) = crate::quit::query_polls::count(Some(2), || {
         let mut poll = super::OrgPoll::new(Some(&stop));
-        super::scanner::element_chain_at_in_polled(big_bytes, 0, big_bytes.len() - 5, false, &cfg, &mut poll)
+        super::scanner::element_chain_at_in_polled(big_bytes, 0, big_bytes.len() - 5, super::scanner::RangeStart::Document, &cfg, &mut poll)
     });
     assert_eq!(res_chain, Err(super::OrgInterrupted));
     assert_eq!(polls_chain, 2);
@@ -895,7 +895,7 @@ fn org_export_snippet_linear_and_polled_mid_scan_quit() {
 
     let (res_font, polls_font) = crate::quit::query_polls::count(Some(2), || {
         let mut poll = super::OrgPoll::new(Some(&stop));
-        super::fontify::fontify_runs_in_polled(big_bytes, 0, 0..big_bytes.len(), false, &cfg, &mut poll)
+        super::fontify::fontify_runs_in_polled(big_bytes, 0, 0..big_bytes.len(), super::scanner::RangeStart::Document, &cfg, &mut poll)
     });
     assert_eq!(res_font, Err(super::OrgInterrupted));
     assert_eq!(polls_font, 2);
@@ -1008,4 +1008,78 @@ fn org_r2_inline_src_call_linear_next_heading_log_n_and_link_restrictions() {
     assert_eq!(dot_objs.len(), 1);
     assert_eq!(dot_objs[0].begin, 1);
     assert!(matches!(dot_objs[0].kind, ObjectKind::Link { kind: LinkKind::Plain, .. }));
+}
+
+/// Property drawers only where GNU admits them (`org-element--next-mode`
+/// and `org-property-drawer-re`); expectations come from pinned GNU Org.
+#[test]
+fn property_drawer_only_where_gnu_admits_it() {
+    fn shape(elems: &[super::elements::Element]) -> String {
+        elems.iter().filter_map(|e| match e.kind {
+            ElementKind::PropertyDrawer { .. } => Some('P'),
+            ElementKind::Drawer { .. } => Some('D'),
+            ElementKind::Planning(_) => Some('S'),
+            ElementKind::Paragraph => Some('T'),
+            _ => None,
+        }).collect()
+    }
+    let cfg = Config::default();
+    let p = ":PROPERTIES:\n:ID: x\n:END:\n";
+    let cases = [
+        (format!("* H\n{p}"), "P"),
+        (format!("* H\n\n{p}"), "D"),
+        (format!("* H\nSCHEDULED: <2026-12-16 Wed>\n{p}"), "SP"),
+        (format!("* H\nSCHEDULED: <2026-12-16 Wed>\n\n{p}"), "SP"),
+        (format!("* H\n\nSCHEDULED: <2026-12-16 Wed>\n{p}"), "TD"),
+        (format!("* H\n# c\n{p}"), "D"),
+        (format!("* H\n#+NAME: n\n{p}"), "D"),
+        (format!("* H\n{p}{p}"), "PD"),
+        (format!("* H\nBody\n{p}"), "TD"),
+        (p.to_owned(), "P"),
+        (format!("\n\n{p}"), "P"),
+        (format!("# c\n\n{p}"), "P"),
+        (format!("# c\n#+TITLE: t\n{p}"), "D"),
+        (format!("Intro\n{p}"), "TD"),
+        ("* H\n  :PROPERTIES:\n  :ID: x\n  :END:\n".to_owned(), "P"),
+        ("* H\n:PROPERTIES:\n:::\n\t:A:\tv\n:END:\n".to_owned(), "P"),
+        ("* H\n:PROPERTIES:\n:END:\n".to_owned(), "P"),
+        ("* H\n:PROPERTIES:\nfoo\n:END:\n".to_owned(), "D"),
+        ("* H\n:PROPERTIES:\n\n:ID: x\n:END:\n".to_owned(), "D"),
+        ("* H\n:PROPERTIES:\n:ID:x\n:END:\n".to_owned(), "D"),
+        ("* H\n:PROPERTIES:\n:a:b c\n:END:\n".to_owned(), "D"),
+    ];
+    for (doc, want) in &cases {
+        let b = doc.as_bytes();
+        assert_eq!(shape(&parse_elements(b, 0, &cfg)), *want, "parse {doc:?}");
+        let first = want.chars().find(|&c| c == 'P' || c == 'D');
+        let drawer = doc.find(":PROPERTIES:").unwrap();
+        let chain = element_chain_at(b, 0, drawer + 1, &cfg);
+        assert_eq!(chain.iter().rev().find_map(|e| shape(std::slice::from_ref(e)).pop()), first, "at-point {doc:?}");
+        if let Some(key) = doc.find(":ID: x") {
+            let runs = fontify_runs(b, 0, 0..b.len(), &cfg).runs;
+            let keyed = runs.iter().any(|r| r.face == FaceKind::SpecialKeyword && r.start <= key && key < r.end);
+            assert_eq!(keyed, first == Some('P'), "fontify {doc:?}");
+        }
+    }
+
+    // Section slices as the prims pass them: only a headline start admits one.
+    let body = format!("SCHEDULED: <2026-12-16 Wed>\n{p}");
+    let base = 4;
+    let parse = |start| {
+        let mut cache = super::scanner_cache::ScanCache::default();
+        let mut poll = super::OrgPoll::new(None);
+        super::scanner::parse_elements_in_range(body.as_bytes(), base, 0..body.len(), start, &cfg, &mut cache, &mut poll)
+            .expect("unstopped poll cannot interrupt")
+    };
+    assert_eq!(shape(&parse(super::scanner::RangeStart::Headline)), "SP");
+    assert_eq!(shape(&parse(super::scanner::RangeStart::Body)), "TD");
+
+    // The key runs to the colon ending the first word, as in GNU.
+    for (line, key, value) in [(":a:b: v", "a:b", "v"), (":::", ":", ""), ("  :ID:\tx  ", "ID", "x")] {
+        let doc = format!("* H\n:PROPERTIES:\n{line}\n:END:\n");
+        let elems = parse_elements(doc.as_bytes(), 0, &cfg);
+        let ElementKind::PropertyDrawer { ref properties } = elems[1].kind else { panic!("expected property drawer in {doc:?}") };
+        let ElementKind::NodeProperty { key: ref k, value: ref v } = properties[0].kind else { panic!("expected node property") };
+        assert_eq!((&doc[k.clone()], &doc[v.clone()]), (key, value), "{doc:?}");
+    }
 }

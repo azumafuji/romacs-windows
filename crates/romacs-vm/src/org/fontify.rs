@@ -14,7 +14,7 @@ use super::fontify_runs::{
     flatten_overlapping,
 };
 use super::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects_polled};
-use super::scanner::{parse_elements_in_range, starts_new_element};
+use super::scanner::{RangeStart, parse_elements_in_range, starts_new_element};
 use super::scanner_cache::ScanCache;
 use super::{Config, OrgInterrupted, OrgPoll};
 
@@ -28,17 +28,17 @@ pub(crate) fn fontify_runs(
     cfg: &Config,
 ) -> FontifyResult {
     let mut poll = OrgPoll::new(None);
-    fontify_runs_in_polled(bytes, base, clip, false, cfg, &mut poll)
+    fontify_runs_in_polled(bytes, base, clip, RangeStart::Document, cfg, &mut poll)
         .expect("unstopped poll cannot interrupt")
 }
 
-/// Fontify `bytes` starting with explicit `after_headline` state and polling
+/// Fontify `bytes` whose first line has parse state `start`, polling
 /// `poll` for `C-g` across elements, objects, and run flattening.
 pub(crate) fn fontify_runs_in_polled(
     bytes: &[u8],
     base: usize,
     clip: Range<usize>,
-    after_headline: bool,
+    start: RangeStart,
     cfg: &Config,
     poll: &mut OrgPoll<'_>,
 ) -> Result<FontifyResult, OrgInterrupted> {
@@ -59,13 +59,13 @@ pub(crate) fn fontify_runs_in_polled(
         has_overlap: false,
         last_end: 0,
     };
-    ctx.work.push(FontifyWork::Range { range: base..(base + bytes.len()), depth: 0, after_headline });
+    ctx.work.push(FontifyWork::Range { range: base..(base + bytes.len()), depth: 0, start });
     ctx.run_worklist()?;
     ctx.finish()
 }
 
 enum FontifyWork {
-    Range { range: Range<usize>, depth: u16, after_headline: bool },
+    Range { range: Range<usize>, depth: u16, start: RangeStart },
     Elem { elem: Element, depth: u16 },
     ListItem { item: ListItem, depth: u16 },
     ItemBody { range: Range<usize>, depth: u16 },
@@ -92,8 +92,8 @@ impl EmitCtx<'_, '_, '_> {
         while let Some(item) = self.work.pop() {
             self.poll.tick()?;
             match item {
-                FontifyWork::Range { range, depth, after_headline } => {
-                    self.expand_range(range, depth, after_headline)?;
+                FontifyWork::Range { range, depth, start } => {
+                    self.expand_range(range, depth, start)?;
                 }
                 FontifyWork::Elem { elem, depth } => self.emit_element(elem, depth)?,
                 FontifyWork::ListItem { item, depth } => self.emit_list_item(item, depth),
@@ -104,7 +104,7 @@ impl EmitCtx<'_, '_, '_> {
         Ok(())
     }
 
-    fn expand_range(&mut self, range: Range<usize>, depth: u16, after_headline: bool) -> Result<(), OrgInterrupted> {
+    fn expand_range(&mut self, range: Range<usize>, depth: u16, start: RangeStart) -> Result<(), OrgInterrupted> {
         if range.start >= range.end
             || range.start < self.base
             || range.end > self.base + self.bytes.len()
@@ -115,7 +115,7 @@ impl EmitCtx<'_, '_, '_> {
         }
         let rel = (range.start - self.base)..(range.end - self.base);
         let elems = parse_elements_in_range(
-            self.bytes, self.base, rel, after_headline, self.cfg, &mut self.cache, self.poll,
+            self.bytes, self.base, rel, start, self.cfg, &mut self.cache, self.poll,
         )?;
         self.work.reserve(elems.len());
         for elem in elems.into_iter().rev() {
@@ -281,7 +281,7 @@ impl EmitCtx<'_, '_, '_> {
         if let Some((cb, ce)) = contents {
             let close_end = self.line_end_abs(ce);
             self.work.push(FontifyWork::Span { range: ce..close_end, depth, face: FaceKind::Drawer, flags: RunFlags::NONE });
-            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), after_headline: false });
+            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), start: RangeStart::Body });
         }
     }
 
@@ -336,7 +336,7 @@ impl EmitCtx<'_, '_, '_> {
             self.work.push(FontifyWork::Span {
                 range: ce..close_end, depth, face: FaceKind::BlockEndLine, flags: RunFlags::FONT_LOCK_MULTILINE,
             });
-            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), after_headline: false });
+            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), start: RangeStart::Body });
         }
     }
 
@@ -346,7 +346,7 @@ impl EmitCtx<'_, '_, '_> {
         if let Some((cb, ce)) = contents {
             let close_end = self.line_end_abs(ce);
             self.work.push(FontifyWork::Span { range: ce..close_end, depth, face: FaceKind::MetaLine, flags: RunFlags::NONE });
-            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), after_headline: false });
+            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), start: RangeStart::Body });
         }
     }
 
@@ -369,7 +369,7 @@ impl EmitCtx<'_, '_, '_> {
             self.work.push(FontifyWork::Range {
                 range: (self.base + first_next)..(self.base + close_line_start),
                 depth,
-                after_headline: false,
+                start: RangeStart::Body,
             });
         }
         Ok(())
@@ -480,7 +480,7 @@ impl EmitCtx<'_, '_, '_> {
         let rel_start = range.start - self.base;
         let rel_end = range.end - self.base;
         if rel_start == 0 || self.bytes[rel_start - 1] == b'\n' {
-            self.work.push(FontifyWork::Range { range, depth, after_headline: false });
+            self.work.push(FontifyWork::Range { range, depth, start: RangeStart::Body });
             return Ok(());
         }
         let (_, first_next) = line_bounds(&self.bytes[..rel_end], rel_start);
@@ -498,7 +498,7 @@ impl EmitCtx<'_, '_, '_> {
         let first_para_end = self.base + cur;
         self.emit_inline_objects(range.start..first_para_end, depth)?;
         if first_para_end < range.end {
-            self.work.push(FontifyWork::Range { range: first_para_end..range.end, depth, after_headline: false });
+            self.work.push(FontifyWork::Range { range: first_para_end..range.end, depth, start: RangeStart::Body });
         }
         Ok(())
     }

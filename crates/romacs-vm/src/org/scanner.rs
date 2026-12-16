@@ -30,6 +30,54 @@ pub(super) struct LineCtx<'a> {
     pub(super) next_pos: usize,
     pub(super) line: &'a [u8],
     pub(super) affiliated: &'a [AffiliatedKeyword],
+    /// Whether a `:PROPERTIES:` drawer may start on `line` (see [`Mode`]).
+    pub(super) property_drawer_ok: bool,
+}
+
+/// Where a parse range starts, deciding whether a planning line or a
+/// `:PROPERTIES:` drawer may open it (GNU `org-element--next-mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RangeStart {
+    /// Inside a section or container: neither may.
+    Body,
+    /// The line right after a headline: planning, then a property drawer.
+    Headline,
+    /// The zeroth section: an optional comment, then a property drawer.
+    Document,
+}
+
+/// GNU's parse mode for the next element: `planning`, `property-drawer`,
+/// `top-comment`, or none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Body,
+    Planning,
+    PropertyDrawer,
+    TopComment,
+}
+
+impl Mode {
+    fn at(start: RangeStart) -> Self {
+        match start {
+            RangeStart::Body => Mode::Body,
+            RangeStart::Headline => Mode::Planning,
+            RangeStart::Document => Mode::TopComment,
+        }
+    }
+
+    /// GNU checks the line above for a headline, so a blank line ends `planning`.
+    fn after_blank(self) -> Self {
+        if self == Mode::Planning { Mode::Body } else { self }
+    }
+
+    fn after(self, elem: &Element) -> Self {
+        match elem.kind {
+            ElementKind::Headline(_) if elem.post_blank == 0 => Mode::Planning,
+            ElementKind::Planning(_) => Mode::PropertyDrawer,
+            ElementKind::Comment { .. } if self == Mode::TopComment => Mode::PropertyDrawer,
+            _ => Mode::Body,
+        }
+    }
 }
 
 impl LineCtx<'_> {
@@ -58,7 +106,7 @@ impl LineCtx<'_> {
 pub(crate) fn parse_elements(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Element> {
     let mut poll = OrgPoll::new(None);
     let mut cache = ScanCache::default();
-    parse_elements_in_range(bytes, base, 0..bytes.len(), false, cfg, &mut cache, &mut poll)
+    parse_elements_in_range(bytes, base, 0..bytes.len(), RangeStart::Document, cfg, &mut cache, &mut poll)
         .expect("unstopped poll cannot interrupt")
 }
 
@@ -68,25 +116,28 @@ pub(crate) fn parse_elements_in_range(
     root_bytes: &[u8],
     root_base: usize,
     range: Range<usize>,
-    mut after_headline: bool,
+    start: RangeStart,
     cfg: &Config,
     cache: &mut ScanCache,
     poll: &mut OrgPoll<'_>,
 ) -> Result<Vec<Element>, OrgInterrupted> {
     let bytes = &root_bytes[..range.end.min(root_bytes.len())];
     let (mut out, mut pos) = (Vec::new(), range.start.min(bytes.len()));
+    let mut mode = Mode::at(start);
     while pos < bytes.len() {
         poll.tick()?;
         let (line_end, next_pos) = line_bounds(bytes, pos);
         if is_blank_line(&bytes[pos..line_end]) {
             pos = next_pos;
-            after_headline = false;
+            mode = mode.after_blank();
             continue;
         }
-        let next = parse_step(root_bytes, bytes, pos, root_base, after_headline, cfg, cache, poll, &mut out)?;
-        after_headline = out.last().is_some_and(|e| matches!(e.kind, ElementKind::Headline(_)));
-        if after_headline {
-            cache.reset_section();
+        let next = parse_step(root_bytes, bytes, pos, root_base, mode, cfg, cache, poll, &mut out)?;
+        if let Some(last) = out.last() {
+            mode = mode.after(last);
+            if matches!(last.kind, ElementKind::Headline(_)) {
+                cache.reset_section();
+            }
         }
         pos = next.max(next_pos);
     }
@@ -115,7 +166,7 @@ pub(crate) fn element_at(bytes: &[u8], base: usize, target_byte: usize, cfg: &Co
 #[cfg(test)]
 pub(crate) fn element_chain_at(bytes: &[u8], base: usize, target_byte: usize, cfg: &Config) -> Vec<Element> {
     let mut poll = OrgPoll::new(None);
-    element_chain_at_in_polled(bytes, base, target_byte, false, cfg, &mut poll)
+    element_chain_at_in_polled(bytes, base, target_byte, RangeStart::Document, cfg, &mut poll)
         .expect("unstopped poll cannot interrupt")
 }
 
@@ -125,13 +176,13 @@ pub(crate) fn element_chain_at_in_polled(
     bytes: &[u8],
     base: usize,
     target_byte: usize,
-    after_headline: bool,
+    start: RangeStart,
     cfg: &Config,
     poll: &mut OrgPoll<'_>,
 ) -> Result<Vec<Element>, OrgInterrupted> {
     let mut cache = ScanCache::default();
     let mut chain = Vec::new();
-    let elems = parse_elements_in_range(bytes, base, 0..bytes.len(), after_headline, cfg, &mut cache, poll)?;
+    let elems = parse_elements_in_range(bytes, base, 0..bytes.len(), start, cfg, &mut cache, poll)?;
     for elem in elems {
         let covers = target_byte >= elem.begin
             && (target_byte < elem.end || (target_byte == elem.end && elem.end == base + bytes.len()));
@@ -212,7 +263,7 @@ fn descend_container(
         return Ok(None);
     }
     let nested = parse_elements_in_range(
-        root_bytes, root_base, (cb - root_base)..(ce - root_base), false, cfg, cache, poll,
+        root_bytes, root_base, (cb - root_base)..(ce - root_base), RangeStart::Body, cfg, cache, poll,
     )?;
     Ok(nested.into_iter().find(|e| target >= e.begin && (target < e.end || (target == e.end && e.end == ce))))
 }
@@ -223,7 +274,7 @@ fn parse_step(
     bytes: &[u8],
     pos: usize,
     base: usize,
-    after_headline: bool,
+    mode: Mode,
     cfg: &Config,
     cache: &mut ScanCache,
     poll: &mut OrgPoll<'_>,
@@ -240,7 +291,7 @@ fn parse_step(
         out.push(plain_elem(ElementKind::Headline(hl), base + pos, base + end_rel, post_blank));
         return Ok(end_rel);
     }
-    if after_headline && is_planning_line(line) {
+    if mode == Mode::Planning && is_planning_line(line) {
         let elem = parse_planning(bytes, pos, line_end, next_pos, base, poll)?;
         let next = elem.end.saturating_sub(base);
         out.push(elem);
@@ -255,6 +306,7 @@ fn parse_step(
     let ctx = LineCtx {
         root_bytes, bytes, base, aff_start, pos: post_aff,
         line_end: eff_end, next_pos: eff_next, line: eff_line, affiliated: &affiliated,
+        property_drawer_ok: mode != Mode::Body && post_aff == pos,
     };
     let elem = match try_parse_structured(&ctx, cache, poll)? {
         Some(e) => e,
@@ -327,7 +379,7 @@ fn try_parse_structured(
         return Ok(Some(elem));
     }
     if let Some((name, is_prop)) = parse_drawer_open(ctx.line)
-        && let Some(elem) = parse_drawer(ctx, name, is_prop, cache, poll)?
+        && let Some(elem) = parse_drawer(ctx, name, is_prop && ctx.property_drawer_ok, cache, poll)?
     {
         return Ok(Some(elem));
     }
@@ -483,10 +535,12 @@ fn build_block_kind(
     }
 }
 
+/// Parse a drawer; `is_prop` asks for a property drawer, which GNU only admits
+/// when every inner line is a node property (`org-property-drawer-re`).
 fn parse_drawer(
     ctx: &LineCtx<'_>,
     name: &[u8],
-    is_prop: bool,
+    mut is_prop: bool,
     cache: &mut ScanCache,
     poll: &mut OrgPoll<'_>,
 ) -> Result<Option<Element>, OrgInterrupted> {
@@ -509,8 +563,11 @@ fn parse_drawer(
         if headline_level(line).is_some() {
             break;
         }
-        if is_prop && let Some(prop) = parse_node_property(line, ctx.base + cur, ctx.base + lnext) {
-            props.push(prop);
+        if is_prop {
+            match parse_node_property(line, ctx.base + cur, ctx.base + lnext) {
+                Some(prop) => props.push(prop),
+                None => is_prop = false,
+            }
         }
         cur = lnext;
     }
@@ -530,23 +587,22 @@ fn parse_drawer(
     Ok(Some(ctx.elem(kind, end_rel, Some((ctx.next_pos, body_end)), post_blank)))
 }
 
+/// Parse a property drawer line as `org-property-drawer-re` admits it,
+/// `[ \t]*:\S-+:\([ \t].*\)?`: the key runs to the colon ending the first word.
 fn parse_node_property(line: &[u8], line_start: usize, line_next: usize) -> Option<Element> {
     let indent = skip_indent(line);
     let rest = &line[indent..];
-    if rest.first() != Some(&b':') {
-        return None;
-    }
-    let colon2 = memchr::memchr(b':', &rest[1..])?;
-    if colon2 == 0 {
+    let word = rest.iter().position(|&b| matches!(b, b' ' | b'\t')).unwrap_or(rest.len());
+    if word < 3 || rest[0] != b':' || rest[word - 1] != b':' {
         return None;
     }
     let key_start = line_start + indent + 1;
-    let after = &rest[colon2 + 2..];
+    let after = &rest[word..];
     let val_lead = skip_indent(after);
     let val_trim = trim_end_ws(&after[val_lead..]);
-    let val_start = line_start + indent + colon2 + 2 + val_lead;
+    let val_start = line_start + indent + word + val_lead;
     Some(plain_elem(
-        ElementKind::NodeProperty { key: key_start..(key_start + colon2), value: val_start..(val_start + val_trim.len()) },
+        ElementKind::NodeProperty { key: key_start..(key_start + word - 2), value: val_start..(val_start + val_trim.len()) },
         line_start,
         line_next,
         0,

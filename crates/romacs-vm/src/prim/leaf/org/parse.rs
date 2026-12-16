@@ -14,7 +14,7 @@ use crate::org::OrgPoll;
 use crate::org::elements::{
     Element, ElementKind, GreaterBlockKind, line_bounds, parse_headline, skip_indent, trim_end_ws,
 };
-use crate::org::scanner::parse_elements_in_range;
+use crate::org::scanner::{RangeStart, parse_elements_in_range};
 use crate::org::scanner_cache::ScanCache;
 use crate::prim::{Fault, Leaf};
 use crate::{Value, data};
@@ -95,7 +95,7 @@ impl Leaf<'_> {
         let mut root_kids: Vec<Value> = Vec::new();
         let first_h = headings.first().map_or(region.end, |h| h.beg);
         if pctx.gran != Granularity::Headline && region.start < first_h {
-            match self.org_parse_section(pctx, mapper, region.start..first_h, false, root)? {
+            match self.org_parse_section(pctx, mapper, region.start..first_h, RangeStart::Document, root)? {
                 SectionResult::Fallback => return Ok(pctx.syms.fallback),
                 SectionResult::Empty => {}
                 SectionResult::Built(sec) => root_kids.push(sec),
@@ -165,7 +165,7 @@ impl Leaf<'_> {
         }
         let mut kids = Vec::new();
         if pctx.gran != Granularity::Headline && after < next_h {
-            match self.org_parse_section(pctx, mapper, after..next_h, true, hl_node)? {
+            match self.org_parse_section(pctx, mapper, after..next_h, RangeStart::Headline, hl_node)? {
                 SectionResult::Fallback => return Ok(None),
                 SectionResult::Empty => {}
                 SectionResult::Built(sec) => kids.push(sec),
@@ -211,7 +211,7 @@ impl Leaf<'_> {
         pctx: &mut ParseCtx<'_>,
         mapper: &mut ByteCharMapper<'_>,
         range: Range<usize>,
-        after_headline: bool,
+        start: RangeStart,
         parent: Value,
     ) -> R<SectionResult> {
         let stop = self.vm.native_stop();
@@ -243,7 +243,7 @@ impl Leaf<'_> {
         let mut cache = ScanCache::default();
         let mut poll = OrgPoll::new(Some(&stop));
         let Ok(elems) = parse_elements_in_range(
-            &slice, range.start, 0..slice.len(), after_headline, &pctx.cfg.org, &mut cache, &mut poll,
+            &slice, range.start, 0..slice.len(), start, &pctx.cfg.org, &mut cache, &mut poll,
         ) else {
             return Err(self.org_handle_interrupted());
         };
@@ -326,7 +326,7 @@ impl Leaf<'_> {
                 {
                     let rel = (cb - view.base)..(ce - view.base);
                     let Ok(nested) = parse_elements_in_range(
-                        view.bytes, view.base, rel, false, &pctx.cfg.org, cache, poll,
+                        view.bytes, view.base, rel, RangeStart::Body, &pctx.cfg.org, cache, poll,
                     ) else {
                         return Err(self.org_handle_interrupted());
                     };

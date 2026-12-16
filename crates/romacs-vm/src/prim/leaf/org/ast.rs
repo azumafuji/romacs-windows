@@ -19,7 +19,7 @@ use crate::org::elements::{
     Element, ElementKind, GreaterBlockKind, HeadlineData, is_planning_line, line_bounds,
     parse_drawer_open, parse_headline,
 };
-use crate::org::scanner::element_chain_at_in_polled;
+use crate::org::scanner::{RangeStart, element_chain_at_in_polled};
 use crate::org::{HeadingInfo, OrgPoll};
 use crate::prim::{Fault, Leaf};
 use crate::{Value, data};
@@ -428,8 +428,12 @@ impl Leaf<'_> {
             return Ok(if sec.heading.is_some() { own_hl_node } else { Value::NIL });
         }
         let view = SliceView::new(&slice, win.start);
-        let after_hl = win.start == body_start && sec.heading.is_some();
-        self.org_descend_section(view, sec_begin..sec.end, byte_pos, after_hl, &mut mapper, &syms, &cfg, parent)
+        let start = match sec.heading {
+            _ if win.start != body_start => RangeStart::Body,
+            Some(_) => RangeStart::Headline,
+            None => RangeStart::Document,
+        };
+        self.org_descend_section(view, sec_begin..sec.end, byte_pos, start, &mut mapper, &syms, &cfg, parent)
     }
 
     fn org_section_and_ancestors(
@@ -520,7 +524,7 @@ impl Leaf<'_> {
         view: SliceView<'_>,
         sec_range: Range<usize>,
         byte_pos: usize,
-        after_headline: bool,
+        start: RangeStart,
         mapper: &mut ByteCharMapper<'_>,
         syms: &OrgSyms,
         cfg: &OrgPrimConfig,
@@ -541,7 +545,7 @@ impl Leaf<'_> {
         };
         let stop = self.vm.native_stop();
         let mut poll = OrgPoll::new(Some(&stop));
-        let Ok(mut chain) = element_chain_at_in_polled(view.bytes, view.base, byte_pos, after_headline, &cfg.org, &mut poll) else {
+        let Ok(mut chain) = element_chain_at_in_polled(view.bytes, view.base, byte_pos, start, &cfg.org, &mut poll) else {
             return Err(self.org_handle_interrupted());
         };
         if chain.is_empty() {
