@@ -222,7 +222,8 @@
   (when (and (eq (car-safe data) 'quit) (equal resp-mode "journey-eval-quit")
              (not resp-a-finished))
     (resp-record-eval-result 'quit))
-  (when (and (eq (car-safe data) 'quit) (equal resp-mode "coop-quit"))
+  (when (and (eq (car-safe data) 'quit)
+             (member resp-mode '("coop-quit" "journey-image-quit")))
     (resp-write-whole "quit-reported" "done\n")))
 
 (defun resp-cpu-chunk (seconds)

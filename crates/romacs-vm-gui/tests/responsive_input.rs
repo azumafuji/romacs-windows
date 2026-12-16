@@ -744,6 +744,8 @@ impl Journey {
             // Quit unwinds A before it records what its body saw.
             check("A", &a, &[("outcome", "quit"), ("error", "none"), ("cleanup_ran", "t"),
                               ("dyn_in_cleanup", "in-a"), ("buf_in_cleanup", "*resp-A*")]);
+            // A writes its result during unwind, before the quit handler discards pending input.
+            s.wait_file("quit-reported", Duration::from_secs(10));
             s.send(Key::LetterZ);
         } else {
             check("A", &a, &[("outcome", if cancel { "quit" } else { "finished" }), ("b_selected_seen", "t"),
