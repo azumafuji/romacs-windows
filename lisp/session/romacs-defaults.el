@@ -77,6 +77,7 @@
     ;; auth-source.el: it loads eieio.
     (auth-source auth-sources ("~/.authinfo" "~/.authinfo.gpg" "~/.netrc") sexp)
     (org org-startup-truncated t boolean)
+    (org org-startup-folded showeverything sexp)
     (org org-file-apps ((auto-mode . emacs) (directory . emacs) ("\\.mm\\'" . default)
                         ("\\.x?html?\\'" . default) ("\\.pdf\\'" . default))
          sexp)
@@ -141,6 +142,7 @@ GNU's, which `romacs-defaults-mode' off gives back."
     (word-wrap t)
     (truncate-partial-width-windows nil)
     (org-startup-truncated nil)
+    (org-startup-folded 'nofold)
     (global-visual-line-mode t)
     ;; A steady cursor, never blinked away while the eye looks for it.
     (blink-cursor-mode nil)

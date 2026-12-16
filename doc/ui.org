@@ -726,10 +726,11 @@ which keeps a =romacs-ui-section-heading= chevron true.
     =-----<RET>=, title/heading commit washes on =RET=, and subtle
     GPU flashes on unfold and checkbox/TODO completion.
   - Move onto a title, author or date line to edit the original keyword.
-    The document title uses the theme's title colour
-    and weight at 1.6 times the body height (=romacs-org-modern-title=).
-    Disabling presentation restores the buffer’s own title remaps.  Headings
-    keep their stepped heights.  The metadata keywords, =#+title:= among them, share
+    The title keeps its normal face and size.  Headings keep their stepped
+    heights.  With the Romacs defaults, the file's property drawer opens
+    folded.  Press =TAB= on the ellipsis to edit it.  Use
+    =#+startup: showeverything= to start with all drawers open.
+    The metadata keywords, =#+title:= among them, share
     one theme-derived dimmed face (=romacs-org-chrome-meta-label=), and
     =romacs-org-modern-level-1= / =romacs-org-modern-level-2= harmonize
     plain-text or error-red theme heading slots onto non-error kit accents.

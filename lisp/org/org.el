@@ -5680,6 +5680,13 @@ Use t as a fallback key.  Background-only faces preserve syntax colours.")
   (when (re-search-forward org-drawer-regexp limit t)
     (add-text-properties (1- (match-beginning 1)) (1+ (match-end 1))
 			 '(font-lock-fontified t face org-drawer))
+    ;; Keep the file drawer's TAB target.  Folding already invalidates
+    ;; this line, so opening the drawer restores the editable header.
+    (when (and (bound-and-true-p org-presentation-blocks-mode)
+               (= (match-beginning 0) 1)
+               (equal (upcase (match-string-no-properties 1)) "PROPERTIES")
+               (org-fold-folded-p (match-end 0) 'drawer))
+      (org-presentation-blocks--delimiter (1- (match-beginning 1)) (1+ (match-end 1)) "…"))
     (org-remove-flyspell-overlays-in
      (line-beginning-position) (line-beginning-position 2))
     t))

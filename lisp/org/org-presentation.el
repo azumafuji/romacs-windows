@@ -55,26 +55,6 @@ Dims emphasis markers and checked items, and prettifies prose arrows."
   "The remaps that lead this buffer's level 1 and 2 headings
 \=(`romacs-org-modern-level-1' / `-2'), while the mode styles it.")
 
-(defvar-local org-presentation--title-base nil
-  "The user's own `org-document-title' base remap that `romacs-org-modern-title'
-replaced in this buffer, given back when the mode lets the buffer go.")
-
-(defface romacs-org-modern-title '((t :weight bold))
-  "A styled buffer's title in place of its theme's `org-document-title':
-that face's colour and weight (`org-presentation--title-face'), at a consistent
-size above the headings.")
-
-(defun org-presentation--title-face (&rest _)
-  "Give `romacs-org-modern-title' the theme title's colour and weight.
-A relative remap cannot drop the theme's height, so the face copies the rest."
-  (when (facep 'org-document-title)
-    (let ((weight (face-attribute 'org-document-title :weight nil t)))
-      (romacs-faces-derive 'romacs-org-modern-title
-                          (list :foreground (face-foreground 'org-document-title nil t)
-                                :height 1.6 :weight (if (eq weight 'unspecified) 'bold weight))))))
-
-(add-hook 'romacs-chrome-faces-functions #'org-presentation--title-face)
-
 (defface romacs-org-modern-level-1 '((t))
   "What a styled buffer's level 1 headings take over their theme's face:
 nothing, or the kit's accent where the theme draws level 1 in plain text
@@ -115,22 +95,6 @@ off plain-text or error-red theme slots so headings stay calm and cohesive."
 
 (add-hook 'romacs-chrome-faces-functions #'org-presentation--lead)
 
-(defun org-presentation--title (on)
-  "Base this buffer's `org-document-title' on `romacs-org-modern-title' when ON,
-saving a base of the user's own; else give that base back, if ours is on."
-  (let ((base (car (last (assq 'org-document-title face-remapping-alist)))))
-    (cond (on
-           (unless (eq base 'romacs-org-modern-title)
-             (setq org-presentation--title-base
-                   (unless (memq base '(nil org-document-title)) base)))
-           (org-presentation--title-face)
-           (face-remap-set-base 'org-document-title 'romacs-org-modern-title))
-          ((eq base 'romacs-org-modern-title)
-           (if org-presentation--title-base
-               (face-remap-set-base 'org-document-title org-presentation--title-base)
-             (face-remap-reset-base 'org-document-title))
-           (setq org-presentation--title-base nil)))))
-
 (defvar-local org-presentation--started nil
   "Modes started here by `org-presentation-mode'.")
 
@@ -159,7 +123,6 @@ saving a base of the user's own; else give that base back, if ours is on."
                (not (get 'org-hide-emphasis-markers 'customized-value)))
       (setq-local org-hide-emphasis-markers t)
       (push 'org-hide-emphasis-markers org-presentation--options))
-    (org-presentation--title t)
     (org-presentation--lead)
     (setq org-presentation--remaps
           (list (face-remap-add-relative 'org-level-1 'romacs-org-modern-level-1)
@@ -196,8 +159,7 @@ saving a base of the user's own; else give that base back, if ours is on."
     (setq org-presentation--started nil))
   (when org-presentation--remaps
     (mapc #'face-remap-remove-relative org-presentation--remaps)
-    (setq org-presentation--remaps nil)
-    (org-presentation--title nil)))
+    (setq org-presentation--remaps nil)))
 
 (defvaralias 'romacs-org-modern-mode 'org-presentation-mode)
 
