@@ -203,6 +203,17 @@ fn delete_and_extract_region(cx, start: Value, end: Value) -> Next {
     delete_steps(cx, true, from, to)
 }}
 
+// A storage change claims the text but does not run ordinary edit hooks.
+defsubr! { name = "set-buffer-multibyte", gnu = "buffer.c:2743", effect = Global,
+fn set_buffer_multibyte(cx, flag: Value) -> Next {
+    let vm = cx.vm_mut();
+    let index = vm.buffer_index().map_err(Fault::Error)?;
+    if vm.buffer_text_p() != (flag != Value::NIL) {
+        vm.claim_write(index, "text")?;
+    }
+    Ok(Step::Done(cx.buffer_kernel(crate::Primitive::SetMultibyte, &[flag])?))
+}}
+
 // Ferase_buffer: widen, then del_range (BEG, Z).
 defsubr! { name = "erase-buffer", gnu = "buffer.c:2484", effect = Global,
 fn erase_buffer(cx) -> Next {

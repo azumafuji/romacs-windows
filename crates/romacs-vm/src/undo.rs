@@ -405,6 +405,16 @@ impl Vm {
         self.objects.set_undo_list_of(buffer, cons);
     }
 
+    /// Changing storage preserves modifiedness.  GNU records only the
+    /// inverse mode, even when the caller supplied the symbol `to`.
+    pub(crate) fn record_multibyte_change(&mut self, buffer: usize, old: Value) {
+        if self.undo_list_of(buffer) == Value::TRUE { return; }
+        let apply = self.intern("apply");
+        let set = self.intern("set-buffer-multibyte");
+        let entry = self.list_value(&[apply, set, old]);
+        self.push_undo(buffer, entry);
+    }
+
     /// `record_first_change`: (t . VISITED-MODTIME), unless undo is off.
     pub(crate) fn record_first_change(&mut self) -> Result<()> {
         let buffer = self.current_undo_buffer()?;

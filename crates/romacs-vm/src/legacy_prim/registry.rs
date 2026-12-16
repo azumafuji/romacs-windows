@@ -56,7 +56,7 @@ legacy! {
     CharToByte = "position-bytes", (1, Some(1));
     ByteToChar = "byte-to-position", (1, Some(1));
     GetProperty = "get-text-property", (2, Some(3));
-    SetMultibyte = "set-buffer-multibyte", (1, Some(1));
+    SetMultibyte = "#:vm2-set-buffer-multibyte", (1, Some(1));
     BufferString = "buffer-string", (0, Some(0));
     ByteString = "unibyte-string", (0, None);
     EncodeUtf8 = "string-as-unibyte", (1, Some(1));

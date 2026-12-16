@@ -416,3 +416,20 @@ fn lazy_suffix_property_edges_are_rewritten_and_cycles_reclaimed() {
     assert_eq!(vm.heap_objects(), 0);
     assert_eq!(vm.heap_stats().reclaimed, 4);
 }
+
+#[test]
+fn multibyte_conversion_records_only_the_inverse_and_preserves_history_on_failure() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let value = vm.eval_source(r#"
+        (with-temp-buffer
+          (insert "é")
+          (setq buffer-undo-list '(nil))
+          (narrow-to-region 1 1)
+          (let ((failed (condition-case nil (set-buffer-multibyte nil) (error t))))
+            (widen)
+            (set-buffer-multibyte nil)
+            (set-buffer-multibyte 'to)
+            (list failed (char-after 1) (char-after 2) buffer-undo-list)))"#).unwrap();
+    assert_eq!(value.display().unwrap(), "(t 4194243 4194217 ((apply set-buffer-multibyte nil) (apply set-buffer-multibyte t) nil))");
+}

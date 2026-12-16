@@ -32,12 +32,12 @@ pub(super) fn append_properties(
 
 /// B decoded to a multibyte buffer, advancing its markers, pins and OVERLAYS
 /// past any character a raw byte's expansion leaves them inside.
-pub(super) fn multibyte_storage(b: &bytes::ByteBuffer, overlays: &mut [(Value, usize, usize)]) -> Result<crate::annotations::AnnotatedBuffer> {
+pub(super) fn multibyte_storage(b: &bytes::ByteBuffer, combine: bool, overlays: &mut [(Value, usize, usize)]) -> Result<crate::annotations::AnnotatedBuffer> {
     // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
     if b.held.is_some() {
         return Err("cannot decode buffer while insert-file-contents decides its coding".into());
     }
-    let (text, grown) = Text::decode_binary(b)?;
+    let (text, grown) = Text::multibyte_from_bytes(b, combine)?;
     let mut a: crate::annotations::AnnotatedBuffer = text.into();
     let len = a.len_bytes();
     let map = |i: usize| i + grown.partition_point(|&g| g < i);

@@ -377,7 +377,7 @@ impl Vm {
         if p == InsertFileBytes {
             return self.insert_file_bytes(index, start);
         }
-        self.convert_buffer_utf8(self.mutator.stack[start] != Value::NIL)
+        self.set_buffer_multibyte(self.mutator.stack[start])
     }
 
     fn convert_string(&mut self, p: Primitive, v: Value) -> Result<Value> {
@@ -423,24 +423,32 @@ impl Vm {
     }
 
     pub(super) fn convert_buffer_utf8(&mut self, text: bool) -> Result<Value> {
+        self.set_buffer_multibyte(if text { Value::TRUE } else { Value::NIL })
+    }
+
+    fn set_buffer_multibyte(&mut self, flag: Value) -> Result<Value> {
         let index = self.buffer_index()?;
         if matches!(&self.objects[index], Object::Buffer(t) if t.base != Value::NIL) {
             return Err("Cannot do ‘set-buffer-multibyte’ on an indirect buffer".into());
         }
-        // This is an explicit text/byte boundary, not a second text encoding.
-        // Conversion preserves octets and byte-canonical metadata or fails atomically.
+        let text = self.text_at(index)?;
+        if text.multibyte() == (flag != Value::NIL) { return Ok(flag); }
+        if text.accessible() != (ByteOffset(0)..ByteOffset(text.len_bytes())) {
+            return Err("Changing multibyteness in a narrowed buffer".into());
+        }
+        // Build the replacement before changing either the buffer or its
+        // undo list.  The conversion itself runs no ordinary text hooks.
         let buffer = self.buffer_cell();
         let mut overlays = self.overlay_ends(buffer)?;
-        let replacement = match (&self.objects[index], text) {
-            (Object::Buffer(t), false) => Some(Object::ByteBuffer(Box::new(unibyte_storage(t, &mut overlays)?))),
-            (Object::ByteBuffer(b), true) => Some(Object::Buffer(Box::new(multibyte_storage(b, &mut overlays)?))),
-            _ => None,
+        let replacement = match &self.objects[index] {
+            Object::Buffer(t) => Object::ByteBuffer(Box::new(unibyte_storage(t, &mut overlays)?)),
+            Object::ByteBuffer(b) => Object::Buffer(Box::new(multibyte_storage(b, flag == Value::TRUE, &mut overlays)?)),
+            _ => unreachable!("checked buffer"),
         };
-        if let Some(o) = replacement {
-            self.objects.treesit_replace_buffer(index, buffer, o);
-            self.adopt_overlays(buffer, overlays)?;
-            crate::prim::Leaf::new(self).setup_buffer_process_decoder(buffer)?;
-        }
-        Ok(if text { Value::TRUE } else { Value::NIL })
+        self.objects.treesit_replace_buffer(index, buffer, replacement);
+        self.record_multibyte_change(index, if flag == Value::NIL { Value::TRUE } else { Value::NIL });
+        self.adopt_overlays(buffer, overlays)?;
+        crate::prim::Leaf::new(self).setup_buffer_process_decoder(buffer)?;
+        Ok(flag)
     }
 }

@@ -383,8 +383,19 @@ impl Text {
     /// each, so positions after one move forward. Returns the text and
     /// the octet indices that grew, for the caller's anchors.
     pub(crate) fn decode_binary(b: &crate::bytes::ByteBuffer) -> Result<(Self, Vec<usize>)> {
+        Self::multibyte_from_bytes(b, true)
+    }
+
+    /// Only FLAG t joins a run of octets into a single character.  For
+    /// `to`, each high byte expands to a distinct raw-byte character.
+    pub(crate) fn multibyte_from_bytes(b: &crate::bytes::ByteBuffer, combine: bool) -> Result<(Self, Vec<usize>)> {
         let octets = b.all_bytes();
-        let (internal, grown) = internal_as_multibyte(&octets);
+        let (internal, grown) = if combine {
+            internal_as_multibyte(&octets)
+        } else {
+            let grown = octets.iter().enumerate().filter_map(|(i, &b)| (b >= 128).then_some(i)).collect();
+            (octets_to_multibyte(&octets), grown)
+        };
         let map = |at: ByteOffset| ByteOffset(at.0 + grown.partition_point(|&g| g < at.0));
         let mut text = Self::new(&internal)?;
         let len = text.len_bytes();
