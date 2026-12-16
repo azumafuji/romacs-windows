@@ -190,25 +190,25 @@ to a package-local <package>-loaddefs.el file.")
 ;;;; Font-lock support.
 
 (defun lisp--match-hidden-arg (limit)
-  (let ((res nil))
-    (forward-line 0)
-    (while
-        (let ((ppss (parse-partial-sexp (point)
-                                        (line-end-position)
-                                        -1)))
-          (skip-syntax-forward " )")
-          (if (or (>= (car ppss) 0)
-                  (eolp)
-                  (looking-at ";")
-                  (nth 8 (syntax-ppss))) ;Within a string or comment.
-              (progn
-                (forward-line 1)
-                (< (point) limit))
-            (looking-at ".*")           ;Set the match-data.
-	    (forward-line 1)
-            (setq res (point))
-            nil)))
-    res))
+  "Match a hidden argument's warning from point to LIMIT."
+  (let ((start (point)) found)
+    (when (< start limit)
+      (forward-line 0)
+      (while (and (< (point) limit) (not found))
+        ;; Start at BOL even for a split line.  A close at LIMIT - 1
+        ;; leaves no argument to paint and parsing it can propertize
+        ;; the following chunk.
+        (let* ((eol (line-end-position))
+               (state (parse-partial-sexp (point) (min eol (1- limit)) -1)))
+          (when (< (car state) 0)
+            (skip-syntax-forward " )" limit)
+            (when (and (< (point) limit) (not (eolp))
+                       (not (looking-at ";")) (not (nth 8 (syntax-ppss))))
+              (goto-char (max start (point)))
+              (unless (eolp)
+                (setq found (re-search-forward ".*" limit)))))
+          (if (< eol limit) (forward-line 1) (goto-char limit)))))
+    (and found (point))))
 
 (defun lisp--el-non-funcall-position-p (pos)
   "Heuristically determine whether POS is an evaluated position."
