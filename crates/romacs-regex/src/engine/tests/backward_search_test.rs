@@ -2,9 +2,10 @@
 //! `engine/linear_backward.rs`, and `re_search_bounded`): BOL/buffer anchors,
 //! reverse syntax-lead, linear backward Pike VM fallback, and bounded stop.
 
-use crate::engine::compile::regex_compile;
+use crate::engine::compile::{regex_compile, regex_compile_lisp_with_translation};
 use crate::engine::dfa::filter::{DfaMode, dfa_stats, reset_dfa_stats, with_dfa_mode};
 use crate::engine::linear::{SearchOutcome, run_search_backward};
+use crate::engine::matcher::fail::FAIL_STACK_ENTRY_LIMIT;
 use crate::engine::matcher::re_match;
 use crate::engine::matcher::route::{
     RegexEngineOverride, matcher_entry_count, with_regex_engine_override,
@@ -16,6 +17,202 @@ use crate::engine::search::{
 };
 use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxLookup};
 use crate::syntax_class::SyntaxClass;
+use crate::{CaseTable, CaseTranslation, EmacsStr};
+
+const COMMENT_END: &str = "\\(?:[ \t]*\\(\\s>\\|\n\\)\\)\\=";
+
+#[test]
+fn backward_point_limit_requires_an_unavoidable_anchor_and_safe_stack() {
+    let pattern = regex_compile(COMMENT_END, false, false).unwrap();
+    let unexpected = || panic!("short search requested a text bound");
+    for point in [130_000, 140_000] {
+        assert_eq!(
+            pattern.backward_point_limit(point, 0, point, unexpected),
+            Some(point - 10)
+        );
+        assert_eq!(
+            pattern.backward_point_limit(point, point - 1, point, unexpected),
+            None
+        );
+        assert_eq!(
+            pattern.backward_point_limit(point - 1, 0, point, unexpected),
+            None
+        );
+        assert_eq!(
+            pattern.backward_point_limit(point, 0, usize::MAX, unexpected),
+            None
+        );
+    }
+    let depth = FAIL_STACK_ENTRY_LIMIT;
+    assert_eq!(pattern.backward_point_limit(depth, 0, depth, || None), None);
+    for source in [
+        r"a\|b\=",
+        r"x\=?",
+        r"x\=y",
+        r"\(a*\)b\=",
+        r"^a*b\=",
+        r"a+b\=",
+        r"a*b*c\=",
+        r"\(x\)\1\=",
+        r"x\{1,2\}\=",
+        "x\x1e", // An AtDot byte in a literal operand.
+    ] {
+        let pattern = regex_compile(source, false, false).unwrap();
+        assert_eq!(
+            pattern.backward_point_limit(100, 0, 100, unexpected),
+            None,
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn backward_point_limit_bounds_only_rewind_iterations() {
+    let point = FAIL_STACK_ENTRY_LIMIT * 2;
+    let keep = regex_compile(r"a*b\=", false, false).unwrap();
+    let unexpected = || panic!("keep-string loops need only one failure point");
+    assert_eq!(
+        keep.backward_point_limit(point, 0, point, unexpected),
+        Some(point - 5)
+    );
+
+    for source in [COMMENT_END, r" *\s>\="] {
+        let pattern = regex_compile(source, false, true).unwrap();
+        assert_eq!(pattern.backward_point_limit(point, 0, point, || None), None);
+        let low = |bound| pattern.backward_point_limit(point, 0, point, || Some(bound));
+        let budget = FAIL_STACK_ENTRY_LIMIT - (pattern.buffer.len() - 2);
+        assert!(low(budget - 1).is_some());
+        assert_eq!(low(budget), None);
+        assert_eq!(low(usize::MAX), None);
+    }
+
+    for source in [
+        r"[ !]*\s>\=",
+        r"[ ~]*\s>\=",
+        "[ \x7f]*\\s>\\=",
+        r"[ α]*\s>\=",
+        r"α*\s>\=",
+        "[ \u{2003}]*\\s>\\=",
+        r"a*a\=",
+        r".*\s>\=",
+        r"\s-*\s>\=",
+        r"[[:space:]]*\s>\=",
+        r"[^a]*\s>\=",
+        r"[ ]*a*a\=",
+        r"[ ]*\|a\=",
+    ] {
+        let pattern = regex_compile(source, false, false).unwrap();
+        assert_eq!(
+            pattern.backward_point_limit(point, 0, point, || Some(0)),
+            None,
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn backward_point_limit_preserves_syntax_and_captures_on_long_text() {
+    let mut text = vec![b'x'; FAIL_STACK_ENTRY_LIMIT + 1];
+    text.extend_from_slice(b" \t!");
+    let point = text.len();
+    let syntax = OverrideAt {
+        pos: point - 1,
+        class: SyntaxClass::EndComment,
+    };
+    for multibyte in [false, true] {
+        let mut pattern = regex_compile(COMMENT_END, false, true).unwrap();
+        pattern.set_target_multibyte(multibyte);
+        let low = pattern
+            .backward_point_limit(point, 0, point, || Some(2))
+            .unwrap();
+        assert_eq!(low, point - if multibyte { 10 } else { 2 });
+        let search = |start: usize| {
+            let range = -(point - start).cast_signed();
+            re_search(&pattern, &text, point, range, &syntax, point)
+        };
+        let found = search(low);
+        assert_eq!(found, search(0));
+        let (start, regs) = found.unwrap();
+        assert_eq!(start, point - 1);
+        assert_eq!(regs.start[1], register_position(start));
+        assert_eq!(regs.end[1], register_position(point));
+    }
+}
+
+#[derive(Debug)]
+struct FoldTildeToSpace;
+
+impl CaseTable for FoldTildeToSpace {
+    fn translate(&self, c: u32) -> u32 {
+        if c == u32::from(b'~') {
+            u32::from(b' ')
+        } else {
+            c
+        }
+    }
+
+    fn write_tick(&self) -> u64 {
+        0
+    }
+
+    fn folds_into_ascii(&self, _: u64, _: bool) -> Option<bool> {
+        Some(false)
+    }
+}
+
+#[test]
+fn backward_point_limit_must_preserve_an_earlier_overflow_after_a_miss() {
+    let table = CaseTranslation::from_case_table(std::sync::Arc::new(FoldTildeToSpace));
+    let source = EmacsStr::multibyte(COMMENT_END.as_bytes());
+    let pattern = regex_compile_lisp_with_translation(&source, false, Some(table)).unwrap();
+    let text = vec![b'~'; FAIL_STACK_ENTRY_LIMIT + 1];
+    let point = text.len();
+    assert_eq!(
+        pattern.backward_point_limit(point, 0, point, || Some(0)),
+        None
+    );
+    let attempt = |at| re_match(&pattern, &text, at, point, &DefaultSyntaxLookup, point);
+    assert!(attempt(point - 10).is_none());
+    assert!(!crate::take_matcher_overflow());
+    assert!(attempt(0).is_none());
+    assert!(crate::take_matcher_overflow());
+}
+
+#[test]
+fn backward_point_limit_keeps_the_rightmost_match_and_captures() {
+    let cases: &[(&str, &[u8])] = &[
+        (COMMENT_END, b"a"),
+        (COMMENT_END, b"   "),
+        (COMMENT_END, b"\t  \n"),
+        (r"a*\(a\|Aa\)\=", b"aaaA"),
+        (r"x*\(é\)\=", "xxxé".as_bytes()),
+        (r"\(.\)\=", b"\xf8\x88\x80\x80\x80"),
+        (r"\(.\)?\=", b""),
+        (r" *\b\(a\)\=", b"     a"),
+        (r"\=", b""),
+    ];
+    for &(source, tail) in cases {
+        let mut text = vec![b'x'; 80];
+        text.extend_from_slice(tail);
+        let point = text.len();
+        for (posix, fold, multibyte) in [
+            (false, false, true),
+            (true, true, true),
+            (false, true, false),
+        ] {
+            let mut pattern = regex_compile(source, posix, fold).unwrap();
+            pattern.set_target_multibyte(multibyte);
+            let low = pattern
+                .backward_point_limit(point, 0, point, || None)
+                .unwrap();
+            let search = |start: usize| {
+                let range = -(point - start).cast_signed();
+                re_search(&pattern, &text, point, range, &DefaultSyntaxLookup, point)
+            };
+            assert_eq!(search(low), search(0), "{source:?} on {tail:?}");
+        }
+    }
+}
 
 #[test]
 fn backward_bol_and_syntax_lead_skip_non_candidates() {

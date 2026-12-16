@@ -7,9 +7,8 @@
 //! `on_failure_jump_smart`).
 
 use crate::emacs_char;
-use crate::engine::opcode::{
-    RegexOp, extract_number, jump_offset, jump_target, opcode_len, store_number,
-};
+use crate::engine::matcher::fail::FAIL_STACK_ENTRY_LIMIT;
+use crate::engine::opcode::{RegexOp, jump_offset, jump_target, opcode_len, store_number};
 use crate::engine::pattern::CompiledPattern;
 use std::collections::HashSet;
 
@@ -21,12 +20,20 @@ use std::collections::HashSet;
 /// DAG and the sum of every consuming opcode bounds any path through it.
 /// `exactn` counts bytes, which only overestimates its character count.
 pub fn pattern_max_match_chars(pattern: &CompiledPattern) -> Option<usize> {
+    max_match_chars(&pattern.buffer)
+}
+
+/// A prefix must end on an opcode boundary and no jump may bypass its end.
+fn max_match_chars(bytecode: &[u8]) -> Option<usize> {
     const CAP: usize = 512;
-    let bytecode = &pattern.buffer;
     let mut pc = 0usize;
     let mut total = 0usize;
     while pc < bytecode.len() {
         let op = RegexOp::from_byte(*bytecode.get(pc)?)?;
+        let next = pc + opcode_len(bytecode, pc)?;
+        if next > bytecode.len() {
+            return None;
+        }
         match op {
             RegexOp::Exactn => total += *bytecode.get(pc + 1)? as usize,
             op if op.consumes() => total += 1,
@@ -34,7 +41,7 @@ pub fn pattern_max_match_chars(pattern: &CompiledPattern) -> Option<usize> {
                 return None;
             }
             op if (op == RegexOp::Jump || op.is_split())
-                && extract_number(bytecode, pc + 1) < 0 =>
+                && !(next..=bytecode.len()).contains(&jump_target(bytecode, pc)) =>
             {
                 return None;
             }
@@ -43,12 +50,84 @@ pub fn pattern_max_match_chars(pattern: &CompiledPattern) -> Option<usize> {
         if total > CAP {
             return None;
         }
-        match opcode_len(bytecode, pc) {
-            Some(len) if len > 0 => pc += len,
-            _ => return None,
-        }
+        pc = next;
     }
     Some(total)
+}
+
+impl CompiledPattern {
+    /// A tighter lower byte bound for the rightmost match when the search
+    /// starts and stops at point. Round down to a character boundary.
+    /// A leading one-character star cannot extend the rightmost match.
+    /// Starting after its iterations can match the same suffix with zero
+    /// iterations. The original matcher still decides every retained start.
+    ///
+    /// For long rewind loops, `low_ascii_run_bound` must bound the length in
+    /// characters of every run of codes 0..=32 in
+    /// the searched text, or return `None` if no such bound is available.
+    #[inline]
+    pub fn backward_point_limit(
+        &self,
+        origin: usize,
+        limit: usize,
+        point: usize,
+        low_ascii_run_bound: impl FnOnce() -> Option<usize>,
+    ) -> Option<usize> {
+        let [prefix @ .., op, _] = self.rewind_bytecode()? else {
+            return None;
+        };
+        if *op != RegexOp::AtDot as u8 || origin != point || !self.buffer_sealed {
+            return None;
+        }
+        let span = origin.checked_sub(limit)?;
+        let start = after_leading_star(self, prefix);
+        let chars = max_match_chars(&prefix[start..])?;
+        // The acyclic suffix and the initial split push at most once per
+        // opcode. Only a rewind loop pushes again per consumed character.
+        // Even a skipped, unsuccessful start must not overflow the stack.
+        let budget = (FAIL_STACK_ENTRY_LIMIT - 1).checked_sub(prefix.len())?;
+        if start != 0
+            && self.buffer[0] == RegexOp::OnFailureJump as u8
+            && span > budget
+            && (low_ascii_run_bound()? > budget || !self.star_matches_only_low_ascii())
+        {
+            return None;
+        }
+        let bytes = if self.target_multibyte() {
+            chars * emacs_char::MAX_MULTIBYTE_LENGTH
+        } else {
+            chars
+        };
+        (bytes < span).then(|| point - bytes)
+    }
+
+    /// The standard case map cannot turn another code into space or a
+    /// control. A host case table can, even from beyond the byte bitmap.
+    fn star_matches_only_low_ascii(&self) -> bool {
+        if self.translation().is_some_and(|tr| tr.table.is_some()) {
+            return false;
+        }
+        let Some(set) = one_char_match_superset(self, 3) else { return false };
+        !set.high && set.ascii >> 33 == 0
+    }
+}
+
+/// The rewind view gives both greedy star forms the same three-byte split,
+/// one consuming opcode and three-byte jump back to the split.
+fn after_leading_star(pattern: &CompiledPattern, prefix: &[u8]) -> usize {
+    if prefix.len() < 7 || prefix[0] != RegexOp::OnFailureJump as u8 {
+        return 0;
+    }
+    let exit = jump_target(prefix, 0);
+    if (7..=prefix.len()).contains(&exit)
+        && prefix[exit - 3] == RegexOp::Jump as u8
+        && jump_target(prefix, exit - 3) == 0
+        && simple_one_char_body(pattern, 3, exit - 3)
+    {
+        exit
+    } else {
+        0
+    }
 }
 
 /// Is `[start, end)` exactly one character-matching opcode?  GNU

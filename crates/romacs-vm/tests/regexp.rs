@@ -216,3 +216,82 @@ fn multi_chunk_seam_searches_match_pinned_gnu() {
 "#;
     assert_matches_pinned_gnu(SEAMS.split("\n;;\n").map(str::trim));
 }
+
+#[test]
+fn point_anchored_backward_searches_match_pinned_gnu() {
+    assert_matches_pinned_gnu([
+        // The capture crosses a 32 KiB seam. Only the inclusive bound and
+        // folded case permit the match, inside a multibyte narrowing.
+        r#"(with-temp-buffer
+             (insert (concat (make-string 32765 ?x) "é😀ABC" (make-string 32768 ?y)))
+             (let* ((start 32766) (end (+ start 5)) (case-fold-search nil)
+                    (rx "\\(é.\\)\\(abc\\)\\="))
+               (narrow-to-region (- start 128) (+ end 7))
+               (goto-char end)
+               (list (re-search-backward rx nil t) (point)
+                     (progn (setq case-fold-search t) (re-search-backward rx (1+ start) t))
+                     (re-search-backward rx start t) (point)
+                     (match-data t) (match-string 1) (match-string 2)
+                     (progn (goto-char end) (re-search-backward rx nil t)) (point)
+                     (match-data t) (match-string 1) (match-string 2))))"#,
+        // The second search still tests the original point. Failure keeps
+        // the first match's captures, even when NOERROR moves point.
+        r#"(with-temp-buffer
+             (insert (make-string 128 ?x) "xxabab!")
+             (goto-char (1- (point-max)))
+             (let ((rx "\\(ab\\)\\="))
+               (list (re-search-backward rx 2 t 2) (point) (match-data t) (match-string 1)
+                     (re-search-backward rx 2 'move 2) (point) (match-data t))))"#,
+        // Point is inside a word. An empty alternative can repeat there.
+        // Both a branch bypassing the anchor and an unbounded prefix can
+        // still match a whole chunk away.
+        r#"(with-temp-buffer
+             (insert "old" (make-string 33000 ?x) "zz")
+             (goto-char (1- (point-max)))
+             (list (re-search-backward "z\\b\\=" nil t) (point)
+                   (re-search-backward "\\(z\\|\\)\\=" (point) t 2) (match-data t)
+                   (re-search-backward "\\(old\\)\\|q\\=" nil t) (point) (match-data t)
+                   (progn (goto-char (1- (point-max)))
+                          (re-search-backward "\\(oldx+\\)z\\=" nil t))
+                   (point) (match-data t)))"#,
+    ]);
+}
+
+#[test]
+fn point_anchored_comment_end_tracks_syntax_like_pinned_gnu() {
+    assert_matches_pinned_gnu([r#"(with-temp-buffer
+      (set-syntax-table (copy-syntax-table))
+      (insert (make-string 80 ?x) ";; α  !z\n")
+      (let ((rx "\\(?:[ \t]*\\(\\s>\\|\n\\)\\)\\=")
+            (parse-sexp-lookup-properties t) (end (- (point-max) 2)))
+        (goto-char end)
+        (list (re-search-backward rx nil t)
+              (progn (modify-syntax-entry ?! ">") (re-search-backward rx nil t))
+              (point) (match-data t) (match-string 1)
+              (progn (goto-char end)
+                     (put-text-property (1- end) end 'syntax-table (string-to-syntax "w"))
+                     (re-search-backward rx nil t))
+              (point) (match-data t)
+              (progn (goto-char (point-max)) (re-search-backward rx nil t))
+              (match-string 1))))"#]);
+}
+
+#[test]
+fn point_anchored_comment_searches_across_a_large_narrowing() {
+    // This span outgrows the matcher stack. A miss cannot elide earlier
+    // starts without evidence about the text consumed by the leading star.
+    assert_matches_pinned_gnu([r#"(with-temp-buffer
+      (insert "pre" (make-string 700000 ?x) "α \t  !suffix")
+      (narrow-to-region 4 (- (point-max) 6))
+      (set-syntax-table (copy-syntax-table))
+      (modify-syntax-entry ?! ">")
+      (let ((rx "\\(?:[ \t]*\\(\\s>\\|\n\\)\\)\\="))
+        (goto-char (point-max))
+        (list (re-search-backward rx nil t) (point)
+              (match-string 1) (match-data t)
+              (re-search-backward rx nil t) (point)
+              (progn (goto-char (point-max))
+                     (modify-syntax-entry ?! "w")
+                     (re-search-backward rx 29 'move))
+              (point))))"#]);
+}

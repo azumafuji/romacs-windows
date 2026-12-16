@@ -292,6 +292,8 @@ impl<'a> ChunkSearch<'a> {
     }
 
     fn search_backward(&mut self, cur: &mut Cursor<'a>, q: Query<'_>, origin: usize, limit: usize) -> Option<(usize, MatchRegisters)> {
+        let limit = q.pat.backward_point_limit(origin, limit, self.point, || self.text.low_ascii_run_bound())
+            .map_or(limit, |at| self.floor(cur, at));
         let probe0 = if origin > self.low { origin - 1 } else { self.low };
         if let Some((bytes, ws, we)) = self.chunk_bytes(cur, probe0)
             && limit >= ws && (limit == self.low || limit > ws) && origin <= we && (origin == self.high || origin + SEARCH_MARGIN <= we)
