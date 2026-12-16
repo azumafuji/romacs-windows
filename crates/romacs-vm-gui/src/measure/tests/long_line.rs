@@ -127,6 +127,94 @@ fn color_aliases_keep_their_ink_and_measure_only_local_rows() {
     }
 }
 
+/// Use the one-word dictionary from the VM's spell frame tests. A
+/// synchronous check lands real marks before either host measures them.
+fn check_spelling(h: &mut Hosted, control: &mut Hosted) {
+    let dir = tempfile::tempdir().unwrap();
+    let aff = dir.path().join("t.aff");
+    let dic = dir.path().join("t.dic");
+    std::fs::write(&aff, "SET UTF-8\n").unwrap();
+    std::fs::write(&dic, "1\nhello\n").unwrap();
+    let setup = format!(r#"(progn (erase-buffer) (delete-all-overlays)
+      (setq noninteractive nil truncate-partial-width-windows nil)
+      (set (make-local-variable 'truncate-lines) nil) (set (make-local-variable 'word-wrap) nil)
+      (set (make-local-variable 'face-remapping-alist) '((flyspell-incorrect (:underline t))))
+      (insert (make-string 12000 ?0) " hello helo typo zzzz "
+              (make-string 16000 ?0) " hello wrod " (make-string 8000 ?0) "\n")
+      (romacs-spell-set-languages (list (list "t" {:?} {:?} nil)))
+      (romacs-spell-check-region (point-min) (point-max)))"#,
+      aff.display().to_string(), dic.display().to_string());
+    for host in [h, control] {
+        assert_eq!(host.eval(&setup), "((12008 . 12012) (12013 . 12017) (12018 . 12022) (28030 . 28034))");
+    }
+}
+
+/// Read underlines from the glyph faces the renderer receives.
+fn underlined(h: &mut Hosted) -> String {
+    let snapshot = h.vm.frame_snapshot(h.width, h.height).unwrap();
+    let id = snapshot.windows[0].snapshot.id;
+    let cursor = Some((id, romacs_display_protocol::Color::from_pixel(0xff_ff_ff)));
+    let (frame, _) = h.engine.borrow_mut().layout_frame(&Rc::new(snapshot), 1, cursor).unwrap();
+    frame.glyphs().filter_map(|glyph| match glyph {
+        FrameGlyph::Char { window_id, char, face_id, row_role: GlyphRowRole::Text, byte: Some(_), .. }
+            if window_id.get() == id.cast_signed()
+                && frame.resolved_face(face_id).underline != romacs_display_protocol::UnderlineStyle::None => Some(char),
+        _ => None,
+    }).collect()
+}
+
+fn check_tall_spelling(h: &mut Hosted, control: &mut Hosted, marked: &str) {
+    let tall = "(setq face-remapping-alist '((flyspell-incorrect (:underline t :height 280))))";
+    compare_line(h, control, tall);
+    assert_eq!(underlined(h), marked);
+    assert_eq!(h.eval("(> (cdr (nth 9 (posn-at-point (point)))) (frame-char-height))"), "t");
+}
+
+#[test]
+fn spelling_marks_follow_long_jumps_and_middle_edits_in_a_bounded_slice() {
+    let (mut h, reads) = counted(true);
+    let (mut control, full) = counted(false);
+    check_spelling(&mut h, &mut control);
+    for (edit, marked) in [
+        ("(goto-char 12010)", "helotypozzzz"),
+        ("(goto-char 28031)", "wrod"),
+        (r#"(save-excursion (goto-char 16000) (insert " hello "))"#, "wrod"),
+        ("(goto-char 12010)", "helotypozzzz"),
+        (r#"(insert "l")"#, "typozzzz"),
+    ] {
+        let bytes = compare_line(&mut h, &mut control, edit);
+        assert_eq!(underlined(&mut h), marked, "{edit}");
+        assert!(bytes < 8192, "{edit}: published {bytes} bytes");
+        reads.set(0);
+        full.set(0);
+        // Start above the window so the control walks from the line's beginning.
+        let motion = "(save-excursion (goto-char 6010) (list (vertical-motion -2) (point)))";
+        assert_eq!(h.eval(motion), control.eval(motion), "{edit}");
+        assert!((1..4096).contains(&reads.get()), "{edit}: measured {} bytes", reads.get());
+        assert!(full.get() >= 36000, "{edit}: control measured {} bytes", full.get());
+    }
+    // Spelling alone can change geometry even without a single text property.
+    compare_line(&mut h, &mut control, "(goto-char 12016)");
+    check_tall_spelling(&mut h, &mut control, "typozzzz");
+}
+
+#[test]
+fn spelling_filters_respect_face_aliases_and_remapped_height() {
+    let (mut h, _) = counted(true);
+    let (mut control, _) = counted(false);
+    check_spelling(&mut h, &mut control);
+    let filter = "(progn
+      (set (make-local-variable 'char-property-alias-alist) '((face font-lock-face)))
+      (set (make-local-variable 'romacs-spell-include-faces) '(font-lock-comment-face))
+      (set (make-local-variable 'romacs-spell-exclude-faces) '(font-lock-keyword-face))
+      (put-text-property 12008 12012 'font-lock-face 'font-lock-comment-face)
+      (put-text-property 12013 12017 'font-lock-face '(font-lock-keyword-face font-lock-comment-face))
+      (goto-char 12010))";
+    assert!(compare_line(&mut h, &mut control, filter) < 8192);
+    assert_eq!(underlined(&mut h), "helo");
+    check_tall_spelling(&mut h, &mut control, "helo");
+}
+
 #[test]
 fn distant_face_changes_skip_unrelated_seams_but_keep_their_ink() {
     let (mut h, _) = counted(true);

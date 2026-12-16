@@ -76,6 +76,10 @@ impl SpellText {
         self.marks.errors_in(r)
     }
 
+    pub(crate) fn errors_from(&self, at: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.marks.errors_from(at)
+    }
+
     /// Why the last check's dictionaries failed to load, if they did.
     pub(crate) fn problems(&self) -> &[String] {
         &self.problems

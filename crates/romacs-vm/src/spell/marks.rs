@@ -281,12 +281,16 @@ impl Marks {
         changed
     }
 
+    /// Ordered marks starting with the one covering AT or the next after it.
+    pub(crate) fn errors_from(&self, at: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        let first = if at == 0 { 0 } else { self.errors.partition_point(|x| x.end <= at) };
+        (first..self.errors.len()).map(|i| self.errors.get(i))
+    }
+
     /// The misspelled ranges overlapping R.
     #[must_use]
     pub fn errors_in(&self, r: Range<usize>) -> Vec<Range<usize>> {
-        let first = self.errors.partition_point(|x| x.end <= r.start);
-        let last = self.errors.partition_point(|x| x.start < r.end);
-        (first..last.max(first)).map(|i| self.errors.get(i)).collect()
+        self.errors_from(r.start).take_while(|x| x.start < r.end).collect()
     }
 
     /// Forget everything, including the job out. Return whether any marks went away.
