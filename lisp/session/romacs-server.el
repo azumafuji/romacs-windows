@@ -28,7 +28,6 @@
 (require 'cl-lib)
 (require 'server)
 (require 'romacs-build)
-(require 'romacs-keeper)
 (require 'romacs-mcp)
 (require 'warm-restart-paths)
 (require 'romacs-service-socket)
@@ -90,7 +89,7 @@ any more is unlinked at once.")
 
 (defun romacs-server-directory (name)
   "Return the private directory shared by server NAME and its keeper."
-  (file-name-directory (expand-file-name (romacs-keeper-socket name))))
+  (file-name-directory (expand-file-name (romacs--keeper-call 'socket name))))
 
 (defun romacs-server--make-directory (name)
   "Make server NAME's directory and return it.
