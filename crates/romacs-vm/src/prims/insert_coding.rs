@@ -560,7 +560,8 @@ fn replace(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     let marker = cx.editor_point_marker()?;
     let point = checked_fixnum(cx.point_char()?)?;
     r[POINT] = cx.list(&[marker, point, checked_fixnum(to)?]);
-    let middle = cx.make_string(new[middle].to_vec(), multibyte && cx.string_view(text)?.is_multibyte());
+    // NEW is in the buffer's representation by now, raw bytes included.
+    let middle = cx.make_string(new[middle].to_vec(), multibyte);
     r[MIDDLE] = cx.cons(checked_fixnum(from)?, middle);
     r[CODING] = name;
     r[PREPARED] = checked_fixnum(RESUME_REPLACE)?;

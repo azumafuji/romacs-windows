@@ -185,3 +185,70 @@ fn replace_rounds_after_adding_the_common_prefix() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+/// `raw-text` as mule-conf.el defines it, :for-unibyte t: its decoding
+/// stays unibyte, the case a multibyte buffer must convert.
+const HOST_RAW_TEXT: &str = "(define-coding-system-internal 'raw-text ?t 'raw-text nil t nil nil nil nil 0 t nil nil)";
+
+/// A REPLACE read by raw-text inserts each raw byte of the changed middle
+/// once, in multibyte and unibyte buffers, at either end and next to
+/// raw bytes whose stored forms share a lead byte, also when the old text
+/// held a decoded character and with a partial read.
+#[test]
+fn replace_inserts_raw_bytes_of_the_middle_once() {
+    let cases: [(&[u8], &[u8]); 6] = [
+        (b"good\n\xff\xfe bad\n", b"good\n\xfe\xff\xc3\xa9 bad\n"),
+        (b"good\n\xff\xfe bad\n", b"good\n\xff\xfe bad\nmore\x80\n"),
+        (b"start\n\xff\n", b"start\n\xff\nnext \xc3\xa9 line\n"),
+        (b"\xff\xfeX", b"\xff\xfdX"),
+        (b"a\x80", b"\x80a"),
+        (b"\xc3\xa9", b"\xc3\xa9\xc3"),
+    ];
+    for (i, (old, new)) in cases.iter().enumerate() {
+        let path = temp_file(&format!("replace-raw-{i}"), old);
+        let want = new.iter().map(u8::to_string).collect::<Vec<_>>().join(" ");
+        let text = escaped(new);
+        for multibyte in ["t", "nil"] {
+            let form = format!(
+                "(with-temp-buffer
+                   {HOST_RAW_TEXT}
+                   (set-buffer-multibyte {multibyte})
+                   (let ((coding-system-for-read 'raw-text)) (insert-file-contents {path:?}))
+                   (let ((coding-system-for-write 'no-conversion)) (write-region {text} nil {path:?} nil 'silent))
+                   (let ((coding-system-for-read 'raw-text)) (insert-file-contents {path:?} nil nil nil t))
+                   (mapcar (lambda (c) (if (> c 255) (- c #x3fff00) c)) (buffer-string)))"
+            );
+            assert_eq!(eval(&form), format!("({want})"), "case {i} multibyte {multibyte}");
+            std::fs::write(&path, old).unwrap();
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+/// An old decoded character, replaced by its own bytes read as raw text,
+/// becomes those raw bytes; a partial REPLACE keeps just the range read.
+#[test]
+fn replace_by_raw_text_changes_width_and_honours_the_range() {
+    let path = temp_file("replace-width", b"caf\xc3\xa9 \xff ok\n");
+    let form = format!(
+        "(with-temp-buffer
+           {HOST_RAW_TEXT}
+           (insert \"caf\\u00e9 \")
+           (let ((coding-system-for-read 'raw-text)) (insert-file-contents {path:?} nil nil nil t))
+           (let ((whole (mapcar (lambda (c) (if (> c 255) (- c #x3fff00) c)) (buffer-string))))
+             (let ((coding-system-for-read 'raw-text)) (insert-file-contents {path:?} nil 0 7 t))
+             (list whole (mapcar (lambda (c) (if (> c 255) (- c #x3fff00) c)) (buffer-string)))))"
+    );
+    assert_eq!(eval(&form), "((99 97 102 195 169 32 255 32 111 107 10) (99 97 102 195 169 32 255))");
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A Lisp unibyte string literal for BYTES.
+fn escaped(bytes: &[u8]) -> String {
+    let body: String = bytes.iter().map(|&b| match b {
+        b'"' | b'\\' => format!("\\{}", b as char),
+        0x20..=0x7e => (b as char).to_string(),
+        _ => format!("\\{b:o}\\ "),
+    }).collect();
+    format!("\"{body}\"")
+}
