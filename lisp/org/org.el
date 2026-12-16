@@ -5516,6 +5516,20 @@ by a #."
   "Alist mapping lowercase block names to faces for the entire block.
 Use t as a fallback key.  Background-only faces preserve syntax colours.")
 
+(defvar org-presentation-blocks-mode)
+(declare-function org-presentation-blocks--fontify "org-presentation-blocks"
+                  (type beg head-end lang body close))
+(declare-function org-presentation-blocks--delimiter "org-presentation-blocks" (beg end label))
+(declare-function org-presentation-blocks--clear "org-presentation-blocks" (beg end))
+
+(defun org--fontify-block-end (type beg head-end lang body close end)
+  (add-text-properties close end '(face org-block-end-line))
+  (if-let* ((face (or (cdr (assoc type org-block-faces))
+                      (cdr (assq t org-block-faces)))))
+      (add-face-text-property beg end face)
+    (when (bound-and-true-p org-presentation-blocks-mode)
+      (org-presentation-blocks--fontify type beg head-end lang body close))))
+
 (defun org-fontify-meta-lines-and-blocks (limit)
   (condition-case nil
       (org-fontify-meta-lines-and-blocks-1 limit)
@@ -5542,6 +5556,7 @@ Use t as a fallback key.  Background-only faces preserve syntax colours.")
 	    (lang (match-string-no-properties 7)) ; The language, if it is a source block.
 	    (bol-after-beginline (line-beginning-position 2))
 	    (dc1 (downcase (match-string-no-properties 2)))
+	    (head-end (match-end 2))
 	    (dc3 (downcase (match-string-no-properties 3)))
 	    (whole-blockline org-fontify-whole-block-delimiter-line)
 	    beg-of-endline end-of-endline nl-before-endline quoting block-type)
@@ -5607,11 +5622,8 @@ Use t as a fallback key.  Background-only faces preserve syntax colours.")
 	    (unless (eq (char-after beg-of-endline) ?*)
               (let ((end (if whole-blockline (min (point-max) (1+ end-of-endline))
                            end-of-endline)))
-                (add-text-properties beg-of-endline end '(face org-block-end-line))
-                (when-let* ((face (and org-block-faces
-                                       (or (cdr (assoc block-type org-block-faces))
-                                           (cdr (assq t org-block-faces))))))
-                  (add-face-text-property beg end face))))
+                (org--fontify-block-end block-type beg head-end lang bol-after-beginline
+                                        beg-of-endline end)))
 	    t))
 	 ((member dc1 '("+title:" "+subtitle:" "+author:" "+email:" "+date:"))
 	  (org-remove-flyspell-overlays-in
@@ -5622,6 +5634,11 @@ Use t as a fallback key.  Background-only faces preserve syntax colours.")
 	   (if (member (intern (substring dc1 1 -1)) org-hidden-keywords)
 	       '(font-lock-fontified t invisible t)
 	     '(font-lock-fontified t face org-document-info-keyword)))
+          (when (and (bound-and-true-p org-presentation-blocks-mode)
+                     (not (get-text-property beg 'invisible)))
+            (org-presentation-blocks--delimiter
+             (1- (match-beginning 2)) (match-beginning 6)
+             (if (equal dc1 "+title:") "" (format "%-7s" (capitalize (substring dc1 1 -1))))))
 	  (add-text-properties
 	   (match-beginning 6) (min (point-max) (1+ (match-end 6)))
 	   (if (string-equal dc1 "+title:")
@@ -6240,6 +6257,8 @@ If TAG is a number, get the corresponding match group."
   "Remove fontification and activation overlays from links."
   (font-lock-default-unfontify-region beg end)
   (with-silent-modifications
+    (when (bound-and-true-p org-presentation-blocks-mode)
+      (org-presentation-blocks--clear beg end))
     (decompose-region beg end)
     (remove-text-properties beg end
 			    '(mouse-face t keymap t org-linked-text t
@@ -12030,6 +12049,16 @@ If ONOFF is `on' or `off', don't toggle but set to this state."
       (org-set-tags (nreverse current))
       res)))
 
+(defun org--headline-column ()
+  "Return the source column at point, ignoring presentation on a heading."
+  (let ((text (buffer-substring-no-properties (line-beginning-position) (point)))
+        (column 0) (start 0) tab)
+    (while (setq tab (string-match-p "\t" text start))
+      (setq column (+ column (string-width (substring text start tab)))
+            column (+ column (- tab-width (% column tab-width)))
+            start (1+ tab)))
+    (+ column (string-width (if (zerop start) text (substring text start))))))
+
 (defun org--align-tags-here (to-col)
   "Align tags on the current headline to TO-COL.
 Assume point is on a headline.  Preserve point when aligning
@@ -12040,26 +12069,19 @@ tags."
 			  (goto-char tags-start)
 			  (skip-chars-backward " \t")
 			  (point)))
-	   (new (max (if (>= to-col 0) to-col
-		       (- (abs to-col) (string-width (match-string 1))))
-		     ;; Introduce at least one space after the heading
-		     ;; or the stars.
-		     (save-excursion
-		       (goto-char blank-start)
-		       (1+ (current-column)))))
-	   (current
-	    (save-excursion (goto-char tags-start) (current-column)))
-	   (origin (point-marker))
-	   (column (current-column))
-	   (in-blank? (and (> origin blank-start) (<= origin tags-start))))
-      (when (/= new current)
-	(delete-region blank-start tags-start)
-	(goto-char blank-start)
-	(let ((indent-tabs-mode nil)) (indent-to new))
-	;; Try to move back to original position.  If point was in the
-	;; blanks before the tags, ORIGIN marker is of no use because
-	;; it now points to BLANK-START.  Use COLUMN instead.
-	(if in-blank? (org-move-to-column column) (goto-char origin))))))
+	   ;; Align the file, independent of heading glyphs and hidden markup.
+	   (base (save-excursion (goto-char blank-start) (org--headline-column)))
+	   (new (max (1+ base) (if (>= to-col 0) to-col
+                                  (- (abs to-col) (string-width (match-string 1))))))
+	   (current (save-excursion (goto-char tags-start) (org--headline-column))))
+      (unless (= new current)
+        (let* ((origin (point-marker))
+               (in-blank (and (> origin blank-start) (<= origin tags-start)))
+               (offset (and in-blank (- (org--headline-column) base))))
+          (delete-region blank-start tags-start)
+          (goto-char blank-start)
+          (insert-char ?\s (- new base))
+          (goto-char (if offset (+ blank-start (min offset (- new base))) origin)))))))
 
 (defun org-set-tags-command (&optional arg)
   "Set the tags for the current visible entry.
@@ -18176,7 +18198,7 @@ ignoring region."
       ;; At headline.
       (let ((tags-column (when (match-beginning 5)
 			   (save-excursion (goto-char (match-beginning 5))
-					   (current-column))))
+					   (org--headline-column))))
 	    string)
         (goto-char beg)
         ;; Join all but headline.
@@ -18338,7 +18360,7 @@ object (e.g., within a comment).  In these case, you need to use
       ;; a newline after the headline instead.
       (let ((tags-column (and (match-beginning 5)
 			      (save-excursion (goto-char (match-beginning 5))
-					      (current-column))))
+					      (org--headline-column))))
 	    (string
 	     (when (and (match-end 4) (org-point-in-group (point) 4))
 	       (delete-and-extract-region (point) (match-end 4)))))

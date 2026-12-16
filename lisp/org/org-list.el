@@ -2137,7 +2137,8 @@ Possible values are: `folded', `children' or `subtree'.  See
   (save-excursion
     (goto-char item)
     (looking-at "[ \t]*\\(\\S-+\\)")
-    (+ (progn (goto-char (match-end 1)) (current-column))
+    ;; Presentation can replace the bullet and its separator.
+    (+ (current-indentation) (string-width (match-string-no-properties 1))
        (if (and org-list-two-spaces-after-bullet-regexp
 		(string-match-p org-list-two-spaces-after-bullet-regexp
 				(match-string 1)))

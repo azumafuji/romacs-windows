@@ -485,6 +485,16 @@ Use `\\[org-edit-special]' to edit table.el tables"))
       (setq org-cycle-global-status 'overview)
       (run-hook-with-args 'org-cycle-hook 'overview)))))
 
+(defvar romacs-org-chrome-mode)
+(defvar romacs-org-chrome-headings)
+
+(defun org-cycle--report (state)
+  "Report STATE unless the heading already shows the fold and line count."
+  (unless (and (bound-and-true-p romacs-org-chrome-mode)
+               (bound-and-true-p romacs-org-chrome-headings)
+               (org-at-heading-p))
+    (org-unlogged-message "%s" state)))
+
 (defun org-cycle-internal-local ()
   "Do the local cycling action."
   (let ((goal-column 0) eoh eol eos has-children children-skipped struct)
@@ -565,7 +575,7 @@ Use `\\[org-edit-special]' to edit table.el tables"))
 		(dolist (e (org-list-get-all-items (point) struct prevs))
 		  (org-list-set-item-visibility e struct 'folded))
 		(goto-char (if (< end eos) end eos)))))))
-      (org-unlogged-message "CHILDREN")
+      (org-cycle--report "CHILDREN")
       (save-excursion
 	(goto-char eos)
         (org-with-limited-levels
@@ -588,7 +598,7 @@ Use `\\[org-edit-special]' to edit table.el tables"))
       (unless (org-before-first-heading-p)
 	(run-hook-with-args 'org-pre-cycle-hook 'subtree))
       (org-fold-region eoh eos nil 'outline)
-      (org-unlogged-message
+      (org-cycle--report
        (if children-skipped "SUBTREE (NO CHILDREN)" "SUBTREE"))
       (setq org-cycle-subtree-status 'subtree)
       (unless (org-before-first-heading-p)
@@ -597,7 +607,7 @@ Use `\\[org-edit-special]' to edit table.el tables"))
       ;; Default action: hide the subtree.
       (run-hook-with-args 'org-cycle-pre-hook 'folded)
       (org-fold-region eoh eos t 'outline)
-      (org-unlogged-message "FOLDED")
+      (org-cycle--report "FOLDED")
       (setq org-cycle-subtree-status 'folded)
       (unless (org-before-first-heading-p)
 	(run-hook-with-args 'org-cycle-hook 'folded))))))

@@ -1,10 +1,10 @@
-;;; romacs-org-modern-tests.el --- org-modern in every Org buffer  -*- lexical-binding: t; -*-
+;;; romacs-org-modern-tests.el --- Org presentation and compatibility  -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
-;; `romacs-org-modern-mode' turns the bundled `org-modern-mode' on in Org
-;; buffers and styles agendas, and off again only where it turned it on.
+;; The old switch controls built-in presentation.  Explicit org-modern
+;; use in the same session must still work.
 
 ;;; Code:
 
@@ -38,42 +38,40 @@
      ,@body))
 
 (defun romacs-org-modern-tests--styled-todo-p (text)
-  "Whether the TODO keyword starting TEXT shows through org-modern's display."
+  "Is TEXT legible in a styled agenda or task?"
   (save-excursion
     (goto-char (point-min))
     (and (search-forward text nil t)
-         (get-text-property (match-beginning 0) 'display)
-         t)))
+         (not (invisible-p (match-beginning 0)))
+         (if (derived-mode-p 'org-agenda-mode)
+             (memq 'org-presentation-agenda-now (alist-get 'org-agenda-date-today face-remapping-alist))
+           (memq 'org-presentation-items-open (alist-get 'org-todo face-remapping-alist))))))
 
 (ert-deftest romacs-org-modern-mode-sets-its-own-hooks ()
   "The mode puts its own functions on Org's hooks, and takes them off again."
   (romacs-org-modern-tests--with-mode t
-    (should (memq #'romacs-org-modern--maybe-enable (default-value 'org-mode-hook)))
-    (should (memq #'romacs-org-modern--maybe-enable-agenda (default-value 'org-agenda-finalize-hook))))
+    (should (memq #'org-presentation--document (default-value 'org-mode-hook)))
+    (should (memq #'org-presentation--agenda (default-value 'org-agenda-finalize-hook))))
   (romacs-org-modern-tests--with-mode nil
-    (should-not (memq #'romacs-org-modern--maybe-enable (default-value 'org-mode-hook)))
-    (should-not (memq #'romacs-org-modern--maybe-enable-agenda (default-value 'org-agenda-finalize-hook)))))
+    (should-not (memq #'org-presentation--document (default-value 'org-mode-hook)))
+    (should-not (memq #'org-presentation--agenda (default-value 'org-agenda-finalize-hook)))))
 
 (ert-deftest romacs-org-modern-mode-styles-an-org-buffer ()
-  "An Org buffer opened while the mode is on has `org-modern-mode', and
-its fontification puts org-modern's display properties on the text."
+  "A document gets the built-in presentation, keeping its title readable."
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
-      (should (bound-and-true-p org-modern-mode))
-      (should romacs-org-modern--owned)
+      (should-not (bound-and-true-p org-modern-mode))
+      (should org-presentation--started)
       (font-lock-ensure)
       (goto-char (point-min))
       (search-forward "[-]")
       (should (get-text-property (match-beginning 0) 'display))
       (goto-char (point-min))
       (search-forward "#+title")
-      (should (eq (get-text-property (match-beginning 0) 'invisible) 'org-modern)))))
+      (should-not (invisible-p (match-beginning 0))))))
 
 (ert-deftest romacs-org-modern-draws-the-kits-chips-boxes-and-rules ()
-  "Tags are the kit's soft pills, a checkbox stands in for its bullet, and a
-rule is the kit's hairline."
-  (should (eq (face-attribute 'org-modern-tag :inherit) 'romacs-ui-pill-muted))
-  (should (eq (face-attribute 'org-modern-horizontal-rule :inherit) 'romacs-ui-rule))
+  "A checkbox replaces its bullet and the Org rule is a hairline."
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
       (goto-char (point-max))
@@ -92,11 +90,8 @@ rule is the kit's hairline."
       (search-forward "* [ ] headline")
       (should-not (equal (get-text-property (match-beginning 0) 'display) "")))))
 
-(ert-deftest romacs-org-modern-colours-boxes-folds-alike-and-hides-the-title-keyword ()
-  "A checked box is in the kit's success colour, an open one in the
-text's own; Romacs heading chrome replaces org-modern's triangles;
-`#+title:' stays editable in a styled masthead; and each goes when the
-mode lets the buffer go."
+(ert-deftest romacs-org-modern-colours-boxes-and-keeps-the-title-editable ()
+  "Check box state, heading ownership and directly editable title metadata."
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
       (font-lock-ensure)
@@ -104,12 +99,11 @@ mode lets the buffer go."
                        (goto-char (point-min))
                        (search-forward text)
                        (ensure-list (get-text-property 0 'face (get-text-property (match-beginning 0) 'display))))))
-        (should (memq 'romacs-org-modern-checkbox-done (funcall face-at "[X]")))
-        (should (memq 'romacs-org-modern-checkbox (funcall face-at "[ ]"))))
+        (should (memq 'org-presentation-items-done (funcall face-at "[X]")))
+        (should (memq 'org-presentation-items-secondary (funcall face-at "[ ]"))))
       (should (bound-and-true-p romacs-org-chrome-mode))
       (should (bound-and-true-p romacs-org-table-mode))
-      (should-not org-modern-star)
-      (should-not org-modern-table)
+      (should-not (bound-and-true-p org-modern-mode))
       (goto-char (point-min))
       (search-forward "title:")
       (should-not (get-text-property (match-beginning 0) 'invisible))
@@ -150,12 +144,7 @@ mode lets the buffer go."
         (romacs-org-modern-mode -1)
         (should (equal org-modern-block-name '("‣" . "‣")))))))
 
-(ert-deftest romacs-org-modern-title-is-at-body-height ()
-  ;; Themes draw the title taller (Modus: 1.15) than `#+author:' and
-  ;; `#+date:'.  A styled buffer replaces the title's face, so nothing of
-  ;; that height multiplies in, keeps it bold, and gives it back after.
-  (should (eq (face-attribute 'romacs-org-modern-title :height) 'unspecified))
-  (should (eq (face-attribute 'romacs-org-modern-title :weight) 'bold))
+(ert-deftest romacs-org-modern-title-has-a-stable-size ()
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
       (should (equal (assq 'org-document-title face-remapping-alist)
@@ -167,7 +156,7 @@ mode lets the buffer go."
 
 (ert-deftest romacs-org-modern-title-keeps-the-themes-title-colour ()
   ;; Modus draws the title (fg-heading-0) and `#+author:' in different
-  ;; colours; the body-height title keeps the title's own.
+  ;; colours; the title keeps the title's own.
   (let ((title-fg (face-attribute 'org-document-title :foreground))
         (info-fg (face-attribute 'org-document-info :foreground)))
     (unwind-protect
@@ -177,11 +166,11 @@ mode lets the buffer go."
           (romacs-org-modern-tests--with-mode t
             (romacs-org-modern-tests--in-org
               (should (equal (face-foreground 'romacs-org-modern-title) "#0077cc"))
-              (should (eq (face-attribute 'romacs-org-modern-title :height) 'unspecified))
+              (should (= (face-attribute 'romacs-org-modern-title :height) 1.6))
               (should (eq (face-attribute 'romacs-org-modern-title :weight) 'bold)))))
       (set-face-attribute 'org-document-title nil :foreground title-fg)
       (set-face-attribute 'org-document-info nil :foreground info-fg)
-      (romacs-org-modern--title-face))))
+      (org-presentation--title-face))))
 
 (ert-deftest romacs-org-modern-gives-back-a-users-own-title-remaps ()
   ;; A buffer's own base and relative remaps of the title survive the
@@ -206,7 +195,7 @@ mode lets the buffer go."
         (progn
           (cl-letf (((symbol-function 'face-foreground)
                      (lambda (face &rest _) (if (eq face 'org-level-2) "#996125" "#4c4f69"))))
-            (romacs-org-modern--lead))
+            (org-presentation--lead))
           (should (equal (get 'romacs-org-modern-level-1 'face-defface-spec)
                          '((t :inherit romacs-ui-accent :weight bold))))
           (romacs-org-modern-tests--with-mode t
@@ -217,18 +206,17 @@ mode lets the buffer go."
       (face-spec-set 'romacs-org-modern-level-1 spec 'face-defface-spec))))
 
 (ert-deftest romacs-org-modern-mode-off-leaves-org-plain ()
-  "Off, a new Org buffer has no `org-modern-mode', and an open one it styled loses it."
+  "Off, a new Org buffer has no `org-presentation-items-mode', and an open one it styled loses it."
   (romacs-org-modern-tests--with-mode nil
     (romacs-org-modern-tests--in-org
-      (should-not (bound-and-true-p org-modern-mode))
+      (should-not (bound-and-true-p org-presentation-items-mode))
       (romacs-org-modern-mode 1)
-      (should (bound-and-true-p org-modern-mode))
+      (should (bound-and-true-p org-presentation-items-mode))
       (romacs-org-modern-mode -1)
-      (should-not (bound-and-true-p org-modern-mode)))))
+      (should-not (bound-and-true-p org-presentation-items-mode)))))
 
 (ert-deftest romacs-org-modern-mode-keeps-the-users-own-styling ()
-  "A user's `org-mode-hook' entry and a buffer's own `org-modern-mode'
-survive the mode turning on and off; only the buffer it styled is unstyled."
+  "Only undo styling installed by the global mode."
   (romacs-org-modern-tests--with-mode nil
     (let ((org-mode-hook nil)
           (manual (generate-new-buffer "romacs-org-modern-manual"))
@@ -239,34 +227,33 @@ survive the mode turning on and off; only the buffer it styled is unstyled."
             (with-current-buffer owned (org-mode))
             (add-hook 'org-mode-hook #'org-modern-mode)
             (romacs-org-modern-mode 1)
-            (should (buffer-local-value 'org-modern-mode owned))
-            (should-not (buffer-local-value 'romacs-org-modern--owned manual))
+            (should (buffer-local-value 'org-presentation-items-mode owned))
+            (should-not (buffer-local-value 'org-presentation--started manual))
             (romacs-org-modern-mode -1)
             (should (memq #'org-modern-mode org-mode-hook))
             (should (buffer-local-value 'org-modern-mode manual))
-            (should-not (buffer-local-value 'org-modern-mode owned))
+            (should-not (buffer-local-value 'org-presentation-items-mode owned))
             (with-temp-buffer
               (org-mode)
               (should (bound-and-true-p org-modern-mode))
-              (should-not romacs-org-modern--owned)))
+              (should-not org-presentation--started)))
         (kill-buffer manual)
         (kill-buffer owned)))))
 
 (ert-deftest romacs-org-modern-mode-disowns-a-buffer-toggled-by-hand ()
-  "A buffer the mode styled, then toggled off and on by hand, is the
-user's: turning the mode off leaves its `org-modern-mode' on."
+  "An explicit org-modern toggle gives the user control of that buffer."
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
-      (should romacs-org-modern--owned)
+      (should org-presentation--started)
+      (org-modern-mode 1)
+      (should-not org-presentation--started)
       (org-modern-mode -1)
-      (should-not romacs-org-modern--owned)
       (org-modern-mode 1)
       (romacs-org-modern-mode -1)
       (should (bound-and-true-p org-modern-mode)))))
 
 (ert-deftest romacs-org-modern-styles-an-oversized-progress-cookie ()
-  "A progress cookie wider than `org-modern-progress' fontifies, as a bar
-as wide as the cookie, instead of signalling from `make-string'."
+  "Oversized cookies retain their exact value and their progress face."
   (romacs-org-modern-tests--with-mode t
     (with-temp-buffer
       (insert "* TODO Tasks [12345/123456789012]\n")
@@ -274,7 +261,8 @@ as wide as the cookie, instead of signalling from `make-string'."
       (font-lock-ensure)
       (goto-char (point-min))
       (search-forward "[12345/")
-      (should (get-text-property (1+ (match-beginning 0)) 'display))
+      (should-not (invisible-p (match-beginning 0)))
+      (should (assq 'org-checkbox-statistics-todo face-remapping-alist))
       (should (romacs-org-modern-tests--styled-todo-p "TODO Tasks")))))
 
 ;;;; Agendas
@@ -338,18 +326,17 @@ check the agenda is back as Org's own rebuild makes it."
   (org-agenda-redo t)
   (let ((plain (romacs-org-modern-tests--agenda-state)))
     (romacs-org-modern-mode 1)
-    (should romacs-org-modern--owned)
-    (should (memq #'org-modern--pre-redisplay pre-redisplay-functions))
+    (should org-presentation--started)
+    (should-not (memq #'org-modern--pre-redisplay pre-redisplay-functions))
     (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
     (when between (funcall between))
     (romacs-org-modern-mode -1)
-    (should-not romacs-org-modern--owned)
+    (should-not org-presentation--started)
     (should (romacs-org-modern-tests--same-state-p
              plain (romacs-org-modern-tests--agenda-state)))))
 
 (ert-deftest romacs-org-modern-mode-styles-and-unstyles-an-agenda ()
-  "An agenda styled by the mode is owned; turning the mode off rebuilds
-it plain, and turning it on styles it again."
+  "An agenda can switch in and out of presentation without rebuilding."
   (romacs-org-modern-tests--with-agenda
     (romacs-org-modern-tests--with-mode nil
       (org-todo-list)
@@ -359,8 +346,7 @@ it plain, and turning it on styles it again."
         (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))))))
 
 (ert-deftest romacs-org-modern-mode-restores-an-agenda-without-colors ()
-  "Without `org-agenda-with-colors' a keyword has no face or display of
-its own; turning the mode off still takes org-modern's off it."
+  "Disabling presentation restores even an agenda built without colours."
   (romacs-org-modern-tests--with-agenda
     (let ((org-agenda-with-colors nil))
       (romacs-org-modern-tests--with-mode nil
@@ -369,21 +355,16 @@ its own; turning the mode off still takes org-modern's off it."
           (romacs-org-modern-tests--styles-and-restores))))))
 
 (ert-deftest romacs-org-modern-mode-restores-an-agenda-styled-twice ()
-  "An owned agenda styled again, with other faces, by a finalize that
-does not rebuild it (which realigns its tags) still comes back plain."
+  "A second finalize after filtering keeps a single set of remaps."
   (romacs-org-modern-tests--with-agenda
-    (let ((org-modern-todo-faces nil))
-      (romacs-org-modern-tests--with-mode nil
-        (org-todo-list)
-        (with-current-buffer org-agenda-buffer-name
-          (romacs-org-modern-tests--styles-and-restores
-           (lambda ()
-             (setq org-modern-todo-faces '(("TODO" . error)))
+    (romacs-org-modern-tests--with-mode nil
+      (org-todo-list)
+      (with-current-buffer org-agenda-buffer-name
+        (romacs-org-modern-tests--styles-and-restores
+         (lambda ()
+           (let ((styled (copy-tree face-remapping-alist)))
              (org-agenda-filter-remove-all)
-             (goto-char (point-min))
-             (search-forward "TODO [#A]")
-             (should (equal (get-text-property (match-beginning 0) 'face)
-                            '(error org-modern-label))))))))))
+             (should (equal styled face-remapping-alist)))))))))
 
 (ert-deftest romacs-org-modern-mode-keeps-an-owned-agenda-styled-on-refresh ()
   "An agenda built and refreshed while the mode is on stays styled and owned."
@@ -391,9 +372,9 @@ does not rebuild it (which realigns its tags) still comes back plain."
     (romacs-org-modern-tests--with-mode t
       (org-todo-list)
       (with-current-buffer org-agenda-buffer-name
-        (should romacs-org-modern--owned)
+        (should org-presentation--started)
         (org-agenda-redo t)
-        (should romacs-org-modern--owned)
+        (should org-presentation--started)
         (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))))))
 
 (ert-deftest romacs-org-modern-mode-leaves-a-hand-styled-agenda ()
@@ -406,22 +387,20 @@ turning the mode on and off leaves it styled."
         (let ((inhibit-read-only t)) (org-modern-agenda))
         (let ((styled (romacs-org-modern-tests--agenda-state)))
           (romacs-org-modern-mode 1)
-          (should-not romacs-org-modern--owned)
+          (should-not org-presentation--started)
           (romacs-org-modern-mode -1)
           (should (romacs-org-modern-tests--same-state-p
                    styled (romacs-org-modern-tests--agenda-state))))))))
 
 (ert-deftest romacs-org-modern-mode-off-keeps-agenda-undo ()
-  "Turning the mode off leaves an owned agenda with remote undo pending
-styled: `org-agenda-undo' still takes back a TODO change made there, and
-the agenda's next rebuild is plain."
+  "Remote undo survives turning off presentation in an agenda."
   (romacs-org-modern-tests--with-agenda
     (let ((org-agenda-allow-remote-undo t))
       (romacs-org-modern-tests--with-mode t
         (org-todo-list)
         (let ((source (find-buffer-visiting romacs-org-modern-tests--file)))
           (with-current-buffer org-agenda-buffer-name
-            (should romacs-org-modern--owned)
+            (should org-presentation--started)
             (undo-boundary)
             (with-current-buffer source (undo-boundary))
             (goto-char (point-min))
@@ -430,10 +409,10 @@ the agenda's next rebuild is plain."
             (should (with-current-buffer source
                       (save-excursion (goto-char (point-min))
                                       (search-forward "* DONE Other task" nil t))))
-            ;; Off, the agenda keeps its styling and its remote undo.
+            ;; Removing remaps doesn't discard the undo list.
             (romacs-org-modern-mode -1)
-            (should-not romacs-org-modern--owned)
-            (should (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
+            (should-not org-presentation--started)
+            (should-not (romacs-org-modern-tests--styled-todo-p "TODO [#A] Agenda"))
             (let ((this-command 'org-agenda-undo) (last-command nil))
               (org-agenda-undo))
             (should (with-current-buffer source
@@ -451,24 +430,24 @@ as it is: a rebuild would close the columns."
     (romacs-org-modern-tests--with-mode t
       (org-todo-list)
       (with-current-buffer org-agenda-buffer-name
-        (should romacs-org-modern--owned)
+        (should org-presentation--started)
         (org-agenda-columns)
         (should org-agenda-columns-active)
         (should org-columns-overlays)
         (romacs-org-modern-mode -1)
-        (should-not romacs-org-modern--owned)
+        (should-not org-presentation--started)
         (should org-agenda-columns-active)
         (should org-columns-overlays)
         (org-columns-quit)))))
 
 (ert-deftest romacs-org-modern-loads-without-warnings ()
-  "Loading org-modern and styling a buffer logs no warning and signals nothing."
+  "Activating built-in Org styling signals no warnings."
   (let ((warnings (get-buffer "*Warnings*")))
     (when warnings (kill-buffer warnings)))
   (romacs-org-modern-tests--with-mode t
     (romacs-org-modern-tests--in-org
       (font-lock-ensure)
-      (should (featurep 'org-modern))))
+      (should (featurep 'org-presentation))))
   (should-not (get-buffer "*Warnings*")))
 
 ;;;; Romacs Org Tables
@@ -632,8 +611,7 @@ as it is: a rebuild would close the columns."
           (should (= (cl-count 'block-end kinds) 0)))))))
 
 (ert-deftest romacs-org-chrome-styles-headings-blocks-and-arrows ()
-  "Headings get geometric markers and level-1 trailing rules; blocks get faces;
-prose arrows prettify while src blocks stay untouched; mode off restores all."
+  "Show heading nodes and quotes, and replace arrows only in prose."
   (require 'romacs-org-chrome)
   (romacs-org-modern-tests--with-mode t
     (with-temp-buffer
@@ -659,7 +637,7 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
       (should-not (get-text-property (match-beginning 0) 'display))
       (goto-char (point-min))
       (search-forward "Study note")
-      (should (memq 'romacs-org-chrome-callout-info
+      (should (memq 'org-presentation-blocks-quotation
                     (ensure-list (get-text-property (point) 'face))))
       ;; Turning the mode off clears every overlay and prose arrow display.
       (romacs-org-modern-mode -1)
@@ -669,7 +647,7 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
       (search-forward "->")
       (should-not (get-text-property (match-beginning 0) 'display)))))
 
-(ert-deftest romacs-org-chrome-dims-emphasis-markers-by-default ()
+(ert-deftest romacs-org-chrome-hides-and-dims-emphasis-markers ()
   "Emphasis markers stay visible and dimmed by default; code and comments stay untouched."
   (require 'romacs-org-chrome)
   (romacs-org-modern-tests--with-mode t
@@ -680,12 +658,12 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
               "#+begin_src rust\nlet x = *a + *b;\n#+end_src\n")
       (org-mode)
       (font-lock-ensure)
-      (should-not org-hide-emphasis-markers)
+      (should org-hide-emphasis-markers)
       (let ((faces-at (lambda (pos) (ensure-list (get-text-property pos 'face)))))
         (goto-char (point-min))
         (search-forward "*Optic vesicle*")
         (let ((beg (match-beginning 0)) (end (match-end 0)))
-          (should-not (get-text-property beg 'invisible))
+          (should (get-text-property beg 'invisible))
           (should (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at beg)))
           (should (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (1- end))))
           (should-not (memq 'romacs-org-chrome-emphasis-marker (funcall faces-at (1+ beg))))
@@ -767,13 +745,16 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
       (dolist (pos '(1 16 24 1))
         (goto-char pos)
         (run-hooks 'post-command-hook)
-        (should-not (text-property-not-all 1 (point-max) 'display nil))
+        (should-not (get-text-property pos 'display))
+        (when (= pos 16)
+          (should (equal (get-text-property 1 'display) "Quote"))
+          (should (equal (get-text-property 24 'display) " ")))
         (should-not (text-property-not-all 1 (point-max) 'invisible nil)))
-      (should org-block-faces)
+      (should org-presentation-blocks-mode)
       (romacs-org-modern-mode -1)
       (font-lock-ensure)
       (should-not org-block-faces)
-      (should-not (memq 'romacs-org-chrome-callout-info
+      (should-not (memq 'org-presentation-blocks-quotation
                         (ensure-list (get-text-property 16 'face)))))))
 
 (ert-deftest romacs-org-motion-classifies-newline-commits ()
@@ -795,6 +776,19 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
     (goto-char (point-min))
     (search-forward "Notes")
     (should-not (romacs-org-chrome--structural-change-p (point) (point) 0))))
+
+(ert-deftest org-presentation-todo-keeps-tag-column ()
+  "The marker must not affect the spaces that Org writes to disk."
+  (romacs-org-modern-tests--with-mode t
+    (with-temp-buffer
+      (insert "* TODO [#A] Repeat the scan :perf:\n")
+      (let ((org-tags-column -77) (org-log-done nil))
+        (org-mode)
+        (goto-char 1)
+        (romacs-org-chrome-refresh-headings)
+        (org-todo "DONE")
+        (should (equal (buffer-substring-no-properties 1 (line-end-position))
+                       (concat "* DONE [#A] Repeat the scan" (make-string 44 ?\s) ":perf:")))))))
 
 (provide 'romacs-org-modern-tests)
 ;;; romacs-org-modern-tests.el ends here

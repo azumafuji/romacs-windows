@@ -697,12 +697,17 @@ which keeps a =romacs-ui-section-heading= chevron true.
   Gnosis loads the kit only under Romacs (=(featurep 'romacs)=, through
   =gnosis-romacs=); in GNU Emacs it keeps its struck-through space and
   classic text.
-- *Org-modern:* a horizontal rule is =(space :width text :rule hairline)= in
-  =org-modern-horizontal-rule=, which =romacs-org-modern= makes inherit
-  =romacs-ui-rule=; =org-modern-tag= and folded line-count badges inherit
-  =romacs-ui-pill-muted= as unified soft lifted pills (excluded from native
-  spell-check via =romacs-spell-exclude-faces=); a checkbox it styles stands
-  in for the unordered bullet before it.  In buffers it styles:
+- *Org:* =org-presentation-mode= is on by default.  Disable it with
+  =(org-presentation-mode -1)=.  The old =romacs-org-modern-mode= switch
+  still works.  Enabling the optional =org-modern-mode= in a document
+  gives it control of that buffer.
+  - *Blocks:* Org uses the boundaries it already found during fontification.
+    Move onto a quote or source label to edit the original directive.
+    Arguments stay visible.  Incomplete blocks keep their literal syntax.
+    Entries in =org-block-faces= take precedence.
+  - *Tasks and agendas:* a checkbox replaces its unordered bullet.  Progress,
+    dates and tags stay as text.  The agenda highlights today and the current
+    time.  Turning presentation off preserves remote undo and columns.
   - *Tables (=lisp/ui/romacs-org-table.el=):* responsive classic booktabs
     grids flush with the window width (proportional wrapped columns with
     wide-arrow accounting, lifted header band with a flush 1px accent bottom
@@ -714,25 +719,20 @@ which keeps a =romacs-ui-section-heading= chevron true.
   - *Headings, blocks & polish (=lisp/ui/romacs-org-chrome.el=):* fixed-axis
     GPU SDF orb markers (larger hollow ring folded, filled orb expanded,
     haloed =match= orb on the active level-1 section; smaller hollow ring on
-    level 2 distinct from =–= list dashes), theme-tinted Org blocks with
-    fully editable opening and closing lines (=org-block-faces=),
-    dimmed emphasis markers
-    (with reveal-at-point when =org-hide-emphasis-markers= is set),
+    level 2 distinct from =–= list dashes), emphasis delimiters that reveal at point by default,
     dimmed completed checklist items, and prose pathway arrows (=->= as =→=).
   - *GPU motion & newline transitions (=lisp/ui/romacs-org-motion.el=):*
     brief active-section entry beacon, one-shot GPU =rule-sweep= on
     =-----<RET>=, title/heading commit washes on =RET=, and subtle
     GPU flashes on unfold and checkbox/TODO completion.
-  - =#+title:= is a property like =#+author:= and =#+date:=: it stays
-    visible and directly editable, its title in the theme's title colour
-    and weight at body height (=romacs-org-modern-title=, in place of the
-    theme's taller =org-document-title=; a buffer's own title remaps come
-    back when the mode lets it go) while headings keep their stepped heights;
-    metadata keywords, =#+title:= among them, and block labels share
+  - Move onto a title, author or date line to edit the original keyword.
+    The document title uses the theme's title colour
+    and weight at 1.6 times the body height (=romacs-org-modern-title=).
+    Disabling presentation restores the buffer’s own title remaps.  Headings
+    keep their stepped heights.  The metadata keywords, =#+title:= among them, share
     one theme-derived dimmed face (=romacs-org-chrome-meta-label=), and
     =romacs-org-modern-level-1= / =romacs-org-modern-level-2= harmonize
-    plain-text or error-red theme heading slots onto non-error kit accents;
-    each option applies only while it keeps its standard value.
+    plain-text or error-red theme heading slots onto non-error kit accents.
 - *VC status:* header pills inherit =romacs-ui-pill=; ref chips through =romacs-ui-chip=,
   =romacs-ui-fit-chips=, a hairline between the header block and the
   sections, and =romacs-ui-section-heading= headings; clean, ahead and

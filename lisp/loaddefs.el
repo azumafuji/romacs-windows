@@ -18326,6 +18326,26 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-plot" '("org-"))
 
 
+;;; Generated autoloads from org/org-presentation.el
+
+(register-definition-prefixes "org-presentation" '("org-presentation-" "romacs-org-modern-"))
+
+
+;;; Generated autoloads from org/org-presentation-agenda.el
+
+(register-definition-prefixes "org-presentation-agenda" '("org-presentation-agenda-"))
+
+
+;;; Generated autoloads from org/org-presentation-blocks.el
+
+(register-definition-prefixes "org-presentation-blocks" '("org-presentation-blocks-"))
+
+
+;;; Generated autoloads from org/org-presentation-items.el
+
+(register-definition-prefixes "org-presentation-items" '("org-presentation-items-"))
+
+
 ;;; Generated autoloads from org/org-protocol.el
 
 (register-definition-prefixes "org-protocol" '("org-"))

@@ -193,6 +193,7 @@ headline mapping is safe without exposing cached element identity.")
   "Return non-nil when native Rust fontification preserves exact Org parity."
   (and (org-romacs-engine--active-p)
        (null org-block-faces)
+       (not (bound-and-true-p org-presentation-blocks-mode))
        (org-romacs-engine--default-keywords-p)
        (org-romacs-engine--standard-extenders-p)
        (org-romacs-engine--standard-link-params-p)

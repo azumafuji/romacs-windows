@@ -20,7 +20,7 @@
 
 (defgroup romacs-org-table nil
   "Responsive Romacs UI surfaces for Org tables."
-  :group 'org-modern :group 'romacs-ui)
+  :group 'org-appearance :group 'romacs-ui)
 
 (defcustom romacs-org-table-min-column-width 8
   "Preferred minimum width for a wrapped column when space permits."

@@ -96,15 +96,20 @@
 (defun perf-ui-tests--block-check (type)
   "Check the complete block of TYPE after ordinary Org fontification."
   (font-lock-ensure)
-  (let ((face (if (equal type "quote") 'romacs-org-chrome-callout-info
+  (let ((face (if (equal type "quote") 'org-presentation-blocks-quotation
                 'romacs-org-chrome-src-band)))
     (save-excursion
       (goto-char 1)
-      (while (not (looking-at "prose"))
+      (should (equal (get-text-property 1 'display)
+                     (pcase type ("src" "emacs-lisp") ("quote" "Quote") (_ "Example"))))
+      (forward-line)
+      (while (not (looking-at (concat "#[+]end_" type)))
         (should (memq face (ensure-list (get-text-property (point) 'face))))
         (should-not (get-char-property (point) 'display))
         (should-not (invisible-p (point)))
         (forward-char))
+      (should (stringp (get-text-property (point) 'display)))
+      (forward-line)
       (should-not (memq face (ensure-list (get-text-property (point) 'face)))))
     (should-not (cl-some (lambda (ov) (overlay-get ov 'romacs-org-chrome))
                          (overlays-in 1 (point-max))))))
@@ -161,7 +166,10 @@
         (search-forward (car edit))
         (insert (cadr edit)))
       (font-lock-ensure)
-      (should-not (text-property-not-all 1 (point-max) 'display nil))
+      (save-excursion
+        (goto-char 1)
+        (search-forward (concat (car edit) (cadr edit)))
+        (should-not (text-property-not-all (- (point) (length (cadr edit))) (point) 'display nil)))
       (should-not (text-property-not-all 1 (point-max) 'invisible nil))
       (save-excursion
         (goto-char 1)

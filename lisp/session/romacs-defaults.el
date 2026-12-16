@@ -10,7 +10,7 @@
 ;; blink, long lines wrapped at words in every buffer but tables and lists,
 ;; buffers that follow their files, relative line numbers in
 ;; programming buffers, tree-sitter modes for the languages whose
-;; grammars Romacs ships, Org buffers styled by org-modern, Org links
+;; grammars Romacs ships, built-in Org presentation, Org links
 ;; that open documents and web pages in Romacs's own viewers, backups kept
 ;; out of the directories being edited and no lock files written there,
 ;; unsaved buffers checkpointed while idle in place of auto-save files
@@ -63,7 +63,7 @@
 (require 'romacs-ram-files)
 (require 'romacs-checkpoint)
 (require 'romacs-search)
-(require 'romacs-org-modern)
+(require 'org-presentation)
 (require 'org-romacs)
 (require 'treesit)
 (declare-function romacs-mail "romacs-mail-home" ())
@@ -191,9 +191,7 @@ GNU's, which `romacs-defaults-mode' off gives back."
     ;; whatever this switch says: lisp/progmodes/romacs-ts-modes.el.
     ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
     (romacs-search-mode t)
-    ;; Org buffers in org-modern's look (lisp/ui/romacs-org-modern.el),
-    ;; which loads with the first Org buffer.
-    (romacs-org-modern-mode t)
+    (org-presentation-mode t)
     ;; Org's file links open documents, at the page a link names, and web
     ;; pages in Romacs's own viewers (lisp/org/org-romacs.el).  RET follows
     ;; a link; shift selects where no Org command claims the key; M-RET
