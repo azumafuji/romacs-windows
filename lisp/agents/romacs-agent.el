@@ -99,6 +99,7 @@ Pending work, a new message or a failed turn keeps it open. Recoverable from the
 (require 'romacs-agent-kept)
 (require 'romacs-agent-fold)
 (require 'romacs-agent-session)
+(require 'romacs-agent-cooperative)
 
 (require 'romacs-agent-ui)
 (require 'romacs-agent-tools)

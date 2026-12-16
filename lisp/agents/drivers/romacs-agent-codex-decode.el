@@ -18,20 +18,44 @@
 (require 'romacs-agent-usage)
 (require 'romacs-agent-codex-tools)
 
+(defconst romacs-agent--codex-maintenance-phases '(probe sample checkpoint stage)
+  "Renewal RPC purposes recognized in both live and replayed journals.")
+
+(defun romacs-agent--codex-maintenance-events (direction line state id)
+  "Decode renewal RPC ID on LINE in DIRECTION with prior driver STATE."
+  (pcase-let* ((`(,_ ,phase ,method ,_) (split-string id ":"))
+               (purpose (and phase (intern-soft phase)))
+               (request (eq direction 'in))
+               (result (romacs-agent--value (gethash "result" line)))
+               (event (list :type 'maintenance :purpose purpose :id id :method method :direction direction)))
+    (cons (if request (append event (list :params (gethash "params" line)))
+            (append event (list :result result :error (romacs-agent-driver-rpc-error line))))
+          (when (and (eq purpose 'stage) (equal method "thread/start")
+                     (or request (equal id (plist-get state :codex-starting))))
+            (let* ((thread (and (hash-table-p result) (gethash "thread" result)))
+                   (candidate (and (hash-table-p thread) (gethash "id" thread))))
+              (list (list :type 'handshake :state
+                          (if request (list :codex-starting id)
+                            (list :codex-starting nil :codex-candidate candidate)))))))))
+
 (defun romacs-agent--codex-decode (direction line context)
   "Decode Codex LINE in DIRECTION using CONTEXT."
-  (if (eq direction 'in)
-      (romacs-agent--codex-decode-input line context)
-    (let ((method (gethash "method" line)) (id (gethash "id" line))
-          (params (gethash "params" line)) (state (plist-get context :state)))
-      (cond ((gethash "type" line) (romacs-agent--codex-exec-events context line))
-            ((not method)
-             (romacs-agent--codex-answer state (plist-get context :model) (plist-get context :interrupted)
-                                         id line (plist-get context :mode)))
-            (id (romacs-agent--codex-asked state id method params))
-            ((romacs-agent--codex-other-thread-p (plist-get context :thread) params)
-             (romacs-agent--codex-child-progress (gethash "threadId" params) method params))
-            (t (romacs-agent--codex-notified context method params))))))
+  (let ((method (gethash "method" line)) (id (gethash "id" line))
+        (params (gethash "params" line)) (state (plist-get context :state)))
+    (cond ((and (stringp id) (string-prefix-p "renew:" id)
+                (if (eq direction 'in) method (not method)))
+           (romacs-agent--codex-maintenance-events direction line state id))
+          ((eq direction 'in) (romacs-agent--codex-decode-input line context))
+          ((gethash "type" line) (romacs-agent--codex-exec-events context line))
+          ((not method)
+           (romacs-agent--codex-answer state (plist-get context :model) (plist-get context :interrupted)
+                                       id line (plist-get context :mode)))
+          (id (romacs-agent--codex-asked state id method params))
+          ((romacs-agent--codex-other-thread-p (plist-get context :thread) params)
+           (when-let* ((thread (gethash "threadId" params))
+                       ((not (equal thread (plist-get context :candidate)))))
+             (romacs-agent--codex-child-progress thread method params)))
+          (t (romacs-agent--codex-notified context method params)))))
 
 (defun romacs-agent--codex-decode-input (object context)
   "Decode OBJECT written to Codex, using the prior CONTEXT."
@@ -60,7 +84,10 @@
 
 (defun romacs-agent--codex-other-thread-p (own params)
   "Whether PARAMS identifies a thread other than the session's OWN."
-  (let ((thread (and (hash-table-p params) (gethash "threadId" params))))
+  (let ((thread (and (hash-table-p params)
+                     (or (gethash "threadId" params)
+                         (when-let* ((nested (gethash "thread" params)) ((hash-table-p nested)))
+                           (gethash "id" nested))))))
     (and own (stringp thread) (not (equal own thread)))))
 
 ;;; Messages and approvals
@@ -333,7 +360,7 @@ A failed RESULT or ERROR leaves the turn and its prompt title alone."
          (info (and (hash-table-p error) (gethash "codexErrorInfo" error)))
          (reason (or (romacs-agent-driver-rpc-error turn) (and interrupted "Interrupted")))
          (ms (gethash "durationMs" turn)))
-    (list :type 'done :text reply :error (not (equal status "completed"))
+    (list :type 'done :native-turn (gethash "id" turn) :text reply :error (not (equal status "completed"))
           :interrupted interrupted :reason reason :duration (and (numberp ms) (/ ms 1000.0))
           :limit (equal info "usageLimitExceeded")
           :failure (and (equal info "unauthorized") 'authentication)

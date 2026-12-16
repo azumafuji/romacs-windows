@@ -25,6 +25,7 @@
 (require 'romacs-agent-codex-models)
 (require 'romacs-agent-codex-title)
 (require 'romacs-agent-codex-decode)
+(require 'romacs-agent-codex-tools)
 (require 'romacs-agent-glyphs)
 
 (defcustom romacs-agent-codex-service-tier nil
@@ -98,14 +99,29 @@ with, goes with every later one."
      "thread/revert" (romacs-agent-request-id session)
      (romacs-mcp--object "threadId" (romacs-agent-harness-session session) "beforeTurnId" turn))))
 
+(defun romacs-agent-codex-maintenance (session method params purpose)
+  "Send Codex METHOD with PARAMS to SESSION and return its unique RPC id.
+PURPOSE identifies the renewal phase in both directions of the journal."
+  (unless (memq purpose romacs-agent--codex-maintenance-phases)
+    (error "Unknown Codex maintenance purpose: %S" purpose))
+  (let* ((id (format "renew:%s:%s:%s" purpose method (romacs-agent--uuid)))
+         (line (romacs-mcp--object "id" id "method" method "params" params)))
+    (romacs-agent--line session line line)
+    id))
+
+(defun romacs-agent--codex-thread-params (session)
+  "Build fresh Codex thread parameters from SESSION's configuration."
+  (let ((params (romacs-mcp--object "cwd" (romacs-agent-cwd session)
+                                    "developerInstructions" (romacs-agent--codex-instructions session))))
+    (when-let* ((model (plist-get (romacs-agent-options session) :model))) (puthash "model" model params))
+    params))
+
 (defun romacs-agent--codex-thread (session number)
   "The request starting SESSION's thread: going on with the one it has, a
 fork of the one its options' :fork names, else a new one."
   (let ((thread (romacs-agent-harness-session session))
         (fork (plist-get (romacs-agent-options session) :fork))
-        (params (romacs-mcp--object "cwd" (romacs-agent-cwd session)
-                                    "developerInstructions" (romacs-agent--codex-instructions session))))
-    (when-let* ((model (plist-get (romacs-agent-options session) :model))) (puthash "model" model params))
+        (params (romacs-agent--codex-thread-params session)))
     (when (or thread fork)
       (puthash "threadId" (or thread fork) params)
       (puthash "excludeTurns" t params))
@@ -350,7 +366,7 @@ steers): each (TEXT IMAGES), oldest first."
              (list :state state :model (plist-get options :model) :mode (plist-get options :mode)
                    :interrupted (romacs-agent-interrupted session))))
           (t (let ((own (romacs-agent-harness-session session)) (params (gethash "params" line)))
-               (nconc (list :thread own)
+               (nconc (list :thread own :candidate (plist-get state :codex-candidate))
                       (unless (romacs-agent--codex-other-thread-p own params)
                         (romacs-agent--codex-notification-context session method params))))))))
 

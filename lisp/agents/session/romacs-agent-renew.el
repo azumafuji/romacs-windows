@@ -551,7 +551,9 @@ When TARGET is non-nil, NATIVE belongs to TARGET's harness and instance."
         (apply #'romacs-agent--manifest-put session "harnessSession" (or native :null)
                (when (romacs-agent-segments session)
                  (list "segments" (romacs-agent--segments-object (romacs-agent-segments session))))))
-    (romacs-agent--put-harness-session session native))
+    (romacs-agent--put-harness-session session native "checkpoint"
+                                       (or (romacs-agent-checkpoint--record session) :null))
+    (romacs-agent-checkpoint-verify session native))
   (romacs-agent--changed session))
 
 ;;; At its turn's end

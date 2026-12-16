@@ -159,6 +159,7 @@ Both encodings use the same request id and turn uuid."
                   (let ((romacs-agent--message-images images))
                     (funcall encode session (if brief (concat brief (car prompt)) (car prompt)) id)))))
       (setq turn-uuid (romacs-agent--value (gethash "uuid" wire)))
+      (romacs-agent-checkpoint-before-input session)
       (romacs-agent--sent (lambda () (romacs-agent--line session wire record))))
     ;; Written: what fails after is said, never a failed write.
     (romacs-agent--after-write
@@ -311,6 +312,7 @@ began: the error then reaches that caller too."
                        "startHarness" (or (romacs-agent--switched-from session) :null)
                        ;; A per-turn harness's thread, known before any turn when imported.
                        "harnessSession" (or (romacs-agent-harness-session session) :null)
+                       "checkpoint" (romacs-agent-checkpoint-launch session)
                        "segments" (if (romacs-agent-segments session)
                                       (romacs-agent--segments-object (romacs-agent-segments session))
                                     :null)

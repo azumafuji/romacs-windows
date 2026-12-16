@@ -93,9 +93,13 @@ the turn it was sent into.  The driver decides when it can steer."
 
 (defun romacs-agent--pending-renewal-input (session)
   "The pending continuation of SESSION's automatic renewal, if any."
-  (when (and (romacs-agent-brief session) (romacs-agent--live-p session)
-             (not (romacs-agent-settled-p session)))
-    (plist-get (romacs-agent-driver-state session) :renew-continuation)))
+  (let ((state (romacs-agent-driver-state session)))
+    (when (and (romacs-agent--live-p session) (not (romacs-agent-settled-p session))
+               (or (romacs-agent-brief session)
+                   (and (plist-get state :checkpoint-ready)
+                        (not (romacs-agent--turn-under-way-p session))
+                        (not (plist-get state :renew-block)))))
+      (plist-get state :renew-continuation))))
 
 (defun romacs-agent--ended-text (session)
   "What a refusal of SESSION, its harness ended, says."
