@@ -258,13 +258,16 @@ state, or nil.  Nothing for a buffer killed meanwhile."
         (let* ((require (cdr (assq major-mode romacs-fontify-isolate-modes)))
                (worker (isolate-pooled-worker require 'busy)))
           (cond ((eq worker 'busy)
-                 (setq romacs-fontify--timer
-                       (run-at-time romacs-fontify-isolate-delay nil
-                                    #'romacs-fontify--retry (current-buffer))))
+                 (romacs-fontify--later))
                 (worker (romacs-fontify--submit worker require))))))))
 
+(defun romacs-fontify--later ()
+  "Wait a full delay from now, then check whether the session is idle."
+  (setq romacs-fontify--timer
+        (run-at-time romacs-fontify-isolate-delay nil #'romacs-fontify--retry (current-buffer))))
+
 (defun romacs-fontify--retry (buffer)
-  "Fontify BUFFER again now that the pool may have room, once the session
+  "Fontify BUFFER again after a delay, once the session
 has been idle `romacs-fontify-isolate-delay' seconds: at once if it already
 has, never in a pause between keys."
   (when (buffer-live-p buffer)
@@ -312,8 +315,13 @@ AGAIN, snapshot it again once the session has idled
       (when (and (aref state 2) (not (isolate-future-done-p (aref state 2))))
         (run-at-time 0 nil #'romacs-fontify--cancel (aref state 2)))))
   (when (timerp romacs-fontify--timer) (cancel-timer romacs-fontify--timer))
-  (setq romacs-fontify--timer
-        (and again (run-with-idle-timer romacs-fontify-isolate-delay nil #'romacs-fontify--start (current-buffer)))))
+  (setq romacs-fontify--timer nil)
+  ;; A filter or timer can edit while already idle.  Never count time
+  ;; before the edit or add it to the delay for the next idle spell.
+  (when again
+    (if (current-idle-time)
+        (romacs-fontify--later)
+      (romacs-fontify--retry (current-buffer)))))
 
 (defun romacs-fontify--cancel (future)
   "Stop FUTURE's job, unless it has finished."
