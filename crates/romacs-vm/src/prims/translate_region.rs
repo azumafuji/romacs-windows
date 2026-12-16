@@ -3,7 +3,7 @@
 //! signals after-change separately. Only `replace_range` prepares again.
 use super::{Fault, Leaf, Next, Step, Value};
 use super::change::{self, Entered, Resume, position};
-use crate::prim::leaf::Translation;
+use crate::prim::leaf::{Translation, TranslationTable};
 
 defsubr! { name = "translate-region-internal", gnu = "editfns.c:2509", effect = Global,
 fn translate_region_internal(cx, start: Value, end: Value, table: Value) -> Next {
@@ -30,7 +30,15 @@ pub(super) fn start_translation(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) 
 fn begin_translation(cx: &mut Leaf<'_>, pos: i64, end: i64, table: Value, overlays: Value) -> Next {
     cx.modify_text(pos, end)?;
     cx.quittable(|cx| cx.check_translation_size(pos, end, table))?;
-    translate(cx, Progress { pos, end, table, changed: 0, overlays })
+    // Build at most one index, after any initial undo notification. A hook
+    // can mutate the string, so subsequent continuations read it live.
+    let lookup = if end - pos > 1 && !cx.after_change_runs(overlays != Value::NIL, false)?
+        && !cx.after_change_deferred()? && !cx.after_changes_pending()? {
+        cx.quittable(|cx| cx.translation_table(table))?
+    } else {
+        TranslationTable::Live(table)
+    };
+    translate(cx, &lookup, Progress { pos, end, table, changed: 0, overlays })
 }
 
 /// The scan survives Lisp only in traced registers. POS and END are
@@ -79,9 +87,9 @@ impl Progress {
     }
 }
 
-fn translate(cx: &mut Leaf<'_>, mut scan: Progress) -> Next {
+fn translate(cx: &mut Leaf<'_>, lookup: &TranslationTable, mut scan: Progress) -> Next {
     loop {
-        let edit = cx.quittable(|cx| cx.next_translation(scan.pos, scan.end, scan.table))?;
+        let edit = cx.quittable(|cx| cx.next_translation(scan.pos, scan.end, lookup))?;
         let step = match edit {
             None => return Ok(Step::Done(Value::expect_fixnum(scan.changed))),
             Some(Translation::Overwritten(at)) => {
@@ -104,13 +112,71 @@ fn translate(cx: &mut Leaf<'_>, mut scan: Progress) -> Next {
 }
 
 pub(super) fn next_translation(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    translate(cx, Progress::resume(saved)?)
+    let scan = Progress::resume(saved)?;
+    translate(cx, &TranslationTable::Live(scan.table), scan)
 }
 
 pub(super) fn replace_translation(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) -> Next {
     let mut scan = Progress::resume(&resumed[2..])?;
     match scan.replace(cx, position(resumed[0])?, position(resumed[7])?, resumed[8], resumed[1])? {
         Some(step) => Ok(step),
-        None => translate(cx, scan),
+        None => translate(cx, &TranslationTable::Live(scan.table), scan),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Vm, data::Object};
+
+    #[test]
+    fn undo_translation_bounds_multibyte_table_walks_across_edits() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude()?;
+        // Three distant indices evict one another from the string's two cursors.
+        let result = vm.eval_source_raw(r"
+            (setq table (make-string 16384 ?λ))
+            (let ((n 64))
+              (while (> n 0)
+                (insert (string 4096 8192 12288))
+                (setq n (1- n))))
+            (setq buffer-undo-list nil)
+            (and (= 192 (translate-region-internal 1 (point-max) table))
+                 (string= (buffer-string) (make-string 192 ?λ))
+                 table)")?;
+        let (Object::String(s) | Object::RawString(s)) = vm.object(result)? else { panic!("table") };
+        assert!(s.scanned.get() <= 2 * s.len(), "{} cursor steps", s.scanned.get());
+        Ok(())
+    }
+
+    #[test]
+    fn translation_does_not_reindex_after_each_hook() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude()?;
+        let result = vm.eval_source_raw(r#"
+            (setq table (make-string 65536 ?λ))
+            (let ((n 64))
+              (while (> n 0) (insert "λa") (setq n (1- n))))
+            (let ((after-change-functions (list (lambda (_beg _end _old) nil))))
+              (and (= 64 (translate-region-internal 1 (point-max) table))
+                   (string= (buffer-string) (make-string 128 ?λ))
+                   table))"#)?;
+        let (Object::String(s) | Object::RawString(s)) = vm.object(result)? else { panic!("table") };
+        assert!(s.scanned.get() < s.len(), "{} cursor steps", s.scanned.get());
+        Ok(())
+    }
+
+    #[test]
+    fn translation_rereads_multibyte_table_after_change_hook() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude()?;
+        let result = vm.eval_source(r#"
+            (insert "λλλμμμ")
+            (setq table (make-string 1024 ?λ))
+            (let ((after-change-functions
+                   (list (lambda (_beg _end _old) (aset table ?μ ?ν)))))
+              (and (= 3 (translate-region-internal 1 (point-max) table))
+                   (string= (buffer-string) "λλλλνν")))"#)?;
+        assert!(result.is_t());
+        Ok(())
     }
 }

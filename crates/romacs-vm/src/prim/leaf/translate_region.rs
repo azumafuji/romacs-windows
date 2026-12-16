@@ -45,7 +45,7 @@ fn char_byte_len(c: u32) -> usize {
     crate::lstring::char_string(c, &mut encoded)
 }
 
-enum TranslationTable {
+pub(crate) enum TranslationTable {
     Indexed(Vec<u32>),
     Live(Value),
 }
@@ -263,7 +263,7 @@ impl Leaf<'_> {
         match table {
             TranslationTable::Indexed(s) => TableSource::Indexed(s),
             TranslationTable::Live(t) => match self.string_ref(*t) {
-                Some(s) if s.is_multibyte() => TableSource::Multibyte(*t),
+                Some(s) if s.len() != s.bytes.len() => TableSource::Multibyte(*t),
                 Some(s) => TableSource::Bytes(s.bytes()),
                 None => TableSource::Table(self.vm.char_table_reader(*t)),
             },
@@ -512,18 +512,34 @@ impl Leaf<'_> {
         self.check_remaining_size(&TranslationTable::Live(table), &input, projected)
     }
 
+    pub(crate) fn translation_table(&mut self, table: Value) -> Result<TranslationTable, Fault> {
+        let Some(s) = self.string_ref(table).filter(|s| s.len() != s.bytes.len()) else {
+            return Ok(TranslationTable::Live(table));
+        };
+        let len = s.len().min(crate::lstring::MAX_CHAR as usize + 1);
+        let mut chars = Vec::new();
+        chars.try_reserve_exact(len).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+        while chars.len() < len {
+            if !chars.is_empty() { self.native_poll()?; }
+            let rest = self.string_view_from(table, chars.len())?;
+            chars.extend(rest.chars().take(SCAN_CHUNK.min(len - chars.len())));
+        }
+        Ok(TranslationTable::Indexed(chars))
+    }
+
     /// Find and consume no more than one observable change. A hook may
     /// have edited the remaining input or the table since the last call.
-    pub(crate) fn next_translation(&mut self, mut pos: i64, end: i64, table: Value) -> Result<Option<Translation>, Fault> {
+    pub(crate) fn next_translation(
+        &mut self, mut pos: i64, end: i64, table: &TranslationTable,
+    ) -> Result<Option<Translation>, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let table = TranslationTable::Live(table);
         while pos < end {
             self.native_poll()?;
             let text = self.vm.text_at(index).map_err(Fault::Error)?;
             if !text.multibyte() { return Err(Fault::Error("Buffer is no longer multibyte".into())); }
             let span = text.accessible_span(pos, end).map_err(Fault::Error)?;
             let mut byte = span.start.0;
-            let source = self.translation_source(&table);
+            let source = self.translation_source(table);
             let mut cur = text.store_text().cursor();
             for _ in 0..SCAN_CHUNK {
                 if pos == end { return Ok(None); }
@@ -561,10 +577,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn translate_bulk(&mut self, lo: i64, hi: i64, table: Value) -> super::super::Out {
-        let table = match self.string_ref(table) {
-            Some(s) if s.is_multibyte() => TranslationTable::Indexed(s.chars().collect()),
-            _ => TranslationTable::Live(table),
-        };
+        let table = self.translation_table(table)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let buffer = self.vm.buffer_cell();
         let offsets = char_offsets(lo, hi)?;
