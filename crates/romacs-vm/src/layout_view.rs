@@ -538,7 +538,7 @@ impl Vm {
 }
 
 #[cfg(test)]
-mod spell;
+mod spell_tests;
 
 #[cfg(test)]
 mod tests {
