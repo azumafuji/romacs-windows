@@ -43,6 +43,8 @@ impl Vm {
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
+        // The layout reader borrows identities from this process only.
+        *self.ui.face_inputs.get_mut() = Default::default();
         // Keep the current charge until the first collection after restore.
         // Its first minor counts only promotions made in the new process.
         self.gc.reset_promotions();
@@ -419,6 +421,31 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
 #[cfg(test)]
 mod tests {
     use crate::{Value, Vm};
+
+    #[test]
+    fn capturing_a_world_discards_the_warm_layout_reader() {
+        use crate::properties::Key;
+        use crate::store_val::store_key;
+
+        let mut vm = Vm::new();
+        let window = vm.selected_window_value().unwrap();
+        let buffer = vm.window(window).unwrap().buffer;
+        vm.eval_source(r#"(progn (insert (make-string 128 ?x))
+          (let ((i 0)) (while (< i 128)
+            (put-text-property (1+ i) (+ i 2) 'face (if (= (% i 2) 0) 'bold 'italic))
+            (setq i (1+ i)))))"#).unwrap();
+        let sample = |vm: &Vm, mut cold| {
+            let props = vm.shown_text(buffer).unwrap().store().props();
+            let keys = [Key::FACE, Key::FONT_LOCK_FACE].map(store_key);
+            vm.ui.face_inputs.borrow_mut().in_range(props, 0..128, keys, &mut cold).map(|s| s.len())
+        };
+        assert_eq!(sample(&vm, 128), Some(2));
+        assert_eq!(sample(&vm, 0), Some(2));
+        vm.world_normalize();
+        let captured = vm.at_rest_for_image(true).unwrap().0;
+        assert_eq!(sample(&captured, 0), None);
+        assert_eq!(sample(&captured, 128), Some(2));
+    }
 
     /// A sparse image in memory (tmpfs) comes out whole, every page its
     /// own, so no later touch of it needs the filesystem's room; on another

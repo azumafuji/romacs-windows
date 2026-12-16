@@ -86,6 +86,10 @@ const _: fn() = || { fn send<T: Send>() {} send::<Ui>(); };
 pub(crate) struct Ui {
     key: Option<UiKey>,
     pub(crate) visual: Box<VisualConfig>,
+    /// One bounded reader across buffers. It retains only weak identities
+    /// and is discarded before capture (world/image.rs).
+    // CELL(Plain)
+    pub(crate) face_inputs: RefCell<romacs_store::runs::Samples<crate::store_val::StoreVal>>,
     /// A key preceded by a `switch-frame` event and the frame it came from.
     pub(crate) deferred_key: Option<(crate::HostEvent, u64)>,
     /// When the command loop began waiting idle for a key, while it does.

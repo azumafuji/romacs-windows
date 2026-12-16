@@ -83,6 +83,7 @@ pub(crate) struct Realized {
     pub(crate) background: Color,
     chars: RefCell<FxHashMap<char, Bound>>,
     boxes: OnceCell<Boxes>,
+    ascii: OnceCell<Option<f32>>,
 }
 
 impl std::fmt::Debug for Realized {
@@ -250,6 +251,7 @@ fn realize(face: &Face, fallback: Option<(&str, u32)>, resolver: &mut FontResolv
         font: Some(Font { request, primary }),
         chars: RefCell::default(),
         boxes: OnceCell::new(),
+        ascii: OnceCell::new(),
     })
 }
 
@@ -267,6 +269,7 @@ impl Realized {
             font: None,
             chars: RefCell::default(),
             boxes: OnceCell::new(),
+            ascii: OnceCell::new(),
         }
     }
 
@@ -279,6 +282,20 @@ impl Realized {
 
     /// Whether its font binds ASCII too: one with an advance per glyph.
     pub(crate) fn binds_ascii(&self) -> bool { self.per_glyph }
+
+    /// An exact common advance for every printable ASCII glyph. A
+    /// per-glyph font can still be columnar over ASCII. Its bindings
+    /// and this certificate live together for the life of this face.
+    pub(crate) fn uniform_ascii(&self, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Option<f32> {
+        if !self.per_glyph { return Some(self.metrics.2); }
+        *self.ascii.get_or_init(|| {
+            let width = self.advance(' ', faces, fonts);
+            let same = (b'!'..=b'~').all(|b| {
+                self.advance(char::from(b), faces, fonts).to_bits() == width.to_bits()
+            });
+            (same && width.is_finite() && width > 0.0).then_some(width)
+        })
+    }
 
     /// Its background as 0xRRGGBB.
     pub(crate) fn background_pixel(&self) -> u32 {

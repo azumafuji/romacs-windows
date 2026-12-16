@@ -46,9 +46,13 @@ fn a_far_jump_lays_out_the_rows_near_point_only() {
 struct CountingView<'a> {
     inner: &'a dyn romacs_layout_input::TextView,
     measured: &'a std::cell::Cell<usize>,
+    indexed: bool,
 }
 impl romacs_layout_input::TextView for CountingView<'_> {
     fn bounds(&self) -> std::ops::Range<usize> { self.inner.bounds() }
+    fn plain_ascii(&self, range: std::ops::Range<usize>) -> bool {
+        self.indexed && self.inner.plain_ascii(range)
+    }
     fn slices<'a>(&'a self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Slice<'a>>) {
         self.measured.set(self.measured.get() + range.end.saturating_sub(range.start));
         self.inner.slices(range, out);
@@ -64,11 +68,15 @@ impl romacs_layout_input::TextView for CountingView<'_> {
 
 /// The engine that paints, counting the characters it measures and
 /// the text it lays out for a question.
-struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>> }
+struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>>, indexed: bool }
 impl romacs_vm::LayoutHost for Counting {
     fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
         self.measured.set(self.measured.get() + input.text.utf8.chars().count());
         romacs_vm::LayoutHost::measure(&mut self.host, input, columns)
+    }
+    fn measure_band(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<f32>, String> {
+        self.measured.set(self.measured.get() + input.text.utf8.chars().count());
+        romacs_vm::LayoutHost::measure_band(&mut self.host, input, columns)
     }
     fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, columns: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         let text: usize = frame.windows.iter().map(|w| w.snapshot.text.utf8.chars().count()).sum();
@@ -76,7 +84,10 @@ impl romacs_vm::LayoutHost for Counting {
         romacs_vm::LayoutHost::lay_out(&mut self.host, frame, columns)
     }
     fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
-        let wrapped = CountingView { inner: view, measured: &self.measured };
+        if !self.indexed && matches!(query, romacs_layout_input::Query::Project { .. }) {
+            return Ok(romacs_layout_input::Reply::Projection(None));
+        }
+        let wrapped = CountingView { inner: view, measured: &self.measured, indexed: self.indexed };
         romacs_vm::LayoutHost::query(&mut self.host, &wrapped, ctx, columns, query)
     }
 }
@@ -84,11 +95,7 @@ impl romacs_vm::LayoutHost for Counting {
 #[test]
 fn pointer_hit_below_truncated_line_measures_only_visible_text() {
     let mut h = hosted();
-    let measured = Rc::new(std::cell::Cell::new(0));
-    h.vm.set_layout_host(Some(Box::new(Counting {
-        host: Host { engine: h.engine.clone() },
-        measured: measured.clone(),
-    })));
+    let measured = count_layout(&mut h.vm, h.engine.clone());
     let mut differences = Vec::new();
     for preceding_rows in [0, 3] {
         let counts = [100_000, 10_000_000].map(|length| {
@@ -122,8 +129,7 @@ fn a_far_position_lays_out_the_window_only() {
         let mut costs = vec![];
         for lines in [300, 30_000] {
             let mut h = hosted();
-            let measured = Rc::new(std::cell::Cell::new(0));
-            h.vm.set_layout_host(Some(Box::new(Counting { host: Host { engine: h.engine.clone() }, measured: measured.clone() })));
+            let measured = count_layout(&mut h.vm, h.engine.clone());
             h.eval(&format!(r#"(progn (erase-buffer) (dotimes (i {lines}) (insert (format "line %06d of {text}\n" i)))
                   (goto-char 1) (set-window-start nil 1))"#));
             h.paint();
@@ -142,8 +148,14 @@ fn a_far_position_lays_out_the_window_only() {
 }
 
 fn count_layout(vm: &mut Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>) -> Rc<std::cell::Cell<usize>> {
+    count_view(vm, engine, true)
+}
+
+/// Withhold fixed-cell layout and projection for a full-walk control. Both
+/// hosts see exactly the same bytes, properties and faces.
+pub(super) fn count_view(vm: &mut Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>, indexed: bool) -> Rc<std::cell::Cell<usize>> {
     let measured = Rc::new(std::cell::Cell::new(0));
-    vm.set_layout_host(Some(Box::new(Counting { host: Host { engine }, measured: measured.clone() })));
+    vm.set_layout_host(Some(Box::new(Counting { host: Host { engine }, measured: measured.clone(), indexed })));
     measured
 }
 
@@ -277,8 +289,7 @@ fn copying_the_whole_buffer_lays_out_the_window_only() {
             crate::test_home::private_home(&mut vm, "copy-region");
             crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None).unwrap();
             let engine = Rc::new(RefCell::new(romacs_layout::LayoutEngine::new().unwrap()));
-            let measured = Rc::new(std::cell::Cell::new(0));
-            vm.set_layout_host(Some(Box::new(Counting { host: Host { engine: engine.clone() }, measured: measured.clone() })));
+            let measured = count_layout(&mut vm, engine.clone());
             vm.eval_source(&format!(r#"(progn (switch-to-buffer (get-buffer-create "copied")) (buffer-disable-undo)
                   (dotimes (i {lines}) (insert (format "line %06d of some prose\n" i))) (goto-char 1) (set-window-start nil 1)
                   (setq transient-mark-mode t))"#)).unwrap();

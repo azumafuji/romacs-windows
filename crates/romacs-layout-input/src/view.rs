@@ -33,6 +33,12 @@ pub enum Slice<'a> {
 pub trait TextView {
     /// Accessible byte range (`BEGV..ZV` for a buffer, `0..len` for a slice).
     fn bounds(&self) -> Range<usize>;
+    /// Certify that RANGE holds only single-byte printable ASCII in
+    /// faces that lay out like the default, without display elements,
+    /// wrap overrides or other modifiers. The same geometry must hold
+    /// on the terminating newline. Painting still reads actual faces.
+    /// A view without an index can always decline.
+    fn plain_ascii(&self, _range: Range<usize>) -> bool { false }
     /// Append borrowed slices covering `range` (within `bounds()`, on char boundaries).
     fn slices<'a>(&'a self, range: Range<usize>, out: &mut Vec<Slice<'a>>);
     /// First newline byte offset in `at..limit`.
@@ -207,6 +213,9 @@ pub struct WindowCtx<'a> {
 /// Pure layout query dispatched through `LayoutHost::query`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Query {
+    /// A range sufficient to paint ROWS rows at START. LIMIT is the
+    /// caller's full logical-line bound, no later than the end of text.
+    Project { start: usize, limit: usize, rows: usize },
     /// Step `n` screen rows from `from` (positive down, negative up).
     /// When `row_start` is true, `from` is already a row start; when `anchor`
     /// is `Some(a)`, `a` is a row start inside `from`'s line (e.g. window start).
@@ -239,6 +248,8 @@ pub enum Query {
 /// Answer to a `Query`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
+    /// Bytes to publish, or None to keep the logical line range.
+    Projection(Option<Range<usize>>),
     Rows(MotionRows),
     RowsBetween(SpanRows),
     PositionAt(usize),

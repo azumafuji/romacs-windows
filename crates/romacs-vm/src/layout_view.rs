@@ -9,10 +9,12 @@ use crate::data::Object;
 use crate::display::{FaceTable, OverlayCursor, ShownText, TableRef};
 use crate::known::Known;
 use crate::properties::Key;
+use crate::store_val::store_key;
 use crate::text::{Text, TextBody};
 use crate::{Result, Value, Vm};
 use romacs_display_protocol::px;
 use romacs_layout_input::{Face, FaceHandle, FaceRun, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::Range;
 
@@ -61,6 +63,11 @@ struct ViewFaces<'a> {
     window: Value,
     /// The symbols `face`, `window` and `priority`.
     keys: [Value; 3],
+    /// Validated text aliases of `face`, in lookup order.
+    aliases: Cow<'static, [Key]>,
+    /// Shared by every row a query tries to certify.
+    // CELL(Plain)
+    cold: std::cell::Cell<usize>,
     /// Whether the buffer has overlays to read, and those read last.
     overlaid: bool,
     // CELL(Plain)
@@ -97,14 +104,98 @@ struct PropCursor<'a> {
 }
 
 impl<'a> ViewFaces<'a> {
+    fn new(vm: &'a Vm, text: &'a AnnotatedBuffer, table: &'a FaceTable, window: Value, buffer: Value, keys: [Value; 3]) -> Result<Self> {
+        let mut keys_of_face = vm.annotation_aliases(vm.textget_variables_in(buffer).0, keys[0])?.filter_map(Key::of);
+        // Keep the ordinary (face font-lock-face) and empty cases inline.
+        let aliases: Cow<'static, [Key]> = match (keys_of_face.next(), keys_of_face.next()) {
+            (None, _) => Cow::Borrowed(&[]),
+            (Some(Key::FONT_LOCK_FACE), None) => Cow::Borrowed(&[Key::FONT_LOCK_FACE]),
+            (first, second) => Cow::Owned(first.into_iter().chain(second).chain(keys_of_face).collect()),
+        };
+        Ok(Self {
+            vm, text, table, window, keys, aliases, cold: std::cell::Cell::new(4096),
+            overlaid: !text.overlay_values.is_empty(),
+            props: RefCell::default(), overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default(),
+        })
+    }
+
+    /// As in `annotation_resolve`, a stored nil masks every alias, while
+    /// an alias whose value is nil leaves the next alias eligible.
+    fn text_face(&self, set: &PropSet) -> Option<Value> {
+        let get = |key| set.get(key).map(|p| self.vm.store_pool.resolve(&p.value));
+        get(store_key(Key::FACE)).or_else(|| {
+            self.aliases.iter().find_map(|&key| get(store_key(key)).filter(|&value| value != Value::NIL))
+        }).filter(|&value| value != Value::NIL)
+    }
+
+    /// The store proves absence or a constant face across arbitrarily
+    /// many unrelated runs. Otherwise inspect at most a row's worth of
+    /// face intervals. A hash collision can cost the shortcut, never hide a face.
+    fn matches_default(&self, range: Range<usize>) -> bool {
+        if self.overlaid { return false; }
+        if range.is_empty() { return true; }
+        let props = self.text.store().props();
+        let mask = self.aliases.iter().copied().chain([Key::FACE]).fold(0, |bits, key| {
+            bits | romacs_store::props::key_bit(store_key(key))
+        });
+        if props.summary_mask() & mask == 0 { return true; }
+        let faces = self.table.faces_borrow();
+        let same = |set: &PropSet| self.text_face(set).is_none_or(|value| {
+            let handle = self.handle(&[value]);
+            faces[handle.0 as usize].lays_out_as(&faces[0])
+        });
+        if props.summary_changed_mask() & mask == 0 {
+            return props.at(range.start).is_none_or(|(set, _)| same(set));
+        }
+        if matches!(self.aliases.as_ref(), [] | [Key::FONT_LOCK_FACE]) {
+            // The reader remembers only raw inputs. Resolve their faces
+            // against this window's metrics, even when the text is unchanged.
+            let keys = [Key::FACE, Key::FONT_LOCK_FACE].map(store_key);
+            let mut cold = self.cold.get();
+            let samples = self.vm.ui.face_inputs.borrow_mut().in_range(props, range.clone(), keys, &mut cold);
+            self.cold.set(cold);
+            if let Some(mut sets) = samples {
+                return sets.all(|set| same(&set));
+            }
+        }
+        let Ok(budget) = self.vm.row_columns(self.window) else { return false };
+        let mut at = range.start;
+        for _ in 0..budget {
+            let Some((set, run)) = props.at(at) else { return false };
+            if !same(set) { return false; }
+            if run.end >= range.end { return true; }
+            at = self.next_face_input(at, range.end);
+            if at == range.end { return true; }
+        }
+        false
+    }
+
+    /// Skip to the first change of a face input. The property tree
+    /// already maintains its proofs across splices. An explicit nil
+    /// face hides aliases, so absence and nil must stay distinct.
+    fn next_face_input(&self, at: usize, limit: usize) -> usize {
+        let props = self.text.store().props();
+        let changes = props.summary_changed_mask();
+        let keys = std::iter::once(Key::FACE).chain(self.aliases.iter().copied());
+        let mut stop = limit;
+        for key in keys.map(store_key) {
+            if changes & romacs_store::props::key_bit(key) == 0 { continue; }
+            stop = props.single_prop_change_by_counted(
+                romacs_store::Dir::Forward, at, stop, key,
+                |a, b| a.map(|p| &p.value) == b.map(|p| &p.value),
+            ).0;
+            if stop == at + 1 { break; }
+        }
+        stop
+    }
+
     fn runs(&self, range: Range<usize>, out: &mut Vec<FaceRun>) {
         let mut overlays = self.overlays_over(&range);
-        let key = crate::store_val::store_key(Key::FACE);
         let mut at = range.start;
         while at < range.end {
             let (run_end, set) = self.props_at(at);
             let end = run_end.min(range.end);
-            let text = set.and_then(|set| set.get(key)).map(|p| self.vm.store_pool.resolve(&p.value)).filter(|&face| face != Value::NIL);
+            let text = set.and_then(|set| self.text_face(set));
             while at < end {
                 let (face, next) = if let Some(cursor) = &mut overlays {
                     let (mut layers, next) = cursor.layers_at(at, end);
@@ -182,17 +273,32 @@ impl<'a> ViewFaces<'a> {
         let key = layers_hash(layers);
         let known = self.seen.borrow().get(&key).and_then(|bucket| bucket.iter().find(|(seen, _)| seen.as_slice() == layers).map(|&(_, face)| face));
         if let Some(face) = known { return face; }
-        if let Some(face) = self.vm.known_face(self.table, layers) {
-            self.seen.borrow_mut().entry(key).or_default().push((layers.to_vec(), face));
-            face
-        } else {
+        // A missing face is realized only between queries. Remember its
+        // provisional handle too, so one query asks for it just once.
+        let face = self.vm.known_face(self.table, layers).unwrap_or_else(|| {
             self.missing.borrow_mut().push(layers.to_vec());
             FaceHandle(0)
-        }
+        });
+        self.seen.borrow_mut().entry(key).or_default().push((layers.to_vec(), face));
+        face
+    }
+}
+
+impl BufferView<'_> {
+    fn face_queries(self) -> Option<(Vec<Vec<Value>>, Seen)> {
+        let faces = self.faces?;
+        Some((faces.missing.into_inner(), faces.seen.into_inner()))
     }
 }
 
 impl TextView for BufferView<'_> {
+    fn plain_ascii(&self, range: Range<usize>) -> bool {
+        if !self.body.store_text().printable_ascii(range.clone()) { return false; }
+        // Include a terminating newline's face even on an empty line.
+        let end = range.end.saturating_add(1).min(self.bounds.end);
+        self.faces.as_ref().is_none_or(|faces| faces.matches_default(range.start..end))
+    }
+
     fn bounds(&self) -> Range<usize> { self.bounds.clone() }
 
     fn slices<'a>(&'a self, range: Range<usize>, out: &mut Vec<Slice<'a>>) {
@@ -236,29 +342,53 @@ pub(crate) struct QueryOpts {
     pub(crate) point_byte: Option<usize>,
 }
 
+fn has_annotations(text: &crate::annotations::AnnotatedBuffer) -> bool {
+    !text.store().props_is_empty() || !text.overlay_values.is_empty()
+}
+
 impl Vm {
-    /// O(1) check whether WINDOW showing BUFFER can use zero-copy `BufferView`.
+    /// Limit direct property checks to the cost of one nominal row.
+    fn row_columns(&self, window: Value) -> Result<usize> {
+        Ok((self.window(window)?.width / self.window_state.column.max(1)).max(1) as usize)
+    }
+
+    // With no annotations aliases have no source. Text-only views
+    // resolve aliases of face, but cannot resolve other display effects.
+    fn valid_aliases(&self, aliases: Value, annotated: bool) -> bool {
+        use crate::tails::TailEnd::Proper;
+        matches!(self.gnu_tails(aliases), Proper(_))
+            && self.list_prefix(aliases).all(|pair| {
+                self.cons_pair_if(pair).is_some_and(|(key, names)| {
+                    (!annotated || key == Key::FACE.symbol()) && matches!(self.gnu_tails(names), Proper(_))
+                })
+            })
+    }
+
+    /// Whether a query can read BUFFER directly as shown by WINDOW.
     pub(crate) fn is_plain_for_query(&mut self, window: Value, buffer: Value) -> Result<bool> {
         let w = self.window(window)?;
         if w.mini || w.display_table != Value::NIL { return Ok(false); }
         let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
+        if b.spell.borrow().on() { return Ok(false); }
         let (is_ascii, has_raw, props_empty) = (b.is_ascii(), b.has_raw(), b.store().props_is_empty());
+        let annotated = has_annotations(b);
+        let (aliases, defaults) = self.textget_variables_in(buffer);
+        if defaults != Value::NIL || (aliases != Value::NIL && (!b.overlay_values.is_empty() || !self.valid_aliases(aliases, annotated))) {
+            return Ok(false);
+        }
         if !props_empty {
             // A unibyte buffer's properties run in its own bytes.
             if matches!(self.object_if(buffer), Some(Object::ByteBuffer(_))) { return Ok(false); }
-            let syms = [Known::Display, Known::Invisible, Known::Category].map(|k| self.known_symbol(k));
-            let b = self.shown_text(buffer)?;
-            if syms.into_iter().filter_map(Key::of).any(|k| b.store().has_prop_key(crate::store_val::store_key(k))) { return Ok(false); }
+            // The first property symbols have collision-free store bits.
+            let shows = [Key::DISPLAY, Key::INVISIBLE, Key::CATEGORY].map(store_key);
+            if b.store().props().summary_mask() & romacs_store::props::keys_mask(&shows) != 0 { return Ok(false); }
         }
         if !self.overlays_only_face(buffer) { return Ok(false); }
-        if let Some(tb) = self.terminal_binding_for_buffer(buffer) {
-            let has_overlays = self.overlay_store(buffer).is_some_and(|s| !s.overlay_values.is_empty());
-            if tb.styles.has_layout_change() || (!tb.styles.is_empty() && (!props_empty || has_overlays)) {
-                return Ok(false);
-            }
+        if let Some(tb) = self.terminal_binding_for_buffer(buffer)
+            && (tb.styles.has_layout_change() || (!tb.styles.is_empty() && annotated))
+        {
+            return Ok(false);
         }
-        let (aliases, defaults) = self.textget_variables_in(buffer);
-        if aliases != Value::NIL || defaults != Value::NIL { return Ok(false); }
         for k in [Known::DisplayLineNumbers, Known::SelectiveDisplay, Known::BufferDisplayTable, Known::StandardDisplayTable] {
             if !matches!(self.buffer_known(buffer, k)?, Value::NIL | Value::UNBOUND) { return Ok(false); }
         }
@@ -266,12 +396,28 @@ impl Vm {
             && !self.region_matches_default_layout(window)?
         { return Ok(false); }
         if self.buffer_known(buffer, Known::CtlArrow)? == Value::NIL { return Ok(false); }
-        if !is_ascii {
-            if has_raw || !matches!(self.buffer_variable(buffer, "nobreak-char-display")?, Value::NIL | Value::UNBOUND) { return Ok(false); }
-            let gcd = self.buffer_known(buffer, Known::GlyphlessCharDisplay)?;
-            if let Some(Object::CharTable(t)) = self.object_if(gcd) && !t.all_nil() { return Ok(false); }
+        if !is_ascii && (has_raw || !matches!(
+            self.buffer_variable(buffer, "nobreak-char-display")?, Value::NIL | Value::UNBOUND
+        )) {
+            return Ok(false);
         }
-        Ok(true)
+        Ok(!self.glyphless_override(buffer, is_ascii)?)
+    }
+
+    /// The column walker and plain window publication both bypass the
+    /// element iterator. A glyphless method can change even ASCII widths.
+    pub(crate) fn glyphless_override(&mut self, buffer: Value, ascii_only: bool) -> Result<bool> {
+        let table = self.buffer_known(buffer, Known::GlyphlessCharDisplay)?;
+        let Some(Object::CharTable(t)) = self.object_if(table) else { return Ok(false) };
+        if t.extras().is_empty() { return Ok(false); }
+        if !ascii_only { return Ok(t.parent() != Value::NIL || !t.all_nil()); }
+        if t.parent() == Value::NIL && matches!(t.span(0), Ok((Value::NIL, 0, 127))) { return Ok(false); }
+        // A cleared override can leave a split leaf. Inspect its effective
+        // slots, including inherited methods, without scanning any text.
+        for code in 0..128 {
+            if self.char_table_get(table, code)? != Value::NIL { return Ok(true); }
+        }
+        Ok(false)
     }
 
     /// Whether BUFFER's overlays at most give its text faces: none has a
@@ -306,8 +452,7 @@ impl Vm {
         if !self.ui.has_layout() { return Ok((None, vec![])); }
         // What a plain view's faces read: none in text without properties
         // or overlays.
-        let needs_faces = shown.is_none() && (self.shown_text(buffer).is_ok_and(|text| !text.store().props_is_empty())
-            || self.overlay_store(buffer).is_some_and(|store| !store.overlay_values.is_empty()));
+        let needs_faces = shown.is_none() && self.shown_text(buffer).is_ok_and(has_annotations);
         let keys = if needs_faces { [self.known_symbol(Known::Face), self.intern("window"), self.intern("priority")] } else { [Value::NIL; 3] };
         let (columns, (width, height)) = (self.buffer_width_rule(buffer)?, self.window_body_size(window)?);
         let (window_id, vscroll) = { let w = self.window(window)?; (w.id, w.vscroll_px) };
@@ -338,12 +483,20 @@ impl Vm {
         }
         let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
         let mut view = BufferView::new(text);
-        let overlaid = !text.overlay_values.is_empty();
         if needs_faces && let Some(table) = table {
-            view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
+            view.faces = Some(ViewFaces::new(self, text, self.face_table(table), window, buffer, keys)?);
         }
         let reply = self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
-        Ok((reply, view.faces.map(|f| f.missing.into_inner()).unwrap_or_default()))
+        let Some((missing, seen)) = view.face_queries() else { return Ok((reply, vec![])) };
+        // Faces used to locate the first row can lie outside the slice.
+        // Include those mutable references in the window’s read set too.
+        if missing.is_empty() && matches!(reply, Some(Reply::Projection(Some(_)))) {
+            drop(borrowed_faces);
+            for (layers, _) in seen.into_values().flatten() {
+                for face in layers { self.note_read(face); }
+            }
+        }
+        Ok((reply, missing))
     }
 
     /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies,
@@ -441,6 +594,129 @@ mod tests {
         let mut raw_out = Vec::new();
         raw_view.slices(3..raw_text.len_bytes(), &mut raw_out);
         assert_eq!(raw_out, vec![Slice::Raw(&[0xFF, b'x'])]);
+    }
+
+    #[test]
+    fn only_face_aliases_are_safe_with_text_properties() {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+        vm.eval_source(r#"(insert "abc")"#).unwrap();
+        let win = vm.selected_window_value().unwrap();
+        let buf = vm.window(win).unwrap().buffer;
+        for (setup, plain) in [
+            ("(setq char-property-alias-alist '((face . broken)))", false),
+            ("(setq char-property-alias-alist '((face other) . broken))", false),
+            ("(let ((x (list 'face 'other))) (setcdr (cdr x) (cdr x)) (setq char-property-alias-alist (list x)))", false),
+            ("(setq char-property-alias-alist '((face other) (invisible hide)))", true),
+            ("(setq default-text-properties '(face bold))", false),
+            ("(setq default-text-properties nil)", true),
+            ("(put-text-property 1 2 'hide t)", false),
+            ("(set-text-properties 1 2 nil)", true),
+            ("(setq char-property-alias-alist '((face other)))", true),
+            ("(put-text-property 1 2 'other 'bold)", true),
+            ("(put-text-property 2 3 'invisible t)", false),
+            ("(set-text-properties 2 3 '(display \"replacement\"))", false),
+            ("(set-text-properties 2 3 '(category marked))", false),
+            ("(set-text-properties 2 3 nil)", true),
+            ("(overlay-put (make-overlay 1 2) 'other 'bold)", false),
+        ] {
+            vm.eval_source(setup).unwrap();
+            assert_eq!(vm.is_plain_for_query(win, buf).unwrap(), plain, "{setup}");
+        }
+    }
+
+    fn first_geometry_pass(vm: &mut Vm, range: Range<usize>) -> (bool, usize) {
+        let window = vm.selected_window_value().unwrap();
+        let buffer = vm.window(window).unwrap().buffer;
+        assert!(vm.is_plain_for_query(window, buffer).unwrap());
+        let table = vm.window_faces(window).unwrap();
+        let keys = [vm.known_symbol(Known::Face), vm.intern("window"), vm.intern("priority")];
+        let text = vm.shown_text(buffer).unwrap();
+        let faces = ViewFaces::new(vm, text, vm.face_table(&table), window, buffer, keys).unwrap();
+        let mut view = BufferView::new(text);
+        view.faces = Some(faces);
+        let matched = view.plain_ascii(range);
+        let missing = view.faces.unwrap().missing.into_inner();
+        (matched, missing.len())
+    }
+
+    #[test]
+    fn the_first_query_classifies_all_three_thousand_runs() {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+        vm.eval_source(r#"(progn (insert (make-string 3000 ?x))
+          (setq char-property-alias-alist '((face font-lock-face)))
+          (let ((i 0)) (while (< i 3000)
+            (put-text-property (1+ i) (+ i 2) 'font-lock-face (if (= (% i 2) 0) 'bold 'italic))
+            (setq i (1+ i)))))"#).unwrap();
+        assert_eq!(first_geometry_pass(&mut vm, 0..3000), (true, 2));
+    }
+
+    #[test]
+    fn geometry_is_checked_once_even_when_face_inputs_alternate() {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+        vm.eval_source(r#"(progn (insert (make-string 300 ?x) "\n")
+          (setq char-property-alias-alist '((face font-lock-face)))
+          (let ((i 1))
+            (while (< i 301)
+              (put-text-property i (1+ i) 'font-lock-face (if (= (% i 2) 0) 'bold 'italic))
+              (setq i (1+ i)))))"#).unwrap();
+        assert_eq!(first_geometry_pass(&mut vm, 0..300), (true, 2));
+        vm.eval_source("(put-text-property 257 258 'face 'extra)").unwrap();
+        assert_eq!(first_geometry_pass(&mut vm, 0..300), (true, 3));
+        vm.eval_source("(setq char-property-alias-alist nil)").unwrap();
+        assert_eq!(first_geometry_pass(&mut vm, 0..300), (true, 1));
+    }
+
+    #[test]
+    fn unrelated_property_boundaries_do_not_break_a_uniform_geometry_run() {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+        vm.eval_source(r#"(progn (insert (make-string 512 ?x) "\nz")
+          (setq char-property-alias-alist '((face font-lock-face)))
+          (let ((i 1))
+            (while (< i 514)
+              (set-text-properties i (1+ i) (list 'face nil 'inert i))
+              (setq i (1+ i))))
+          (put-text-property 1 514 'font-lock-face 'bold)
+          (put-text-property 514 515 'face 'italic))"#).unwrap();
+        // Changes outside the line must not make us walk its 513 inert runs.
+        assert_eq!(first_geometry_pass(&mut vm, 0..512), (true, 0));
+        vm.eval_source("(remove-text-properties 257 258 '(face nil))").unwrap();
+        // Explicit nil hid the alias. Its absence exposes bold for one byte.
+        assert_eq!(first_geometry_pass(&mut vm, 0..512), (true, 1));
+        vm.eval_source("(set-text-properties 257 258 '(face nil))").unwrap();
+        assert_eq!(first_geometry_pass(&mut vm, 0..512), (true, 0));
+        vm.eval_source("(put-text-property 513 514 'face 'italic)").unwrap();
+        assert_eq!(first_geometry_pass(&mut vm, 0..512), (true, 1));
+    }
+
+    #[test]
+    fn view_faces_follow_textget_precedence_even_on_empty_lines() {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+        vm.eval_source(r#"(progn (insert "x\n\n")
+          (setq char-property-alias-alist '((face first second)))
+          (set-text-properties 1 2 '(face nil first bold))
+          (set-text-properties 2 3 '(first nil second italic))
+          (set-text-properties 3 4 '(first (:height 223) second italic)))"#).unwrap();
+        let window = vm.selected_window_value().unwrap();
+        let buffer = vm.window(window).unwrap().buffer;
+        assert!(vm.is_plain_for_query(window, buffer).unwrap());
+        let table = vm.window_faces(window).unwrap();
+        let keys = [vm.known_symbol(Known::Face), vm.intern("window"), vm.intern("priority")];
+        let text = vm.shown_text(buffer).unwrap();
+        let faces = ViewFaces::new(&vm, text, vm.face_table(&table), window, buffer, keys).unwrap();
+        for (_, set) in text.store().prop_runs(0..3) {
+            let raw = crate::annotations::Place::store(Some(set), &vm.store_pool);
+            assert_eq!(faces.text_face(set).unwrap_or(Value::NIL), vm.annotation_resolve(&raw, keys[0]).unwrap());
+        }
+        let mut view = BufferView::new(text);
+        view.faces = Some(faces);
+        assert!(view.plain_ascii(3..3), "end of buffer is empty");
+        assert!(view.plain_ascii(2..2), "the first pass requests the as yet unknown newline face");
+        assert_eq!(view.faces.unwrap().missing.into_inner().len(), 1);
     }
 
     #[test]

@@ -279,7 +279,7 @@ impl Vm {
             let (from, to) = {
                 let b = self.shown_text(buffer)?;
                 let from = if up == 0 {
-                    if anchor == pos { crate::window::line_start(b, begv, anchor) } else { anchor }
+                    anchor
                 } else {
                     let line = crate::window::line_start(b, begv, anchor);
                     let f = b.newlines_before(line, begv, up.saturating_add(1));
@@ -291,7 +291,9 @@ impl Vm {
                 };
                 (from, to)
             };
-            let from = if up > 0 || anchor == pos { self.visible_line_start(window, buffer, from)? } else { from };
+            // The window can start mid-row after an edit. Layout scans
+            // from the anchor but recentres from the real line head.
+            let from = self.visible_line_start(window, buffer, from)?;
             let to = self.visible_line_end(window, buffer, to, zv)?;
             let shown = self.window_text_kept(window, 0, Some(from..to), true, Some(pos))?;
             let anchor_off = shown.display_byte(anchor);

@@ -86,6 +86,9 @@ builtin_keys! {
     INSERT_IN_FRONT_HOOKS = "insert-in-front-hooks";
     FRONT_STICKY = "front-sticky";
     REAR_NONSTICKY = "rear-nonsticky";
+    DISPLAY = "display";
+    INVISIBLE = "invisible";
+    FONT_LOCK_FACE = "font-lock-face";
 }
 
 /// One character's properties, read by key.

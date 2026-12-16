@@ -1,6 +1,7 @@
 //! Layout queries read text directly from a view. A pass borrows its
 //! context and reuses the engine's face and row caches. Only complete
 //! lines enter the cache. Truncation reads a bounded prefix when possible.
+mod cells;
 mod motion;
 mod viewport;
 #[cfg(test)]
@@ -40,6 +41,10 @@ impl LayoutEngine {
             let bounds = view.bounds();
             let clamp = |at: usize| at.clamp(bounds.start, bounds.end);
             Ok(match q {
+                Query::Project { start, limit, rows } => {
+                    let start = clamp(start);
+                    Reply::Projection(pass.project(start, limit.clamp(start, bounds.end), rows, kept))
+                }
                 Query::Rows { from, n, anchor, row_start } => Reply::Rows(pass.rows(kept, clamp(from), n, anchor, row_start)?),
                 Query::RowsBetween { from, to, y_limit } => {
                     let from = clamp(from);
@@ -150,6 +155,7 @@ struct Pass<'a, 'v> {
     metrics0: Metrics,
     geom: WrapGeom,
     point_line: Option<usize>,
+    default: Rc<crate::faces::Realized>,
     fast_rows: bool,
     /// Per face handle, once asked: whether it lays out as the default.
     plain_faces: Vec<Option<bool>>,
@@ -161,8 +167,8 @@ impl<'a, 'v> Pass<'a, 'v> {
         let mut table = Table::new(ctx.faces);
         let default = table.get(0, kept.faces, kept.fonts)?;
         let metrics0 = default.metrics;
-        let fast_rows = fast_rows && ctx.vscroll_px == 0 && ctx.line_numbers.is_none()
-            && !default.binds_ascii() && default.boxed().is_none() && metrics0.2 > 0.0;
+        let fixed = ctx.line_numbers.is_none() && !default.binds_ascii() && default.boxed().is_none() && metrics0.2 > 0.0;
+        let fast_rows = fast_rows && ctx.vscroll_px == 0 && fixed;
         let numbers_cell = match ctx.line_numbers {
             Some(numbers) => table.get(numbers.face.0 as usize, kept.faces, kept.fonts)?.metrics.2,
             None => 0.0,
@@ -176,7 +182,7 @@ impl<'a, 'v> Pass<'a, 'v> {
             .flatten();
         Ok(Self {
             view, ctx, table, line_view: LineView::default(), scratch: ViewScratch::default(), slices: Vec::new(),
-            metrics0, geom, point_line, fast_rows, plain_faces: Vec::new(),
+            metrics0, geom, point_line, default, fast_rows, plain_faces: Vec::new(),
         })
     }
 
@@ -267,6 +273,8 @@ impl<'a, 'v> Pass<'a, 'v> {
         let ViewSpan { start, end, has_newline, .. } = span;
         let kind = if let Some(row) = self.try_fast_ascii(span, &context) {
             LineKind::Fast(row)
+        } else if let Some(rows) = self.cells(span, &context, kept)? {
+            LineKind::Cells(rows)
         } else {
             let text = self.line_view.read_from_view(self.view, span, &mut self.scratch, &mut self.slices, &mut self.table, kept)?;
             if has_newline || end == self.view.bounds().end {
@@ -293,6 +301,7 @@ enum LineKind {
     Cached { key: u64, layout: usize },
     Direct { line: Rc<LineText>, rows: Vec<(Wrapped, Option<Restart>)> },
     Fast(Wrapped),
+    Cells(Box<cells::Cells>),
 }
 
 struct LineHandle {
@@ -314,6 +323,7 @@ impl LineHandle {
 
     fn row(&mut self, index: usize, kept: &mut Kept) -> Option<Wrapped> {
         match &mut self.kind {
+            LineKind::Cells(rows) => rows.row(index),
             LineKind::Cached { key, layout } => kept.cache.row(*key, *layout, index, false, kept.faces, kept.fonts),
             LineKind::Fast(row) => (index == 0).then(|| row.clone()),
             LineKind::Direct { line, rows } => {
@@ -337,6 +347,7 @@ impl LineHandle {
         match self.kind {
             LineKind::Cached { key, layout } => kept.cache.locate(key, layout, at, kept.faces, kept.fonts),
             LineKind::Fast(_) => 0,
+            LineKind::Cells(ref rows) => rows.holding(at),
             LineKind::Direct { .. } => {
                 let mut index = 0;
                 while self.row(index + 1, kept).is_some_and(|row| row.restart.at <= at) { index += 1; }
@@ -355,30 +366,38 @@ impl LineHandle {
             LineKind::Cached { key, layout } => kept.cache.len_and_last_height(*key, *layout),
             LineKind::Direct { rows, .. } => (rows.len(), rows.last().map(|(row, _)| row.height)),
             LineKind::Fast(row) => (1, Some(row.height)),
+            LineKind::Cells(rows) => rows.len_and_last_height(),
         }
     }
 
-    fn line(&self, kept: &Kept) -> Rc<LineText> {
+    /// The text covering a row and its offset in this logical line.
+    fn sample(&self, at: usize, kept: &Kept) -> (Rc<LineText>, usize) {
         match &self.kind {
-            LineKind::Cached { key, .. } => kept.cache.line(*key),
-            LineKind::Direct { line, .. } => line.clone(),
+            LineKind::Cells(rows) => (rows.line.clone(), rows.offset(at)),
+            LineKind::Cached { key, .. } => (kept.cache.line(*key), 0),
+            LineKind::Direct { line, .. } => (line.clone(), 0),
             LineKind::Fast(_) => unreachable!("fast ASCII rows are only built for row-only queries"),
         }
     }
 
     fn probe(&self, restart: &Restart, point: usize, clip: Option<Clip>, kept: &mut Kept) -> (Wrapped, Option<Pointed>) {
-        let line = self.line(kept);
-        let (row, _, pointed) = wrap_loose(&line, &self.context, restart, Some(point), clip, kept);
+        let (line, offset) = self.sample(restart.at, kept);
+        let local = Restart { at: restart.at - offset, ..*restart };
+        let (mut row, _, pointed) = wrap_loose(&line, &self.context, &local, point.checked_sub(offset), clip, kept);
+        row.restart = *restart;
+        row.end += offset;
+        row.horizon = row.horizon.saturating_add(offset);
         (row, pointed)
     }
 
     fn goal(&self, row: &Wrapped, goal: Goal, kept: &mut Kept) -> usize {
-        let line = self.line(kept);
+        let (line, offset) = self.sample(row.restart.at, kept);
+        let local = Restart { at: row.restart.at - offset, ..row.restart };
         let mut walk = Walk { line: &line, context: &self.context, faces: kept.faces, fonts: kept.fonts.reborrow() };
-        match walk.row(&walk.standing(&row.restart, false), &row.restart, Ask { goal: Some(goal), ..Ask::default() }) {
-            Walked::At(standing) => standing.state.at,
+        match walk.row(&walk.standing(&local, false), &local, Ask { goal: Some(goal), ..Ask::default() }) {
+            Walked::At(standing) => standing.state.at + offset,
             Walked::Row { .. } if row.continued && row.end > row.restart.at => {
-                walk.line.text[..row.end].char_indices().next_back().map_or(row.restart.at, |(at, _)| at)
+                walk.line.text[..row.end - offset].char_indices().next_back().map_or(row.restart.at, |(at, _)| at + offset)
             }
             Walked::Row { .. } => row.end,
         }

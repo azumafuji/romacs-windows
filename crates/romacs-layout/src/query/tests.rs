@@ -1,3 +1,5 @@
+mod cells;
+
 use super::*;
 use romacs_layout_input::{
     MotionRows, PlacedPos, PointPlace, SpanRows, Decor, Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState, FontsetState,

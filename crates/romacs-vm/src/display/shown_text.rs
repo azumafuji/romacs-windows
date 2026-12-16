@@ -374,6 +374,12 @@ impl Vm {
         // converted for each question: their width depends on point. A
         // walk is kept only while its window is converted (`keep_walk`):
         // a question outside that keys none.
+        // The layout host first certifies the plain text it can show.
+        // Testing the original span for display elements would scan
+        // every byte of a long line, even outside the viewport.
+        if region.is_none() && let Some(rows) = rows {
+            self.project_rows(window, buffer, &mut question, rows)?;
+        }
         let elements = !mini && self.shows_elements(window, buffer, question.shown.clone())?;
         let converting = self.display_state.converting(self.window(window)?.id);
         let keyed = kept && converting && !mini && question.labels.is_none();
@@ -388,6 +394,26 @@ impl Vm {
         if keyed && self.display_check() { self.check_rows(window, height, asked.as_ref(), &shown)?; }
         Ok(shown)
     }
+    /// Ask the layout host for a bounded publication only when the
+    /// logical span would fill at least a chunk. Explicit caller spans
+    /// (motion, measurement), display elements and the mini-window do
+    /// their own conversion.
+    fn project_rows(&mut self, window: Value, buffer: Value, question: &mut shown_rows::Question, rows: usize) -> Result<()> {
+        use romacs_layout_input::{Query, Reply};
+
+        if question.shown.len() < romacs_store::CHUNK_BYTES || question.labels.is_some()
+            || !self.is_plain_for_query(window, buffer)? || self.terminal_binding_for_buffer(buffer).is_some()
+        {
+            return Ok(());
+        }
+        let query = Query::Project { start: question.start_byte, limit: question.shown.end, rows };
+        if let Some(Reply::Projection(Some(span))) = self.query_plain(window, buffer, crate::layout_view::QueryOpts::default(), query)? {
+            question.at_zv &= span.end == question.shown.end;
+            question.shown = span;
+        }
+        Ok(())
+    }
+
     /// The element walk QUESTION's rows need, for a window of ROWS rows
     /// unless a span: hidden and replaced newlines end no row, so its text
     /// grows until as many newlines show as the window has rows. None
@@ -467,8 +493,9 @@ impl Vm {
         // display table's glyphs: the elements carry them, each glyph in
         // its own face, for the host to paint and measure as GNU shows them.
         if !found {
-            // Printable ASCII, newlines and TABs show as themselves: only
-            // other bytes, or a display table, need the iterator's look.
+            // The glyph scan skips ordinary ASCII. Honor its explicit
+            // substitutions even if no other byte needs the iterator.
+            if self.glyphless_override(buffer, true)? { return Ok(true); }
             let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
             let plain = b.store_text().chunks(shown.clone()).is_ok_and(|mut it| {
                 it.all(|(slice, _)| plain_bytes(slice.as_bytes()))
