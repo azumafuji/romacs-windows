@@ -201,6 +201,7 @@ setting `romacs-agent-renew-at' to nil."
      session job
      (lambda ()
        (romacs-agent-cooperative--drop session job)
+       (romacs-agent-checkpoint-select session id (plist-get ready :usage))
        (romacs-agent-renew--finish session id)))
     (cancel-timer (romacs-agent-cooperative--timer job))
     (setf (romacs-agent-cooperative--request job) 'committing)
@@ -280,6 +281,7 @@ setting `romacs-agent-renew-at' to nil."
      ((eq type 'maintenance) (romacs-agent-cooperative--answer session job event))
      ((and (eq type 'checkpoint)
            (equal (plist-get event :marker) (romacs-agent-cooperative--marker job)))
+      (romacs-agent-checkpoint-start session event)
       (romacs-agent-cooperative--steer session job))
      ((and (eq type 'input) (romacs-agent-cooperative--cutoff job)
            (> (plist-get event :seq) (romacs-agent-cooperative--cutoff job)))
@@ -293,6 +295,7 @@ setting `romacs-agent-renew-at' to nil."
   (when (and (memq (plist-get event :type)
                    '(handshake usage checkpoint maintenance input answered done run exit renewed rolled-back settled))
              (eq (romacs-agent-harness session) 'codex) (romacs-agent--live-p session))
+    (romacs-agent-checkpoint-observe session event)
     (if-let* ((job (gethash session romacs-agent-cooperative--pending)))
         (condition-case err
             (romacs-agent-cooperative--observe session job event)

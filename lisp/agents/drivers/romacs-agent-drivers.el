@@ -436,7 +436,7 @@ keeps across runs (`:rolled-back', `:resume-at', `:renew-block', and
 `:renew-continuation')."
   (let ((old (romacs-agent-driver-state session)))
     (append state
-            (cl-loop for key in '(:rolled-back :resume-at :renew-block :renew-continuation :checkpoint-ready)
+            (cl-loop for key in '(:rolled-back :resume-at :renew-block :renew-continuation :checkpoint-ready :checkpoint-record :checkpoint-attempt)
                      when (plist-member old key) append (list key (plist-get old key))))))
 
 (defun romacs-agent--ring-launch-p (session)
