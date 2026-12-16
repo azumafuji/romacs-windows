@@ -255,7 +255,7 @@ heading leads when ON, else restore every option and remap it touched."
               romacs-org-modern--remaps)))
     (setq romacs-org-modern--set-options nil)
     (pcase-dolist (`(,option . ,value) (romacs-org-modern--option-values))
-      (when (romacs-org-modern--standard-p option)
+      (when (and (not (local-variable-p option)) (romacs-org-modern--standard-p option))
         (set (make-local-variable option) value)
         (push option romacs-org-modern--set-options)))))
 

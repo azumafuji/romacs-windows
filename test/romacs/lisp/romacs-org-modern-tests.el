@@ -141,6 +141,15 @@ mode lets the buffer go."
       (romacs-org-modern-tests--in-org
         (should-not (local-variable-p 'org-modern-fold-stars))))))
 
+(ert-deftest romacs-org-modern-keeps-local-block-labels ()
+  (romacs-org-modern-tests--with-mode t
+    (let ((org-mode-hook (cons (lambda () (setq-local org-modern-block-name '("‣" . "‣")))
+                               org-mode-hook)))
+      (romacs-org-modern-tests--in-org
+        (should (equal org-modern-block-name '("‣" . "‣")))
+        (romacs-org-modern-mode -1)
+        (should (equal org-modern-block-name '("‣" . "‣")))))))
+
 (ert-deftest romacs-org-modern-title-is-at-body-height ()
   ;; Themes draw the title taller (Modus: 1.15) than `#+author:' and
   ;; `#+date:'.  A styled buffer replaces the title's face, so nothing of
