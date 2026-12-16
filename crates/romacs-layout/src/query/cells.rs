@@ -1,42 +1,55 @@
-//! A uniform line has one repeated full row and a final row. Keep the
-//! last two rows as real text. The usual walker answers point and goal
-//! queries on either, with the original continuation width.
-use super::{Kept, LineText, Pass, Restart, ViewSpan, Wrapped, wrap_loose};
+//! A uniform line has repeated full rows and a final row. Geometry
+//! requires only counts and metrics. For glyph queries, keep two real
+//! rows so the usual walker can place the point or hit a glyph.
+use super::{Kept, LineText, Pass, Restart, ViewSpan, Wrapped};
 use crate::wrap::{Context, Mode};
 use std::rc::Rc;
 
 pub(super) struct Cells {
-    pub(super) line: Rc<LineText>,
-    full: Wrapped,
-    last: Wrapped,
+    pub(super) line: Option<Rc<LineText>>,
+    rise: (f32, f32),
+    columns: usize,
     count: usize,
+    len: usize,
+    pen: f32,
+    cell: f32,
 }
 
 impl Cells {
     pub(super) fn len_and_last_height(&self) -> (usize, Option<f32>) {
-        (self.count, Some(self.last.height))
+        (self.count, Some(self.rise.1))
     }
 
     pub(super) fn holding(&self, byte: usize) -> usize {
-        (byte / self.full.end).min(self.count - 1)
+        (byte / self.columns).min(self.count - 1)
     }
 
     /// The sample's first row represents any non-final row.
     pub(super) fn offset(&self, at: usize) -> usize {
-        if at == (self.count - 1) * self.full.end { at - self.full.end } else { at }
+        if at == (self.count - 1) * self.columns { at - self.columns } else { at }
     }
 
     pub(super) fn row(&self, index: usize) -> Option<Wrapped> {
         if index >= self.count { return None; }
-        let mut row = if index + 1 == self.count { self.last.clone() } else { self.full.clone() };
-        let at = index * self.full.end;
-        let offset = at - row.restart.at;
-        row.restart.at = at;
-        row.restart.continuation = index > 0;
-        row.restart.continued = repeated(self.full.pen, index);
-        row.end += offset;
-        row.horizon = row.horizon.saturating_add(offset);
-        Some(row)
+        let at = index * self.columns;
+        let restart = Restart {
+            at, continuation: index > 0, continued: repeated(self.pen, index),
+            ..Restart::start(self.rise)
+        };
+        let continued = index + 1 < self.count;
+        let (end, pen) = if continued { (at + self.columns, self.pen) }
+            else { (self.len, repeated(self.cell, self.len - at)) };
+        Some(plain_row(restart, end, 0.0, pen, continued))
+    }
+}
+
+/// A printable character in the unboxed default font adds only its
+/// advance. Nothing on the row changes its height or starts a cluster.
+pub(super) fn plain_row(restart: Restart, end: usize, x0: f32, pen: f32, continued: bool) -> Wrapped {
+    let height = restart.cluster_rise.1;
+    Wrapped {
+        restart, end, horizon: usize::MAX, raw_height: height, height, settled: None,
+        continued, truncated: false, mixed: false, pen, x0, ops: None,
     }
 }
 
@@ -44,15 +57,15 @@ impl Pass<'_, '_> {
     /// How many cells the row accepts, when an overflow is possible.
     /// Use the walker's f32 pen and overflow test. Even a window
     /// narrower than the first glyph still draws that glyph.
-    fn columns(&self, len: usize, context: &Context, kept: &mut Kept) -> Option<(usize, f32)> {
+    fn columns(&self, len: usize, context: &Context, kept: &mut Kept) -> Option<(usize, f32, f32)> {
         if self.ctx.line_numbers.is_some() || self.default.boxed().is_some()
-            || context.mode != Mode::Window || context.shift != 0.0
+            || context.mode != Mode::Window || context.shift != 0.0 || context.x0 != 0.0
         { return None; }
         let cell = self.default.uniform_ascii(kept.faces, kept.fonts)?;
         let mut pen = cell;
         for columns in 1..len {
             let next = pen + cell;
-            if next > context.last_x { return Some((columns, cell)); }
+            if next > context.last_x { return Some((columns, cell, pen)); }
             if next <= pen { break; }
             pen = next;
         }
@@ -69,7 +82,7 @@ impl Pass<'_, '_> {
             || self.ctx.hscroll.rows != 0 || self.ctx.hscroll.point_row != 0
         { return Ok(None); }
         let head = super::line_start(self.view, start);
-        let Some((cols, _)) = self.columns(limit - head, &self.context(head, false), kept) else { return Ok(None) };
+        let Some((cols, _, _)) = self.columns(limit - head, &self.context(head, false), kept) else { return Ok(None) };
         let left = head + ((start - head) / cols).saturating_sub(1) * cols;
         let (mut line, mut from) = (head, start);
         let mut remaining = rows.saturating_add(1);
@@ -88,25 +101,17 @@ impl Pass<'_, '_> {
         Ok((left > head).then_some(left..limit))
     }
 
-    pub(super) fn cells(&mut self, span: ViewSpan<'_>, context: &Context, kept: &mut Kept) -> Result<Option<Box<Cells>>, String> {
+    pub(super) fn cells(&mut self, span: ViewSpan<'_>, context: &Context, kept: &mut Kept) -> Result<Option<Cells>, String> {
         let len = span.end - span.start;
         if len <= 256 || !self.view.plain_ascii(span.start..span.end)? { return Ok(None); }
-        let Some((columns, cell)) = self.columns(len, context, kept) else { return Ok(None) };
-        let count = (span.end - span.start).div_ceil(columns);
-        let sample = ViewSpan { start: span.start + (count - 2) * columns, ..span };
-        let text = self.line_view.read_from_view(self.view, sample, &mut self.scratch, &mut self.slices, &mut self.table, kept)?;
-        let line = Rc::new(self.line_view.own(&text));
-        let start = Restart::start((self.metrics0.0, self.metrics0.1));
-        let (full, next, _) = wrap_loose(&line, context, &start, None, None, kept);
-        let Some(next) = next.filter(|r| r.at == columns) else { return Ok(None) };
-        // The last row has the same metrics and no overflow. A query
-        // asking for a glyph position still walks the actual sample.
-        if full.x0 != 0.0 { return Ok(None); }
-        let last = Wrapped {
-            restart: next, end: line.len(), horizon: usize::MAX, continued: false,
-            pen: repeated(cell, line.len() - columns), ..full.clone()
-        };
-        Ok(Some(Box::new(Cells { line, full, last, count })))
+        let Some((columns, cell, pen)) = self.columns(len, context, kept) else { return Ok(None) };
+        let count = len.div_ceil(columns);
+        let line = if matches!(self.read, super::Read::Glyphs) {
+            let sample = ViewSpan { start: span.start + (count - 2) * columns, ..span };
+            let text = self.line_view.read_from_view(self.view, sample, &mut self.scratch, &mut self.slices, &mut self.table, kept)?;
+            Some(Rc::new(self.line_view.own(&text)))
+        } else { None };
+        Ok(Some(Cells { line, rise: (self.metrics0.0, self.metrics0.1), columns, count, len, pen, cell }))
     }
 }
 

@@ -144,6 +144,10 @@ fn line_start(view: &dyn TextView, at: usize) -> usize {
     view.newline_before(at.max(begv), begv).map_or(begv, |nl| nl + 1)
 }
 
+/// Which information a query needs. Clipping a scrolled row needs
+/// glyphs too. Plain short lines only skip measurement on a fixed font.
+enum Read { Glyphs, Rows, FixedRows }
+
 /// The view, geometry and scratch space for one query.
 struct Pass<'a, 'v> {
     view: &'v dyn TextView,
@@ -156,7 +160,7 @@ struct Pass<'a, 'v> {
     geom: WrapGeom,
     point_line: Option<usize>,
     default: Rc<crate::faces::Realized>,
-    fast_rows: bool,
+    read: Read,
     /// Per face handle, once asked: whether it lays out as the default.
     plain_faces: Vec<Option<bool>>,
 }
@@ -168,7 +172,8 @@ impl<'a, 'v> Pass<'a, 'v> {
         let default = table.get(0, kept.faces, kept.fonts)?;
         let metrics0 = default.metrics;
         let fixed = ctx.line_numbers.is_none() && !default.binds_ascii() && default.boxed().is_none() && metrics0.2 > 0.0;
-        let fast_rows = fast_rows && ctx.vscroll_px == 0 && fixed;
+        let read = if !fast_rows || ctx.vscroll_px != 0 { Read::Glyphs }
+            else if fixed { Read::FixedRows } else { Read::Rows };
         let numbers_cell = match ctx.line_numbers {
             Some(numbers) => table.get(numbers.face.0 as usize, kept.faces, kept.fonts)?.metrics.2,
             None => 0.0,
@@ -182,7 +187,7 @@ impl<'a, 'v> Pass<'a, 'v> {
             .flatten();
         Ok(Self {
             view, ctx, table, line_view: LineView::default(), scratch: ViewScratch::default(), slices: Vec::new(),
-            metrics0, geom, point_line, default, fast_rows, plain_faces: Vec::new(),
+            metrics0, geom, point_line, default, read, plain_faces: Vec::new(),
         })
     }
 
@@ -234,7 +239,7 @@ impl<'a, 'v> Pass<'a, 'v> {
         let len = span.end - span.start;
         let cell = self.metrics0.2;
         let bound = context.last_x.min(self.geom.width);
-        if !self.fast_rows || context.shift != 0.0 || len > 256 || context.x0 + px::count(len) * cell >= bound {
+        if !matches!(self.read, Read::FixedRows) || context.shift != 0.0 || len > 256 || context.x0 + px::count(len) * cell >= bound {
             return None;
         }
         let range = span.start..span.end;
@@ -261,12 +266,8 @@ impl<'a, 'v> Pass<'a, 'v> {
         if !self.slices.iter().all(|s| matches!(s, Slice::Utf8(t) if t.bytes().all(|b| (0x20..=0x7E).contains(&b)))) {
             return None;
         }
-        let (ascent, height) = (self.metrics0.0, self.metrics0.1);
-        Some(Wrapped {
-            restart: Restart::start((ascent, height)), end: len, horizon: usize::MAX,
-            raw_height: height, height, settled: None, continued: false, truncated: false,
-            mixed: false, pen: context.x0 + px::count(len) * cell, x0: context.x0, ops: None,
-        })
+        let start = Restart::start((self.metrics0.0, self.metrics0.1));
+        Some(cells::plain_row(start, len, context.x0, context.x0 + px::count(len) * cell, false))
     }
 
     fn make_line(&mut self, kept: &mut Kept, span: ViewSpan<'_>, context: Context) -> Result<LineHandle, String> {
@@ -301,7 +302,7 @@ enum LineKind {
     Cached { key: u64, layout: usize },
     Direct { line: Rc<LineText>, rows: Vec<(Wrapped, Option<Restart>)> },
     Fast(Wrapped),
-    Cells(Box<cells::Cells>),
+    Cells(cells::Cells),
 }
 
 struct LineHandle {
@@ -373,7 +374,10 @@ impl LineHandle {
     /// The text covering a row and its offset in this logical line.
     fn sample(&self, at: usize, kept: &Kept) -> (Rc<LineText>, usize) {
         match &self.kind {
-            LineKind::Cells(rows) => (rows.line.clone(), rows.offset(at)),
+            LineKind::Cells(rows) => {
+                let Some(line) = &rows.line else { unreachable!("only row queries omit the glyph sample") };
+                (line.clone(), rows.offset(at))
+            }
             LineKind::Cached { key, .. } => (kept.cache.line(*key), 0),
             LineKind::Direct { line, .. } => (line.clone(), 0),
             LineKind::Fast(_) => unreachable!("fast ASCII rows are only built for row-only queries"),

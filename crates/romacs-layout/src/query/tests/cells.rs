@@ -46,9 +46,10 @@ impl TextView for Indexed<'_> {
     fn face_runs(&self, _: Range<usize>, _: &mut Vec<FaceRun>) {}
 }
 
-fn questions(pos: usize, start: usize) -> [Query; 11] {
+fn questions(pos: usize, start: usize) -> [Query; 12] {
     [
         Query::XOf { pos },
+        Query::StartForRows { from: pos, n: -2 },
         Query::Rows { from: pos, n: 0, anchor: None, row_start: false },
         Query::Rows { from: pos, n: -2, anchor: None, row_start: false },
         Query::Rows { from: pos, n: 2, anchor: Some(start), row_start: false },
@@ -74,6 +75,35 @@ fn distant_row_queries_read_only_local_cells() {
     let point = super::q_rows(&mut engine, &view, &ctx, last, 0);
     assert_eq!(point.pos, last / 31 * 31);
     assert!(view.fetched.get() <= 2 * 31, "fetched {} bytes to find the last row", view.fetched.get());
+}
+
+#[test]
+fn visibility_does_not_read_text_to_wrap_a_certified_row() {
+    let (mut indexed, mut full) = (LayoutEngine::cells(10, 10), LayoutEngine::cells(10, 10));
+    let hold = CtxHold::new();
+    let ctx = hold.ctx(1103, 83.0, LineWrap::Window, Hscroll::default());
+    // An ordinary continued line at point, full rows, and a distant edit.
+    for n in [257, 330, 511, 880, 4_096, 65_536] {
+        let text = plain_slice(&"a".repeat(n));
+        let view = Indexed::new(&text);
+        for start in [0, 110, (n / 110 - 1) * 110] {
+            for q in [
+                Query::JustVisible { start, pos: n, margin: 0.0, force_start: false, never_centre: false },
+                Query::Rows { from: n, n: -1, anchor: None, row_start: false },
+                Query::Centre { pos: n, row: None, margin: 0.0 },
+                Query::StartForRows { from: n, n: -2 },
+                Query::RowsBetween { from: 0, to: n, y_limit: Some(81.0) },
+            ] {
+                let actual = indexed.query(&view, &ctx, &OneColumn, q).unwrap();
+                let expected = full.query(&view.inner, &ctx, &OneColumn, q).unwrap();
+                assert_eq!(actual, expected, "len={n} {q:?}");
+                assert_eq!(view.fetched.get(), 0, "row-only query read text at len={n} {q:?}");
+            }
+        }
+        let q = Query::XOf { pos: n };
+        assert_eq!(indexed.query(&view, &ctx, &OneColumn, q), full.query(&view.inner, &ctx, &OneColumn, q));
+        assert!((1..=220).contains(&view.fetched.get()));
+    }
 }
 
 #[test]
