@@ -28,13 +28,13 @@ programmable environment. There is no such thing as fast enough.
 
 ## Comparison with similar programs
 
-| What we timed                                                                          | Romacs (1×) |       GNU Emacs 31.1 |       Neomacs 0.0.22 |
-| -------------------------------------------------------------------------------------- | ----------: | -------------------: | -------------------: |
-| Move past 250,000 folded, highlighted lines 48 times                                   |  **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
-| Build a 10-item Imenu list from a server reply for minified JavaScript                 |  **396 µs** |  2.65 s · **6,698×** | 4.43 s · **11,171×** |
-| Jump between buttons 64 times across 100,000 highlighted log lines                     |  **457 µs** |  2.68 s · **5,861×** |  4.11 s · **8,980×** |
-| Edit and look up a paragraph 3 times in Org (180,000 entries, no headings, warm)       |  **957 µs** |  8.03 s · **8,384×** |  8.06 s · **8,419×** |
-| Read columns at 64 bookmarks in a JSON log (4 ASCII lines of ≈16 MiB each, under load) |  **148 µs** |  1.44 s · **9,774×** | 9.59 s · **65,002×** |
+| Task                                | Workload                                             | Romacs (1×) |       GNU Emacs 31.1 |       Neomacs 0.0.22 |
+| ----------------------------------- | ---------------------------------------------------- | ----------: | -------------------: | -------------------: |
+| Skip a folded section               | 48 jumps, 250,000 highlighted lines per fold         |  **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
+| Build a JavaScript outline          | 10 symbols from a server reply, 19 MB minified file  |  **396 µs** |  2.65 s · **6,698×** | 4.43 s · **11,171×** |
+| Jump between links                  | 64 jumps, 100,000 highlighted log lines              |  **457 µs** |  2.68 s · **5,861×** |  4.11 s · **8,980×** |
+| Find an Org paragraph after editing | 3 edits, 180,000 paragraphs, no headings, warm cache |  **957 µs** |  8.03 s · **8,384×** |  8.06 s · **8,419×** |
+| Check the cursor column             | 64 bookmarks, 16 MiB JSON lines, under load          |  **148 µs** |  1.44 s · **9,774×** | 9.59 s · **65,002×** |
 
 [Full benchmarks](doc/benchmarks.md)
 
