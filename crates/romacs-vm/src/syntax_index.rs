@@ -70,11 +70,11 @@ impl ScanIds {
     }
 }
 
-/// A served parse of at least one part in this many of a text cuts all of
-/// it into leaves, if nothing has.
+/// A parse without a depth stop covering at least one part in this many
+/// of a fresh text cuts it into leaves.
 const WHOLE: usize = 16;
-/// Any served parse cuts all of a text of this many leaves or fewer (1 MB),
-/// which costs about 1.1 instructions a character.
+/// Without a depth stop even a short served parse cuts all of a text of
+/// this many leaves or fewer (1 MB), about 1.1 instructions a character.
 const WHOLE_LEAVES: usize = 1024;
 
 /// Characters in a leaf the index cuts; a leaf grown past twice this splits.
@@ -136,6 +136,8 @@ impl Entry {
 pub(crate) struct Context {
     pub table: u64,
     pub writes: u64,
+    /// Changing a descriptor through an alias leaves the table version unchanged.
+    pub descriptor_writes: u64,
     /// Independent `(char_table_writes, syntax_cons_writes)` when `properties` is true.
     pub prop_writes: (u64, u64),
     pub escaped_ends: bool,
@@ -269,7 +271,7 @@ pub(crate) struct Stats {
 pub(crate) enum Decline {
     /// `romacs-inhibit-syntax-summaries`.
     Inhibited,
-    /// TARGETDEPTH, STOPBEFORE or COMMENTSTOP.
+    /// STOPBEFORE or COMMENTSTOP.
     Arguments,
     /// Too few leaves between FROM and TO to pay.
     Short,
@@ -379,7 +381,7 @@ impl SyntaxIndex {
         let kept = |slot: u8| self.contexts[usize::from(slot)].as_ref();
         let found = SLOTS.into_iter().find(|&slot| kept(slot).is_some_and(|(kept, _)| same(kept)));
         let slot = match found {
-            Some(slot) if kept(slot).is_some_and(|(kept, _)| (kept.writes, kept.prop_writes) == (context.writes, context.prop_writes)) => slot,
+            Some(slot) if kept(slot).is_some_and(|(kept, _)| kept == &context) => slot,
             Some(slot) => {
                 self.stats.context_invalidations += 1;
                 self.reset_context(slot);

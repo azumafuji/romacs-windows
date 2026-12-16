@@ -35,7 +35,7 @@ fn a_warm_list_scan_reads_only_edited_and_end_leaves() {
     };
     let mut text = Plain { text: b"(ab [cd] ef)\n".repeat(9000), table };
     let mut index = SyntaxIndex::default();
-    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let ppss = BTreeMap::new();
     let scan = |index: &mut SyntaxIndex, text: &Plain<_>| {
         let options = scan::Options::default();
@@ -64,7 +64,7 @@ fn indexed_list_spans_match_plain_scans_before_and_after_edits() {
             }
             let mut index = SyntaxIndex { leaf: 9 + rng.below(24), ..SyntaxIndex::default() };
             let options = scan::Options { ignore_comments, comment_end_can_be_escaped: seed % 2 == 0, ..scan::Options::default() };
-            let context = Context { table: 0, writes: 0, prop_writes: (0, 0), escaped_ends: options.comment_end_can_be_escaped, properties: false };
+            let context = Context { table: 0, writes: 0, escaped_ends: options.comment_end_can_be_escaped, properties: false, ..Context::default() };
             for edit in 0..4 {
                 if edit > 0 {
                     let at = rng.below(text.text.len());
@@ -115,7 +115,7 @@ fn randomized_lists(seed: u64, cases: usize) {
     let mut calls = 0;
     for case in 0..cases {
         let options = list_options(case);
-        let mut context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: options.comment_end_can_be_escaped, properties: true };
+        let mut context = Context { table: 1, writes: 0, escaped_ends: options.comment_end_can_be_escaped, properties: true, ..Context::default() };
         let mut index = SyntaxIndex { leaf: 1 + rng.below(16), ..SyntaxIndex::default() };
         let mut table = random_table(&mut rng);
         let len = 64 + rng.below(192);
@@ -205,7 +205,7 @@ fn a_warm_backward_list_scan_reads_only_edited_and_end_leaves() {
     body.push(b')');
     let mut text = Plain { text: body, table };
     let mut index = SyntaxIndex::default();
-    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let ppss = BTreeMap::new();
     let run = |index: &mut SyntaxIndex, text: &Plain<_>| {
         let options = scan::Options { ignore_comments: true, ..scan::Options::default() };
@@ -244,7 +244,7 @@ fn randomized_backward_list_scans_match_the_plain_scanner() {
             propertize_done: Some(i64::MAX),
             ..scan::Options::default()
         };
-        let mut context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: options.comment_end_can_be_escaped, properties: true };
+        let mut context = Context { table: 1, writes: 0, escaped_ends: options.comment_end_can_be_escaped, properties: true, ..Context::default() };
         let leaf = if case % 3 == 0 { 64 + rng.below(32) } else { 4 + rng.below(16) };
         let mut index = SyntaxIndex { leaf, ..SyntaxIndex::default() };
         let mut table = random_table(&mut rng);
@@ -292,7 +292,7 @@ fn short_backward_scan_in_large_raw_buffer_materializes_bounded_leaves() {
     };
     let text = Plain { text: body, table };
     let mut index = SyntaxIndex::default();
-    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let options = scan::Options::default();
     let ppss = BTreeMap::new();
     let end = text.pos(i64::MAX);

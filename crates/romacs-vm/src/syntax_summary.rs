@@ -241,16 +241,23 @@ pub(crate) fn compose(a: &Summary, b: &Summary, a_chars: u32) -> Option<Summary>
 /// Scan FROM..END (character positions) into STATE as one scan would that
 /// had not stopped where STATE did: `mindepth' and `maxdepth' keep what
 /// came before.
-pub(crate) fn scan<T: Text>(scanner: &mut Scanner<'_, T>, state: &mut ParseState, from: i64, end: i64) -> R<()> {
+pub(crate) fn scan<T: Text>(scanner: &mut Scanner<'_, T>, state: &mut ParseState, from: i64, end: i64, target: i64) -> R<()> {
     let (mindepth, maxdepth) = (state.mindepth, state.maxdepth);
     let start = scanner.text.pos(from);
-    scanner.scan_sexps_forward(state, start, end, i64::MIN, false, 0)?;
+    scanner.scan_sexps_forward(state, start, end, target, false, 0)?;
     state.mindepth = state.mindepth.min(mindepth);
     state.maxdepth = state.maxdepth.max(maxdepth);
     Ok(())
 }
 
 impl Summary {
+    /// Only a delimiter can stop a parse at TARGET. The bounds include
+    /// the entry depth, so a span with constant depth cannot stop it.
+    pub(crate) fn may_reach(&self, depth: i64, target: i64) -> bool {
+        (self.fall != 0 || self.peak != 0)
+            && depth - i64::from(self.fall) <= target && target <= depth + i64::from(self.peak)
+    }
+
     pub(crate) fn exit(&self) -> Key {
         self.exit
     }
@@ -301,7 +308,7 @@ mod tests {
             return Some(exact);
         }
         let mut plain = carried.clone();
-        scan(scanner, &mut plain, start, end).unwrap();
+        scan(scanner, &mut plain, start, end, i64::MIN).unwrap();
         assert!(plain.continuation.is_some_and(|c| c.spent), "{start}..{end} has no summary for {carried:?}");
         None
     }
@@ -333,7 +340,7 @@ mod tests {
             let mut state = ParseState::default();
             scanner.scan_sexps_forward(&mut state, plain.pos(1), cuts[0], i64::MIN, false, 0).unwrap();
             let mut whole = state.clone();
-            scan(&mut scanner, &mut whole, cuts[0], end).unwrap();
+            scan(&mut scanner, &mut whole, cuts[0], end, i64::MIN).unwrap();
             let bounds = [cuts[0], cuts[1], cuts[2], end];
             let mut carried = state.clone();
             let mut spans = Vec::new();
@@ -348,7 +355,7 @@ mod tests {
                 spans.push(summary);
             }
             if spans.len() < 3 { continue; }
-            scan(&mut scanner, &mut carried, end, end).unwrap();
+            scan(&mut scanner, &mut carried, end, end, i64::MIN).unwrap();
             assert_eq!(carried, whole, "case {case}: {:?} cut {bounds:?}", String::from_utf8_lossy(&plain.text));
             let chars = |i: usize| u32::try_from(bounds[i + 1] - bounds[i]).expect("a span");
             let pair = |a: &Summary, b: &Summary, chars: u32| compose(a, b, chars).expect("spans of one scan compose");
@@ -361,7 +368,7 @@ mod tests {
             let left = if exacts > 0 { left.exact_for(open) } else { left };
             let mut composed = state.clone();
             assert!(apply(&mut composed, &left, bounds[0]), "case {case}: {left:?} refuses {state:?}");
-            scan(&mut scanner, &mut composed, end, end).unwrap();
+            scan(&mut scanner, &mut composed, end, end, i64::MIN).unwrap();
             assert_eq!(composed, whole, "case {case}: composed");
             exact += usize::from(exacts > 0);
             mixed += usize::from(exacts > 0 && exacts < 3);
@@ -389,11 +396,11 @@ mod tests {
                     scanner.scan_sexps_forward(&mut state, plain.pos(1), cut, i64::MIN, false, 0).unwrap();
                     assert_eq!(state.levelstarts.len(), open);
                     let mut whole = state.clone();
-                    scan(&mut scanner, &mut whole, cut, end).unwrap();
+                    scan(&mut scanner, &mut whole, cut, end, i64::MIN).unwrap();
                     let summary = fitting(&mut scanner, &state, cut, end).expect("no comment");
                     let mut carried = state.clone();
                     assert!(apply(&mut carried, &summary, cut), "{text:?}: {summary:?} refuses {state:?}");
-                    scan(&mut scanner, &mut carried, end, end).unwrap();
+                    scan(&mut scanner, &mut carried, end, end, i64::MIN).unwrap();
                     assert_eq!(carried, whole, "{text:?}: {summary:?}");
                 }
             }

@@ -477,7 +477,7 @@ impl Leaf<'_> {
     }
 
     /// Whether the summaries of the current buffer's text serve a scan
-    /// from FROM to TO, PLAIN when its arguments ask for a stop: a long
+    /// from FROM to TO, PLAIN for STOPBEFORE or COMMENTSTOP: a long
     /// enough span of a multibyte text whose `syntax-table` properties, if
     /// honoured, are propertized past TO, so that no scan of it would stop
     /// for Lisp. Counts the reason when they do not; when they do, gives
@@ -537,6 +537,7 @@ impl Leaf<'_> {
         let context = Context {
             table: self.vm.char_table_serial(table),
             writes: self.vm.char_table_versions(table),
+            descriptor_writes: self.vm.conses.watch.stores(crate::list_index::Kind::SyntaxTable as usize),
             prop_writes,
             escaped_ends: options.comment_end_can_be_escaped,
             properties,
@@ -634,7 +635,7 @@ impl Leaf<'_> {
     /// where they do not serve it (`SyntaxIndex::parse_checked`). A poll
     /// runs with the summaries borrowed by nothing, then the parse again.
     fn summarized(&mut self, index: usize, table: Value, served: &Served, options: scan::Options,
-                  (from, to): (i64, i64), state: &mut ParseState) -> std::result::Result<bool, Fault> {
+                  span: (i64, i64, i64), state: &mut ParseState) -> std::result::Result<bool, Fault> {
         let (begv, zv, _) = self.syntax_bounds(index)?;
         let ppss = BTreeMap::new();
         loop {
@@ -642,7 +643,7 @@ impl Leaf<'_> {
                 let view = View::new(self.vm, index, table, options.propertize_done.is_some(), true);
                 let Body::Multibyte(text, _) = &view.body else { return Ok(false) };
                 let mut scanner = Scanner { text: &view, begv, zv, options, ppss: &ppss, defun_start: None, modiff: 0 };
-                let parsed = text.syntax.borrow_mut().parse_checked(&mut scanner, text.len_chars(), served.context.clone(), (from, to), state, served.check);
+                let parsed = text.syntax.borrow_mut().parse_checked(&mut scanner, text.len_chars(), served.context.clone(), span, state, served.check);
                 match parsed {
                     Err(Halt::Poll) => {}
                     Err(_) => return Err(Fault::Error("syntax summaries: a served parse stopped for Lisp".into())),
@@ -656,10 +657,10 @@ impl Leaf<'_> {
     fn initial_summary(&mut self, parse: Option<&ParseArgs>,
                        (index, table): (usize, Value), options: scan::Options) -> std::result::Result<Option<Value>, Fault> {
         if let Some((from, to, target, stopbefore, commentstop, state)) = parse {
-            let plain = *target != i64::MIN || *stopbefore || *commentstop != 0;
+            let plain = *stopbefore || *commentstop != 0;
             if let Some(served) = self.served(index, table, (*from, *to), plain, options)? {
                 let mut state = state.clone();
-                if self.summarized(index, table, &served, options, (*from, *to), &mut state)? {
+                if self.summarized(index, table, &served, options, (*from, *to, *target), &mut state)? {
                     self.syntax_set_point(state.location)?;
                     return Ok(Some(self.externalize_parse_state(&state)));
                 }

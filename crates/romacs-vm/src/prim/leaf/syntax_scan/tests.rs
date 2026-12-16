@@ -1,6 +1,101 @@
 use crate::{Value, Vm};
 
 #[test]
+fn target_depth_skips_the_body_of_a_warm_comment_line() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source_raw(r#"(progn
+      (set-buffer (get-buffer-create "target depth"))
+      (let ((table (copy-syntax-table)))
+        (modify-syntax-entry ?\; "<" table)
+        (modify-syntax-entry ?\n ">" table)
+        (set-syntax-table table))
+      (insert "α\n;" (make-string 65000 ?x) ")\n")
+      (set (make-local-variable 'parse-sexp-lookup-properties) t)
+      (set (make-local-variable 'syntax-propertize--done) (point-max)))"#).unwrap();
+    let run = |vm: &mut Vm, inhibit: &str| {
+        let before = super::PASSED.with(std::cell::Cell::get);
+        let value = vm.eval_source_raw(&format!("(progn (setq romacs-inhibit-syntax-summaries {inhibit})
+          (list (parse-partial-sexp 3 (1- (point-max)) -1) (point)))")).unwrap();
+        (vm.display(value).unwrap(), super::PASSED.with(std::cell::Cell::get) - before)
+    };
+    let (plain, scanned) = run(&mut vm, "t");
+    assert!(scanned >= 65_000, "{scanned} characters passed");
+    assert_eq!(run(&mut vm, "nil").0, plain);
+    let (warm, passed) = run(&mut vm, "nil");
+    assert_eq!(warm, plain);
+    assert!(passed <= 3 * crate::syntax_index::LEAF, "{passed} characters passed");
+}
+
+#[test]
+fn target_depth_rechecks_mutable_table_and_property_descriptors() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source_raw(r#"(with-temp-buffer
+      (insert (make-string 6500 ?a) "x" (make-string 6000 ?a))
+      (let* ((st (make-char-table 'syntax-table))
+             (parent (make-char-table nil (list 2)))
+             (prop (list 2))
+             (parse (lambda () (list (car (parse-partial-sexp 1 (point-max) -1)) (point)))))
+        (aset parent ?x (list 2))
+        (setq parent (thaw (freeze parent)))
+        (set-char-table-parent st parent)
+        (set-syntax-table st)
+        (setq romacs-syntax-summaries-check t)
+        (let ((first (funcall parse)))
+          (setcar (aref parent ?x) 5)
+          (let ((close (funcall parse)))
+            (aset parent ?x (list 2))
+            (let ((word (funcall parse)))
+              (set (make-local-variable 'parse-sexp-lookup-properties) t)
+              (set (make-local-variable 'syntax-propertize--done) (point-max))
+              (put-text-property 6501 6502 'syntax-table prop)
+              (funcall parse)
+              (setcar prop 5)
+              (list first close word (funcall parse) (plist-get (romacs-syntax-summaries-stats) :served)))))))"#).unwrap();
+    assert_eq!(vm.display(result).unwrap(), "((0 12502) (-1 6502) (0 12502) (-1 6502) 5)");
+}
+
+#[test]
+fn target_depth_defers_to_the_scanner_for_propertization_and_other_stops() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source_raw(r#"(with-temp-buffer
+      (insert (make-string 10000 ?a))
+      (set (make-local-variable 'parse-sexp-lookup-properties) t)
+      (set (make-local-variable 'syntax-propertize--done) 5000)
+      (let ((calls 0))
+        (fset 'internal--syntax-propertize
+              (lambda (_pos)
+                (setq calls (1+ calls) syntax-propertize--done (point-max))
+                (put-text-property 5500 5501 'syntax-table (string-to-syntax ")"))))
+        (list (car (parse-partial-sexp 1 (point-max) -1)) (point) calls
+              (car (parse-partial-sexp 1 (point-max) -1 t)) (point)
+              (car (parse-partial-sexp 1 (point-max) -1 nil nil t)) (point)
+              (plist-get (romacs-syntax-summaries-stats) :served))))"#).unwrap();
+    assert_eq!(vm.display(result).unwrap(), "(-1 5501 1 0 1 -1 5501 0)");
+}
+
+#[test]
+fn a_warm_list_scan_rechecks_an_aliased_syntax_descriptor() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let result = vm.eval_source_raw(r#"(with-temp-buffer
+      (insert (make-string 6499 ? ) "x" (make-string 2499 ? ) ")")
+      (let ((table (copy-syntax-table)) (descriptor (list 1)))
+        (aset table ?x descriptor)
+        (set-syntax-table table)
+        (let* ((cold (scan-lists 1 1 1))
+               (warm (scan-lists 1 1 1))
+               (folded (> (plist-get (romacs-syntax-summaries-stats) :list-served) 0)))
+          (setcar descriptor 5)
+          (let ((indexed (scan-lists 1 1 1)))
+            (setq romacs-inhibit-syntax-summaries t)
+            (list cold warm folded indexed (scan-lists 1 1 1))))))"#).unwrap();
+    assert_eq!(vm.display(result).unwrap(), "(9001 9001 t 6501 6501)");
+}
+
+#[test]
 fn list_summary_stats_report_service_by_run() {
     if !super::record_tests::own_process("tests::list_summary_stats_report_service_by_run") {
         return;
@@ -282,7 +377,8 @@ fn a_pending_quit_stops_an_indexed_scan_on_entry() {
     vm.flatten_table(table);
     let view = super::View::new(&vm, index, table, false, true);
     let super::Body::Multibyte(text, _) = &view.body else { panic!("a multibyte buffer") };
-    let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: vm.char_table_versions(table), prop_writes: (0, 0),
+    let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: vm.char_table_versions(table),
+        descriptor_writes: vm.conses.watch.stores(crate::list_index::Kind::SyntaxTable as usize), prop_writes: (0, 0),
                                                  escaped_ends: false, properties: false };
     let (begv, zv) = (scan::Text::pos(&view, 1), scan::Text::pos(&view, i64::MAX));
     let mut scanner = Scanner { text: &view, begv, zv, options: scan::Options::default(), ppss: &super::UNANSWERED, defun_start: None, modiff: 0 };

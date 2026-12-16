@@ -90,8 +90,8 @@ impl SyntaxIndex {
         Some((after, whole))
     }
 
-    /// `parse-partial-sexp` from FROM to TO (character positions) in a
-    /// text of CHARS characters, starting in STATE: what the scanner alone
+    /// `parse-partial-sexp` from FROM to TO (character positions) or the
+    /// first delimiter reaching TARGET, starting in STATE: what the scanner
     /// gives, reading the leaves FROM and TO are in, and those of a run of
     /// unsafe ends between. From a leaf whose scan leaves a state that is
     /// not `resumable` it scans to TO. False, with STATE as it was, where
@@ -99,68 +99,100 @@ impl SyntaxIndex {
     /// lies between, or STATE or the state after FROM's leaf is not
     /// `resumable`. A poll stops it with STATE as it was.
     pub(crate) fn parse<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, chars: usize, context: Context,
-                                 from: i64, to: i64, state: &mut ParseState) -> R<bool> {
+                                 (from, to, target): (i64, i64, i64), state: &mut ParseState) -> R<bool> {
         let context = self.prepare(chars, context);
         let bit = 1 << context;
-        self.ready_parse(scanner, context, (chars, from, to))?;
-        let Self { root: Some(root), stats, .. } = self else { unreachable!("built above") };
-        let (first_end, _) = safe_end(root, offset(from), bit);
-        let (last_start, ..) = locate(root, offset((to - 1).max(from)), bit);
-        if last_start <= first_end {
-            stats.declined[Decline::Short as usize] += 1;
-            return Ok(false);
+        if target == i64::MIN {
+            self.ready_parse(scanner, context, (chars, from, to))?;
         }
         let mut carried = state.clone();
-        // The caller's state resumes as GNU's does; every later step continues it.
-        let resumed = resumable(state) && {
-            scanner.scan_sexps_forward(&mut carried, scanner.text.pos(from), position(first_end), i64::MIN, false, 0)?;
-            resumable(&carried)
-        };
-        if !resumed {
-            stats.declined[Decline::Unresumable as usize] += 1;
-            return Ok(false);
-        }
-        let mut at = first_end;
+        let mut at = offset(from);
         loop {
-            at = Self::applied((root, stats), scanner, context, &mut carried, (at, last_start))?;
-            if at == last_start {
+            let pending = if target == i64::MIN { None } else {
+                self.ready_target(scanner, context, at, offset(to))?
+            };
+            let Self { root: Some(root), stats, .. } = self else { unreachable!("built above") };
+            let limit = pending.unwrap_or_else(|| locate(root, offset((to - 1).max(from)), bit).0);
+            if at == offset(from) {
+                at = safe_end(root, at, bit).0;
+                if limit <= at {
+                    stats.declined[Decline::Short as usize] += 1;
+                    return Ok(false);
+                }
+                // Only the first scan resumes as GNU does from Lisp's list.
+                let resumed = resumable(state) && {
+                    scanner.scan_sexps_forward(&mut carried, scanner.text.pos(from), position(at), target, false, 0)?;
+                    resumable(&carried)
+                };
+                if !resumed {
+                    stats.declined[Decline::Unresumable as usize] += 1;
+                    return Ok(false);
+                }
+            }
+            let Some(next) = Self::cross((root, stats), scanner, context, &mut carried, (at, limit), target)? else { break };
+            if next < limit || pending.is_none() {
+                summary::scan(scanner, &mut carried, position(next), to, target)?;
                 break;
             }
-            // The fold stopped before a leaf with an unsafe end, or one whose
-            // scan leaves a state no key resumes: the first is scanned with
-            // the leaves after it to a safe end, the second on to TO.
-            let (next, leaves) = safe_end(root, at, bit);
-            if next > last_start {
-                break;
-            }
-            let mut across = carried.clone();
-            summary::scan(scanner, &mut across, position(at), position(next))?;
-            if !resumable(&across) {
-                break;
-            }
-            stats.plain_leaves += leaves;
-            (carried, at) = (across, next);
+            at = next;
         }
-        summary::scan(scanner, &mut carried, position(at), to)?;
         *state = carried;
-        stats.served += 1;
+        self.stats.served += 1;
         Ok(true)
+    }
+
+    /// A depth stop might be right at FROM. Cut only a few leaves ahead
+    /// on a cold scan, but use the entire checked range on a warm one.
+    fn ready_target<T: Text>(&mut self, scanner: &Scanner<'_, T>, context: u8, from: usize, to: usize) -> R<Option<usize>> {
+        if scanner.text.stop_uncounted() { return Err(super::scan::Halt::Poll); }
+        self.ready(scanner, context, (from, to.min(from + super::forward::READY * self.leaf)));
+        Ok(self.pending(context, from).map(|p| p.start).filter(|&start| start < to))
+    }
+
+    /// Cross checked leaves until the scanner reaches TARGET (None) or
+    /// must continue from the returned offset. Only a scan supplies a
+    /// final state, including location and the starts of the last levels.
+    fn cross<T: Text>((root, stats): (&mut Node, &mut Stats), scanner: &mut Scanner<'_, T>, context: u8,
+                      carried: &mut ParseState, (mut at, limit): (usize, usize), target: i64) -> R<Option<usize>> {
+        loop {
+            // At the entry depth there is no stop until a delimiter
+            // returns to it. This also catches a stop exactly at a cut.
+            if carried.depth == target && carried.mindepth != carried.maxdepth {
+                return Ok(None);
+            }
+            at = Self::applied((root, stats), scanner, context, carried, (at, limit), target)?;
+            if at == limit { return Ok(Some(at)); }
+            // Scan a possible hit, or a run of unsafe cuts, directly.
+            let (next, leaves) = safe_end(root, at, 1 << context);
+            if next > limit { return Ok(Some(at)); }
+            let mut across = carried.clone();
+            summary::scan(scanner, &mut across, position(at), position(next), target)?;
+            if !resumable(&across) { return Ok(Some(at)); }
+            stats.plain_leaves += leaves;
+            (*carried, at) = (across, next);
+        }
     }
 
     /// CARRIED carried across the nodes from offset FROM to TO, each node's
     /// summary made where it has none: where it stopped, before a leaf with
     /// no summary that carries it.
     fn applied<T: Text>((root, stats): (&mut Node, &mut Stats), scanner: &mut Scanner<'_, T>, context: u8,
-                        carried: &mut ParseState, (from, to): (usize, usize)) -> R<usize> {
+                        carried: &mut ParseState, (from, to): (usize, usize), target: i64) -> R<usize> {
         let mut polled = None;
         // After a poll the fold descends through what is left: it reads nothing.
         let at = Self::fold(root, 0, (from, to), &mut |node, start| {
             if polled.is_some() {
                 return false;
             }
+            // A list scan can leave every cut checked with no parse
+            // summaries. Avoid building a whole subtree to find a stop
+            // in its first leaf. Grow the lookahead with the range crossed.
+            if target != i64::MIN && node.chars > (start - from).max(super::forward::READY * super::LEAF) {
+                return false;
+            }
             let levels = u32::try_from(carried.levelstarts.len()).ok();
             match Self::span(stats, scanner, (node, start, context), Key::of(carried), levels) {
-                Ok(Span::Exact(span)) => summary::apply(carried, span, position(start)),
+                Ok(Span::Exact(span)) => !span.may_reach(carried.depth, target) && summary::apply(carried, span, position(start)),
                 Ok(Span::Deep) => false,
                 Err(halt) => {
                     polled = Some(halt);
@@ -175,14 +207,14 @@ impl SyntaxIndex {
     /// scanner's parse too: their difference as an error. STATE changes
     /// only once both are done, so a poll in either leaves it as it was.
     pub(crate) fn parse_checked<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, chars: usize, context: Context,
-                                         (from, to): (i64, i64), state: &mut ParseState, check: bool) -> R<Result<bool, String>> {
+                                         (from, to, target): (i64, i64, i64), state: &mut ParseState, check: bool) -> R<Result<bool, String>> {
         let mut parsed = state.clone();
-        let summarized = self.parse(scanner, chars, context, from, to, &mut parsed)?;
+        let summarized = self.parse(scanner, chars, context, (from, to, target), &mut parsed)?;
         if summarized && check {
             let mut plain = state.clone();
-            scanner.scan_sexps_forward(&mut plain, scanner.text.pos(from), to, i64::MIN, false, 0)?;
+            scanner.scan_sexps_forward(&mut plain, scanner.text.pos(from), to, target, false, 0)?;
             if plain != parsed {
-                return Ok(Err(format!("romacs-syntax-summaries-check: {from}..{to}: summaries {parsed:?}, scanner {plain:?}")));
+                return Ok(Err(format!("romacs-syntax-summaries-check: {from}..{to} target {target}: summaries {parsed:?}, scanner {plain:?}")));
             }
         }
         *state = parsed;

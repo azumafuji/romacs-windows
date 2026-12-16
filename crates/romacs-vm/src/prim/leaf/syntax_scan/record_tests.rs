@@ -274,7 +274,7 @@ fn a_reentrant_suspension_is_not_joined() {
 /// keeps a leaf read at a stop for Lisp, then stops on the check's
 /// mismatch, must still use up the read's id. Buffer A: 4,499 spaces, a
 /// closer, 500 spaces, and a descriptor at 1500 changed in place to a
-/// closer (the ledger's divergence, which the check sees) with the
+/// closer (the test suppresses its write notification) with the
 /// frontier at 2400; restored, A means what it did. Buffer B: A's text
 /// with an opener at 2300, its frontier at 2400, and a callback that
 /// switches to A and moves A's frontier to the end, so B's rerun goes on
@@ -289,11 +289,16 @@ fn a_diagnostic_stop_uses_up_its_reads_id() {
     }
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
+    // Give the checker a real stale summary, even though a normal setcar
+    // now invalidates it. The two scans and both reruns are unmodified.
+    let cell = vm.eval_source_raw(r#"(progn
+      (setq diagnostic-table (make-char-table 'syntax-table) diagnostic-cell (cons 1 nil))
+      (set-char-table-parent diagnostic-table (standard-syntax-table))
+      (aset diagnostic-table ?x diagnostic-cell)
+      diagnostic-cell)"#).unwrap();
+    vm.conses.watch.unwatch(cell.index_if(3).unwrap(), crate::list_index::Kind::SyntaxTable as usize);
     let value = vm.eval_source_raw(r#"(let ((a (get-buffer-create "a")) (b (get-buffer-create "b"))
-          (st (make-char-table 'syntax-table))
-          (descriptor (cons 1 nil)) (switched nil))
-      (set-char-table-parent st (standard-syntax-table))
-      (aset st ?x descriptor)
+          (st diagnostic-table) (descriptor diagnostic-cell) (switched nil))
       (mapc (lambda (buffer)
         (with-current-buffer buffer
           (insert (concat (make-string 1499 ? ) (if (eq buffer a) "x" " ") (make-string 799 ? )
