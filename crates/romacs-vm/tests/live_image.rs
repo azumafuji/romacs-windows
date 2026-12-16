@@ -65,6 +65,8 @@ fn session(marks: &Path) -> Vm {
                    (fset 'live-function (let ((n 41)) (lambda () (setq n (1+ n)))))
                    (dotimes (i 2000) (list i i))
                    (set-buffer (get-buffer-create \"live\")) (insert \"some text in a buffer\")
+                   (set-syntax-table (copy-syntax-table))
+                   (aset (syntax-table) ?x (list 2))
                    (put-text-property 1 5 'face (list 'bold 'live))
                    (setq live-str-key (make-symbol \"live-str-k\")
                          live-str (propertize \"prop-str\" 'face (cons 'str 'live) live-str-key '(7 8))) t)");
@@ -137,6 +139,11 @@ fn adopt(image: &Json) {
                               (get-text-property 0 'face live-str)
                               (get-text-property 0 live-str-key live-str)
                               (romacs--written-p 'live-list))");
+    let changed = eval(&mut vm, "(with-current-buffer \"live\"
+        (let ((before (romacs--syntax-cons-writes)))
+          (setcar (aref (syntax-table) ?x) 5)
+          (list (car (aref (syntax-table) ?x)) (- (romacs--syntax-cons-writes) before))))");
+    assert_eq!(changed, "(5 1)", "the worker observes a write to an inherited syntax descriptor");
     // And it runs: what it makes now is its own.
     let fresh = eval(&mut vm, "(progn (setq live-new (make-list 3 'y)) (garbage-collect) (list live-new (funcall 'live-function)))");
     println!("LIVE-IMAGE {}", json!({"counts": counts, "held": held, "fresh": fresh, "ended": ended}));

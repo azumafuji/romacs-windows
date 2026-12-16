@@ -79,6 +79,21 @@ fn thaw_gives_a_private_mutable_copy() {
 }
 
 #[test]
+fn thaw_watches_mutable_char_table_defaults_and_entries() {
+    let mut vm = vm();
+    let changed = eval(&mut vm, r"(let ((table (make-char-table nil)))
+        (set-char-table-range table nil (list 2))
+        (aset table ?x (list 3))
+        (setq table (thaw (freeze table)))
+        (garbage-collect)
+        (let ((before (romacs--syntax-cons-writes)))
+          (setcar (aref table ?x) 5)
+          (setcar (aref table ?y) 1)
+          (- (romacs--syntax-cons-writes) before)))");
+    assert_eq!(changed, "2");
+}
+
+#[test]
 fn placed_sequences_keep_only_their_value_slots() -> Result<()> {
     let mut vm = vm();
     let frozen = vm.eval_source_raw("(freeze (list (vector 1 2) (record 'point 3 4)))")?;

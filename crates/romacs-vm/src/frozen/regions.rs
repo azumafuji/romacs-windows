@@ -353,14 +353,20 @@ impl Vm {
         let Placed { conses, objects, tables } = self.place(decoded, value)?;
         let mut profiled = conses.len() * size_of::<(Value, Value)>();
         let mut payload = 0;
+        self.allocation.consed.conses += conses.len() as u64;
+        self.conses.extend(conses);
         for object in &objects {
+            // A syntax table can inherit any char table. Its new private
+            // descriptors can be watched only once their conses are in place.
+            if let Object::CharTable(table) = object {
+                self.watch_syntax_cons(table.default());
+                for entry in table.entry_values() { self.watch_syntax_cons(entry); }
+            }
             profiled += data::profiled_bytes(object);
             payload += data::payload_bytes(object);
             self.allocation.consed.count(object);
         }
         self.allocation.allocated += profiled as u64;
-        self.allocation.consed.conses += conses.len() as u64;
-        self.conses.extend(conses);
         self.gc.charge_payload(payload);
         self.objects.extend(objects);
         for PendingTable { index, test, entries } in tables {

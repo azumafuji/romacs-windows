@@ -294,8 +294,8 @@ pub(crate) struct Table<T> {
     /// The restored image's entries (`ImageSet`).
     #[snapshot(fresh)]
     image: ImageSet,
-    /// The entries indexes watch (`list_index`): every store tells it.
-    #[snapshot(fresh)]
+    /// Copied entries keep their indices. A worker needs the same marks
+    /// and counters to detect mutations of the syntax descriptors it inherited.
     pub(crate) watch: watch::Watch,
     /// A full's mark stands: the image's untouched entries count as reached.
     image_reached: bool,
