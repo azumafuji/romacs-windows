@@ -885,10 +885,17 @@ class Markdown(unittest.TestCase):
             self.assertRegex(begin, r'^<!-- perfbench-[a-z]+-begin -->$')
             self.assertRegex(end, r'^<!-- perfbench-[a-z]+-end -->$')
 
-    def test_the_lead_opens_with_its_title_and_comparison_section(self):
-        lines = [line for line in readme.LEAD.read_text().splitlines() if line]
+    def test_the_readme_opens_with_its_title_and_comparison_section(self):
+        lines = (pb.REPO / 'README.md').read_text().splitlines()
         self.assertEqual(lines[0], '# Romacs')
         self.assertIn('## Comparison with similar programs', lines)
+        self.assertTrue(any(line.endswith('](doc/benchmarks.md)') for line in lines))
+
+    def test_the_lead_goes_to_the_benchmarks_page(self):
+        page = 'doc/benchmarks.md'
+        self.assertIn(page, readme.DEFAULT_FILES)
+        text = (pb.REPO / page).read_text()
+        self.assertIn('new table', readme.replace(text, 'lead', 'new table'))
 
 
 def installation(prefix, commit='c' * 40):

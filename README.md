@@ -1,4 +1,3 @@
-<!-- perfbench-lead-begin -->
 # Romacs
 
 **An experiment in unconstrained personal computing.**
@@ -29,106 +28,15 @@ programmable environment. There is no such thing as fast enough.
 
 ## Comparison with similar programs
 
-You folded 250,000 lines. Why should `C-n` care which ones are bold?
+| What we timed                                                                          | Romacs (1×) |       GNU Emacs 31.1 |       Neomacs 0.0.22 |
+| -------------------------------------------------------------------------------------- | ----------: | -------------------: | -------------------: |
+| Move past 250,000 folded, highlighted lines 48 times                                   |  **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
+| Build a 10-item Imenu list from a server reply for minified JavaScript                 |  **396 µs** |  2.65 s · **6,698×** | 4.43 s · **11,171×** |
+| Jump between buttons 64 times across 100,000 highlighted log lines                     |  **457 µs** |  2.68 s · **5,861×** |  4.11 s · **8,980×** |
+| Edit and look up a paragraph 3 times in Org (180,000 entries, no headings, warm)       |  **957 µs** |  8.03 s · **8,384×** |  8.06 s · **8,419×** |
+| Read columns at 64 bookmarks in a JSON log (4 ASCII lines of ≈16 MiB each, under load) |  **148 µs** |  1.44 s · **9,774×** | 9.59 s · **65,002×** |
 
-We ask where `invisible` changes and skip the whole fold in one go.
-
-| What we timed | Romacs | GNU Emacs 31.1 | Neomacs 0.0.22 |
-| --- | ---: | ---: | ---: |
-| `next-line` 48 times across highlighted folds of 250,000 lines each | **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
-| Eglot’s Imenu callback on a prepared reply with 10 declarations from minified Shiki JS | **396 µs** | 2.65 s · **6,698×** | 4.43 s · **11,171×** |
-| Jump between build log buttons 64 times across 100,000 `face` overlays | **457 µs** | 2.68 s · **5,861×** | 4.11 s · **8,980×** |
-| Edit the summary and query a distant paragraph 3 times in Org (180,000 entries, no headings, warm) | **957 µs** | 8.03 s · **8,384×** | 8.06 s · **8,419×** |
-| Jump to 64 known positions and read the column in a JSON log (4 ASCII lines, ≈16 MiB each, under load) | **148 µs** | 1.44 s · **9,774×** | 9.59 s · **65,002×** |
-
-December 16, 2026. One pass per editor in prepared buffers, excluding
-setup and display. Times cover the whole row. Multipliers divide each
-editor’s unrounded time by ours.
-
-And on screen? One `next-line` over a highlighted fold that size took
-**7.82 ms** in Romacs, 112.83 ms in GNU and 16.47 ms in Neomacs
-([median of five](doc/benchmarks.md#the-fold-on-screen), from key dispatch
-to the first Wayland capture showing the cursor move).
-
-[How we measured, and where we lost](doc/benchmarks.md#editing-at-scale)
-
-<details>
-<summary>More benchmarks against pinned GNU Emacs</summary>
-
-| | Romacs | GNU Emacs | |
-| --- | ---: | ---: | ---: |
-| Syntax parse a 40K-line C file (10 edits) | **594 µs** | 108 ms | **181×** |
-| Open a 15 MB C header, UI freeze | **12.8 ms** | 1.84 s | **144×** |
-| Fuzzy file-find across 5,000 files (`C-x C-f`) | **2.51 ms** | 88.2 ms | **35×** |
-| Type a key in a 40K-line C file | **1.04 ms** | 15.4 ms | **15×** |
-| Fontify a 40K-line C file | **303 ms** | 831 ms | **2.7×** |
-| Open a 15 MB C header | **12.9 ms** | 1.9 s | **147×** |
-| Open a 40K-line C file | **23 ms** | 423 ms | **18×** |
-
-Full results, losses included: [doc/benchmarks.md](doc/benchmarks.md).
-
-</details>
-<!-- perfbench-lead-end -->
-
-<details>
-<summary>Remote editing vs. GNU TRAMP</summary>
-
-Romacs uses `romacs-remote` over Tailscale, SSH, or containers, with a
-Python 3 fallback. We measured against GNU TRAMP on a 1 ms LAN connection
-over Tailscale and a 121 ms WAN connection over SSH.
-
-| | Romacs | GNU TRAMP | |
-| --- | ---: | ---: | ---: |
-| Cold connect (LAN direct Tailscale) | **5.2 ms** | 1.11 s | **213×** |
-| Cold connect (121 ms WAN, SSH) | **497 ms** | 6.44 s | **13×** |
-| List `/etc` with attrs, LAN (uncached / cached) | **1.3 ms** / **170 µs** | 167 ms | **126×** / **982×** |
-| Open 562 KB file, LAN (uncached / cached) | **13.2 ms** / **379 µs** | 318 ms | **24×** / **839×** |
-| Open file or list `/etc`, 121 ms WAN (1 RTT / cached) | **122 ms** / **62 µs** | 1.28 s | **10×** / **20,600×** |
-| 20× `file-attributes` (LAN / 121 ms WAN) | **140 µs** / **190 µs** | 33 ms / 151 ms | **235×** / **795×** |
-
-</details>
-
-<details>
-<summary>Browser tasks vs. ChatGPT desktop, Playwright MCP, and Chrome DevTools MCP</summary>
-
-<!-- agentbench-chatgpt-begin -->
-### ChatGPT desktop
-
-With the same model on both sides (GPT-6.2 Sol, high reasoning), an agent
-using Romacs's browser finishes everyday web tasks such as shopping,
-comparing prices and looking up opening hours, flights and trains about
-**15% faster** than the ChatGPT desktop app's built-in browser, and reads
-about half as much page text to do it.
-
-| | ChatGPT desktop | Romacs |
-| --- | ---: | ---: |
-| Everyday tasks solved | 7/7 | 7/7 |
-| Total time | 176 s | **147 s** |
-| Time spent in browser tools | 70 s | **41 s** |
-<!-- agentbench-chatgpt-end -->
-
-<!-- agentbench-wins-begin -->
-### Playwright MCP and Chrome DevTools MCP
-
-Against the common browser tools for agents (Claude Opus 5.5), Romacs
-solves the same tasks with about **30% fewer tool calls** and slightly
-faster, while offering half as many tools.
-
-Romacs also browses with no visible window and doesn't get blocked: libcef
-renders its pages off-screen, so sites see an ordinary Chrome.  Run headless
-to stay out of the way, Playwright and Chrome DevTools get turned away by
-shops that block headless Chrome.
-
-| | Romacs | Playwright MCP | Chrome DevTools MCP |
-| --- | ---: | ---: | ---: |
-| Tasks solved | 45/45 | 45/45 | 45/45 |
-| Total time | **204 s** | 229 s | 231 s |
-| Tool calls | **77** | 108 | 114 |
-
-Method, per-task results and losses: [crates/romacs-vm-gui/harness/README.md](crates/romacs-vm-gui/harness/README.md).
-<!-- agentbench-wins-end -->
-
-</details>
+[Full benchmarks](doc/benchmarks.md)
 
 ## Install
 

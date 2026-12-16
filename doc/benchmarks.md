@@ -213,6 +213,77 @@ and refresh differ.
 
 ---
 
+## Remote editing vs. GNU TRAMP
+
+Romacs uses `romacs-remote` over Tailscale, SSH, or containers, with a
+Python 3 fallback. We measured against GNU TRAMP on a 1 ms LAN connection
+over Tailscale and a 121 ms WAN connection over SSH.
+
+| | Romacs | GNU TRAMP | |
+| --- | ---: | ---: | ---: |
+| Cold connect (LAN direct Tailscale) | **5.2 ms** | 1.11 s | **213×** |
+| Cold connect (121 ms WAN, SSH) | **497 ms** | 6.44 s | **13×** |
+| List `/etc` with attrs, LAN (uncached / cached) | **1.3 ms** / **170 µs** | 167 ms | **126×** / **982×** |
+| Open 562 KB file, LAN (uncached / cached) | **13.2 ms** / **379 µs** | 318 ms | **24×** / **839×** |
+| Open file or list `/etc`, 121 ms WAN (1 RTT / cached) | **122 ms** / **62 µs** | 1.28 s | **10×** / **20,600×** |
+| 20× `file-attributes` (LAN / 121 ms WAN) | **140 µs** / **190 µs** | 33 ms / 151 ms | **235×** / **795×** |
+
+## Browser tasks
+
+<!-- agentbench-chatgpt-begin -->
+### ChatGPT desktop
+
+With the same model on both sides (GPT-6.2 Sol, high reasoning), an agent
+using Romacs's browser finishes everyday web tasks such as shopping,
+comparing prices and looking up opening hours, flights and trains about
+**15% faster** than the ChatGPT desktop app's built-in browser, and reads
+about half as much page text to do it.
+
+| | ChatGPT desktop | Romacs |
+| --- | ---: | ---: |
+| Everyday tasks solved | 7/7 | 7/7 |
+| Total time | 176 s | **147 s** |
+| Time spent in browser tools | 70 s | **41 s** |
+<!-- agentbench-chatgpt-end -->
+
+### Playwright MCP and Chrome DevTools MCP
+
+<!-- agentbench-wins-begin -->
+Against the common browser tools for agents (Claude Opus 5.5), Romacs
+solves the same tasks with about **30% fewer tool calls** and slightly
+faster, while offering half as many tools.
+
+Romacs uses libcef to render pages off-screen, so an agent can browse
+without opening a visible window.
+
+| | Romacs | Playwright MCP | Chrome DevTools MCP |
+| --- | ---: | ---: | ---: |
+| Tasks solved | 45/45 | 45/45 | 45/45 |
+| Total time | **204 s** | 229 s | 231 s |
+| Tool calls | **77** | 108 | 114 |
+<!-- agentbench-wins-end -->
+
+See the [browser benchmark harness](../crates/romacs-vm-gui/harness/README.md#browser-tools-for-agents-agentbench)
+for the method, per-task results and losses.
+
+---
+
+## GNU Emacs highlights
+
+<!-- perfbench-lead-begin -->
+These timings come from the [December 6 run against pinned GNU Emacs](#earlier-run-against-pinned-gnu-emacs).
+
+| Task | Romacs | GNU Emacs | Speedup |
+| --- | ---: | ---: | ---: |
+| Syntax parse a 40K-line C file (10 edits) | **594 µs** | 108 ms | **181×** |
+| Open a 15 MB C header, UI freeze | **12.8 ms** | 1.84 s | **144×** |
+| Fuzzy file-find across 5,000 files (`C-x C-f`) | **2.51 ms** | 88.2 ms | **35×** |
+| Type a key in a 40K-line C file | **1.04 ms** | 15.4 ms | **15×** |
+| Fontify a 40K-line C file | **303 ms** | 831 ms | **2.7×** |
+| Open a 15 MB C header | **12.9 ms** | 1.9 s | **147×** |
+| Open a 40K-line C file | **23 ms** | 423 ms | **18×** |
+<!-- perfbench-lead-end -->
+
 ## Earlier run against pinned GNU Emacs
 
 Romacs release build `f97cd95b4503` (2026-12-06, compiled Lisp store) against

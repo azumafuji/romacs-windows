@@ -297,6 +297,11 @@ class Readme(unittest.TestCase):
         self.assertTrue(any('not the Lisp commit' in r for r in readme.refusals(data)))
         self.assertIn('**Mismatch: the Romacs binary is bbbbbbbbbbbb, its Lisp llllllllllll.**', report.header(data))
 
+    def test_the_wins_go_to_the_benchmarks_page(self):
+        page = readme.REPO / 'doc/benchmarks.md'
+        self.assertIn(page, readme.DEFAULT_FILES)
+        self.assertIn('new table', readme.replace(page.read_text(), 'wins', 'new table'))
+
     def test_markers_replaced(self):
         begin, end = readme.BLOCKS['wins']
         text = f'a\n{begin}\nold\n{end}\nb\n'

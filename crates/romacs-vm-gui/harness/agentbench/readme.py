@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Write an agentbench run's tables into the READMEs: the short wins table
-between `<!-- agentbench-wins-begin -->' and `<!-- agentbench-wins-end -->',
-the full table (every arm, task, loss and failed session) between
-`<!-- agentbench-full-begin -->' and `<!-- agentbench-full-end -->', in
-whichever FILE holds each block's markers (README.md and the harness
-README by default).  A block no file has is printed instead.
+"""Write an agentbench run's tables into the benchmark docs.
+
+The wins table goes between `<!-- agentbench-wins-begin -->' and
+`<!-- agentbench-wins-end -->'. The full table (every arm, task, loss and
+failed session) goes between `<!-- agentbench-full-begin -->' and
+`<!-- agentbench-full-end -->'. By default, look for each block in
+doc/benchmarks.md and the harness README. Print any block no file has.
 
 It refuses a run that is not whole and clean: --only or --limit, fewer
 than the three arms or than 3 runs, another task set than the held-out
@@ -25,7 +26,7 @@ import report
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
-DEFAULT_FILES = (REPO / 'README.md', REPO / 'crates/romacs-vm-gui/harness/README.md')
+DEFAULT_FILES = (REPO / 'doc/benchmarks.md', REPO / 'crates/romacs-vm-gui/harness/README.md')
 BLOCKS = {'wins': ('<!-- agentbench-wins-begin -->', '<!-- agentbench-wins-end -->'),
           'full': ('<!-- agentbench-full-begin -->', '<!-- agentbench-full-end -->')}
 ARMS = ('romacs', 'playwright', 'chrome-devtools')
@@ -34,7 +35,7 @@ RERUN = ('python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py',
 
 
 def refusals(data):
-    """Why DATA's tables may not go in a README (empty when they may)."""
+    """Why DATA's tables may not go in the benchmark docs (empty when they may)."""
     meta, sessions = data['meta'], data['sessions']
     found = []
     if meta.get('only') or meta.get('limit'):
