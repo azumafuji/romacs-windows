@@ -205,6 +205,15 @@ impl Anchors {
         });
     }
 
+    /// Whether an anchor with this insertion type lies exactly at POS.
+    /// Search only its tree, even if many other anchors coincide at POS.
+    #[must_use]
+    pub fn has_at(&self, pos: usize, bias: Bias) -> bool {
+        let pos = narrow(pos);
+        let root = self.index.roots[usize::from(bias == Bias::Right)];
+        self.has_in_range(root, KEEP, (pos, pos))
+    }
+
     /// Whether any anchor lies at positions A..=B.
     #[must_use]
     pub fn any_between(&self, a: usize, b: usize) -> bool {

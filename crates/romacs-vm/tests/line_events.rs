@@ -355,3 +355,71 @@ fn a_native_deletion_declines_when_a_hook_would_run() {
         assert!(declined.starts_with(&format!("(nil {text:?}")), "{hook}: {declined}");
     }
 }
+
+#[test]
+fn contiguous_spans_with_seam_markers_match_the_loop() {
+    let dedup_spans = "(aref (romacs--duplicate-line-events (point-min) (point-max) nil nil nil) 0)";
+    let all = LOOP.replace("(i 3)", "(i 0)");
+    let check = |text: &str, setup: &str, pre: &str| {
+        let native = after(text, setup, dedup_spans, &format!("(progn {pre} (romacs--line-events-delete spans 0))"));
+        assert!(native.starts_with("(t "), "native deletion declined for {setup}: {native}");
+        let expected = after(text, setup, dedup_spans, &format!("(progn {pre} {all})"));
+        assert_eq!(native, expected, "mismatch for {setup} / {pre}");
+    };
+    let quad = "keep\ndup\ndup\ndup\ndup\ndup\n";
+    let setups = [
+        "(list (copy-marker 10) (copy-marker (point-max) t))",
+        "(list (copy-marker 10 t))",
+        "(list (copy-marker 14) (copy-marker 18))",
+        "(list (copy-marker 14 t) (copy-marker 18 t) (copy-marker 22 t))",
+        "(list (copy-marker 10) (copy-marker 10 t) (copy-marker 14) (copy-marker 14 t) \
+               (copy-marker 18 t) (copy-marker 26) (copy-marker 26 t))",
+    ];
+    for pre in ["", "(setq buffer-undo-list t)"] {
+        for setup in setups {
+            check(quad, setup, pre);
+        }
+        check(
+            "a\na\na\nb\na\na\na\n",
+            "(list (copy-marker 3) (copy-marker 5 t) (copy-marker 7 t) (copy-marker 8 t) \
+                   (copy-marker 9) (copy-marker 9 t) (copy-marker 11 t) (copy-marker 15) (copy-marker 15 t))",
+            pre,
+        );
+        check(
+            "pre\nκ\nαβ\nαβ\nαβ\nαβ\nγ\nαβ\nαβ\npost\n",
+            "(progn (narrow-to-region 5 27) \
+               (let ((e (make-overlay 10 16)) (k (make-overlay 10 19))) \
+                 (overlay-put e 'evaporate t) \
+                 (list e k (copy-marker 10) (copy-marker 13 t) (copy-marker 16) \
+                       (copy-marker 20 t) (copy-marker 21) (copy-marker 24 t) (copy-marker (point-max) t))))",
+            pre,
+        );
+    }
+}
+
+/// A left-biased marker at the start of contiguous deletions (such as
+/// `combine-change-calls`'s start marker) must not knock `romacs--line-events-delete`
+/// off its batched path.
+#[cfg(target_os = "linux")]
+#[test]
+fn contiguous_duplicate_apply_stays_batched_with_seam_marker() {
+    let text = "line 1\nline 2\nline 3\nline 4\n".repeat(4_000);
+    let measure = |seam: &str| {
+        let form = format!(
+            "(let* ((spans (aref (romacs--duplicate-line-events 1 (point-max) nil nil nil) 0)) \
+                    (m {seam})) \
+               (setq buffer-undo-list t) \
+               (let ((a (romacs-instructions))) \
+                 (and (romacs--line-events-delete spans 0) (= (buffer-size) 28) \
+                      a (- (romacs-instructions) a))))"
+        );
+        let out = run(&text, &form);
+        out.parse::<f64>().unwrap_or_else(|_| panic!("no instruction counter (got {out})"))
+    };
+    let unmarked = measure("nil");
+    let with_seam = measure("(list (copy-marker 29) (copy-marker (point-max) t))");
+    assert!(
+        with_seam <= 2.0 * unmarked,
+        "left-biased seam marker broke batching: unmarked={unmarked}, with_seam={with_seam}"
+    );
+}

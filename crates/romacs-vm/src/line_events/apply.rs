@@ -2,12 +2,9 @@
 //! `replace--delete-line-spans` loop does, `goto-char` and `delete-region`
 //! span by span, when no Lisp would run between them. What is left out is
 //! the per-deletion bracket that would find nothing to run, decided once
-//! for the spans' cover. A run of deletions no marker lies at goes to the
-//! store in one pass (`Text::delete_spans`), each one's undo record made
-//! first as the kernel makes it, which a marker would add to; a span with
-//! a marker goes through the kernel `delete-region` uses
-//! (`Vm::delete_change`), as does a call's first span, whose undo record
-//! may note the buffer's first change.
+//! for the spans' cover. Batch ordered spans in one store pass, recording
+//! each deletion separately. Use the regular deletion kernel for the first
+//! change and where undo needs marker adjustments.
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
 use crate::prim::Fault;
@@ -89,9 +86,9 @@ impl crate::Vm {
         Ok(())
     }
 
-    /// Delete SPANS from index AT, at most LIMIT of them: a run no marker
-    /// lies at in one store pass, else the span at AT by the kernel. The
-    /// index after the last deleted.
+    /// Batch as many ordered spans as possible, up to LIMIT. If the
+    /// first needs the deletion kernel, do just that one. Return the next
+    /// index in SPANS.
     pub(crate) fn line_spans_some(&mut self, spans: &[usize], at: usize, limit: usize) -> Faulty<usize> {
         let index = self.buffer_index().map_err(Fault::Error)?;
         let run = if self.line_spans_batchable(index) { self.line_spans_run(index, spans, at, limit)? } else { 0 };
@@ -113,27 +110,36 @@ impl crate::Vm {
         b.state.live && b.base == Value::NIL && b.indirect.is_empty() && b.text.treesit.is_empty() && !(recording && b.has_intervals())
     }
 
-    /// Delete the longest run of SPANS from index AT, at most LIMIT and
-    /// covering at most `RUN_BYTES`, none starting before the one before and
-    /// none with a marker in, at the edge of, or between them, in one store
-    /// pass, recording each deletion's undo first: the spans deleted, none
-    /// when AT's has a marker.
+    /// Last permitted end byte in the original text. Stay short of the
+    /// next marker, even in a gap, to bound the anchor work per batch.
+    /// The left-biased marker that combine-change-calls puts at START
+    /// stays put. Only a right-biased marker there needs an undo record.
+    fn line_run_end(&self, index: usize, start: usize, recording: bool) -> usize {
+        let Object::Buffer(b) = &self.objects[index] else { return start };
+        let markers = b.text.store().markers();
+        if recording && markers.has_at(start, romacs_store::Bias::Right) {
+            return start;
+        }
+        let end = start.saturating_add(RUN_BYTES);
+        markers.next_after(start).map_or(end, |pos| end.min(pos - 1))
+    }
+
+    /// Delete the longest ordered run of SPANS from AT in one store pass.
+    /// Return the number batched, with an undo entry per span when recording.
     fn line_spans_run(&mut self, index: usize, spans: &[usize], at: usize, limit: usize) -> Faulty<usize> {
         let recording = self.undo_list_of(index) != Value::TRUE;
         let (mut run, mut gone) = (Vec::new(), (0, 0));
-        let mut cover: Option<(usize, usize)> = None;
+        let mut through = 0;
         for span in spans.chunks_exact(3).skip(at).take(limit) {
             let [start, end, point] = [span[0], span[1], span[2]].map(|n| i64::try_from(n).unwrap_or(i64::MAX));
             if gone.0 >= RUN_BYTES || run.last().is_some_and(|last: &Span| span[0] - 1 < last.chars.start) {
                 break;
             }
             let (a, z) = (self.line_byte(index, start + gone.1)?, self.line_byte(index, end + gone.1)?);
-            let cover_start = cover.map_or(a, |(first_a, _)| first_a);
-            if z.saturating_sub(cover_start) > RUN_BYTES {
-                break;
+            if run.is_empty() {
+                through = self.line_run_end(index, a, recording);
             }
-            let marker_from = cover.map_or(a, |(_, prev_z)| prev_z);
-            if matches!(&self.objects[index], Object::Buffer(b) if b.text.store().markers().any_between(marker_from, z)) {
+            if z > through {
                 break;
             }
             if recording {
@@ -142,7 +148,6 @@ impl crate::Vm {
                 self.record_unmarked_delete(index, start, text, point == end).map_err(Fault::Error)?;
             }
             run.push(Span { bytes: a - gone.0..z - gone.0, chars: span[0] - 1..span[1] - 1 });
-            cover = Some((cover_start, z));
             gone = (gone.0 + (z - a), gone.1 + (end - start));
         }
         if run.is_empty() {
@@ -216,5 +221,38 @@ mod tests {
         assert_eq!(vm.line_spans_run(index, &spans, 0, 10).ok(), Some(0), "oversized first span declines batching");
         assert_eq!(vm.line_spans_some(&spans, 0, 10).ok(), Some(1), "oversized first span falls back to single delete");
         assert_eq!(vm.eval_source("(buffer-string)").and_then(crate::Local::display).unwrap(), "\"x\\ny\\n\"");
+    }
+
+    #[test]
+    fn only_markers_that_need_individual_deletions_end_a_run() {
+        let run_case = |setup: &str| {
+            let mut vm = crate::Vm::new();
+            vm.eval_source(&format!(
+                "(progn (buffer-enable-undo) (setq buffer-undo-list nil) \
+                 (insert \"keep\\ndup\\ndup\\ndup\\ndup\\ndup\\n\") {setup})"
+            ))
+            .unwrap();
+            let index = vm.buffer_index().unwrap();
+            let version = |vm: &crate::Vm| match &vm.objects[index] {
+                crate::data::Object::Buffer(b) => b.text.store().version(),
+                _ => unreachable!("multibyte buffer"),
+            };
+            let before = version(&vm);
+            let spans = [6, 10, 10].repeat(5);
+            let ran = vm.line_spans_run(index, &spans, 0, 10).ok().expect("valid run");
+            let text = vm.eval_source("(buffer-string)").and_then(crate::Local::display).unwrap();
+            (ran, version(&vm) - before, text)
+        };
+        // Each span must still make a separate edit in the store's log.
+        let all = (5, 5, String::from("\"keep\\n\""));
+        assert_eq!(run_case("(defvar m (copy-marker 6))"), all);
+        assert_eq!(run_case("(setq buffer-undo-list t) (defvar m (copy-marker 6))"), all);
+        assert_eq!(run_case("(setq buffer-undo-list t) (defvar m (copy-marker 6 t))"), all);
+        // Undo needs the right-biased marker at the start. Either bias at
+        // the end forces a stop before the next, possibly adjacent, span.
+        assert_eq!(run_case("(defvar m (copy-marker 6 t))").0, 0);
+        assert_eq!(run_case("(defvar m (copy-marker 10))").0, 0);
+        assert_eq!(run_case("(defvar m (copy-marker 10 t))").0, 0);
+        assert_eq!(run_case("(defvar m (copy-marker 14 t))").0, 1);
     }
 }

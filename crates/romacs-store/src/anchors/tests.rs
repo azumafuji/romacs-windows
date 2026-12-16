@@ -160,6 +160,10 @@ fn random_edits_agree_with_a_plain_model() {
             let order: Vec<_> = t.between(0, len).iter().map(|&(_, p, b)| (p, b)).collect();
             assert!(order.is_sorted(), "seed {seed}");
             let probe = r.below(len + 2);
+            for bias in [Bias::Left, Bias::Right] {
+                let present = m.0.iter().any(|&(_, p, b)| p == probe && b == bias);
+                assert_eq!(t.has_at(probe, bias), present, "seed {seed} at({probe}, {bias:?})");
+            }
             let exp_next = m.0.iter().map(|&(_, p, _)| p).filter(|&p| p > probe).min();
             let exp_prev = m.0.iter().map(|&(_, p, _)| p).filter(|&p| p < probe).max();
             assert_eq!(t.next_after(probe), exp_next, "seed {seed} next({probe})");
