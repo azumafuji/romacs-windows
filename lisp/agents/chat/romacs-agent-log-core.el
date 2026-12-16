@@ -267,7 +267,10 @@ Each entry holds an undo list cell, the old composer start and the delta.")
   (at nil :documentation "A marker where its next text goes, before its line's newline.")
   (held 0 :documentation "The line breaks it ended in so far, held until text follows:
 a message ends with no trail of blank lines.")
-  (thinking-folded nil :documentation "Non-nil once a thinking stream has crossed its summary cutoff."))
+  (thinking-folded nil :documentation "Non-nil once a thinking stream has crossed its summary cutoff.")
+  (fence 'out :documentation "Where a text stream's text ends, as last read as Markdown: `out' of
+fenced code, in an open fence that many lists or quotes deep, or nil:
+not known, not read since what may open or close one."))
 
 (defvar-local romacs-agent-log--thinking-display nil
   "This chat buffer's reasoning display mode: `summary', `full' or `hide'.")

@@ -46,19 +46,79 @@ the mark, its first too if it OPENS one: none reads as the answer."
 
 (defun romacs-agent-log--stream-chunk (kind first held body)
   "What BODY, a stream's text of KIND, puts at its end after HELD line
-breaks: at most one blank line parts paragraphs, and its FIRST text,
-the entry's start, has none before it."
-  (let ((parted (cond (first "")
-                      ;; A thinking paragraph's line goes on under its words.
-                      ((and (eq kind 'thinking) (= held 1))
-                       (concat "\n" (romacs-agent-glyph-hang (concat (romacs-agent-glyph 'thinking) " "))))
-                      (t (make-string (min held 2) ?\n))))
-        (body (replace-regexp-in-string "\n\n\n+" "\n\n" body)))
-    (let ((chunk (concat parted (if (eq kind 'thinking)
-                                    (romacs-agent-log--thinking-marks body (or first (>= held 2)))
-                                  body))))
-      (when first (put-text-property 0 1 'romacs-agent-log-entry kind chunk))
-      chunk)))
+breaks; its FIRST text, the entry's start, has none before it.  Thinking
+keeps at most one blank line between paragraphs.  Text keeps its breaks:
+its fenced code may hold more, and `romacs-agent-log--part-paragraphs'
+parts the rest once in the transcript."
+  (let* ((thinking (eq kind 'thinking))
+         (parted (cond (first "")
+                       ;; A thinking paragraph's line goes on under its words.
+                       ((and thinking (= held 1))
+                        (concat "\n" (romacs-agent-glyph-hang (concat (romacs-agent-glyph 'thinking) " "))))
+                       (thinking (make-string (min held 2) ?\n))
+                       (t (make-string held ?\n))))
+         (chunk (concat parted (if thinking
+                                   (romacs-agent-log--thinking-marks
+                                    (replace-regexp-in-string "\n\n\n+" "\n\n" body)
+                                    (or first (>= held 2)))
+                                 body))))
+    (when first (put-text-property 0 1 'romacs-agent-log-entry kind chunk))
+    chunk))
+
+(defun romacs-agent-log--fenced-code (from end)
+  "The fenced code blocks of FROM..END, read as Markdown from FROM, a
+block's start, as (START . STOP) each, the last first, and where END
+is (`romacs-agent-log-stream-fence'): `out' of fenced code, in an open
+fence its depth, or nil when its last line may be a closing fence."
+  (let ((code nil) (at 'out))
+    (pcase-dolist (`(,kind ,start ,stop . ,plist) (romacs-markdown-blocks from end))
+      ;; Fenced: its code after its opening fence.
+      (when (and (eq kind 'code) (< start (car (plist-get plist :body))))
+        (push (cons start stop) code)
+        ;; It reaches the end: open, unless what follows its code, a
+        ;; last line not read as code, may close it.
+        (when (= stop end)
+          (setq at (and (not (string-match-p "[`~]" (buffer-substring-no-properties
+                                                      (cdr (plist-get plist :body)) stop)))
+                        (plist-get plist :depth))))))
+    (cons code at)))
+
+(defun romacs-agent-log--part-paragraphs (stream beg end)
+  "Leave at most one blank line between paragraphs in BEG..END, text just
+streamed into STREAM: its fenced code keeps every blank line, as
+written.  It is read as Markdown only for such a run after what may
+open or close a fence, a fence's mark or, in a fence in a list or
+quote, a line not indented."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char beg)
+      (when (or (re-search-forward "[`~]" end t)
+                (and (natnump (romacs-agent-log-stream-fence stream)) (> (romacs-agent-log-stream-fence stream) 0)
+                     (progn (goto-char beg) (re-search-forward "\n[^ \t\n]" end t))))
+        (setf (romacs-agent-log-stream-fence stream) nil))
+      (let ((runs nil))
+        (goto-char beg)
+        (while (re-search-forward "\n\n\n+" end t)
+          (push (cons (match-beginning 0) (match-end 0)) runs))
+        (when runs
+          (let* ((fence (romacs-agent-log-stream-fence stream))
+                 ;; Code, the last first: known, all of BEG..END or none.
+                 (code (if fence
+                           (and (natnump fence) (list (cons beg end)))
+                         (pcase-let ((`(,blocks . ,at) (romacs-agent-log--fenced-code
+                                                        (or romacs-agent-log-faces--current
+                                                            (romacs-agent-log-stream-start stream))
+                                                        end)))
+                           (setf (romacs-agent-log-stream-fence stream) at)
+                           blocks))))
+            ;; The last first: a run let go moves none before it, and
+            ;; the code before it is what is left of CODE.
+            (pcase-dolist (`(,run . ,stop) runs)
+              ;; The run's first blank line, in code or not.
+              (while (and code (> (caar code) (1+ run))) (pop code))
+              (unless (and code (<= (1+ run) (cdar code)))
+                (delete-region (+ run 2) stop)))))))))
 
 (defun romacs-agent-log--stream-of (kind)
   "The stream of KIND at the end: the one there, or a new one, the other
@@ -190,7 +250,10 @@ coordinate AT when given."
         (when first (romacs-agent-log--stream-open stream))
         (romacs-agent-log--writing
           (save-excursion (goto-char (romacs-agent-log-stream-at stream))
-                          (insert (romacs-agent-log--sealed chunk)))
+                          (let ((beg (point)))
+                            (insert (romacs-agent-log--sealed chunk))
+                            (unless thinking
+                              (romacs-agent-log--part-paragraphs stream beg (point)))))
           (when (and thinking (not (romacs-agent-log-stream-thinking-folded stream)))
             (romacs-agent-log--fold-thinking-stream stream)))
         (when (eq kind 'text) (romacs-agent-log-faces-soon))
