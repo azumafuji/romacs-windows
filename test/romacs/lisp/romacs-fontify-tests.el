@@ -74,7 +74,8 @@
         (romacs-fontify-isolate-delay 60))
     (with-temp-buffer
       (insert "(defun f () t)")
-      (emacs-lisp-mode)
+      (let ((emacs-lisp-mode-hook (remq #'ert--activate-font-lock-keywords emacs-lisp-mode-hook)))
+        (emacs-lisp-mode))
       (font-lock-set-defaults)
       (cl-letf (((symbol-function 'romacs-fontify--wanted-p) (lambda () t)))
         (unwind-protect
@@ -92,7 +93,11 @@
                 (let ((future (aref romacs-fontify--state 2)))
                   (should (eq worker (isolate-future-isolate future)))
                   (isolate-await future 20)
-                  (should (isolate-future-done-p future)))))
+                  (should (isolate-future-done-p future)))
+                (should-not romacs-fontify--refused)
+                (romacs-fontify--region (lambda (&rest _) (ert-fail "No worker block"))
+                                        (point-min) (point-max))
+                (should (text-property-any (point-min) (point-max) 'face 'font-lock-function-name-face))))
           (romacs-fontify--drop)
           (romacs-fontify-tests--stop-workers))))))
 
