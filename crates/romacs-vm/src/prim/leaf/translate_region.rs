@@ -268,8 +268,8 @@ impl Leaf<'_> {
             TranslationTable::Indexed(s) => TableSource::Indexed(s),
             TranslationTable::Live(t) => match self.vm.object_if(*t) {
                 Some(data::Object::String(s) | data::Object::RawString(s)) => {
-                    if s.len() != s.bytes().len() { TableSource::Multibyte(*t, s) }
-                    else { TableSource::Bytes(s.bytes()) }
+                    if s.len() == s.bytes().len() { TableSource::Bytes(s.bytes()) }
+                    else { TableSource::Multibyte(*t, s) }
                 }
                 Some(data::Object::Bytes(bytes)) => TableSource::Bytes(bytes),
                 _ => TableSource::Table(self.vm.char_table_reader(*t)),
