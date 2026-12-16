@@ -2,6 +2,7 @@
 
 use super::{BAR, ERROR_ROWS, FAILED_COLOUR, FAILED_STAGE, Step, filled_cells};
 use romacs_display_protocol::px;
+use romacs_display_protocol::text_animation::{LogoColours, TextAnimation, TextAnimationKind};
 use romacs_layout_input::{
     BandStretches, CursorKinds, Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState,
     FrameChrome, FrameSnapshot, Hscroll, LineWrap, NoFont, PlacedWindowSnapshot, TextSlice,
@@ -20,8 +21,8 @@ fn between(a: [u8; 3], b: [u8; 3]) -> [u8; 3] {
 
 /// What one frame of the screen shows.
 pub(super) struct Shown<'a> {
-    /// Seconds into the logo's motion.
-    pub(super) t: f64,
+    /// The motion setting published by Lisp, once it is available.
+    pub(super) reduced: bool,
     /// The logo's share (at most 1) of the rows the words leave it.
     pub(super) scale: f64,
     /// What startup is doing.
@@ -96,15 +97,24 @@ impl Screen {
         }
     }
 
-    fn logo(&mut self, view: romacs_logo::View, t: f64) {
-        let cells = romacs_logo::frame(view, t);
+    fn logo(&mut self, rows: u32, cell_aspect: f64, still: bool) -> TextAnimation {
+        let view = romacs_logo::View { cols: self.cols as usize, rows: rows as usize, cell_aspect };
+        let cells = romacs_logo::frame(view, 0.0);
         for (i, (ch, colour)) in cells.into_iter().enumerate() {
             if i > 0 && i % view.cols == 0 { self.text.push('\n'); }
             let start = self.text.len();
             self.text.push(ch);
             if let Some(ink) = colour { self.highlight(start, rgb(ink)); }
         }
-        if !self.text.is_empty() { self.text.push_str("\n\n"); }
+        self.text.push_str("\n\n");
+        let mut colours = LogoColours::default();
+        colours.ribbon = Some(colours.mark);
+        // The scene runs at the display's rate. On software, in a small
+        // window or if the GPU refuses it, keep the still text above.
+        TextAnimation {
+            window: 1, top: 0, cols: self.cols, rows, anchor: None, rise: None, row_byte: None,
+            fps: 0, moving: !still, still, kind: TextAnimationKind::LaunchLogo { colours },
+        }
     }
 
     fn centre(&mut self, width: usize) {
@@ -168,8 +178,9 @@ impl Screen {
 
 /// SHOWN in a WIDTH by HEIGHT window of CELL (line height, character
 /// width) cells: the logo, and under it the words over the bar.
-pub(super) fn snapshot(face: &Face, (width, height): (u32, u32), cell: (u32, u32), shown: &Shown<'_>) -> FrameSnapshot {
-    let Shown { t, scale, label, filled, steps, error } = *shown;
+pub(super) fn snapshot(face: &Face, (width, height): (u32, u32), cell: (u32, u32), shown: &Shown<'_>) -> (FrameSnapshot, Option<TextAnimation>) {
+    let Shown { reduced, scale, label, filled, steps, error } = *shown;
+    let still = reduced || error.is_some();
     let (line, char_width) = (cell.0.max(1), cell.1.max(1));
     let cols = (width / char_width).saturating_sub(1).clamp(1, 400);
     let lines = (height / line) as usize;
@@ -182,17 +193,15 @@ pub(super) fn snapshot(face: &Face, (width, height): (u32, u32), cell: (u32, u32
     let error = error.map(|error| wrapped(error, cols.saturating_sub(4) as usize, error_rows)).unwrap_or_default();
     let room = lines.saturating_sub(5 + steps.len() + error.len());
     let mut screen = Screen::new(cols, face);
-    if room > 0 || error.is_empty() {
+    let logo = (room > 0).then(|| {
         let room = u32::try_from(room).unwrap_or(u32::MAX);
-        screen.logo(romacs_logo::View {
-            cols: cols as usize,
-            rows: px::extent64(f64::from(room) * scale).clamp(1, 200) as usize,
-            cell_aspect: (f64::from(char_width) / f64::from(line)).clamp(0.05, 2.0),
-        }, t);
-    }
+        let rows = px::extent64(f64::from(room) * scale).clamp(1, 200);
+        let aspect = (f64::from(char_width) / f64::from(line)).clamp(0.05, 2.0);
+        screen.logo(rows, aspect, still)
+    });
     screen.progress(label, filled, &steps);
     screen.error(&error);
-    screen.frame(width, height)
+    (screen.frame(width, height), logo)
 }
 
 #[test]

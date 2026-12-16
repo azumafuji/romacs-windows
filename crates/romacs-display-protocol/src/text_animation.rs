@@ -56,6 +56,9 @@ pub enum TextAnimationKind {
         epoch: u64,
         colours: LogoColours,
     },
+    /// The launch screen starts at the landing's assembled pose. Its
+    /// fallback is the still logo already laid out by the startup host.
+    LaunchLogo { colours: LogoColours },
     /// A thread in one row whose motion says how a piece of work goes
     /// (`romacs_logo::working`), BEATS its progress, in COLOUR.  A new EPOCH
     /// starts it over; a new WORK or more BEATS go on from where it was.
@@ -112,13 +115,14 @@ impl TextAnimationKind {
     /// a working thread as its cells.
     #[must_use]
     pub fn scened(&self) -> bool {
-        matches!(self, Self::Logo { .. })
+        matches!(self, Self::Logo { .. } | Self::LaunchLogo { .. })
     }
 
     /// Its EPOCH: a new one starts its motion over.
     #[must_use]
     pub fn epoch(&self) -> u64 {
         match *self {
+            Self::LaunchLogo { .. } => 0,
             Self::Logo { epoch, .. } | Self::Working { epoch, .. } | Self::Mark { epoch, .. }
             | Self::RuleSweep { epoch, .. } | Self::Flash { epoch, .. } | Self::Beacon { epoch, .. } => epoch,
         }
@@ -171,7 +175,8 @@ impl TextAnimation {
             TextAnimationKind::Working { work, beats, colour, bead, .. } => {
                 romacs_logo::working::thread(self.cols as usize, work, beats, rgb(colour), rgb(bead), moved)
             }
-            // Drawn over the block, never as cells (`Self::overlay`).
+            // Drawn over the block, leaving its laid-out fallback intact.
+            TextAnimationKind::LaunchLogo { .. } |
             TextAnimationKind::Mark { .. } | TextAnimationKind::RuleSweep { .. }
             | TextAnimationKind::Flash { .. } | TextAnimationKind::Beacon { .. } => vec![],
         }
@@ -305,7 +310,7 @@ fn text_slot(glyph: &FrameGlyph, animation: &TextAnimation) -> Option<DisplaySlo
 /// other kind as it is.
 #[must_use]
 pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<TextAnimation> {
-    if let TextAnimationKind::Logo { .. } = animation.kind {
+    if animation.kind.scened() {
         return Some(animation.clone());
     }
     if animation.still {

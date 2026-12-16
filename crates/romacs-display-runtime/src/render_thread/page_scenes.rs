@@ -183,7 +183,11 @@ impl PageScene {
                           pointer: Option<Point>, renderer: &mut WgpuRenderer) {
         self.pending = None;
         // Only the logo has a scene: any other kind is drawn as its cells.
-        let TextAnimationKind::Logo { epoch, colours, .. } = animation.kind else { self.shown = None; return };
+        let (colours, offset) = match animation.kind {
+            TextAnimationKind::Logo { colours, .. } => (colours, Duration::ZERO),
+            TextAnimationKind::LaunchLogo { colours } => (colours, Duration::from_millis(romacs_logo::landing::ENTRANCE_MS)),
+            _ => { self.shown = None; return; }
+        };
         let Some(block) = block(frame, animation) else { self.shown = None; return };
         // Laid out in the cells as drawn, which may be taller than the
         // frame's character height Lisp sized the braille by.
@@ -192,10 +196,10 @@ impl PageScene {
         let Some(geometry) = landing::geometry(view, block.cell, colours.ribbon.is_some()) else { self.shown = None; return };
         // With motion off the scene shows its targets: the still frame.
         let policy = if animation.still { Policy::Reduced } else { Policy::On };
-        let built = Built { geometry, colours, policy, epoch };
+        let built = Built { geometry, colours, policy, epoch: animation.kind.epoch() };
         self.sync(built, moved, renderer);
         if self.failed { return; }
-        self.scene = self.scene.tick(seconds(moved), true);
+        self.scene = self.scene.tick(seconds(moved) + offset, true);
         if !self.ensure_surfaces(&geometry, renderer) {
             return;
         }

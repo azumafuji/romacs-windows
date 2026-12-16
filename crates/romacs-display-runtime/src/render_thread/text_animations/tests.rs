@@ -295,3 +295,25 @@ fn the_braille_entrance_respects_pause_and_reduced_motion() {
     assert_eq!(animation.cells(0.35), romacs_logo::frame(view, 0.0));
     assert_ne!(animation.cells(0.35), sparks);
 }
+
+#[test]
+fn the_launch_logo_has_no_fallback_clock_and_retires_at_handoff() {
+    let mut animations = TextAnimations::default();
+    let now = Instant::now();
+    let mut launch = logo(true, 0);
+    launch.kind = TextAnimationKind::LaunchLogo { colours: LogoColours::default() };
+    launch.fps = 0;
+    animations.replace(vec![(0, launch)]);
+    assert_eq!(animations.deadline(now), None, "no GPU placement, no frame demand");
+    let mut scene = PageScene::new();
+    scene.shown = Some(kurbo::Rect::new(0.0, 0.0, 200.0, 180.0));
+    animations.running.get_mut(&0).unwrap().scene = Some(scene);
+    assert!(animations.tick(now));
+    animations.occlude(true);
+    assert_eq!(animations.deadline(now), None);
+    animations.occlude(false);
+    assert!(animations.tick(now));
+    animations.replace(vec![]);
+    assert_eq!(animations.deadline(now), None);
+    assert_eq!(animations.take_retired().len(), 1);
+}

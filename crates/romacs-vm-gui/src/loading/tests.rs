@@ -87,7 +87,7 @@ fn loading_steps() -> [Step; 2] {
 fn the_screen_says_what_startup_does_over_its_bar() {
     let face = face();
     let steps = loading_steps();
-    let frame = snapshot(&face, (800, 600), (20, 10), &Shown { t: 0.0, scale: 1.0, label: "Loading your init: org", filled: 0.5, steps: &steps, error: None });
+    let (frame, _) = snapshot(&face, (800, 600), (20, 10), &Shown { reduced: false, scale: 1.0, label: "Loading your init: org", filled: 0.5, steps: &steps, error: None });
     let text = &frame.windows[0].snapshot.text.utf8;
     assert!(text.contains("Loading your init: org"));
     let width = BAR as usize;
@@ -100,7 +100,7 @@ fn the_screen_says_what_startup_does_over_its_bar() {
     let long = format!("{}\n{}", "e".repeat(600), "f".repeat(20));
     for (width, height) in [(1280, 900), (800, 600), (1600, 1000), (640, 1400)] {
         for (steps, error) in [(&[][..], None), (&steps[..], Some(long.as_str()))] {
-            let frame = snapshot(&face, (width, height), cell, &Shown { t: 0.0, scale: 1.0, label: "x", filled: 0.0, steps, error });
+            let (frame, _) = snapshot(&face, (width, height), cell, &Shown { reduced: false, scale: 1.0, label: "x", filled: 0.0, steps, error });
             let rows = frame.windows[0].snapshot.text.utf8.lines().count();
             assert!(u32::try_from(rows).expect("rows") * cell.0 <= height, "{width}x{height}: {rows} rows of {} px", cell.0);
         }
@@ -116,7 +116,7 @@ fn the_screen_draws_every_character_in_its_faces_own_font() {
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let cell = engine.frame_metrics(&face).unwrap();
     let steps = loading_steps();
-    let screen = snapshot(&face, (1280, 900), cell, &Shown { t: 0.0, scale: 1.0, label: "Loading your init: org", filled: 0.5,
+    let (screen, _) = snapshot(&face, (1280, 900), cell, &Shown { reduced: false, scale: 1.0, label: "Loading your init: org", filled: 0.5,
                                                            steps: &steps, error: None });
     let (frame, _) = engine.layout_frame(&std::rc::Rc::new(screen.clone()), 1, None).unwrap();
     let drawn: Vec<(char, bool)> = frame.char_fonts.iter().flat_map(|(id, chars)| {
@@ -143,7 +143,7 @@ fn a_failed_startup_says_where_and_why_and_its_bar_stops() {
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(report.now(), failed, "nothing moves once startup failed");
     let face = face();
-    let frame = snapshot(&face, (800, 600), (20, 10), &Shown { t: 0.0, scale: 1.0, label: &failed.label, filled: failed.filled,
+    let (frame, _) = snapshot(&face, (800, 600), (20, 10), &Shown { reduced: false, scale: 1.0, label: &failed.label, filled: failed.filled,
                                                                steps: &failed.steps, error: failed.error.as_deref() });
     let text = &frame.windows[0].snapshot.text.utf8;
     let (failed_at, error_at) = (text.find("✗ Starting Lisp").expect("the failed step"), text.find("lisp/session/").expect("the error"));
@@ -175,7 +175,7 @@ fn a_short_window_shows_a_failure_s_words_before_the_logo() {
     let error = format!("{}\nNo such file or directory", "x".repeat(300));
     for lines in [4, 5, 8, 10] {
         let height = lines * cell.0;
-        let frame = snapshot(&face, (800, height), cell, &Shown { t: 0.0, scale: 1.0, label: FAILED, filled: 0.1, steps: &steps,
+        let (frame, _) = snapshot(&face, (800, height), cell, &Shown { reduced: false, scale: 1.0, label: FAILED, filled: 0.1, steps: &steps,
                                                                  error: Some(&error) });
         let text = &frame.windows[0].snapshot.text.utf8;
         let rows = text.lines().count();
@@ -193,4 +193,28 @@ fn an_error_wraps_to_the_screen_and_stops_at_its_rows() {
     assert_eq!(wrapped(&"x".repeat(25), 10, 2), ["x".repeat(10), format!("{}…", "x".repeat(9))]);
     assert_eq!(wrapped("ab\ncd\nef", 4, 2), ["ab", "cd…"]);
     assert_eq!(wrapped("abc", 0, 8), ["a", "b", "c"]);
+}
+
+#[test]
+fn the_launch_scene_covers_only_the_logo_and_stops_for_reduced_motion_or_failure() {
+    let face = face();
+    let mut shown = Shown { reduced: false, scale: 1.0, label: "Loading your init", filled: 0.25, steps: &[], error: None };
+    let (screen, logo) = snapshot(&face, (800, 600), (20, 10), &shown);
+    let logo = logo.expect("the logo fits");
+    assert!(logo.kind.scened() && logo.moving && !logo.still);
+    assert_eq!(logo.fps, 0, "software and GPU refusal keep the laid-out still");
+    let text = &screen.windows[0].snapshot.text.utf8;
+    assert_eq!(text.lines().nth(logo.rows as usize + 1).unwrap().trim(), shown.label);
+    shown.label = "Restoring buffers";
+    shown.scale = 0.8;
+    let (_, resized) = snapshot(&face, (600, 400), (20, 10), &shown);
+    assert!(logo.continues(&resized.unwrap()), "resize and progress keep the clock");
+    for (reduced, error) in [(true, None), (false, Some("Startup error"))] {
+        shown.reduced = reduced;
+        shown.error = error;
+        let (_, frozen) = snapshot(&face, (800, 600), (20, 10), &shown);
+        let frozen = frozen.unwrap();
+        assert!(frozen.still && !frozen.moving);
+    }
+    assert!(snapshot(&face, (800, 80), (20, 10), &shown).1.is_none());
 }

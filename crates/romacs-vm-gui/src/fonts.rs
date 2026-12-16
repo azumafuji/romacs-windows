@@ -307,6 +307,7 @@ impl romacs_vm::DisplayHost for Display {
         if let Some(hook) = &mut self.alpha_hook { hook(frame, alpha, limit); }
     }
     fn set_visual_config(&mut self, config: &romacs_display_protocol::VisualConfig) {
+        crate::loading::motion_reduced(config.motion.reduced);
         if let Some(hook) = &mut self.visual_hook { hook(config); }
     }
     fn lose_device(&mut self) -> bool {

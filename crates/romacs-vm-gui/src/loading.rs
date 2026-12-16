@@ -1,10 +1,8 @@
 //! The launch screen: from the window's first moment until the session's
-//! first frame, the Romacs logo (`romacs_logo`) as the *Romacs* landing draws
-//! it, what startup is doing, and a bar of how far it got.  The host paints
-//! it on a thread of its own before any VM can.  Its light sweeps at 25
-//! frames a second where the display animates
-//! (`presentation::display_animates`); elsewhere (every headless harness) the
-//! screen is painted again only when its words or its bar change.
+//! first frame. The host lays out the still logo, startup messages and
+//! progress on their own thread before any VM can. The render thread
+//! draws the landing scene over the logo's cells from its assembled pose.
+//! A progress change replaces the text without restarting the motion.
 //!
 //! Progress is reported, never guessed.  Every startup phase
 //! (`startup::mark_phase`) and every step Lisp reports
@@ -30,10 +28,8 @@ use std::time::{Duration, Instant};
 /// What a first launch says while it builds its world.
 pub const FIRST_START: &str = "Preparing Romacs (first start)...";
 
-/// The screen's frame interval.
+/// How often the painter checks for new progress or a resize.
 const PERIOD: Duration = Duration::from_millis(40);
-/// How often a screen that does not animate looks for news.
-const STILL_PERIOD: Duration = Duration::from_millis(100);
 /// The bar's end until the session's first frame takes over.
 const CAP: f64 = 0.97;
 /// With no launch measured yet, the seconds at which the bar is half full:
@@ -109,6 +105,7 @@ struct Step {
 /// What startup reported so far, while the screen shows.
 struct Report {
     began: Instant,
+    reduced: bool,
     expected: Profile,
     seen: Vec<(String, f64)>,
     counts: HashMap<String, u32>,
@@ -127,7 +124,7 @@ fn report() -> std::sync::MutexGuard<'static, Option<Report>> {
 
 impl Report {
     fn new(expected: Profile) -> Self {
-        Self { began: Instant::now(), expected, seen: vec![], counts: HashMap::new(), label: "Opening the world".to_owned(), steps: vec![], failed: None }
+        Self { began: Instant::now(), reduced: false, expected, seen: vec![], counts: HashMap::new(), label: "Opening the world".to_owned(), steps: vec![], failed: None }
     }
 
     /// STAGE reached, now at LABEL (empty: the words stay); a step that
@@ -167,9 +164,15 @@ impl Report {
     /// What the screen says now.
     fn now(&self) -> Now {
         let elapsed = self.failed.as_ref().map_or_else(|| self.began.elapsed().as_secs_f64(), |(at, _)| *at);
-        Now { label: self.label.clone(), filled: fraction(&self.expected, &self.seen, elapsed), steps: self.steps.clone(),
+        Now { reduced: self.reduced, label: self.label.clone(), filled: fraction(&self.expected, &self.seen, elapsed), steps: self.steps.clone(),
               error: self.failed.as_ref().map(|(_, error)| error.clone()) }
     }
+}
+
+/// Follow the same motion preference as the session as soon as Lisp
+/// publishes it. A session past its first frame has no report.
+pub(crate) fn motion_reduced(reduced: bool) {
+    if let Some(report) = report().as_mut() { report.reduced = reduced; }
 }
 
 /// Startup reached STAGE, now at LABEL (empty: the words stay).  Nothing
@@ -217,6 +220,7 @@ impl Report {
 /// What the screen says at one moment.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Now {
+    reduced: bool,
     label: String,
     /// The bar, 0 to 1.
     filled: f64,
@@ -229,7 +233,7 @@ impl Now {
     /// Whether NEXT shows what this does: the same words and steps, the
     /// bar at the same cell.
     fn looks_like(&self, next: &Self) -> bool {
-        self.label == next.label && self.steps == next.steps && self.error == next.error && filled_cells(self.filled, BAR) == filled_cells(next.filled, BAR)
+        self.reduced == next.reduced && self.label == next.label && self.steps == next.steps && self.error == next.error && filled_cells(self.filled, BAR) == filled_cells(next.filled, BAR)
     }
 }
 
@@ -247,7 +251,7 @@ pub fn profile_path() -> Option<PathBuf> {
 
 /// Interruptible stop signal shared between [`Loading`] and the painter thread,
 /// so [`Loading::finish`] wakes the painter immediately instead of blocking up
-/// to [`STILL_PERIOD`] in `thread::sleep`.
+/// to [`PERIOD`] in `thread::sleep`.
 #[derive(Clone, Default)]
 struct Stop(Arc<(Mutex<bool>, Condvar)>);
 
@@ -374,7 +378,7 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    fn paint(&mut self, presentation: u64, size: (u32, u32), t: f64, now: &Now) -> Result<(), String> {
+    fn paint(&mut self, presentation: u64, size: (u32, u32), now: &Now) -> Result<(), String> {
         let engine = match &mut self.engine {
             Some(engine) => engine,
             None => self.engine.insert(crate::bundled_fonts::layout_engine()?),
@@ -384,14 +388,19 @@ impl Painter<'_> {
         let mut tries = 0;
         loop {
             let shown = Shown {
-                t, scale: *scale, label: &now.label, filled: now.filled, steps: &now.steps,
+                reduced: now.reduced, scale: *scale, label: &now.label, filled: now.filled, steps: &now.steps,
                 error: now.error.as_deref(),
             };
-            let screen = std::rc::Rc::new(snapshot(self.face, size, cell, &shown));
+            let (screen, logo) = snapshot(self.face, size, cell, &shown);
             let length = screen.windows[0].snapshot.text.utf8.len();
-            let (frame, ends) = engine.layout_frame(&screen, presentation, None)?;
+            let (frame, ends) = engine.layout_frame(&std::rc::Rc::new(screen), presentation, None)?;
             tries += 1;
-            if tries > 5 || ends.first().is_none_or(|end| end.visible_end > length) { return self.sender.submit(frame); }
+            if tries > 5 || ends.first().is_none_or(|end| end.visible_end > length) {
+                // Animation keys for Lisp windows include the window id.
+                // The host's own logo uses zero until the first session paint.
+                let animations = logo.into_iter().map(|logo| (0, logo)).collect();
+                return self.sender.submit_scene(frame, vec![], animations, false);
+            }
             *scale *= 0.88;
         }
     }
@@ -401,32 +410,21 @@ impl Painter<'_> {
         let sender = self.sender;
         // The window's size as the compositor made it, once it says.
         let size = || sender.window_size(INITIAL_FRAME).unwrap_or(initial);
-        let (mut t, mut presentation, mut shown) = (0.0, 1, size());
+        let (mut presentation, mut shown) = (1, size());
         let mut now = view().unwrap_or_default();
-        let painted = self.paint(presentation, shown, t, &now);
+        let painted = self.paint(presentation, shown, &now);
         first_frame(&painted, first_tx);
         // A first frame that failed may still have been submitted.
         if painted.is_err() { return presentation + 1; }
-        let mut last = Instant::now();
-        while !stopped.is_stopped() {
-            let animates = crate::presentation::display_animates(sender);
-            if stopped.wait_timeout(if animates == Some(true) { PERIOD } else { STILL_PERIOD }.saturating_sub(last.elapsed())) { break; }
-            // The adapter is chosen as the first frame paints.
-            if animates.is_none() { last = Instant::now(); continue; }
-            let dt = last.elapsed().min(Duration::from_millis(80)).as_secs_f64();
-            last = Instant::now();
+        while !stopped.wait_timeout(PERIOD) {
             let (next, size_now) = (view().unwrap_or_default(), size());
-            if animates == Some(true) {
-                t += dt;
-            } else if now.looks_like(&next) && size_now == shown {
-                continue;
-            }
+            if now.looks_like(&next) && size_now == shown { continue; }
             (now, shown) = (next, size_now);
             // Counted before it is painted: a frame submitted and not
             // rendered in time still holds its presentation.
             presentation += 1;
             submitted.store(presentation + 1, std::sync::atomic::Ordering::SeqCst);
-            if self.paint(presentation, shown, t, &now).is_err() { break; }
+            if self.paint(presentation, shown, &now).is_err() { break; }
             // Paced by the renderer: the next frame waits for this one, a
             // slow one only slows the motion. In slices, so a stop (the
             // session's first frame) ends the wait at once rather than
