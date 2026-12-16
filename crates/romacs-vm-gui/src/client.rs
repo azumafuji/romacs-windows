@@ -30,14 +30,14 @@ const LOCAL_ENV: [&str; 12] = ["PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLUMNS",
 
 /// Whether ARGV makes this process a client rather than a session.
 pub fn selected(argv: &[String]) -> bool {
-    let mut args = argv.iter();
-    while let Some(arg) = args.next() {
+    let mut remaining = argv.iter();
+    while let Some(arg) = remaining.next() {
         match arg.as_str() {
             "--" | "--batch" => break,
             "--server" => return true,
             flag if flag.starts_with("--server=") => return true,
             flag if VALUED.contains(&flag) || crate::startup::StartupOption::parse(flag).is_some() => {
-                args.next();
+                remaining.next();
             }
             _ => {}
         }
