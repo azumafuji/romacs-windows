@@ -6,7 +6,7 @@
 //! numbers, or mini-window splicing use `ShownText`.
 use crate::annotations::AnnotatedBuffer;
 use crate::data::Object;
-use crate::display::{FaceTable, ShownText, TableRef};
+use crate::display::{FaceTable, OverlayCursor, ShownText, TableRef};
 use crate::known::Known;
 use crate::properties::Key;
 use crate::text::{Text, TextBody};
@@ -64,7 +64,7 @@ struct ViewFaces<'a> {
     /// Whether the buffer has overlays to read, and those read last.
     overlaid: bool,
     // CELL(Plain)
-    overlays: RefCell<(Range<usize>, Vec<crate::display::FaceOverlay>)>,
+    overlays: RefCell<(Range<usize>, OverlayCursor)>,
     // CELL(Plain)
     missing: RefCell<Vec<Vec<Value>>>,
     /// The handles found so far, by the layers' hash (`layers_hash`), then
@@ -98,7 +98,7 @@ struct PropCursor<'a> {
 
 impl<'a> ViewFaces<'a> {
     fn runs(&self, range: Range<usize>, out: &mut Vec<FaceRun>) {
-        let overlays = self.overlays_over(&range);
+        let mut overlays = self.overlays_over(&range);
         let key = crate::store_val::store_key(Key::FACE);
         let mut at = range.start;
         while at < range.end {
@@ -106,12 +106,12 @@ impl<'a> ViewFaces<'a> {
             let end = run_end.min(range.end);
             let text = set.and_then(|set| set.get(key)).map(|p| self.vm.store_pool.resolve(&p.value)).filter(|&face| face != Value::NIL);
             while at < end {
-                let (face, next) = if overlays.is_empty() {
-                    (text.map_or(FaceHandle(0), |face| self.handle(&[face])), end)
-                } else {
-                    let (mut layers, next) = crate::display::overlay_layers(&overlays, end, at);
+                let (face, next) = if let Some(cursor) = &mut overlays {
+                    let (mut layers, next) = cursor.layers_at(at, end);
                     layers.extend(text);
                     (self.handle(&layers), next)
+                } else {
+                    (text.map_or(FaceHandle(0), |face| self.handle(&[face])), end)
                 };
                 match out.last_mut() {
                     _ if face.0 == 0 => {}
@@ -123,27 +123,24 @@ impl<'a> ViewFaces<'a> {
         }
     }
 
-    /// The overlays `overlays_in` finds over a span holding RANGE: those
-    /// read for the last span when it holds RANGE, else those of a span
-    /// of RANGE and a couple of kilobytes either side, so the rows of a
-    /// query read them once.
-    fn overlays_over(&self, range: &Range<usize>) -> std::cell::Ref<'_, Vec<crate::display::FaceOverlay>> {
+    /// Reuse the cursor across rows. On a miss, fetch RANGE and 512 bytes
+    /// either side so nearby rows share the same overlay visit.
+    fn overlays_over(&self, range: &Range<usize>) -> Option<std::cell::RefMut<'_, OverlayCursor>> {
         const AROUND: usize = 512;
-        if self.overlaid {
-            let mut read = self.overlays.borrow_mut();
-            if !(read.0.start <= range.start && range.end <= read.0.end) {
-                let span = range.start.saturating_sub(AROUND)..range.end.saturating_add(AROUND).min(self.text.len_bytes());
-                *read = (span.clone(), self.overlays_in(span));
-            }
+        if !self.overlaid { return None; }
+        let mut read = self.overlays.borrow_mut();
+        if !(read.0.start <= range.start && range.end <= read.0.end) {
+            let span = range.start.saturating_sub(AROUND)..range.end.saturating_add(AROUND).min(self.text.len_bytes());
+            *read = (span.clone(), self.overlays_in(span));
         }
-        std::cell::Ref::map(self.overlays.borrow(), |(_, overlays)| overlays)
+        (!read.1.is_empty()).then(|| std::cell::RefMut::map(read, |(_, cursor)| cursor))
     }
 
     /// The overlays over RANGE that apply to the window, with their faces,
     /// as a full build's `ElementFaces::new` finds them: read from their own properties,
     /// since a plain view's overlays have no `category' and no
     /// `char-property-alias-alist' renames one (`Vm::is_plain_for_query`).
-    fn overlays_in(&self, range: Range<usize>) -> Vec<crate::display::FaceOverlay> {
+    fn overlays_in(&self, range: Range<usize>) -> OverlayCursor {
         let (text, mut out) = (self.text, vec![]);
         let [face, window, priority] = self.keys;
         text.store().overlays().visit_in(text.overlay_owner, range.start, range.end, false, range.end == text.len_bytes(), &mut |id, start, end| {
@@ -156,7 +153,7 @@ impl<'a> ViewFaces<'a> {
             let item = crate::overlay_order::SortItem { overlay, start, end, priority, secondary, inserted: o.inserted };
             out.push((item, get(face)));
         });
-        out
+        OverlayCursor::new(out)
     }
 
     /// The end of the property run at AT and its properties: from the

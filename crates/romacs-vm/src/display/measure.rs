@@ -1,19 +1,16 @@
 //! Element face resolution and host measurement adapters.
-use super::{FaceOverlay, FaceTable, Graph, WindowFaces, face_of_attrs, overlay_layers};
-use crate::{Result, Value, Vm, coordinates::{ByteOffset, CharOffset, text_count}, data::Object, overlay_order::SortItem, prim::FaceKey, properties::Key};
+use super::{FaceTable, Graph, OverlayCursor, WindowFaces, face_of_attrs};
+use crate::{Result, Value, Vm, coordinates::{ByteOffset, CharOffset, text_count}, data::Object, prim::FaceKey, properties::Key};
 use romacs_face::{Attribute, BoundedDatum, Slot as FaceSlot, Value as FaceValue};
 use romacs_layout_input::{Face, FaceHandle, FaceRun, MeasureInput, TextSlice};
 use std::collections::HashMap;
 
-/// What a window's display elements read for their faces: its buffer,
-/// the overlays there with a `face` that apply to it, in increasing
-/// priority, and the buffer face's layers and realized face from byte
-/// RUN.0 to RUN.1; with the faces realized for them.
+/// A window's face sources and the layers and realized face of its
+/// current buffer run, from byte RUN.0 to RUN.1.
 pub(super) struct ElementFaces {
     buffer: Value,
     face: Value,
-    /// The face overlays over the span, each with its sort item and range.
-    overlays: Vec<FaceOverlay>,
+    overlays: OverlayCursor,
     /// The text whose property runs bound RUN.
     end: usize,
     /// The misspelled words over the span (`crate::spell_frames`).
@@ -29,17 +26,10 @@ pub(super) struct ElementFaces {
 }
 
 impl ElementFaces {
-    /// The region over RANGE in FACE, as simple.el's region overlay
-    /// (`redisplay--update-region-highlight`): priority (nil . 100), so it
-    /// is merged among the overlays as GNU sorts them.
     pub(super) fn add_region(&mut self, range: std::ops::Range<usize>, face: Value) {
-        let item = SortItem { overlay: Value::NIL, start: range.start, end: range.end, priority: 0, secondary: 100, inserted: u64::MAX };
-        self.overlays.push((item, face));
+        self.overlays.add_region(range, face);
+        self.run.1 = 0;
     }
-
-    /// The layers covering AT, ordered by priority, and the first byte
-    /// at which an overlay can join or leave that set.
-    fn layers_at(&self, at: usize) -> (Vec<Value>, usize) { overlay_layers(&self.overlays, self.end, at) }
 
     /// For WINDOW's BUFFER over the bytes SPAN.
     pub(super) fn new(vm: &mut Vm, window: Value, buffer: Value, span: std::ops::Range<usize>) -> Result<Self> {
@@ -62,7 +52,7 @@ impl ElementFaces {
         let plain = vm.annotation_variable("default-text-properties") == Value::NIL
             && !aliases.into_iter().any(|entry| vm.cons_pair(entry).is_ok_and(|(key, _)| key == face));
         let spell = vm.spell_paint(buffer, span);
-        Ok(ElementFaces { buffer, face, overlays, end, spell,
+        Ok(ElementFaces { buffer, face, overlays: OverlayCursor::new(overlays), end, spell,
             run: (0, 0, FaceHandle(0), vec![]), plain, merged: HashMap::new(), layered: HashMap::new(), extended: HashMap::new() })
     }
 }
@@ -125,7 +115,7 @@ impl Vm {
         };
         if !(sources.run.0..sources.run.1).contains(&at) {
             // face_at_buffer_position sorts the overlays covering AT.
-            let (mut layers, mut next) = sources.layers_at(at);
+            let (mut layers, mut next) = sources.overlays.layers_at(at, sources.end);
             let (text_face, text_next) = self.text_face_at(sources, at, next)?;
             next = text_next;
             // A misspelling shows over its text's face, under the overlays.

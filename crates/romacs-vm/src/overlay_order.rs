@@ -21,7 +21,7 @@ pub(crate) struct SortItem {
 
 /// `ITREE_FOREACH`'s ascending order: by start, and among equal starts the
 /// latest inserted first (`itree_insert_node` goes left on a tie).
-fn tree_order<T>(items: &mut [T], key: impl Fn(&T) -> SortItem) {
+pub(crate) fn tree_order<T>(items: &mut [T], key: impl Fn(&T) -> SortItem) {
     items.sort_by_key(|item| { let k = key(item); (k.start, std::cmp::Reverse(k.inserted)) });
 }
 
@@ -30,6 +30,11 @@ fn tree_order<T>(items: &mut [T], key: impl Fn(&T) -> SortItem) {
 /// `overlays_in`'s tree order.
 pub(crate) fn sort_overlays<T: Copy>(mut items: Vec<T>, key: impl Fn(&T) -> SortItem) -> Vec<T> {
     tree_order(&mut items, &key);
+    sort_tree_items(items, key)
+}
+
+/// GNU's precedence merge for items already in `tree_order`.
+pub(crate) fn sort_tree_items<T: Copy>(items: Vec<T>, key: impl Fn(&T) -> SortItem) -> Vec<T> {
     merge_sort(items, &|a: &T, b: &T| compare_overlays(&key(a), &key(b)))
 }
 

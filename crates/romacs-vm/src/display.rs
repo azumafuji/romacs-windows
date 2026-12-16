@@ -28,7 +28,7 @@ mod redisplay;
 mod shown_text;
 
 pub use display_trigger::{DisplayAcceptance, Staleness};
-pub(crate) use faces::{FaceOverlay, FaceTable, TableRef, WindowFaces, overlay_layers};
+pub(crate) use faces::{FaceTable, OverlayCursor, TableRef, WindowFaces};
 pub(crate) use mini_window::{buffer_of, shown_end};
 pub(crate) use shown_text::{Laid, ShownText};
 

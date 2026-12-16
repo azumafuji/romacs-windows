@@ -1,6 +1,6 @@
 //! Face tables, face realization from Lisp lface vectors, and attribute
 //! conversion to layout `Face` values.
-use crate::{Result, Value, Vm, data::{self, Object}, overlay_order::SortItem};
+use crate::{Result, Value, Vm, data::{self, Object}};
 use romacs_face::{
     Attribute, BoundedDatum, FaceDef, LispGraph, LiveView, NodeView,
     Slot as FaceSlot, Value as FaceValue,
@@ -9,7 +9,9 @@ use romacs_display_protocol::px;
 use romacs_layout_input::{Face, FaceHandle};
 
 mod attributes;
+mod overlays;
 mod tables;
+pub(crate) use overlays::OverlayCursor;
 pub(crate) use tables::{TableRef, Tables};
 pub(super) use attributes::face_of_attrs;
 
@@ -116,27 +118,6 @@ impl WindowFaces {
         faces[0] = self.default.clone();
         faces
     }
-}
-
-/// The sort item carries the overlay's byte bounds and priority.
-pub(crate) type FaceOverlay = (SortItem, Value);
-
-/// The faces of OVERLAYS covering AT, the highest priority first, and
-/// the first byte after AT, at most END, where one starts or ends.
-pub(crate) fn overlay_layers(overlays: &[FaceOverlay], end: usize, at: usize) -> (Vec<Value>, usize) {
-    let mut next = end.max(at + 1);
-    let mut covering = Vec::new();
-    for &(item, face) in overlays {
-        if at < item.start {
-            next = next.min(item.start);
-        } else if at < item.end {
-            next = next.min(item.end);
-            covering.push((item, face));
-        }
-    }
-    let layers = crate::overlay_order::sort_overlays(covering, |o| o.0).into_iter().rev()
-        .map(|(_, face)| face).filter(|&face| face != Value::NIL).collect();
-    (layers, next)
 }
 
 pub(super) struct Graph<'a>(pub(super) &'a Vm);
