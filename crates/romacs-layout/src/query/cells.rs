@@ -63,34 +63,34 @@ impl Pass<'_, '_> {
     /// Include a row past the screen so an offscreen point or the end of
     /// the slice cannot look like the end of the buffer. A visible
     /// newline costs at least one row even if it is the entire line.
-    pub(super) fn project(&self, start: usize, limit: usize, rows: usize, kept: &mut Kept) -> Option<std::ops::Range<usize>> {
+    pub(super) fn project(&self, start: usize, limit: usize, rows: usize, kept: &mut Kept) -> Result<Option<std::ops::Range<usize>>, String> {
         // An empty tail would bypass the check of the first line.
         if start >= limit || rows == 0 || self.ctx.width == 0
             || self.ctx.hscroll.rows != 0 || self.ctx.hscroll.point_row != 0
-        { return None; }
+        { return Ok(None); }
         let head = super::line_start(self.view, start);
-        let (cols, _) = self.columns(limit - head, &self.context(head, false), kept)?;
+        let Some((cols, _)) = self.columns(limit - head, &self.context(head, false), kept) else { return Ok(None) };
         let left = head + ((start - head) / cols).saturating_sub(1) * cols;
         let (mut line, mut from) = (head, start);
         let mut remaining = rows.saturating_add(1);
         while from < limit {
             let end = self.view.newline_after(from, limit).unwrap_or(limit);
-            if !self.view.plain_ascii(line..end) { return None; }
+            if !self.view.plain_ascii(line..end)? { return Ok(None); }
             let bytes = end - from;
             let budget = cols.saturating_mul(remaining);
-            if budget < bytes { return Some(left..from + budget); }
+            if budget < bytes { return Ok(Some(left..from + budget)); }
             if end == limit { break; }
             remaining -= bytes.div_ceil(cols).max(1);
             line = end + 1;
             from = line;
-            if remaining == 0 { return (left > head || from < limit).then_some(left..from); }
+            if remaining == 0 { return Ok((left > head || from < limit).then_some(left..from)); }
         }
-        (left > head).then_some(left..limit)
+        Ok((left > head).then_some(left..limit))
     }
 
     pub(super) fn cells(&mut self, span: ViewSpan<'_>, context: &Context, kept: &mut Kept) -> Result<Option<Box<Cells>>, String> {
         let len = span.end - span.start;
-        if len <= 256 || !self.view.plain_ascii(span.start..span.end) { return Ok(None); }
+        if len <= 256 || !self.view.plain_ascii(span.start..span.end)? { return Ok(None); }
         let Some((columns, cell)) = self.columns(len, context, kept) else { return Ok(None) };
         let count = (span.end - span.start).div_ceil(columns);
         let sample = ViewSpan { start: span.start + (count - 2) * columns, ..span };

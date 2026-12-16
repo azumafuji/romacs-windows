@@ -61,12 +61,12 @@ impl<V: Value> Inputs<V> {
     }
 }
 
-struct Query<'r, V> {
+struct Query<'r, V, F> {
     cache: &'r mut Samples<V>,
-    budget: &'r mut usize,
+    permit: F,
 }
 
-impl<V: Value> Query<'_, V> {
+impl<V: Value, F: FnMut() -> bool> Query<'_, V, F> {
     fn visit(&mut self, into: &mut Inputs<V>, node: &Part<'_, V>) -> Option<()> {
         if node.summary().changed_mask & keys_mask(&into.keys) == 0 { return into.add(node); }
         if node.count() < MIN_RUNS { return self.collect(into, node); }
@@ -79,14 +79,21 @@ impl<V: Value> Query<'_, V> {
         }
         let mut here = Inputs::new(into.keys);
         self.collect(&mut here, node)?;
-        let nodes = here.sets.iter().map(|(_, rep)| rep.clone()).collect();
-        let entry = Entry { branch: node.weak(), keys: here.keys, nodes };
-        self.cache.0.get_or_insert_with(Box::default).insert(slot, entry);
+        // A later small subtree must not evict a large sibling. After a
+        // change along the opposite spine that sibling may be needed whole.
+        let cache = self.cache.0.get_or_insert_with(Box::default);
+        // A shorter revision of the same root can replace a snapshot.
+        // Equal priorities allow eviction, never a cache hit.
+        let prior = cache.get(&slot).and_then(|old| old.branch.priority_and_count());
+        if prior.is_none_or(|(id, count)| id == node.id() || count <= node.count()) {
+            let nodes = here.sets.iter().map(|(_, rep)| rep.clone()).collect();
+            cache.insert(slot, Entry { branch: node.weak(), keys: here.keys, nodes });
+        }
         here.sets.into_iter().try_for_each(|(set, rep)| into.insert(&set, || rep))
     }
 
     fn collect(&mut self, into: &mut Inputs<V>, node: &Part<'_, V>) -> Option<()> {
-        *self.budget = self.budget.checked_sub(1)?;
+        (self.permit)().then_some(())?;
         into.add(node)?;
         node.children().try_for_each(|child| self.visit(into, &child))
     }
@@ -99,11 +106,23 @@ impl<V: Value> Samples<V> {
     pub fn in_range(
         &mut self, runs: &Runs<PropSet<V>>, range: Range<usize>, keys: [Key; 2], budget: &mut usize,
     ) -> Option<impl ExactSizeIterator<Item = PropSet<V>> + use<V>> {
+        self.in_range_while(runs, range, keys, &mut || {
+            let Some(left) = budget.checked_sub(1) else { return false };
+            *budget = left;
+            true
+        })
+    }
+
+    /// As in [`Self::in_range`], asking PERMIT before each uncached
+    /// step. A stopped walk retains completed subtrees, never a partial set.
+    pub fn in_range_while(
+        &mut self, runs: &Runs<PropSet<V>>, range: Range<usize>, keys: [Key; 2], permit: &mut dyn FnMut() -> bool,
+    ) -> Option<impl ExactSizeIterator<Item = PropSet<V>> + use<V>> {
         if !keys.into_iter().all(key_is_exact_bit) || range.is_empty() || range.end > runs.len() {
             return None;
         }
         let mut set = Inputs::new(keys);
-        let mut query = Query { cache: self, budget };
+        let mut query = Query { cache: self, permit };
         runs.tree.cover(range, |part| match part {
             Cover::Whole(node) => query.visit(&mut set, &node),
             Cover::Item(node) => set.add(&node),

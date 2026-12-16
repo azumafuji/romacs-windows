@@ -43,7 +43,7 @@ impl LayoutEngine {
             Ok(match q {
                 Query::Project { start, limit, rows } => {
                     let start = clamp(start);
-                    Reply::Projection(pass.project(start, limit.clamp(start, bounds.end), rows, kept))
+                    Reply::Projection(pass.project(start, limit.clamp(start, bounds.end), rows, kept)?)
                 }
                 Query::Rows { from, n, anchor, row_start } => Reply::Rows(pass.rows(kept, clamp(from), n, anchor, row_start)?),
                 Query::RowsBetween { from, to, y_limit } => {

@@ -26,8 +26,8 @@ impl<'a> Indexed<'a> {
 impl TextView for Indexed<'_> {
     fn bounds(&self) -> Range<usize> { self.inner.bounds() }
 
-    fn plain_ascii(&self, range: Range<usize>) -> bool {
-        self.newline_after(range.start, range.end).is_none()
+    fn plain_ascii(&self, range: Range<usize>) -> Result<bool, String> {
+        Ok(self.newline_after(range.start, range.end).is_none())
     }
 
     fn slices<'a>(&'a self, range: Range<usize>, out: &mut Vec<Slice<'a>>) {

@@ -50,8 +50,8 @@ struct CountingView<'a> {
 }
 impl romacs_layout_input::TextView for CountingView<'_> {
     fn bounds(&self) -> std::ops::Range<usize> { self.inner.bounds() }
-    fn plain_ascii(&self, range: std::ops::Range<usize>) -> bool {
-        self.indexed && self.inner.plain_ascii(range)
+    fn plain_ascii(&self, range: std::ops::Range<usize>) -> std::result::Result<bool, String> {
+        if self.indexed { self.inner.plain_ascii(range) } else { Ok(false) }
     }
     fn slices<'a>(&'a self, range: std::ops::Range<usize>, out: &mut Vec<romacs_layout_input::Slice<'a>>) {
         self.measured.set(self.measured.get() + range.end.saturating_sub(range.start));
@@ -68,7 +68,12 @@ impl romacs_layout_input::TextView for CountingView<'_> {
 
 /// The engine that paints, counting the characters it measures and
 /// the text it lays out for a question.
-struct Counting { host: Host, measured: Rc<std::cell::Cell<usize>>, indexed: bool }
+struct Counting {
+    host: Host,
+    measured: Rc<std::cell::Cell<usize>>,
+    indexed: bool,
+    interrupt: Option<std::sync::Arc<romacs_vm::QuitSignal>>,
+}
 impl romacs_vm::LayoutHost for Counting {
     fn measure(&mut self, input: &romacs_layout_input::MeasureInput, columns: &dyn romacs_layout_input::Columns) -> Result<romacs_layout_input::Measured, String> {
         self.measured.set(self.measured.get() + input.text.utf8.chars().count());
@@ -86,6 +91,11 @@ impl romacs_vm::LayoutHost for Counting {
     fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
         if !self.indexed && matches!(query, romacs_layout_input::Query::Project { .. }) {
             return Ok(romacs_layout_input::Reply::Projection(None));
+        }
+        if let Some(signal) = self.interrupt.take() {
+            // Start counting here, after the host measured the default cell.
+            self.measured.set(0);
+            signal.interrupt();
         }
         let wrapped = CountingView { inner: view, measured: &self.measured, indexed: self.indexed };
         romacs_vm::LayoutHost::query(&mut self.host, &wrapped, ctx, columns, query)
@@ -155,8 +165,70 @@ fn count_layout(vm: &mut Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>) -
 /// hosts see exactly the same bytes, properties and faces.
 pub(super) fn count_view(vm: &mut Vm, engine: Rc<RefCell<romacs_layout::LayoutEngine>>, indexed: bool) -> Rc<std::cell::Cell<usize>> {
     let measured = Rc::new(std::cell::Cell::new(0));
-    vm.set_layout_host(Some(Box::new(Counting { host: Host { engine }, measured: measured.clone(), indexed })));
+    vm.set_layout_host(Some(Box::new(Counting { host: Host { engine }, measured: measured.clone(), indexed, interrupt: None })));
     measured
+}
+
+fn dense_motion() -> (Hosted, Rc<std::cell::Cell<usize>>) {
+    let mut h = hosted();
+    h.eval(r##"(progn
+      (erase-buffer) (delete-all-overlays)
+      (setq noninteractive nil truncate-partial-width-windows nil)
+      (set (make-local-variable 'truncate-lines) nil) (set (make-local-variable 'word-wrap) nil)
+      (set (make-local-variable 'char-property-alias-alist) '((face font-lock-face)))
+      (insert (make-string 131072 ?x))
+      (let ((a (list :foreground "#b21c63")) (b (list :foreground "#344f91")))
+        (dotimes (i 16384)
+          (let ((p (1+ (* i 8))))
+            (put-text-property p (+ p 8) 'font-lock-face (if (= (% i 2) 0) a b)))))
+      (goto-char 120000))"##);
+    let measured = count_layout(&mut h.vm, h.engine.clone());
+    (h, measured)
+}
+
+#[test]
+fn dense_motion_does_not_read_the_whole_line_on_the_first_query() {
+    let (mut h, measured) = dense_motion();
+    assert_eq!(h.eval("(vertical-motion 1)"), "1");
+    assert!(measured.get() < 8192, "measured {} units", measured.get());
+}
+
+fn interrupt_motion(form: &str) -> (Hosted, Rc<std::cell::Cell<usize>>) {
+    let (mut h, measured) = dense_motion();
+    let interrupt = Some(h.vm.quit_signal());
+    h.vm.set_layout_host(Some(Box::new(Counting {
+        host: Host { engine: h.engine.clone() }, measured: measured.clone(), indexed: true, interrupt,
+    })));
+    h.vm.enter_busy();
+    let run = format!("(condition-case e {form} (quit 'quitted) (error e))");
+    let result = h.vm.eval_source(&run).unwrap().display().unwrap();
+    h.vm.leave_busy();
+    assert_eq!(result, "quitted", "{form}");
+    assert_eq!(measured.get(), 0, "a stopped query must not fall through to the walker");
+    assert_eq!(h.eval("(point)"), "120000", "{form}");
+    (h, measured)
+}
+
+#[test]
+fn dense_motion_quits_inside_the_first_property_walk_and_can_retry() {
+    let (mut h, measured) = interrupt_motion("(vertical-motion 1)");
+    assert_eq!(h.eval("(vertical-motion 1)"), "1");
+    assert!(measured.get() < 8192, "measured {} units", measured.get());
+}
+
+#[test]
+fn dense_motion_recenter_propagates_quit() {
+    interrupt_motion("(recenter)");
+}
+
+#[test]
+fn dense_motion_scroll_propagates_quit() {
+    interrupt_motion("(scroll-up 1)");
+}
+
+#[test]
+fn dense_motion_move_to_line_propagates_quit() {
+    interrupt_motion("(move-to-window-line 1)");
 }
 
 fn tail_cost(measured: &std::cell::Cell<usize>, work: impl FnOnce()) -> (usize, Option<u64>) {

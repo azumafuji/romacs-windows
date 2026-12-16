@@ -38,7 +38,10 @@ pub trait TextView {
     /// wrap overrides or other modifiers. The same geometry must hold
     /// on the terminating newline. Painting still reads actual faces.
     /// A view without an index can always decline.
-    fn plain_ascii(&self, _range: Range<usize>) -> bool { false }
+    ///
+    /// # Errors
+    /// An interrupted check stops the query before a fallback can walk the same line.
+    fn plain_ascii(&self, _range: Range<usize>) -> Result<bool, String> { Ok(false) }
     /// Append borrowed slices covering `range` (within `bounds()`, on char boundaries).
     fn slices<'a>(&'a self, range: Range<usize>, out: &mut Vec<Slice<'a>>);
     /// First newline byte offset in `at..limit`.

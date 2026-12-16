@@ -318,3 +318,21 @@ fn interior_splits_propagate_the_changed_key_through_ancestors() {
         check_masks(&runs);
     }
 }
+
+#[test]
+fn a_smaller_version_with_a_retained_snapshot_is_cached_after_one_read() {
+    let mut runs = striped(96);
+    let mut reader = Samples::default();
+    let len = runs.len();
+    check(&mut reader, &runs, 0..len);
+    let snapshot = runs.clone();
+    // Delete at the end opposite the root item, keeping its priority.
+    let root = runs.tree.branch().unwrap();
+    let at_front = std::ptr::eq(&root.item().value, runs.at(0).unwrap().0);
+    let id = root.id();
+    drop(runs.remove(if at_front { len - 128..len } else { 0..128 }));
+    assert_eq!(runs.tree.branch().unwrap().id(), id);
+    check(&mut reader, &runs, 0..runs.len());
+    assert_eq!(reader.in_range(&runs, 0..runs.len(), KEYS, &mut 0).unwrap().len(), 2);
+    assert_eq!(snapshot.len(), len);
+}

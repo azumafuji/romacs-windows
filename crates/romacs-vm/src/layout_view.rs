@@ -69,7 +69,7 @@ struct ViewFaces<'a> {
     spell: Option<SpellStyle>,
     /// Shared by every row a query tries to certify.
     // CELL(Plain)
-    cold: std::cell::Cell<usize>,
+    until_poll: std::cell::Cell<usize>,
     /// Whether the buffer has overlays to read, and those read last.
     overlaid: bool,
     // CELL(Plain)
@@ -92,6 +92,8 @@ fn layers_hash(layers: &[Value]) -> u64 {
     for layer in layers { hasher.write_u64(layer.0); }
     hasher.finish()
 }
+
+mod inputs;
 
 type PropSet = romacs_store::PropSet<crate::store_val::StoreVal>;
 /// The property runs after a `PropCursor`'s run, in order.
@@ -116,7 +118,7 @@ impl<'a> ViewFaces<'a> {
             (first, second) => Cow::Owned(first.into_iter().chain(second).chain(keys_of_face).collect()),
         };
         Ok(Self {
-            vm, text, table, window, keys, aliases, spell, cold: std::cell::Cell::new(4096),
+            vm, text, table, window, keys, aliases, spell, until_poll: std::cell::Cell::new(4096),
             overlaid: !text.overlay_values.is_empty(),
             props: RefCell::default(), overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default(),
         })
@@ -129,58 +131,6 @@ impl<'a> ViewFaces<'a> {
         get(store_key(Key::FACE)).or_else(|| {
             self.aliases.iter().find_map(|&key| get(store_key(key)).filter(|&value| value != Value::NIL))
         }).filter(|&value| value != Value::NIL)
-    }
-
-    /// The store proves absence or a constant face across arbitrarily
-    /// many unrelated runs. Otherwise inspect at most a row's worth of
-    /// face intervals. A hash collision can cost the shortcut, never hide a face.
-    fn matches_default(&self, range: Range<usize>) -> bool {
-        if self.overlaid { return false; }
-        if range.is_empty() { return true; }
-        let props = self.text.store().props();
-        let mask = self.aliases.iter().copied().chain([Key::FACE]).fold(0, |bits, key| {
-            bits | romacs_store::props::key_bit(store_key(key))
-        });
-        // One mark is enough to require checking both variants of each
-        // eligible text face. This never walks all the marks on a long line.
-        let spell = if let Some(style) = &self.spell {
-            let state = self.text.spell.borrow();
-            let Some(mut marks) = spell_marks(self.text, &state, range.clone()) else { return false };
-            marks.next().map(|_| style)
-        } else { None };
-        if props.summary_mask() & mask == 0 && spell.is_none() { return true; }
-        let faces = self.table.faces_borrow();
-        let same = |text| {
-            let fits = |handle: FaceHandle| faces[handle.0 as usize].lays_out_as(&faces[0]);
-            fits(self.text_handle(text, None)) && spell.and_then(|s| s.over(self.vm, text))
-                .is_none_or(|layer| fits(self.text_handle(text, Some(layer))))
-        };
-        if props.summary_mask() & mask == 0 { return same(None); }
-        if props.summary_changed_mask() & mask == 0 {
-            return same(props.at(range.start).and_then(|(set, _)| self.text_face(set)));
-        }
-        let same = |set: &PropSet| same(self.text_face(set));
-        if matches!(self.aliases.as_ref(), [] | [Key::FONT_LOCK_FACE]) {
-            // The reader remembers only raw inputs. Resolve their faces
-            // against this window's metrics, even when the text is unchanged.
-            let keys = [Key::FACE, Key::FONT_LOCK_FACE].map(store_key);
-            let mut cold = self.cold.get();
-            let samples = self.vm.ui.face_inputs.borrow_mut().in_range(props, range.clone(), keys, &mut cold);
-            self.cold.set(cold);
-            if let Some(mut sets) = samples {
-                return sets.all(|set| same(&set));
-            }
-        }
-        let Ok(budget) = self.vm.row_columns(self.window) else { return false };
-        let mut at = range.start;
-        for _ in 0..budget {
-            let Some((set, run)) = props.at(at) else { return false };
-            if !same(set) { return false; }
-            if run.end >= range.end { return true; }
-            at = self.next_face_input(at, range.end);
-            if at == range.end { return true; }
-        }
-        false
     }
 
     /// Skip to the first change of a face input. The property tree
@@ -322,11 +272,11 @@ impl BufferView<'_> {
 }
 
 impl TextView for BufferView<'_> {
-    fn plain_ascii(&self, range: Range<usize>) -> bool {
-        if !self.body.store_text().printable_ascii(range.clone()) { return false; }
+    fn plain_ascii(&self, range: Range<usize>) -> Result<bool> {
+        if !self.body.store_text().printable_ascii(range.clone()) { return Ok(false); }
         // Include a terminating newline's face even on an empty line.
         let end = range.end.saturating_add(1).min(self.bounds.end);
-        self.faces.as_ref().is_none_or(|faces| faces.matches_default(range.start..end))
+        self.faces.as_ref().map_or(Ok(true), |faces| faces.matches_default(range.start..end))
     }
 
     fn bounds(&self) -> Range<usize> { self.bounds.clone() }
@@ -522,7 +472,15 @@ impl Vm {
         if let (Some((keys, spell)), Some(table)) = (inputs, table) {
             view.faces = Some(ViewFaces::new(self, text, self.face_table(table), window, buffer, keys, spell)?);
         }
-        let reply = self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
+        let reply = match self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose() {
+            Ok(reply) => reply,
+            Err(error) => {
+                drop(view);
+                drop(borrowed_faces);
+                self.native_poll_text()?;
+                return Err(error);
+            }
+        };
         let Some((missing, seen)) = view.face_queries() else { return Ok((reply, vec![])) };
         // Faces used to locate the first row can lie outside the slice.
         // Include those mutable references in the window’s read set too.
@@ -674,7 +632,7 @@ mod tests {
         let faces = ViewFaces::new(vm, text, vm.face_table(&table), window, buffer, keys, None).unwrap();
         let mut view = BufferView::new(text);
         view.faces = Some(faces);
-        let matched = view.plain_ascii(range);
+        let matched = view.plain_ascii(range).unwrap();
         let missing = view.faces.unwrap().missing.into_inner();
         (matched, missing.len())
     }
@@ -753,8 +711,8 @@ mod tests {
         }
         let mut view = BufferView::new(text);
         view.faces = Some(faces);
-        assert!(view.plain_ascii(3..3), "end of buffer is empty");
-        assert!(view.plain_ascii(2..2), "the first pass requests the as yet unknown newline face");
+        assert!(view.plain_ascii(3..3).unwrap(), "end of buffer is empty");
+        assert!(view.plain_ascii(2..2).unwrap(), "the first pass requests the as yet unknown newline face");
         assert_eq!(view.faces.unwrap().missing.into_inner().len(), 1);
     }
 

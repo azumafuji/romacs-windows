@@ -12,7 +12,7 @@ fn compare(vm: &mut Vm, range: Range<usize>) -> bool {
         let text = vm.shown_text(buffer).unwrap();
         let mut view = BufferView::new(text);
         view.faces = Some(ViewFaces::new(vm, text, vm.face_table(&table), window, buffer, keys, spell).unwrap());
-        let plain = view.plain_ascii(range.clone());
+        let plain = view.plain_ascii(range.clone()).unwrap();
         let mut runs = Vec::new();
         view.face_runs(range.clone(), &mut runs);
         let (missing, _) = view.face_queries().unwrap();
