@@ -112,7 +112,8 @@ setting `romacs-agent-renew-at' to nil."
          (job (romacs-agent-cooperative--make
                :run (plist-get state :run) :source source :turn turn
                :marker (concat "ROMACS-CONTINUE-" (romacs-agent--uuid)))))
-    (when (and source (romacs-agent-cooperative--valid-p session job)
+    (when (and source (not (equal turn (plist-get state :checkpoint-attempt)))
+               (romacs-agent-cooperative--valid-p session job)
                (romacs-agent-cooperative--quiet-p session)
                (not (gethash session romacs-agent-cooperative--pending)))
       (puthash session job romacs-agent-cooperative--pending)
@@ -146,7 +147,8 @@ setting `romacs-agent-renew-at' to nil."
   "After goal RESULT, sample the running turn of SESSION for JOB."
   (let* ((source (romacs-agent-cooperative--source job))
          (goal (romacs-agent-codex-stage-goal result source)))
-    (if (not (romacs-agent-codex-stage-eligible-p goal (romacs-agent-cooperative--queued-p session)))
+    (if (or (and goal (equal (gethash "status" goal) "complete"))
+            (not (romacs-agent-codex-stage-eligible-p goal (romacs-agent-cooperative--queued-p session))))
         (romacs-agent-cooperative--drop session job)
       (setf (romacs-agent-cooperative--goal job) goal
             (romacs-agent-cooperative--cutoff job) (romacs-agent-seq session))

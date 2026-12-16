@@ -176,5 +176,29 @@
     (should-error (romacs-agent-cooperative--observe session job '(:type answered :seq 4)))
     (should-error (romacs-agent-cooperative--observe session job '(:type input :messages ((:id "m")) :seq 5)))))
 
+(ert-deftest romacs-agent-cooperative-lost-ack-never-resteers ()
+  (let* ((sent 0) (session (romacs-agent-cooperative-test--session))
+         (romacs-agent--sessions (make-hash-table :test #'equal)))
+    (romacs-agent-cooperative-test--fold session (seq-take (romacs-agent-cooperative-test--records "m") 2))
+    (puthash (romacs-agent-id session) session romacs-agent--sessions)
+    (cl-letf (((symbol-function 'romacs-agent-codex-maintenance) (lambda (&rest _) (cl-incf sent)))
+              ((symbol-function 'run-at-time) (lambda (_ _ f &rest args) (apply f args))))
+      (dotimes (_ 2)
+        (romacs-agent-cooperative--pressure-event session '(:type handshake :state (:compaction nil)))
+        (setf (romacs-agent-context-used session) 170000)
+        (romacs-agent-cooperative--pressure-event session '(:type usage)))
+      (should (zerop sent))
+      (should-not (gethash session romacs-agent-cooperative--pending)))))
+
+(ert-deftest romacs-agent-cooperative-complete-goal-stays-on-source ()
+  (let* ((session (romacs-agent-cooperative-test--session))
+         (job (romacs-agent-cooperative--make :source "source"))
+         (goal (romacs-mcp--object "threadId" "source" "objective" "done" "status" "complete"
+                                   "createdAt" 1 "updatedAt" 2 "tokensUsed" 5 "timeUsedSeconds" 2)))
+    (puthash session job romacs-agent-cooperative--pending)
+    (cl-letf (((symbol-function 'romacs-agent-codex-maintenance) (lambda (&rest _) (ert-fail "sample"))))
+      (romacs-agent-cooperative--sample-turn session job (romacs-mcp--object "goal" goal))
+      (should-not (gethash session romacs-agent-cooperative--pending)))))
+
 (provide 'romacs-agent-cooperative-tests)
 ;;; romacs-agent-cooperative-tests.el ends here

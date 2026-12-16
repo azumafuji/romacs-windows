@@ -58,7 +58,7 @@
              (when (and (equal (plist-get event :source) (romacs-agent-harness-session session))
                         (equal (plist-get event :run) (plist-get state :run))
                         (equal (plist-get event :turn) (plist-get state :turn)))
-               (list :checkpoint event)))
+               (list :checkpoint event :checkpoint-attempt (plist-get event :turn))))
             ((or 'maintenance 'handshake)
              (cond
               ((and (or intent (plist-get state :checkpoint-ready))
