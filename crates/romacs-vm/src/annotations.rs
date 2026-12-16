@@ -79,12 +79,12 @@ impl Vm {
     /// The value of the plain variable NAME in the current buffer: its
     /// buffer-local binding there, else its default; nil when void.
     pub(super) fn annotation_variable(&self, name: &str) -> Value {
-        self.names.get(name).map_or(Value::NIL, |&slot| self.annotation_slot_value(slot))
+        self.names.get(name).map_or(Value::NIL, |&slot| self.annotation_slot_value(self.buffer_cell(), slot))
     }
     /// `annotation_variable` of the variable at SLOT.
-    fn annotation_slot_value(&self, slot: usize) -> Value {
+    fn annotation_slot_value(&self, buffer: Value, slot: usize) -> Value {
         // Nil current is the `*scratch*' not yet made, which has no locals.
-        let local = self.buffer_cell().object_index_if()
+        let local = buffer.object_index_if()
             .and_then(|index| self.objects.local_here(index, slot));
         let value = local.unwrap_or(self.var(slot));
         if value == Value::UNBOUND { Value::NIL } else { value }
@@ -164,9 +164,15 @@ impl Vm {
     /// `char-property-alias-alist' and `default-text-properties' in the
     /// current buffer, read by their slots: no name is looked up.
     pub(crate) fn textget_variables(&self) -> (Value, Value) {
+        self.textget_variables_in(self.buffer_cell())
+    }
+
+    /// The annotation policy of the buffer being measured, even when
+    /// another window's buffer is current.
+    pub(crate) fn textget_variables_in(&self, buffer: Value) -> (Value, Value) {
         let aliases = self.known_captured(crate::known::Known::CharPropertyAliasAlist);
         let defaults = self.known_captured(crate::known::Known::DefaultTextProperties);
-        (self.annotation_slot_value(aliases), self.annotation_slot_value(defaults))
+        (self.annotation_slot_value(buffer, aliases), self.annotation_slot_value(buffer, defaults))
     }
 
     pub(super) fn text_annotation_primitive(&mut self, op: Primitive, start: usize, n: usize) -> Result<Value> {

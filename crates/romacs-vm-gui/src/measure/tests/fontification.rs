@@ -172,3 +172,46 @@ fn a_collection_while_fontifying_ahead_leaves_the_window_current() {
     h.paint();
     assert_eq!(h.eval("(get-text-property 1 'fontified)"), "t");
 }
+
+/// A's font-lock face is local to the lower buffer. B names the same
+/// face directly and C is plain. Line numbers make redisplay convert
+/// the text afresh even if checking point already walked these rows.
+#[test]
+fn each_window_paints_font_lock_faces_with_its_own_buffers_aliases() {
+    let mut h = hosted();
+    h.eval(r##"(progn
+          (defface hosted-ink '((t :foreground "#a01020" :height 280)) "Tall and red.")
+          (let ((half (/ (window-pixel-height) 2)))
+            (set-window-new-pixel nil (- (window-pixel-height) half))
+            (setq lower (split-window-internal nil half nil 0.5)))
+          (with-current-buffer (get-buffer-create "lower")
+            (insert (propertize "A" 'font-lock-face 'hosted-ink)
+                    (propertize "B" 'face 'hosted-ink) "C" (make-string 8192 ?x))
+            (goto-char 1))
+          (set-window-buffer lower "lower" t))"##);
+    let aliases = "'((face font-lock-face))";
+    for (upper, lower, numbers) in [("nil", aliases, "nil"), ("nil", aliases, "t"), (aliases, "nil", "nil")] {
+        h.eval(&format!(r#"(progn
+              (set (make-local-variable 'char-property-alias-alist) {upper})
+              (with-current-buffer "lower"
+                (set (make-local-variable 'char-property-alias-alist) {lower})
+                (set (make-local-variable 'display-line-numbers) {numbers}))
+              (set-window-start lower 1))"#));
+        let snapshot = h.vm.frame_snapshot(h.width, h.height).unwrap();
+        let lower_window = snapshot.windows.iter().find(|w| w.snapshot.text.utf8.starts_with("ABC")).unwrap();
+        let id = lower_window.snapshot.id.cast_signed();
+        let (frame, ends) = h.engine.borrow_mut().layout_frame(&Rc::new(snapshot), 1, None).unwrap();
+        h.vm.display_apply_layout(&ends).unwrap();
+        let face = |ch| frame.glyphs().find_map(|glyph| match glyph {
+            FrameGlyph::Char { window_id, char, face_id, row_role: GlyphRowRole::Text, .. } if window_id.get() == id && char == ch => {
+                let ink = frame.resolved_face(face_id);
+                Some((ink.fg, ink.font_size.to_bits()))
+            }
+            _ => None,
+        }).unwrap();
+        let (direct, plain) = (face('B'), face('C'));
+        assert_ne!(direct.0, plain.0);
+        assert_ne!(direct.1, plain.1);
+        assert_eq!(face('A'), if lower == aliases { direct } else { plain }, "upper {upper}, lower {lower}, line numbers {numbers}");
+    }
+}

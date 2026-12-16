@@ -359,6 +359,12 @@ impl Vm {
     /// KEPT (`shown_rows`), else converted afresh; its cursor at buffer
     /// byte AT when given, else at point.
     pub(crate) fn window_text_kept(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, kept: bool, at: Option<usize>) -> Result<ShownText> {
+        // Conversion consults buffer-local variables, including aliases in
+        // text properties. Use the same buffer as motion and the walk key.
+        self.with_window_buffer(window, |vm, _| vm.window_text_in(window, height, span, kept, at))
+    }
+
+    fn window_text_in(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, kept: bool, at: Option<usize>) -> Result<ShownText> {
         let asked = span.clone();
         let (mut question, rows, region, mini) = self.question(window, height, span, at)?;
         let buffer = self.window(window)?.buffer;

@@ -409,3 +409,24 @@ fn the_mini_window_reserves_its_continuation_glyphs_advance() {
     h.paint();
     assert_eq!(h.eval("(window-pixel-height (minibuffer-window))"), (2 * line).to_string(), "a two-column `ɛ' leaves 58");
 }
+
+/// A window can publish only the first few rows of this line after
+/// checking the faces on the rest. Mutating a face list changes that
+/// decision without changing the property or editing the buffer.
+#[test]
+fn an_offscreen_face_list_can_change_wrapped_row_metrics_in_place() {
+    let mut h = hosted();
+    h.eval(r#"(progn (erase-buffer)
+          (setq truncate-lines nil truncate-partial-width-windows nil word-wrap nil)
+          (insert (make-string 65536 ?x) (propertize "Z" 'face (list 'default)))
+          (goto-char 1) (set-window-start nil 1))"#);
+    let before = h.paint();
+    assert!(!before.glyphs.iter().any(|g| g.5 == GlyphRowRole::Text && g.0 == 'Z'));
+    h.eval("(setcar (get-text-property (1- (point-max)) 'face) 'hosted-big)");
+    // The host checks a reused publication against a fresh conversion.
+    h.paint();
+    h.eval("(goto-char (1- (point-max)))");
+    let after = h.paint();
+    let z = after.glyphs.iter().find(|g| g.5 == GlyphRowRole::Text && g.0 == 'Z').unwrap();
+    assert!(z.4 > before.rows[0].height);
+}

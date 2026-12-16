@@ -1,5 +1,5 @@
 //! Spell checking around frames. Before a frame, the answers that arrived
-//! land on their texts (`Vm::land_spell`), and a text whose marks changed
+//! land on their texts (`Vm::land_spell`), and a text whose visible marks changed
 //! paints again; after it, what each window shows unchecked goes to the
 //! spell thread (`Vm::dispatch_spell`), whose answer wakes the loop. Paint
 //! reads the marks over the shown bytes (`SpellPaint`). Nothing here waits:
@@ -23,8 +23,19 @@ const MOST: usize = 1 << 16;
 pub(crate) struct SpellPaint {
     marks: Vec<Range<usize>>,
     face: Value,
+    rules: SpellFaces,
+}
+
+struct SpellFaces {
     include: Vec<Value>,
     exclude: Vec<Value>,
+}
+
+impl SpellFaces {
+    fn shows(&self, faces: &[Value]) -> bool {
+        (self.include.is_empty() || faces.iter().any(|f| self.include.contains(f)))
+            && !faces.iter().any(|f| self.exclude.contains(f))
+    }
 }
 
 impl SpellPaint {
@@ -36,9 +47,7 @@ impl SpellPaint {
         if at < mark.start {
             return (None, mark.start);
         }
-        let shown = (self.include.is_empty() || faces.iter().any(|f| self.include.contains(f)))
-            && !faces.iter().any(|f| self.exclude.contains(f));
-        (shown.then_some(self.face), mark.end)
+        (self.rules.shows(faces).then_some(self.face), mark.end)
     }
 }
 
@@ -49,15 +58,42 @@ impl Vm {
         let mut changed = false;
         for window in self.displayed_windows() {
             let Ok(buffer) = self.window(window).map(|w| w.buffer) else { continue };
-            let Some(text) = self.spell_text(buffer) else { continue };
-            if !text.spell.borrow().on() { continue; }
-            let landed = text.spell.borrow_mut().land();
-            if landed {
+            if self.land_buffer_spell(buffer) {
                 self.spell_marks_changed(buffer);
                 changed = true;
             }
         }
         changed
+    }
+
+    fn land_buffer_spell(&mut self, buffer: Value) -> bool {
+        let Some(text) = self.spell_text(buffer) else { return false };
+        if !text.spell.borrow().on() { return false; }
+        // Indirect buffers share marks but can have different face rules.
+        if text.base != Value::NIL || !text.indirect.is_empty() {
+            return text.spell.borrow_mut().land();
+        }
+        let answer = match text.spell.borrow_mut().receive() {
+            std::ops::ControlFlow::Break(changed) => return changed,
+            std::ops::ControlFlow::Continue(answer) => answer,
+        };
+        let rules = self.spell_faces(buffer);
+        let Some(text) = self.spell_text(buffer) else { return false };
+        text.spell.borrow_mut().land_matching(answer, |mark| {
+            if rules.include.is_empty() && rules.exclude.is_empty() { return true; }
+            self.spell_mark_face(text, mark).is_none_or(|face| rules.shows(&self.face_symbols(face)))
+        })
+    }
+
+    /// Only a direct face spanning the entire mark proves what every
+    /// window sees. Split runs, aliases and defaults leave paint to decide.
+    fn spell_mark_face(&self, text: &crate::annotations::AnnotatedBuffer, mark: Range<usize>) -> Option<Value> {
+        use crate::properties::{Key, Plist};
+        let start = text.byte_of_char(CharOffset(mark.start)).ok()?.0;
+        let end = text.byte_of_char(CharOffset(mark.end)).ok()?.0;
+        let run = crate::store_val::StoreRunAt::new(text.store(), &self.store_pool, start, end);
+        if run.end() < end { return None; }
+        run.property(Key::FACE)
     }
 
     /// BUFFER's text, whose `spell` is its checking; a unibyte buffer's
@@ -155,10 +191,14 @@ impl Vm {
             errors.iter().map(|r| Some(bytes(r.start)?..bytes(r.end)?)).collect::<Option<Vec<_>>>()?
         };
         if marks.is_empty() { return None; }
+        Some(SpellPaint { marks, face: self.intern("flyspell-incorrect"), rules: self.spell_faces(buffer) })
+    }
+
+    fn spell_faces(&mut self, buffer: Value) -> SpellFaces {
         let faces = |vm: &mut Vm, name: &str| vm.buffer_variable(buffer, name).and_then(|v| vm.list_values(v)).unwrap_or_default();
         let include = faces(self, "romacs-spell-include-faces");
         let exclude = faces(self, "romacs-spell-exclude-faces");
-        Some(SpellPaint { marks, face: self.intern("flyspell-incorrect"), include, exclude })
+        SpellFaces { include, exclude }
     }
 
     /// The face symbols of FACE, a text's `face` value.
@@ -175,12 +215,12 @@ mod tests {
     fn paint_shows_marks_by_their_text_face() {
         let (code, comment) = (Value::integer(1).expect("small"), Value::integer(2).expect("small"));
         let face = Value::integer(9).expect("small");
-        let paint = SpellPaint { marks: vec![4..8, 20..24], face, include: vec![comment], exclude: vec![] };
+        let paint = SpellPaint { marks: vec![4..8, 20..24], face, rules: SpellFaces { include: vec![comment], exclude: vec![] } };
         assert_eq!(paint.at(0, &[comment]), (None, 4));
         assert_eq!(paint.at(5, &[comment]), (Some(face), 8));
         assert_eq!(paint.at(5, &[code]), (None, 8));
         assert_eq!(paint.at(30, &[comment]), (None, usize::MAX));
-        let all = SpellPaint { marks: vec![4..8], face, include: vec![], exclude: vec![code] };
+        let all = SpellPaint { marks: vec![4..8], face, rules: SpellFaces { include: vec![], exclude: vec![code] } };
         assert_eq!(all.at(4, &[Value::NIL]), (Some(face), 8));
         assert_eq!(all.at(4, &[comment, code]), (None, 8));
     }
@@ -220,7 +260,7 @@ mod tests {
         }
 
         /// Dispatch and land until no window has anything left to check:
-        /// whether the marks changed.
+        /// whether a window needed repainting.
         fn settle(&mut self) -> bool {
             let mut landed = false;
             for _ in 0..4 {
@@ -261,6 +301,64 @@ mod tests {
         s.vm.eval_source_raw(r#"(romacs-spell-accept "vbnq")"#).expect("accept");
         assert!(s.vm.land_spell(), "an accept drops the marks");
         assert_eq!(s.shown(12), plain);
+    }
+
+    #[test]
+    fn excluded_errors_land_without_invalidating_the_frame() {
+        let mut s = Session::new("excluded", r#"(insert "é defun defun\n") (goto-char 1)
+              (set (make-local-variable 'romacs-spell-include-faces) '(font-lock-comment-face font-lock-string-face))
+              (set (make-local-variable 'romacs-spell-exclude-faces) '(special-code))
+              (put-text-property 3 8 'face 'font-lock-keyword-face)
+              (put-text-property 9 14 'face '(special-code font-lock-string-face))"#);
+        s.vm.land_spell();
+        let plain = s.shown(3);
+        let revision = s.vm.spell_text(s.buffer).expect("text").overlay_revision;
+        assert!(!s.settle(), "neither error can paint");
+        assert_eq!(s.vm.spell_text(s.buffer).expect("text").overlay_revision, revision);
+        let errors = s.vm.eval_source(r#"(with-current-buffer "spell" (romacs-spell-errors (point-min) (point-max)))"#)
+            .and_then(crate::Local::display).expect("errors");
+        assert_eq!(errors, "((3 . 8) (9 . 14))");
+        assert_eq!(s.shown(3), plain);
+        s.vm.eval_source_raw(r#"(with-current-buffer "spell" (put-text-property 3 8 'face 'font-lock-comment-face))"#)
+            .expect("refontify");
+        assert_eq!(s.shown(3), [255, 0, 0], "the existing mark now paints");
+    }
+
+    #[test]
+    fn a_comment_error_after_excluded_code_invalidates_the_frame() {
+        let mut s = Session::new("comment", r#"(insert "hello defun defun\n") (goto-char 1)
+              (set (make-local-variable 'romacs-spell-include-faces) '(font-lock-comment-face))
+              (put-text-property 7 12 'face 'font-lock-keyword-face)
+              (put-text-property 13 18 'face 'font-lock-comment-face)"#);
+        let plain = s.shown(6);
+        assert!(s.settle(), "the second mark paints");
+        assert_eq!(s.shown(6), plain);
+        assert_eq!(s.shown(12), [255, 0, 0]);
+    }
+
+    #[test]
+    fn a_word_crossing_into_a_string_invalidates_the_frame() {
+        let mut s = Session::new("string", r#"(insert "hello defun\n") (goto-char 1)
+              (set (make-local-variable 'romacs-spell-include-faces) '(font-lock-string-face))
+              (put-text-property 7 11 'face 'font-lock-keyword-face)
+              (put-text-property 11 12 'face 'font-lock-string-face)"#);
+        let plain = s.shown(6);
+        assert!(s.settle(), "the end of the word paints");
+        assert_eq!(s.shown(6), plain);
+        assert_eq!(s.shown(10), [255, 0, 0]);
+    }
+
+    #[test]
+    fn a_mark_excluded_in_the_base_can_paint_in_an_indirect_buffer() {
+        let mut s = Session::new("indirect", r#"(insert "hello defun\n") (goto-char 1)
+              (set (make-local-variable 'romacs-spell-include-faces) '(font-lock-comment-face))
+              (put-text-property 7 12 'face 'font-lock-keyword-face)
+              (make-indirect-buffer (current-buffer) "other")"#);
+        let plain = s.shown(6);
+        assert!(s.settle(), "the other buffer has no face filter");
+        assert_eq!(s.shown(6), plain);
+        s.vm.eval_source_raw(r#"(set-window-buffer nil (get-buffer "other"))"#).expect("switch view");
+        assert_eq!(s.shown(6), [255, 0, 0]);
     }
 
     /// Text a fold hides is not what a window shows: a long one leaves the

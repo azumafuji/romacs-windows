@@ -260,7 +260,7 @@ impl Vm {
                 return Ok(false);
             }
         }
-        let (aliases, defaults) = self.textget_variables();
+        let (aliases, defaults) = self.textget_variables_in(buffer);
         if aliases != Value::NIL || defaults != Value::NIL { return Ok(false); }
         for k in [Known::DisplayLineNumbers, Known::SelectiveDisplay, Known::BufferDisplayTable, Known::StandardDisplayTable] {
             if !matches!(self.buffer_known(buffer, k)?, Value::NIL | Value::UNBOUND) { return Ok(false); }

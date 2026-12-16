@@ -172,7 +172,7 @@ impl Vm {
         out
     }
 
-    fn with_window_buffer<T>(&mut self, window: Value, run: impl FnOnce(&mut Self, Value) -> Result<T>) -> Result<T> {
+    pub(crate) fn with_window_buffer<T>(&mut self, window: Value, run: impl FnOnce(&mut Self, Value) -> Result<T>) -> Result<T> {
         let buffer = self.window(window)?.buffer;
         let saved = self.replace_buffer_cell(buffer);
         let out = run(self, buffer);

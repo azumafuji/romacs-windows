@@ -252,11 +252,15 @@ impl Marks {
         self.jobs
     }
 
-    /// Job ID landed with ERRORS, for each of its spans the misspelled
-    /// ranges relative to the span's start. A span an edit touched since
-    /// stays unchecked; a job that is not the one out is ignored. Returns
-    /// whether anything changed.
+    #[cfg(test)]
     pub fn land(&mut self, id: u64, errors: &[Vec<Range<usize>>]) -> bool {
+        self.land_matching(id, errors, |_| true)
+    }
+
+    /// Land every error of job ID on the spans no edit touched. Report a
+    /// changed span if it replaced old marks or any new mark matches, in
+    /// the text's current character coordinates.
+    pub fn land_matching(&mut self, id: u64, errors: &[Vec<Range<usize>>], mut matches: impl FnMut(Range<usize>) -> bool) -> bool {
         let Some(p) = self.pending.take_if(|p| p.id == id) else { return false };
         let mut changed = false;
         for (span, found) in p.spans.iter().zip(errors) {
@@ -269,8 +273,8 @@ impl Marks {
                     self.errors.get(i) == (span.start + r.start..span.start + r.end)
                 });
             if !same {
-                changed = true;
                 let new = found.iter().map(|r| span.start + r.start..span.start + r.end);
+                changed = changed || first != last || new.clone().any(&mut matches);
                 self.errors.splice_logical(first..last, new);
             }
         }
@@ -285,9 +289,11 @@ impl Marks {
         (first..last.max(first)).map(|i| self.errors.get(i)).collect()
     }
 
-    /// Forget everything, and ignore the job out (the dictionaries changed).
-    pub fn reset(&mut self) {
+    /// Forget everything, including the job out. Return whether any marks went away.
+    pub fn reset(&mut self) -> bool {
+        let changed = self.errors.len() != 0;
         *self = Marks { jobs: self.jobs, ..Marks::default() };
+        changed
     }
 }
 
@@ -376,6 +382,19 @@ mod tests {
         assert_eq!(m.errors_in(0..20), [10..13]);
         let id = m.begin(&[0..20]);
         assert!(!m.land(id, &[vec![10..13]]));
+    }
+
+    #[test]
+    fn a_recheck_removing_an_old_mark_counts_even_when_new_marks_do_not_match() {
+        let mut m = landed(&[10..30], &[vec![0..3]]);
+        let id = m.begin(&[10..30]);
+        assert!(m.land_matching(id, &[vec![]], |_| false));
+        assert!(m.errors_in(0..30).is_empty());
+        assert!(!m.reset());
+        let id = m.begin(&[10..30]);
+        assert!(!m.land_matching(id, &[vec![0..3]], |_| false));
+        assert_eq!(m.errors_in(0..30), [10..13]);
+        assert!(m.reset());
     }
 
     #[derive(Default)]
