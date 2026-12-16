@@ -8,7 +8,7 @@ GNU Emacs 31.1 (native compilation, `-O2`) and Neomacs 0.0.22
 editing operations and pushed the inputs to extremes. We generated the
 logs and notebook. The JavaScript comes from Shiki.
 
-Each row in the [five comparisons](../README.md#comparison-with-similar-programs)
+Each row in the [five comparisons](../README.md#romacs-vs-other-emacsen)
 is one timed pass per editor. We rotated the order, used fresh homes and
 `-Q --batch`, and pinned each process to CPU 6 except where noted. We
 prepared the buffer with undo initially disabled, loaded packages and ran
@@ -168,6 +168,29 @@ position. Check the summary, type, bounds, content bounds and blank lines.
 Skipping the warm query gave 5.03 ms in Romacs, 8.20 s in GNU and 7.82 s
 in Neomacs. Adding a heading every 500 entries to the warm case narrowed
 the gap to 1.14 ms, 13.09 ms and 26.24 ms respectively.
+
+### Reviewing Agenda changes in ORG-NEWS
+
+We used one copy of GNU Emacs 31.1’s `etc/ORG-NEWS` (9,688 lines, 366,821
+bytes) with its original headings. For each of three entries in Org 8.0.1,
+7.9.2 and 7.8.11, we inserted a comment above the first version heading,
+jumped to a marker in the entry and called `org-up-heading-safe` to reach
+its Agenda heading. The three comments added 108 characters.
+
+Each cell is one timed pass over all three entries in a fresh batch
+process on CPU 6, with undo enabled. We set up Org and the markers before
+timing. For the last two rows we also visited all three parents beforehand.
+The last row skips the comments and the jumps to the top.
+
+| Three visits | Romacs `a2bcccb6d1b8` | GNU Emacs 31.1 | Neomacs 0.0.22 |
+| --- | ---: | ---: | ---: |
+| With edits, first visits | 2.22 ms | 3.16 ms | 3.43 ms |
+| With edits, repeat visits | 2.21 ms | 3.22 ms | 4.33 ms |
+| Without edits, repeat visits | 186 µs | 33 µs | 98 µs |
+
+Romacs finished first with edits and last without them. All three editors
+agreed on positions, heading levels and final text hashes. These short
+runs measure Lisp calls only, excluding input and redisplay.
 
 ### JSON Lines
 

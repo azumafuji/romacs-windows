@@ -886,10 +886,14 @@ class Markdown(unittest.TestCase):
             self.assertRegex(end, r'^<!-- perfbench-[a-z]+-end -->$')
 
     def test_the_readme_opens_with_its_title_and_comparison_section(self):
-        lines = (pb.REPO / 'README.md').read_text().splitlines()
+        text = (pb.REPO / 'README.md').read_text()
+        lines = text.splitlines()
         self.assertEqual(lines[0], '# Romacs')
-        self.assertIn('## Comparison with similar programs', lines)
+        self.assertIn('[Benchmarks](#benchmarks)', text)
+        self.assertIn('\n## Benchmarks\n\n### Romacs vs other Emacsen\n\n| Task', text)
         self.assertTrue(any(line.endswith('](doc/benchmarks.md)') for line in lines))
+        page = (pb.REPO / 'doc/benchmarks.md').read_text()
+        self.assertIn('](../README.md#romacs-vs-other-emacsen)', page)
 
     def test_the_lead_goes_to_the_benchmarks_page(self):
         page = 'doc/benchmarks.md'

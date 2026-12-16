@@ -2,7 +2,7 @@
 
 **An experiment in unconstrained personal computing.**
 
-[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#comparison-with-similar-programs) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
+[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#benchmarks) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
@@ -26,7 +26,9 @@ programmable environment. There is no such thing as fast enough.
 
 **Romacs is our attempt.**
 
-## Comparison with similar programs
+## Benchmarks
+
+### Romacs vs other Emacsen
 
 | Task                                | Workload                                             | Romacs (1×) |       GNU Emacs 31.1 |       Neomacs 0.0.22 |
 | ----------------------------------- | ---------------------------------------------------- | ----------: | -------------------: | -------------------: |
