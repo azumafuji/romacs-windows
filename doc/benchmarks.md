@@ -192,6 +192,28 @@ Romacs finished first with edits and last without them. All three editors
 agreed on positions, heading levels and final text hashes. These short
 runs measure Lisp calls only, excluding input and redisplay.
 
+#### Navigating Org headings without edits
+
+For this separate test we ran three passes per editor on CPU 6 in fresh
+batch processes, with undo disabled. Load the same unmodified file as UTF-8
+(366,773 characters) and enable Org mode. Before timing,
+compute `step` with `(/ (point-max) 210)`. For each `i` from 0 through 199,
+go to character position `1000 + i × step` and save `(line-beginning-position)`.
+
+Jump to each of the 200 saved line beginnings with `goto-char`, call
+`(org-up-heading-safe)` and record point. Jump back to the same start,
+call `(org-end-of-subtree t t)` and record point again. The clock includes
+both jumps and collecting the results in order. All nine passes returned
+the same 400 positions. By median elapsed time, GNU Emacs took 2.35× as
+long as Romacs and Neomacs took 4.01×.
+
+| Elapsed ms | Romacs | GNU Emacs | Neomacs |
+| --- | ---: | ---: | ---: |
+| Pass 1 | 10.353776 | 23.676622 | 40.372156 |
+| Pass 2 | 10.154582 | 24.071311 | 42.549770 |
+| Pass 3 | 10.217216 | 23.961088 | 40.950939 |
+| Median | 10.217216 | 23.961088 | 40.950939 |
+
 ### JSON Lines
 
 Repeat cycles of 512 HTTP events to just under 16 MiB per ASCII record.
