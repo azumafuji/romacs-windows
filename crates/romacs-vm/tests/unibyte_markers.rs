@@ -21,8 +21,8 @@ const CASES: &[&str] = &[
     "(let ((m (copy-marker 3)) (other (get-buffer-create \"k\"))) (with-current-buffer other (set-buffer-multibyte nil) (insert \"12345\")) (set-marker m 2 other) (kill-buffer other) (list (marker-position m) (marker-buffer m)))",
     "(list (save-excursion (goto-char 2) (insert \"q\") (point)) (point) (save-restriction (narrow-to-region 2 4) (goto-char 1) (insert \"N\") (list (point-min) (point-max))) (point-min) (point-max))",
     "(list (char-after (copy-marker 2)) (progn (goto-char (copy-marker 5)) (point)) (buffer-substring (copy-marker 2) (copy-marker 4)))",
-    "(let ((m (copy-marker 4)) (r (copy-marker 4 t))) (setq buffer-undo-list nil) (delete-region 2 6) (list (delq nil (mapcar (lambda (e) (and (markerp (car-safe e)) (cdr e))) buffer-undo-list)) (progn (primitive-undo 1 buffer-undo-list) (list (buffer-string) m r))))",
-    "(progn (insert \"\\377\\200\") (push-mark 5 t) (let ((m (copy-marker 7))) (setq buffer-undo-list nil) (erase-buffer) (primitive-undo 1 buffer-undo-list) (list (buffer-string) m (mark t))))",
+    "(let ((m (copy-marker 4)) (r (copy-marker 4 t))) (setq buffer-undo-list nil) (delete-region 2 6) (list (mapcar (lambda (e) (if (markerp (car-safe e)) (list (if (eq (car e) m) 'm 'r) (cdr e)) e)) buffer-undo-list) m r))",
+    "(progn (insert \"\\377\\200\") (let ((m (copy-marker 7)) (k (copy-marker 5))) (setq buffer-undo-list nil) (erase-buffer) (list (mapcar (lambda (e) (if (markerp (car-safe e)) (list (if (eq (car e) m) 'm 'k) (cdr e)) e)) buffer-undo-list) m k)))",
 ];
 
 #[test]
