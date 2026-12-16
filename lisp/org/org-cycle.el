@@ -665,7 +665,7 @@ With a numeric prefix, show all headlines up to that level."
       (goto-char (point-min))
       (while (re-search-forward regexp nil t)
         (let ((state (match-string 3)))
-	  (if (not (org-at-property-p)) (outline-next-heading)
+	  (if (or (not (org-at-property-p)) (org-before-first-heading-p)) (outline-next-heading)
 	    (save-excursion
 	      (org-back-to-heading t)
 	      (org-fold-subtree t)

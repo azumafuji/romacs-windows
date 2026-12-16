@@ -20,7 +20,7 @@
 
 (ert-deftest org-presentation-edit-file-properties ()
   (let ((org-startup-folded 'nofold)
-        (note ":PROPERTIES:\n:ID: file-id\n:END:\n#+title: Notes\n* Entry\nBody\n"))
+        (note ":PROPERTIES:\n:ID: file-id\n:VISIBILITY: folded\n:END:\n#+title: Notes\n* Entry\nBody\n"))
     (org-presentation-edit-tests--with note
       (should (invisible-p (line-beginning-position 2)))
       (should (equal (get-text-property 1 'display) "…"))
