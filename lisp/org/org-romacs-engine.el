@@ -10,9 +10,9 @@
 ;; and local/region AST builders (`crates/romacs-vm/src/prims/org.rs').
 ;;
 ;; Preserves 100% GNU Emacs observable parity: whenever custom font-lock
-;; hooks, link abbreviations, inlinetasks, odd-levels-only, unibyte buffers,
-;; or exotic AST constructs are encountered, calls fall back cleanly to
-;; GNU Org's Elisp implementation.
+;; hooks, link abbreviations, inlinetasks, odd-levels-only, alphabetical
+;; list bullets, unibyte buffers, or exotic AST constructs are encountered,
+;; calls fall back cleanly to GNU Org's Elisp implementation.
 
 ;;; Code:
 
@@ -130,6 +130,8 @@ headline mapping is safe without exposing cached element identity.")
        (derived-mode-p 'org-mode)
        enable-multibyte-characters
        (not (bound-and-true-p org-odd-levels-only))
+       ;; The native scanner knows only GNU's default numeric bullets.
+       (not (bound-and-true-p org-list-allow-alphabetical))
        (not (featurep 'org-inlinetask))))
 
 (defun org-romacs-engine--link-abbrev-p ()

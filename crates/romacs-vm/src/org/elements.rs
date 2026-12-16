@@ -607,13 +607,6 @@ pub(crate) fn parse_list_item_start(line: &[u8]) -> Option<(usize, ListKind, Ran
                 return Some((indent, ListKind::Ordered, indent..(indent + end + 1)));
             }
         }
-        b'a'..=b'z' | b'A'..=b'Z'
-            if rest.len() >= 2
-                && matches!(rest[1], b'.' | b')')
-                && (rest.len() == 2 || matches!(rest[2], b' ' | b'\t')) =>
-        {
-            return Some((indent, ListKind::Ordered, indent..(indent + 2)));
-        }
         _ => {}
     }
     None
