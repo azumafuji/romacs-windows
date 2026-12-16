@@ -1,9 +1,10 @@
 //! Storage edits and undo records once preparation and before hooks finish.
 use super::Faulty;
-use crate::coordinates::{ByteOffset, CharOffset, text_count};
+use crate::coordinates::{ByteOffset, text_count};
 use crate::data::Object;
 use crate::known::Known;
 use crate::prim::Fault;
+use crate::text_access::TextRef;
 use crate::{Primitive, Result, Value, Vm};
 
 /// Modification counts include only the removed characters of a nonempty range.
@@ -273,10 +274,9 @@ impl Vm {
     /// FROM that stays, or at TO that advances, moves by nothing and is not
     /// listed, so only what is listed is gathered.
     pub(crate) fn marker_adjustments(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64)>> {
-        let Object::Buffer(b) = &self.objects[index] else { return Ok(Vec::new()) };
-        let byte = |at| b.byte_of_char(CharOffset::from_position(at).ok_or("position out of range")?);
-        let (a, z) = (byte(from)?.0, byte(to)?.0);
-        let inside = b.store().markers().moving_on_delete(a, z);
+        let Ok(b) = TextRef::of(&self.objects[index]) else { return Ok(Vec::new()) };
+        let (a, z) = (b.byte_of_position(from)?.0, b.byte_of_position(to)?.0);
+        let inside = b.markers().moving_on_delete(a, z);
         if inside.is_empty() { return Ok(Vec::new()); }
         let (has_user, has_holds) = inside.iter().fold((false, false), |(u, h), &(id, ..)| {
             (u || id.origin == 0, h || id.origin == crate::change_hold::HOLD_ORIGIN)
@@ -295,8 +295,7 @@ impl Vm {
         }
         // GNU records a hold moved by the deletion as a marker in no buffer.
         if has_holds {
-            let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
-            let markers = b.store().markers();
+            let markers = TextRef::of(&self.objects[index])?.markers();
             let held: Vec<_> = self.held_anchors(family).into_iter().filter_map(|anchor| {
                 markers.resolve(anchor).filter(|&at| at > a && at <= z).map(|at| (markers.birth(anchor).unwrap_or(0), at))
             }).collect();
@@ -308,7 +307,7 @@ impl Vm {
         if moved.is_empty() { return Ok(Vec::new()); }
         moved.sort_unstable_by_key(|&(birth, marker, ..)| (std::cmp::Reverse(birth), marker.0));
         moved.dedup_by_key(|&mut (_, marker, ..)| marker);
-        let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
+        let b = TextRef::of(&self.objects[index])?;
         moved.into_iter().map(|(_, marker, at, advances)| {
             let position = b.char_of_byte(ByteOffset(at))?.position();
             Ok((marker, if advances { to } else { from } - position))
