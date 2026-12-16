@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| VM2-PROC-STDERR1 | The pipe `make-process` made for a `:stderr` buffer when the child does not start | process.c `Fmake_process` makes the `NAME stderr` pipe process (`make-pipe-process`) before its other checks and the spawn; `start_process_unwind` removes only the child, so a `:stop`, an unknown `:connection-type` or a failed spawn leaves that pipe in `process-list` with its descriptors open, for the life of the session | The unwind that removes the child (`romacs--remove-unstarted-child`, `lisp/vm/process-creation.el`) also removes the pipe `make-process` made, closing its descriptors and running no sentinel. A pipe process the caller passed as `:stderr`, another process of the same name and the `:stderr` buffer stay; a child that started keeps its pipe as GNU's does | Only `process-list`, `get-process` and the buffer reach the pipe GNU keeps, and each failed start keeps its descriptors, so a package retrying a missing program runs out of them; test/romacs/lisp/process-stderr-tests.el | <!-- symbols: make-process, process-list -->

@@ -244,10 +244,12 @@ GNU process.c Fmake_process."
          (command (plist-get contact :command))
          (program (car-safe command))
          (noquery (plist-get contact :noquery))
-         (stderr (romacs--child-stderr (plist-get contact :stderr) program name noquery))
-         (proc (romacs--proc-make name)))
+         (given (plist-get contact :stderr))
+         (stderr (romacs--child-stderr given program name noquery))
+         proc)
     (unwind-protect
         (progn
+          (setq proc (romacs--proc-make name))
           (romacs--proc-set proc 'childp t)
           (romacs--proc-set proc 'type 'real)
           (romacs--proc-set proc 'buffer buffer)
@@ -259,10 +261,17 @@ GNU process.c Fmake_process."
           (romacs--update-process-mark proc)
           (romacs--set-child-coding proc (plist-get contact :coding) name buffer command program)
           (romacs--start-child proc program command current-dir stderr))
-      ;; start_process_unwind: a process that did not start is removed.
-      (let ((pid (or (process-id proc) 0)))
-        (when (and (<= pid 0) (/= pid -2)) (romacs--proc-remove proc))))
+      (romacs--remove-unstarted-child proc (unless (processp given) stderr)))
     proc))
+
+(defun romacs--remove-unstarted-child (proc made-stderr)
+  "start_process_unwind: remove PROC unless it started, with MADE-STDERR.
+MADE-STDERR is the pipe `make-process' made for a :stderr buffer, or nil;
+GNU keeps that pipe (VM2-PROC-STDERR1).  Removal runs no sentinel."
+  (let ((pid (or (and proc (process-id proc)) 0)))
+    (when (and (<= pid 0) (/= pid -2))
+      (when proc (romacs--proc-remove proc))
+      (when made-stderr (romacs--proc-remove made-stderr)))))
 
 (defun romacs--set-stream-contact (proc type contact)
   (romacs--proc-set proc 'childp contact)
