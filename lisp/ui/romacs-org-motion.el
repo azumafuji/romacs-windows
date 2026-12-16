@@ -11,7 +11,7 @@
 ;; - One-shot GPU `rule-sweep' gliding along a newly committed `-----' rule;
 ;; - Pure newline commit classifier (`title', `heading', `rule').
 ;;
-;; Holds zero upward references to `romacs-org-chrome': callers pass narrow
+;; Holds zero upward references to `org-display-headings': callers pass narrow
 ;; arguments and callbacks so the module dependency graph stays strictly one-way.
 
 ;;; Code:
@@ -136,6 +136,15 @@ ANCHOR-FN receives the anchor marker; ON-SETTLE runs after SETTLE-SECONDS."
                              (lambda ()
                                (when (buffer-live-p buf)
                                  (with-current-buffer buf (romacs-org-motion-stop-sweep)))))))))))
+
+;;;; Indirect clones
+
+(defun romacs-org-motion-forget ()
+  "Drop motion handles an indirect clone copied from its base buffer.
+Leave the base's timers, animations and markers running."
+  (setq romacs-org-motion--beacon-id nil romacs-org-motion--beacon-timer nil
+        romacs-org-motion--sweep-id nil romacs-org-motion--sweep-timer nil
+        romacs-org-motion--sweep-span nil romacs-org-motion--pending nil))
 
 ;;;; Newline commit classifier & queue
 

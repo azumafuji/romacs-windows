@@ -102,6 +102,7 @@
 (require 'org-romacs-engine nil t)
 (defvar org-romacs-engine--read-only-cache-map)
 (require 'org-cycle)
+(require 'org-display)
 (defalias 'org-global-cycle #'org-cycle-global)
 (defalias 'org-overview #'org-cycle-overview)
 (defalias 'org-content #'org-cycle-content)
@@ -5516,18 +5517,17 @@ by a #."
   "Alist mapping lowercase block names to faces for the entire block.
 Use t as a fallback key.  Background-only faces preserve syntax colours.")
 
-(defvar org-presentation-blocks-mode)
 (declare-function org-presentation-blocks--fontify "org-presentation-blocks"
                   (type beg head-end lang body close))
-(declare-function org-presentation-blocks--delimiter "org-presentation-blocks" (beg end label))
-(declare-function org-presentation-blocks--clear "org-presentation-blocks" (beg end))
+(declare-function org-presentation-blocks--info "org-presentation-blocks" (key hash value))
+(declare-function org-presentation-blocks--properties "org-presentation-blocks" (beg end line-end))
 
 (defun org--fontify-block-end (type beg head-end lang body close end)
   (add-text-properties close end '(face org-block-end-line))
   (if-let* ((face (or (cdr (assoc type org-block-faces))
                       (cdr (assq t org-block-faces)))))
       (add-face-text-property beg end face)
-    (when (bound-and-true-p org-presentation-blocks-mode)
+    (when org-display--active
       (org-presentation-blocks--fontify type beg head-end lang body close))))
 
 (defun org-fontify-meta-lines-and-blocks (limit)
@@ -5608,6 +5608,8 @@ Use t as a fallback key.  Background-only faces preserve syntax colours.")
 				  (intern (format "org-block-%s" lang))))
 			     (append (and (facep face-name) (list face-name))
 				     '(org-block)))))))
+             ((and org-display--active (equal block-type "comment"))
+              (add-face-text-property bol-after-beginline beg-of-endline 'font-lock-comment-face))
 	     ((not org-fontify-quote-and-verse-blocks))
 	     ((string= block-type "quote")
 	      (add-face-text-property
@@ -5634,11 +5636,9 @@ Use t as a fallback key.  Background-only faces preserve syntax colours.")
 	   (if (member (intern (substring dc1 1 -1)) org-hidden-keywords)
 	       '(font-lock-fontified t invisible t)
 	     '(font-lock-fontified t face org-document-info-keyword)))
-          (when (and (bound-and-true-p org-presentation-blocks-mode)
-                     (not (get-text-property beg 'invisible)))
-            (org-presentation-blocks--delimiter
-             (1- (match-beginning 2)) (match-beginning 6)
-             (if (equal dc1 "+title:") "" (format "%-7s" (capitalize (substring dc1 1 -1))))))
+          (when org-display--active
+            (org-presentation-blocks--info
+             (substring dc1 1 -1) (1- (match-beginning 2)) (match-beginning 6)))
 	  (add-text-properties
 	   (match-beginning 6) (min (point-max) (1+ (match-end 6)))
 	   (if (string-equal dc1 "+title:")
@@ -5680,13 +5680,10 @@ Use t as a fallback key.  Background-only faces preserve syntax colours.")
   (when (re-search-forward org-drawer-regexp limit t)
     (add-text-properties (1- (match-beginning 1)) (1+ (match-end 1))
 			 '(font-lock-fontified t face org-drawer))
-    ;; Keep the file drawer's TAB target.  Folding already invalidates
-    ;; this line, so opening the drawer restores the editable header.
-    (when (and (bound-and-true-p org-presentation-blocks-mode)
-               (= (match-beginning 0) 1)
-               (equal (upcase (match-string-no-properties 1)) "PROPERTIES")
-               (org-fold-folded-p (match-end 0) 'drawer))
-      (org-presentation-blocks--delimiter (1- (match-beginning 1)) (1+ (match-end 1)) "…"))
+    (when (and org-display--active
+               (equal (upcase (match-string-no-properties 1)) "PROPERTIES"))
+      (org-presentation-blocks--properties
+       (1- (match-beginning 1)) (1+ (match-end 1)) (match-end 0)))
     (org-remove-flyspell-overlays-in
      (line-beginning-position) (line-beginning-position 2))
     t))
@@ -6264,13 +6261,13 @@ If TAG is a number, get the corresponding match group."
   "Remove fontification and activation overlays from links."
   (font-lock-default-unfontify-region beg end)
   (with-silent-modifications
-    (when (bound-and-true-p org-presentation-blocks-mode)
-      (org-presentation-blocks--clear beg end))
+    (when org-display--active
+      (org-display--clear beg end))
     (decompose-region beg end)
     (remove-text-properties beg end
 			    '(mouse-face t keymap t org-linked-text t
 					 invisible t intangible t
-					 org-emphasis t
+					 src-block t org-emphasis t
                                          syntax-table t))
     (org-fold-core-update-optimization beg end)
     (org-remove-font-lock-display-properties beg end)))
@@ -22233,6 +22230,9 @@ Started from `gnus-info-find-node'."
 
 
 ;;; Finish up
+
+(add-hook 'org-mode-hook #'org-display-refresh 90)
+(add-hook 'org-agenda-finalize-hook #'org-display-refresh 90)
 
 (add-hook 'org-mode-hook     ;remove folds when changing major mode
 	  (lambda () (add-hook 'change-major-mode-hook

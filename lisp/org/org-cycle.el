@@ -485,12 +485,12 @@ Use `\\[org-edit-special]' to edit table.el tables"))
       (setq org-cycle-global-status 'overview)
       (run-hook-with-args 'org-cycle-hook 'overview)))))
 
-(defvar romacs-org-chrome-mode)
+(defvar org-display--active)
 (defvar romacs-org-chrome-headings)
 
 (defun org-cycle--report (state)
   "Report STATE unless the heading already shows the fold and line count."
-  (unless (and (bound-and-true-p romacs-org-chrome-mode)
+  (unless (and (bound-and-true-p org-display--active)
                (bound-and-true-p romacs-org-chrome-headings)
                (org-at-heading-p))
     (org-unlogged-message "%s" state)))

@@ -432,7 +432,7 @@ fn owner_preferences_compose_over_bundled_modus() {
         d("italic")
     );
     assert_eq!(
-        attrs_get(&t.realize("org-modern-symbol").unwrap(), A::Family),
+        attrs_get(&t.realize("gnosis-face-hint").unwrap(), A::Family),
         d("\"Iosevka Aile\"")
     );
     assert_eq!(

@@ -8,12 +8,12 @@ explicit user inheritance replaces the inherited-name list. Changing the
 builder cannot mutate an already-built theme. Theme replacement retains
 the same user preferences; transient runtime setter edits are discarded.
 
-`examples/user-overrides.eld` is the port of one user's eight face
-preferences from custom.el: Iosevka 120 default, black fringe/dividers,
-Iosevka italic and variable-pitch, and Iosevka Aile org-modern-symbol.
+`examples/user-overrides.eld` models a user's eight face
+preferences: Iosevka 120 default, black fringe/dividers,
+Iosevka italic and variable-pitch, and Iosevka Aile gnosis-face-hint.
 It is **plain data**, loaded with `BoundedDatum::parse` and
 `UserOverrides::from_alist`, not an Elisp Custom form. The old `t` theme
-flag on org-modern-symbol disappears: a new explicit preference face may
+flag on gnosis-face-hint disappears: a new explicit preference face may
 be added even before its authoring package loads. No user config is edited
 by this crate. `readiness.rs::owner_preferences_compose_over_bundled_modus`
 builds the bundled modus-vivendi with this exact file and checks all eight

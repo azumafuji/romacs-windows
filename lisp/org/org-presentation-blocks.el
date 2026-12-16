@@ -35,6 +35,18 @@
                  (<= beg org-presentation-blocks--editing end))
       (put-text-property beg end 'display label))))
 
+(defun org-presentation-blocks--info (key hash value)
+  "Present KEY from HASH up to VALUE unless Org already hides it."
+  (unless (get-text-property hash 'invisible)
+    (org-presentation-blocks--delimiter
+     hash value (if (equal key "title") "" (format "%-7s" (capitalize key))))))
+
+(defun org-presentation-blocks--properties (beg end line-end)
+  "Keep a TAB target at BEG..END for a folded file drawer."
+  (when (and (save-excursion (goto-char beg) (= 1 (line-beginning-position)))
+             (org-fold-folded-p line-end 'drawer))
+    (org-presentation-blocks--delimiter beg end "…")))
+
 (defun org-presentation-blocks--fontify (type beg head-end lang body close)
   (save-excursion
     (goto-char beg)
@@ -110,27 +122,6 @@
           (set-marker old nil))
         (setq org-presentation-blocks--editing (and here (copy-marker here)))
         (when here (org-presentation-blocks--toggle here nil))))))
-
-(defun org-presentation-blocks--disable ()
-  (remove-hook 'post-command-hook #'org-presentation-blocks--reveal t)
-  (remove-hook 'change-major-mode-hook #'org-presentation-blocks--disable t)
-  (setq org-presentation-blocks--editing nil)
-  (org-with-wide-buffer
-   (with-silent-modifications
-     (org-presentation-blocks--clear (point-min) (point-max)))))
-
-(define-minor-mode org-presentation-blocks-mode
-  "Present complete Org blocks with compact, editable delimiters.
-Move point onto a delimiter line to edit its original text.
-Entries in `org-block-faces' take precedence."
-  :group 'org-appearance
-  (if org-presentation-blocks-mode
-      (progn
-        (org-presentation-blocks--reveal)
-        (add-hook 'post-command-hook #'org-presentation-blocks--reveal nil t)
-        (add-hook 'change-major-mode-hook #'org-presentation-blocks--disable nil t))
-    (org-presentation-blocks--disable))
-  (org-with-wide-buffer (font-lock-flush)))
 
 (provide 'org-presentation-blocks)
 ;;; org-presentation-blocks.el ends here

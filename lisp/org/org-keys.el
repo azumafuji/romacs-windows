@@ -625,7 +625,7 @@ COMMANDS is a list of alternating OLDDEF NEWDEF command names."
 (org-defkey org-mode-map (kbd "C-c \" a") #'orgtbl-ascii-plot)
 (org-defkey org-mode-map (kbd "C-c \" g") #'org-plot/gnuplot)
 (org-defkey org-mode-map (kbd "C-c |") #'org-table-create-or-convert-from-region)
-(autoload 'romacs-org-table-toggle-raw "romacs-org-table"
+(autoload 'romacs-org-table-toggle-raw "org-table-display"
   "Toggle raw editing for the Org table at point." t)
 (org-defkey org-mode-map (kbd "C-c C-x |") #'romacs-org-table-toggle-raw)
 (org-defkey org-mode-map (kbd "C-#") #'org-table-rotate-recalc-marks)

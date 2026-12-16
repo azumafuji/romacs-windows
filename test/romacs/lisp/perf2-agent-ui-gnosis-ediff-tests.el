@@ -5,7 +5,7 @@
 ;; - lisp/vc/ediff-mult.el (`ediff-intersect-directories')
 ;; - lisp/agents/chat/romacs-agent-log-blocks.el (`romacs-agent-log--live')
 ;; - lisp/agents/chat/romacs-agent-log-links.el (`--buf-to-clean', `--clean-to-buf', `--collect-span')
-;; - lisp/ui/romacs-org-table.el (`--prettify-arrows', `--display-width', `--column-stats',
+;; - lisp/org/org-table-display.el (`--prettify-arrows', `--display-width', `--column-stats',
 ;;   `--distribute-open', `--break-token', `romacs-org-table-render-row')
 ;; - lisp/packages/gnosis/gnosis-{study,review,dashboard-tags,anki}.el
 
@@ -92,7 +92,7 @@
   (require 'romacs-agent-log-core)
   (require 'romacs-agent-log-blocks)
   (require 'romacs-agent-log-links)
-  (require 'romacs-org-table)
+  (require 'org-table-display)
   (require 'gnosis)
   (require 'gnosis-study)
   (require 'gnosis-review)
@@ -213,7 +213,7 @@
 
 (ert-deftest perf2-org-table-distribute-open-parity ()
   "Verify water-filling `--distribute-open' matches reference on all tie patterns."
-  (skip-unless (locate-library "romacs-org-table"))
+  (skip-unless (locate-library "org-table-display"))
   (dolist (case '(((20 22 20) (10 10 10) (0 1 2) 40)
                   ((30 15 30 12 25) (10 10 20 8 15) (0 1 2 3 4) 70)
                   ((12 12 12) (12 12 12) (0 1 2) 50)
@@ -241,7 +241,7 @@
 
 (ert-deftest perf2-org-table-break-token-and-layout-parity ()
   "Verify `--break-token', `--column-stats', arrows, and `render-row' parity."
-  (skip-unless (locate-library "romacs-org-table"))
+  (skip-unless (locate-library "org-table-display"))
   (let ((cases (list
                 "https://example.org/a/very/long/path/with/segments?x=1&y=2"
                 "alpha→beta←gamma↔delta⇒epsilon"

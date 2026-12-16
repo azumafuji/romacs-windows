@@ -5,8 +5,8 @@
 
 (require 'ert)
 (require 'org)
-(require 'org-presentation)
-(require 'romacs-org-chrome)
+(require 'org-display)
+(require 'org-display-headings)
 
 (defmacro org-presentation-edit-tests--with (text &rest body)
   (declare (indent 1))
@@ -14,7 +14,8 @@
      (insert ,text)
      (org-mode)
      (goto-char 1)
-     (org-presentation--document)
+     (setq-local org-presentation t)
+     (org-display-refresh)
      (font-lock-ensure)
      ,@body))
 
@@ -174,7 +175,8 @@
       (save-restriction
         (narrow-to-region (line-beginning-position) (point-max))
         (let ((low (point-min)))
-          (org-presentation--release)
+          (setq-local org-presentation nil)
+          (org-display-refresh)
           (should (= (point-min) low))
           (should (= (point) pos))))
       (font-lock-ensure)

@@ -128,7 +128,7 @@ class LispLayoutTests(unittest.TestCase):
 
     def test_bundled_packages_are_in_lisp_packages(self):
         for relative in ('gnosis/gnosis.el', 'keymap-popup/keymap-popup.el',
-                         'org-modern/org-modern.el', 'README.md'):
+                         'goto-chg/goto-chg.el', 'README.md'):
             self.assertTrue((ROOT / 'lisp/packages' / relative).is_file(), f'BUNDLED_PACKAGE_MISSING: {relative}')
 
     def test_owned_lisp_has_minimal_honest_headers(self):

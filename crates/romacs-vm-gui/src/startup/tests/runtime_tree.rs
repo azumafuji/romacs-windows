@@ -24,11 +24,11 @@ fn runtime_load_path_finds_dependencies_without_exporting_vm_helpers() {
     let path = runtime_load_path(&dir).unwrap();
     let mut vm = Vm::new();
     vm.set_load_path(&path).unwrap();
-    // org-modern: bundled package of its own.
-    let directory = dir.join("packages/org-modern");
-    assert!(path.contains(&directory), "BUNDLED_DEPENDENCY_NOT_LOADABLE: org-modern");
-    assert_eq!(printed(&mut vm, "(locate-file-internal \"org-modern\" load-path '(\".el\"))"),
-        lisp_string(&directory.join("org-modern.el").to_string_lossy()));
+    // goto-chg: bundled package of its own.
+    let directory = dir.join("packages/goto-chg");
+    assert!(path.contains(&directory), "BUNDLED_DEPENDENCY_NOT_LOADABLE: goto-chg");
+    assert_eq!(printed(&mut vm, "(locate-file-internal \"goto-chg\" load-path '(\".el\"))"),
+        lisp_string(&directory.join("goto-chg.el").to_string_lossy()));
     // markdown-mode is Romacs's compatibility library (ledger/divergences/MD1.md).
     assert_eq!(printed(&mut vm, "(locate-file-internal \"markdown-mode\" load-path '(\".el\"))"),
         lisp_string(&dir.join("textmodes/markdown-mode.el").to_string_lossy()));
@@ -45,7 +45,7 @@ fn runtime_root_resolves_gnu_lisp_before_bundled_lisp() {
     let gnu = root.join("lisp/obsolete/package-x.el");
     assert!(gnu.is_file());
     assert_eq!(locate(&mut vm, "package-x"), lisp_string(&gnu.to_string_lossy()));
-    for (name, file) in [("gnosis", "gnosis/gnosis.el"), ("org-modern", "org-modern/org-modern.el"),
+    for (name, file) in [("gnosis", "gnosis/gnosis.el"), ("goto-chg", "goto-chg/goto-chg.el"),
                          ("keymap-popup", "keymap-popup/keymap-popup.el")] {
         assert_eq!(locate(&mut vm, name), lisp_string(&root.join("lisp/packages").join(file).to_string_lossy()), "{name}");
     }
@@ -68,7 +68,7 @@ fn runtime_load_path_finds_bundled_lisp_beside_gnu_lisp() {
     let subsystems: Vec<_> = layout.directories.iter().map(|name| dir.join(name)).collect();
     assert_eq!(bundled[..packages], subsystems, "all subsystems before packages");
     assert!(dir.join("agents/romacs-mcp-companion.el").is_file());
-    for (directory, file) in [("agents", "romacs-agent.el"), ("packages/gnosis", "gnosis.el"), ("packages/org-modern", "org-modern.el")] {
+    for (directory, file) in [("agents", "romacs-agent.el"), ("packages/gnosis", "gnosis.el"), ("packages/goto-chg", "goto-chg.el")] {
         let entry = dir.join(directory);
         assert!(path.contains(&entry) && entry.join(file).is_file(), "{} not loadable from {path:?}", entry.join(file).display());
     }
@@ -155,7 +155,7 @@ fn loadup_autoloads_bundled_package_commands_without_loading_them() {
         let started = resume_loadup(&mut vm, Launch::Loadup, loadup).unwrap();
         finish_loadup(&mut vm, &started).unwrap();
         let loadup = [("gnosis-dashboard", "gnosis-dashboard", "gnosis/gnosis-dashboard.el"),
-                      ("org-modern-mode", "org-modern", "org-modern/org-modern.el")].map(|(name, library, file)| {
+                      ("goto-last-change", "goto-chg", "goto-chg/goto-chg.el")].map(|(name, library, file)| {
             let file = lisp_string(&owned.join("lisp/packages").join(file).to_string_lossy());
             query(&mut vm, &format!("(list (nth 1 (symbol-function '{name})) (commandp '{name}) (featurep '{library})
                                                (equal (locate-file-internal \"{library}\" load-path '(\".el\")) {file})
@@ -164,7 +164,7 @@ fn loadup_autoloads_bundled_package_commands_without_loading_them() {
         (gnu_only, loadup)
     });
     assert_eq!(gnu_only, "(nil nil)", "--gnu-lisp activates no bundled package");
-    assert_eq!(loadup, [r#"("gnosis-dashboard" t nil t nil)"#, r#"("org-modern" t nil t nil)"#],
+    assert_eq!(loadup, [r#"("gnosis-dashboard" t nil t nil)"#, r#"("goto-chg" t nil t nil)"#],
         "interactive autoloads of the bundled files, not yet loaded");
 }
 

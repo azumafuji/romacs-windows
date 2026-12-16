@@ -63,7 +63,7 @@
 (require 'romacs-ram-files)
 (require 'romacs-checkpoint)
 (require 'romacs-search)
-(require 'org-presentation)
+(require 'org-display)
 (require 'org-romacs)
 (require 'treesit)
 (declare-function romacs-mail "romacs-mail-home" ())
@@ -193,7 +193,7 @@ GNU's, which `romacs-defaults-mode' off gives back."
     ;; whatever this switch says: lisp/progmodes/romacs-ts-modes.el.
     ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
     (romacs-search-mode t)
-    (org-presentation-mode t)
+    (org-presentation t)
     ;; Org's file links open documents, at the page a link names, and web
     ;; pages in Romacs's own viewers (lisp/org/org-romacs.el).  RET follows
     ;; a link; shift selects where no Org command claims the key; M-RET

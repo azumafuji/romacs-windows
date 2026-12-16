@@ -12,7 +12,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'org)
-(require 'romacs-org-chrome)
+(require 'org-display-headings)
 (require 'romacs-sections)
 (require 'vc-change)
 (require 'vc-status)
@@ -45,7 +45,8 @@
     (insert "* First\nbody 1\n* Second\nbody 2\n* Third\nbody 3\n")
     (goto-char (point-min))
     (org-mode)
-    (romacs-org-chrome-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     (let ((p1 (save-excursion (goto-char (point-min)) (point)))
           (p2 (save-excursion (goto-char (point-min)) (search-forward "* Second") (line-beginning-position)))
           (p3 (save-excursion (goto-char (point-min)) (search-forward "* Third") (line-beginning-position))))
@@ -68,7 +69,8 @@
   (with-temp-buffer
     (insert "* Alpha\nline a1\n** Alpha sub\nsub 1\nsub 2\n* Beta\nline b1\n* Gamma\nline g1")
     (org-mode)
-    (romacs-org-chrome-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     (let* ((pa (point-min))
            (psub (save-excursion (goto-char (point-min)) (search-forward "** Alpha sub") (line-beginning-position)))
            (pb (save-excursion (goto-char (point-min)) (search-forward "* Beta") (line-beginning-position)))
@@ -121,7 +123,8 @@
       (insert "#+begin_" type (if (equal type "src") " emacs-lisp" "")
               "\n\nnext\n#+end_" type "\nprose\n")
       (org-mode)
-      (romacs-org-chrome-mode 1)
+      (setq-local org-presentation t)
+      (org-display-refresh)
       (buffer-enable-undo)
       (goto-char 1)
       (forward-line)
@@ -143,7 +146,8 @@
   (with-temp-buffer
     (insert "  #+BEGIN_SRC emacs-lisp\n  (message \"ok\")\n  #+END_SRC\n")
     (org-mode)
-    (romacs-org-chrome-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     (font-lock-ensure)
     (goto-char 1)
     (search-forward "ok")
@@ -159,7 +163,8 @@
     (with-temp-buffer
       (insert "#+begin_quote :tag x\nwords\n#+end_quote\nprose\n")
       (org-mode)
-      (romacs-org-chrome-mode 1)
+      (setq-local org-presentation t)
+      (org-display-refresh)
       (perf-ui-tests--block-check "quote")
       (save-excursion
         (goto-char 1)
@@ -183,7 +188,8 @@
     (insert "* First\nbody\n* Second\n")
     (goto-char (point-min))
     (org-mode)
-    (romacs-org-chrome-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     ;; Simulate C-o + typing "* Zero RET" at the start of "* First".
     (open-line 1)
     (insert "* Zero\n")
@@ -213,7 +219,8 @@
     (insert "#+begin_quote\nouter 1\n#+begin_src rust\ninner\n#+end_src\nouter 2\n#+end_quote\n"
             "prose\n#+end_quote\n")
     (org-mode)
-    (romacs-org-chrome-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     (perf-ui-tests--block-check "quote")))
 
 ;;;; romacs-sections + vc-change + vc-status
@@ -400,7 +407,8 @@
   (with-temp-buffer
     (org-mode)
     (let ((romacs-org-chrome-motion nil))
-      (romacs-org-chrome-mode 1)
+      (setq-local org-presentation t)
+      (org-display-refresh)
       (unwind-protect
           (progn
             (insert "* One\n** Child\n* Two\n")
@@ -412,7 +420,8 @@
                                                   (overlays-in (point-min) (point-max))))
                                 #'<)))
               (should (equal starts '(1 7 16)))))
-        (romacs-org-chrome-mode -1)))))
+        (setq-local org-presentation nil)
+        (org-display-refresh)))))
 
 ;;;; romacs-markdown-links
 

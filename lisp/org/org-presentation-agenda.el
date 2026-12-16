@@ -4,7 +4,8 @@
 ;;; Code:
 
 (require 'face-remap)
-(require 'org-presentation-items)
+(require 'org-display)
+(require 'org-display-items)
 
 (defface org-presentation-agenda-heading
   '((t :inherit romacs-ui-info :weight bold :height 0.83))
@@ -55,20 +56,19 @@
     (org-agenda-done . org-presentation-agenda-secondary))
   "Named relative face cookies that survive an agenda refresh.
 `org-agenda-mode' retains `face-remapping-alist' across local variable
-resets, and `org-modern-agenda' can copy the entire tree.")
+resets, so remove styles by name.")
 
-(define-minor-mode org-presentation-agenda-mode
+(defun org-display--agenda (enable)
   "Emphasize today's date and current time in this Org agenda.
 Only remap faces, leaving entries and their editing state intact."
-  :group 'org-faces
-  (when org-presentation-agenda-mode (org-presentation--local-faces))
+  (when enable (org-presentation--local-faces))
   (dolist (cookie org-presentation-agenda--remaps)
     (let* ((face (car cookie))
            (style (cdr cookie))
            (active (memq style (ensure-list (alist-get face face-remapping-alist)))))
-      (cond ((and org-presentation-agenda-mode (not active))
+      (cond ((and enable (not active))
              (face-remap-add-relative face style))
-            ((and active (not org-presentation-agenda-mode))
+            ((and active (not enable))
              (face-remap-remove-relative cookie))))))
 
 (provide 'org-presentation-agenda)

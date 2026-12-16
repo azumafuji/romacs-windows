@@ -2232,30 +2232,31 @@ and wait for it to end."
   ;; Carried text must be inserted before file and major modes run so
   ;; evaporating mode overlays (Org chrome, tables) are built on the final
   ;; text rather than erased by `warm-restart--put-text'.
-  (require 'romacs-org-modern)
+  (require 'org-display)
+  (require 'org-table-display)
   (let* ((dir (make-temp-file "romacs-wr-org-" t))
          (file (expand-file-name "notes.org" dir))
          (carried "#+title: Notes\n\n* Section\n\n| A | B |\n|---+---|\n| 1 | 2 |\n")
          (record (list :id "org-f" :name "notes.org" :strategy 'file :file file
                        :mode 'org-mode :point 1 :blob 0 :modified t :directory dir))
-         (was-modern romacs-org-modern-mode))
+         (org-presentation t))
     (unwind-protect
         (progn
           (write-region "#+title: Old\n\n* Disk\n" nil file nil 'silent)
-          (romacs-org-modern-mode 1)
           (let ((warm-restart--defer nil) (warm-restart--problems nil))
             (warm-restart--restore-buffer record (vector carried) (make-hash-table :test #'equal)))
-          (with-current-buffer (get-file-buffer file)
+          (save-window-excursion
+            (switch-to-buffer (get-file-buffer file))
+            (romacs-org-table--windows-changed (selected-frame))
             (should (equal (buffer-string) carried))
             (should (buffer-modified-p))
-            (should (bound-and-true-p romacs-org-chrome-mode))
-            (should (bound-and-true-p romacs-org-table-mode))
+            (should org-display--active)
             (let ((ovs (overlays-in (point-min) (point-max))))
-              (should (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'title)) ovs))
+              (font-lock-ensure)
+              (should (eq (get-text-property 10 'face) 'org-document-title))
               (should (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'heading)) ovs))
               (should (cl-some (lambda (o) (overlay-get o 'romacs-org-table)) ovs)))
             (should (cl-every #'overlay-buffer romacs-org-chrome--heading-overlays))))
-      (romacs-org-modern-mode (if was-modern 1 -1))
       (when-let* ((b (get-file-buffer file)))
         (with-current-buffer b (set-buffer-modified-p nil))
         (kill-buffer b))
@@ -2264,26 +2265,27 @@ and wait for it to end."
 (ert-deftest warm-restart-a-text-buffer-keeps-mode-overlays-on-carried-text ()
   ;; Non-file text buffers (including ones reusing an existing buffer already
   ;; in the target major mode) initialize their mode after inserting carried text.
-  (require 'romacs-org-modern)
+  (require 'org-display)
+  (require 'org-table-display)
   (let* ((dir (make-temp-file "romacs-wr-org-txt-" t))
          (name "*wr-org-text*")
          (carried "#+title: Scratch\n\n* Topic\n\n| K | V |\n|---+---|\n| x | y |\n")
          (record (list :id "org-t" :name name :strategy 'text :mode 'org-mode
                        :point 1 :blob 0 :modified t :directory dir))
-         (was-modern romacs-org-modern-mode))
+         (org-presentation t))
     (unwind-protect
         (progn
-          (romacs-org-modern-mode 1)
           (with-current-buffer (get-buffer-create name) (org-mode))
           (let ((warm-restart--defer nil) (warm-restart--problems nil))
             (warm-restart--restore-buffer record (vector carried) (make-hash-table :test #'equal)))
-          (with-current-buffer name
+          (save-window-excursion
+            (switch-to-buffer name)
+            (romacs-org-table--windows-changed (selected-frame))
             (should (equal (buffer-string) carried))
             (should (buffer-modified-p))
             (let ((ovs (overlays-in (point-min) (point-max))))
               (should (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'heading)) ovs))
               (should (cl-some (lambda (o) (overlay-get o 'romacs-org-table)) ovs)))))
-      (romacs-org-modern-mode (if was-modern 1 -1))
       (when-let* ((b (get-buffer name)))
         (with-current-buffer b (set-buffer-modified-p nil))
         (kill-buffer b))

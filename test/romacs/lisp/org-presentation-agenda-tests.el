@@ -5,7 +5,6 @@
 
 (require 'ert)
 (require 'org-agenda)
-(require 'org-modern)
 (require 'org-presentation-agenda)
 
 (ert-deftest org-presentation-agenda-keeps-default-remaps-local ()
@@ -15,7 +14,7 @@
         (progn
           (setq-default face-remapping-alist (list (list 'org-tag 'italic 'org-tag)))
           (with-temp-buffer
-            (org-presentation-agenda-mode 1)
+            (org-display--agenda t)
             (should (memq 'org-presentation-agenda-secondary
                           (alist-get 'org-tag face-remapping-alist)))
             (should (equal (default-value 'face-remapping-alist)
@@ -26,7 +25,8 @@
   "Finalizing repeatedly and resetting the major mode keep one layer."
   (with-temp-buffer
     (let ((org-agenda-files nil)
-          (org-agenda-finalize-hook '(org-presentation-agenda-mode)))
+          (org-presentation t)
+          (org-agenda-finalize-hook '(org-display-refresh)))
       (org-agenda-mode)
       (face-remap-add-relative 'org-time-grid 'italic)
       (face-remap-set-base 'org-upcoming-deadline 'default)
@@ -44,7 +44,7 @@
           (org-agenda-mode)
           (org-agenda-finalize)
           (should (equal styled face-remapping-alist)))
-        (org-presentation-agenda-mode -1)
+        (org-display--agenda nil)
         (should (equal original face-remapping-alist))))))
 
 (ert-deftest org-presentation-agenda-preserves-explicit-styling ()
@@ -53,9 +53,9 @@
     (let ((org-agenda-files nil))
       (org-agenda-mode))
     (insert "Tasks\n  TODO File report :work:\n")
-    (org-presentation-agenda-mode 1)
+    (org-display--agenda t)
     (face-remap-add-relative 'org-tag 'italic)
-    (org-modern-agenda)
+    (add-text-properties (point-min) (1+ (point-min)) '(face bold))
     (narrow-to-region (1+ (point-min)) (point-max))
     (goto-char (point-min))
     (search-forward "File")
@@ -64,7 +64,7 @@
           (start (point-min))
           (pos (point))
           (tick (buffer-modified-tick)))
-      (org-presentation-agenda-mode -1)
+      (org-display--agenda nil)
       (should (equal '(italic org-tag) (alist-get 'org-tag face-remapping-alist)))
       (should (equal-including-properties text (buffer-string)))
       (should (= tick (buffer-modified-tick)))

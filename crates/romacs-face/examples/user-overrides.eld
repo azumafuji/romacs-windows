@@ -2,8 +2,8 @@
 ;; Ported face preferences only; no Custom variables or Custom forms.
 ((default :height 120 :family "Iosevka")
  (fringe :background "#000000" :foreground "#000000")
+ (gnosis-face-hint :inherit default :family "Iosevka Aile")
  (italic :inherit default :family "Iosevka" :slant italic)
- (org-modern-symbol :inherit default :family "Iosevka Aile")
  (variable-pitch :inherit default :family "Iosevka")
  (window-divider :background "#000000" :foreground "#000000")
  (window-divider-first-pixel :background "#000000" :foreground "#000000")

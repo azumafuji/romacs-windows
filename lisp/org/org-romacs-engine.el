@@ -82,6 +82,8 @@ headline mapping is safe without exposing cached element identity.")
 (defvar font-lock-fontify-region-function)
 (defvar font-lock-extend-region-functions)
 
+(declare-function org-presentation-blocks--info "org-presentation-blocks" (key hash value))
+(declare-function org-presentation-blocks--properties "org-presentation-blocks" (beg end line-end))
 (declare-function romacs-org--fontify-region "org.rs" (beg end config))
 (declare-function romacs-org--headlines "org.rs" (&optional beg end filter-str max-count mode config))
 (declare-function romacs-org--heading-nav "org.rs" (op pos))
@@ -144,7 +146,6 @@ headline mapping is safe without exposing cached element identity.")
 (defun org-romacs-engine--default-keywords-p ()
   "Return non-nil when `font-lock-keywords' has not been extended externally."
   (and org-romacs-engine--base-kw-len
-       (not (bound-and-true-p org-modern-mode))
        (not (assq major-mode font-lock-keywords-alist))
        (if (eq (car-safe font-lock-keywords) t)
            (and (consp (cdr font-lock-keywords))
@@ -193,7 +194,7 @@ headline mapping is safe without exposing cached element identity.")
   "Return non-nil when native Rust fontification preserves exact Org parity."
   (and (org-romacs-engine--active-p)
        (null org-block-faces)
-       (not (bound-and-true-p org-presentation-blocks-mode))
+       (null (bound-and-true-p org-hidden-keywords))
        (org-romacs-engine--default-keywords-p)
        (org-romacs-engine--standard-extenders-p)
        (org-romacs-engine--standard-link-params-p)
@@ -223,7 +224,8 @@ headline mapping is safe without exposing cached element identity.")
           (if (bound-and-true-p org-fontify-whole-heading-line) 64 0)
           (if (or (not (boundp 'org-fontify-whole-block-delimiter-line))
                   org-fontify-whole-block-delimiter-line)
-              128 0)))
+              128 0)
+          (if (bound-and-true-p org-display--active) 256 0)))
 
 (defun org-romacs-engine--partition-link-abbrevs ()
   "Split active link abbrevs into `(PURE-ALIST . DYNAMIC-KEYS)'."
@@ -260,11 +262,9 @@ headline mapping is safe without exposing cached element identity.")
 
 ;;;###autoload
 (defun org-romacs-engine--setup-font-lock ()
-  "Install native Org font-lock region function when eligible."
+  "Route both fontifiers through Org so presentation can change at run time."
   (setq-local org-romacs-engine--base-kw-len (length org-font-lock-keywords))
-  (when (and org-romacs-native-engine (fboundp 'romacs-org--fontify-region))
-    (setq-local font-lock-fontify-region-function
-                #'org-romacs-engine--fontify-region)))
+  (setq-local font-lock-fontify-region-function #'org-romacs-engine--fontify-region))
 
 (defun org-romacs-engine--treesit-lang (lang)
   "Return tree-sitter language symbol for Org src LANG, or nil if unavailable."
@@ -280,19 +280,30 @@ headline mapping is safe without exposing cached element identity.")
                  (romacs-treesit-code-language-p sym))
         sym))))
 
-(defun org-romacs-engine--fontify-src-blocks (blocks)
-  "Fontify source BLOCKS returned by `romacs-org--fontify-region'."
-  (when (and org-src-fontify-natively blocks)
+(defun org-romacs-engine--fontify-src (lang beg end)
+  "Fontify one source body from BEG to END using LANG."
+  (when (and org-src-fontify-natively (< beg end))
     (require 'org-src)
-    (let ((has-ts (require 'romacs-treesit-code nil t)))
-      (pcase-dolist (`(,lang ,beg ,end ,_preserve) blocks)
-        (when (and lang (< beg end))
-          (let ((ts (and has-ts
-                         (not (save-excursion (goto-char beg) (search-forward "\t" end t)))
-                         (org-romacs-engine--treesit-lang lang))))
-            (if ts
-                (romacs-treesit-fontify-code ts beg end)
-              (org-src-font-lock-fontify-block lang beg end))))))))
+    (let ((ts (and lang (require 'romacs-treesit-code nil t)
+                   (not (save-excursion (goto-char beg) (search-forward "\t" end t)))
+                   (org-romacs-engine--treesit-lang lang))))
+      (if ts
+          (romacs-treesit-fontify-code ts beg end)
+        (org-src-font-lock-fontify-block (or lang "") beg end)))
+    (put-text-property beg end 'src-block t)))
+
+(defun org-romacs-engine--fontify-spans (records)
+  "Apply syntax and presentation to the native fontifier's RECORDS."
+  (dolist (span records)
+    (pcase (car span)
+      (:block
+       (pcase-let ((`(,_ ,type ,_ ,_ ,lang ,body ,close ,_) span))
+         (when (member type '("export" "example"))
+           (org-romacs-engine--fontify-src lang body close)))
+       (apply #'org--fontify-block-end (cdr span)))
+      (:info (apply #'org-presentation-blocks--info (cdr span)))
+      (:properties (apply #'org-presentation-blocks--properties (cdr span)))
+      (lang (org-romacs-engine--fontify-src lang (nth 1 span) (nth 2 span))))))
 
 (defun org-romacs-engine--extend-fontify-region (beg end)
   "Widen fontify bounds BEG..END to whole lines, multiline spans, and emphasis."
@@ -338,17 +349,27 @@ headline mapping is safe without exposing cached element identity.")
 ;;;###autoload
 (defun org-romacs-engine--fontify-region (beg end &optional loudly)
   "Fontify Org region BEG..END via Rust, falling back to default font-lock."
-  (if (not (org-romacs-engine--fontify-eligible-p))
-      (font-lock-default-fontify-region beg end loudly)
-    (with-silent-modifications
-      (pcase-let* ((`(,w-beg . ,w-end) (org-romacs-engine--extend-fontify-region beg end))
-                   (`(,pure-abbrevs . ,dyn-keys) (org-romacs-engine--partition-link-abbrevs))
-                   (`(,start ,stop . ,blocks)
-                    (romacs-org--fontify-region w-beg w-end (org-romacs-engine--config t pure-abbrevs))))
-        (when dyn-keys
-          (org-romacs-engine--expand-abbrev-links start stop dyn-keys))
-        (org-romacs-engine--fontify-src-blocks blocks)
-        `(jit-lock-bounds ,start . ,stop)))))
+  (let ((bounds (if (org-romacs-engine--fontify-eligible-p)
+                    (org-romacs-engine--fontify-native beg end)
+                  (font-lock-default-fontify-region beg end loudly))))
+    (when (bound-and-true-p org-display--active)
+      (org-display--finish (cadr bounds) (cddr bounds)))
+    bounds))
+
+(defun org-romacs-engine--fontify-native (beg end)
+  "Fontify BEG to END with the native engine, returning jit-lock bounds."
+  (with-silent-modifications
+    (pcase-let* ((`(,w-beg . ,w-end) (org-romacs-engine--extend-fontify-region beg end))
+                 (`(,pure-abbrevs . ,dyn-keys) (org-romacs-engine--partition-link-abbrevs))
+                 (`(,start ,stop . ,blocks)
+                  (romacs-org--fontify-region w-beg w-end (org-romacs-engine--config t pure-abbrevs))))
+      (when (bound-and-true-p org-display--active)
+        (org-display--clear start stop))
+      (when dyn-keys
+        (org-romacs-engine--expand-abbrev-links start stop dyn-keys))
+      (remove-text-properties start stop '(src-block nil syntax-table nil))
+      (org-romacs-engine--fontify-spans blocks)
+      `(jit-lock-bounds ,start . ,stop))))
 
 ;;;; Zero-Hook Typing Guard
 

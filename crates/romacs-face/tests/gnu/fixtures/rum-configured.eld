@@ -3,7 +3,7 @@
  :modus-version "5.3.0"
  :notmuch-version "0.40"
  :enabled (rum)
- :init-only (org-modern-symbol variable-pitch)
+ :init-only (gnosis-face-hint variable-pitch)
  :default (:family "Iosevka" :foundry "default" :width normal :height 120 :weight normal :slant normal :underline nil :overline nil :extend nil :strike-through nil :box nil :inverse-video nil :foreground "#d4c5a0" :background "#000000" :stipple nil :inherit nil)
  :faces (
   (Info-quoted ((t :inherit fixed-pitch-serif)) (:foreground "#d0a3e8" :inherit modus-themes-fixed-pitch))

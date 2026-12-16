@@ -13,23 +13,21 @@
 (require 'cl-lib)
 (require 'org)
 (require 'org-table)
-(require 'romacs-org-modern)
-(require 'romacs-org-chrome)
-(require 'romacs-org-table)
+(require 'org-display)
+(require 'org-display-headings)
+(require 'org-table-display)
 
 (defmacro romacs-org-perf-tests--in-org (text &rest body)
-  "Run BODY in an Org buffer holding TEXT, `romacs-org-modern-mode' on."
+  "Run BODY in an Org buffer holding TEXT, presentation enabled."
   (declare (indent 1))
-  `(let ((was romacs-org-modern-mode))
-     (unwind-protect
-         (progn
-           (romacs-org-modern-mode 1)
-           (with-temp-buffer
-             (insert ,text)
-             (org-mode)
-             (goto-char (point-min))
-             ,@body))
-       (romacs-org-modern-mode (if was 1 -1)))))
+  `(let ((org-presentation t))
+     (save-window-excursion
+       (with-temp-buffer
+         (switch-to-buffer (current-buffer))
+         (insert ,text)
+         (org-mode)
+         (goto-char (point-min))
+         ,@body))))
 
 (defun romacs-org-perf-tests--type (string)
   "Type STRING with `org-self-insert-command', one key per character."
@@ -329,11 +327,12 @@ table rendered."
 
 ;; L1-03: turning the mode off while narrowed leaves no overlay behind.
 (ert-deftest romacs-org-perf-table-mode-off-while-narrowed ()
-  "Turning `romacs-org-table-mode' off in a narrowed buffer clears every table."
+  "Turning presentation off in a narrowed buffer clears every table."
   (romacs-org-perf-tests--in-org "| a | b |\n\nprose\n\n| c | d |\n"
     (should (romacs-org-perf-tests--table-overlay "| c"))
     (narrow-to-region (point-min) (line-end-position))
-    (romacs-org-table-mode -1)
+    (setq-local org-presentation nil)
+    (org-display-refresh)
     (widen)
     (should-not (cl-some (lambda (ov) (overlay-get ov 'romacs-org-table))
                          (overlays-in (point-min) (point-max))))))

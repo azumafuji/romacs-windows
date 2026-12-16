@@ -48,7 +48,6 @@
 (defvar font-lock-fontify-region-function)
 (defvar jit-lock-functions)
 (defvar prettify-symbols-mode)
-(defvar org-modern-mode)
 
 ;;; String Display Width
 
@@ -308,7 +307,6 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
                 (assq 'display char-property-alias-alist)
                 (assq 'composition char-property-alias-alist)))
        (not (bound-and-true-p prettify-symbols-mode))
-       (not (bound-and-true-p org-modern-mode))
        (or (null font-lock-keywords)
            (and (eq (car-safe font-lock-keywords) t)
                 (eq (cadr font-lock-keywords) org-font-lock-keywords)))

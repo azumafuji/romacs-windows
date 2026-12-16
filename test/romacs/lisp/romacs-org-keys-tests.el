@@ -10,7 +10,7 @@
 (require 'romacs-mode-menu)
 (require 'romacs-menus-editing)
 
-(defvar romacs-org-table-mode)
+(defvar org-display--active)
 
 (defun romacs-org-keys-tests--annotated-commands ()
   "Return every command annotated on `org-mode-map'."
@@ -73,7 +73,7 @@
       (should (eq opened org-mode-map))
       (insert "| name | value |\n")
       (goto-char (+ (point-min) 3))
-      (setq-local romacs-org-table-mode t
+      (setq-local org-display--active t
                   flyspell-mode t)
       (let ((pairs (romacs-org-keys-tests--resolved)))
         (should (equal (mapcar #'car pairs) (romacs-org-keys-tests--annotated-commands)))
@@ -81,7 +81,7 @@
           (should (stringp key))
           (should (eq (key-binding (kbd key)) command))))
       (should (string-search "Toggle raw table" (romacs-org-keys-tests--render)))
-      (setq-local romacs-org-table-mode nil)
+      (setq-local org-display--active nil)
       (should-not (string-search "Toggle raw table" (romacs-org-keys-tests--render)))
       (should (string-search "Show table field" (romacs-org-keys-tests--render)))
       (goto-char (point-max))

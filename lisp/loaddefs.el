@@ -18186,6 +18186,33 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-datetree" '("org-datetree-"))
 
 
+;;; Generated autoloads from org/org-display.el
+
+(register-definition-prefixes "org-display" '("org-"))
+
+
+;;; Generated autoloads from org/org-display-headings.el
+
+(register-definition-prefixes "org-display-headings" '("org-display-headings--" "romacs-org-chrome-"))
+
+
+;;; Generated autoloads from org/org-display-items.el
+
+(autoload 'org-display-items--clear "org-display-items"
+"Remove only our display and face properties from BEG to END.
+
+(fn BEG END &optional LOUD)")
+(autoload 'org-display-items--fontify "org-display-items"
+"Style Org tasks, list markers, rules, metadata and timestamps in BEG..END.
+
+(fn BEG END)")
+(autoload 'org-display-items--setup "org-display-items"
+"Install buffer-local face remappings for Org display items.")
+(autoload 'org-display-items--teardown "org-display-items"
+"Remove buffer-local face remappings installed for Org display items.")
+(register-definition-prefixes "org-display-items" '("org-display-items--"))
+
+
 ;;; Generated autoloads from org/org-duration.el
 
 (register-definition-prefixes "org-duration" '("org-duration-"))
@@ -18326,24 +18353,14 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-plot" '("org-"))
 
 
-;;; Generated autoloads from org/org-presentation.el
-
-(register-definition-prefixes "org-presentation" '("org-presentation-" "romacs-org-modern-"))
-
-
 ;;; Generated autoloads from org/org-presentation-agenda.el
 
-(register-definition-prefixes "org-presentation-agenda" '("org-presentation-agenda-"))
+(register-definition-prefixes "org-presentation-agenda" '("org-"))
 
 
 ;;; Generated autoloads from org/org-presentation-blocks.el
 
-(register-definition-prefixes "org-presentation-blocks" '("org-presentation-blocks-"))
-
-
-;;; Generated autoloads from org/org-presentation-items.el
-
-(register-definition-prefixes "org-presentation-items" '("org-presentation-items-"))
+(register-definition-prefixes "org-presentation-blocks" '("org-presentation-blocks--"))
 
 
 ;;; Generated autoloads from org/org-protocol.el
@@ -18372,7 +18389,7 @@ zero-hook typing when the Elisp element cache is empty, and fast local
 (autoload 'org-romacs-engine--active-p "org-romacs-engine"
 "Return non-nil when the native Rust Org engine is eligible in current buffer.")
 (autoload 'org-romacs-engine--setup-font-lock "org-romacs-engine"
-"Install native Org font-lock region function when eligible.")
+"Route both fontifiers through Org so presentation can change at run time.")
 (autoload 'org-romacs-engine--fontify-region "org-romacs-engine"
 "Fontify Org region BEG..END via Rust, falling back to default font-lock.
 
@@ -18419,6 +18436,18 @@ Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp.
 ;;; Generated autoloads from org/org-table.el
 
 (register-definition-prefixes "org-table" '("org"))
+
+
+;;; Generated autoloads from org/org-table-display.el
+
+(autoload 'romacs-org-table-toggle-raw "org-table-display"
+"Toggle raw editing for the Org table at point." '(org-mode))
+(register-definition-prefixes "org-table-display" '("org-table-display--" "romacs-org-table-"))
+
+
+;;; Generated autoloads from org/org-table-display-render.el
+
+(register-definition-prefixes "org-table-display-render" '("romacs-org-table-"))
 
 
 ;;; Generated autoloads from org/org-table-fast.el

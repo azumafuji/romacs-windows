@@ -84,7 +84,7 @@
   org-table-field-info ("Show table field" :if #'org-at-table-p)
   romacs-org-table-toggle-raw
   ("Toggle raw table"
-   :if (lambda () (and (bound-and-true-p romacs-org-table-mode) (org-at-table-p))))
+   :if (lambda () (and (bound-and-true-p org-display--active) (org-at-table-p))))
   :group "Clock & Export"
   org-clock-in "Clock in"
   org-clock-out "Clock out"

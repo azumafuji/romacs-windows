@@ -1,67 +1,75 @@
-;;; romacs-org-chrome.el --- Architectural headings, blocks, and GPU motion for Org  -*- lexical-binding: t -*-
+;;; org-display-headings.el --- Heading markers, fold counts and motion for Org  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Org heading markers, fold badges, block faces, and prose styling.
-;; GPU motion lives in `romacs-org-motion'.
+;; Heading markers, folded line counts, the active section beacon,
+;; emphasis marker reveal and study polish for Org documents presented
+;; while `org-display--active' is non-nil.  Org's presentation calls
+;; `org-display-headings--setup' and `org-display-headings--teardown',
+;; and runs `org-display-headings--fontify' and `org-display-headings--clear'
+;; over the text it fontifies and unfontifies.  GPU motion lives in
+;; `romacs-org-motion'.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'face-remap)
 (require 'org-macs)
-(autoload 'org-presentation-blocks-mode "org-presentation-blocks")
 (require 'romacs-ui)
 (require 'romacs-ui-faces)
 (require 'romacs-org-motion)
 
 (declare-function org-entry-is-done-p "org" ())
+(declare-function org-romacs-engine--active-p "org-romacs-engine" ())
+(declare-function romacs-org--headlines "org.rs" (&optional beg end filter-str max-count mode config))
 (declare-function romacs-color-from-oklab "crates/romacs-vm/src/prims/colour.rs" (lab))
 (declare-function romacs-color--oklch "crates/romacs-vm/src/prims/colour.rs" (l chroma hue))
 (declare-function romacs-color-oklab "crates/romacs-vm/src/prims/colour.rs" (hex))
 
-(defgroup romacs-org-chrome nil
-  "Architectural headings, blocks, and GPU motion for Org."
-  :group 'org-appearance :group 'romacs-ui)
+(defvar org-display--active)
 
-(defcustom romacs-org-chrome-title t
-  "Style the `#+title:' keyword as a muted metadata label."
-  :type 'boolean :group 'romacs-org-chrome)
-(defcustom romacs-org-chrome-headings t
-  "Style Org headings with GPU geometric nodes and level-1 trailing rules."
-  :type 'boolean :group 'romacs-org-chrome)
-(defcustom romacs-org-chrome-blocks t
-  "Style Org quote, callout, and source blocks with theme colours."
-  :type 'boolean :group 'romacs-org-chrome)
-(defcustom romacs-org-chrome-motion t
-  "Enable subtle GPU motion in Org buffers (entry beacon, unfold/done flashes)."
-  :type 'boolean :group 'romacs-org-chrome)
-(defcustom romacs-org-chrome-study-polish t
-  "Enable dimmed emphasis markers, done-item dimming, and prose arrows."
-  :type 'boolean :group 'romacs-org-chrome)
-(defcustom romacs-org-chrome-beacon-settle-seconds 4.4
+(defvar romacs-org-chrome-headings t
+  "Non-nil draws Org headings with GPU geometric nodes and fold counts.")
+(defvar romacs-org-chrome-motion t
+  "Non-nil enables subtle GPU motion: entry beacon, unfold and done flashes.")
+(defvar romacs-org-chrome-study-polish t
+  "Non-nil dims emphasis markers and checked items and prettifies arrows.")
+(defvar romacs-org-chrome-beacon-settle-seconds 4.4
   "Seconds the active-section GPU beacon breathes before settling to a haloed orb.
-Nil keeps it breathing while the buffer has focus."
-  :type '(choice (const :tag "Continuous while focused" nil) number) :group 'romacs-org-chrome)
+Nil keeps it breathing while the buffer has focus.")
+
+(defun org-display-headings--active-p (&optional buffer)
+  "Non-nil when BUFFER, default the current one, has `org-display--active'."
+  (let ((buf (or buffer (current-buffer))))
+    (and (buffer-live-p buf)
+         (buffer-local-boundp 'org-display--active buf)
+         (buffer-local-value 'org-display--active buf))))
 
 ;;;; Faces
 
 (defface romacs-org-chrome-arrow '((t :inherit romacs-ui-rule-label))
-  "Prettified directional pathway arrow in Org prose.")
+  "Prettified directional pathway arrow in Org prose."
+  :group 'org-faces)
 (defface romacs-org-chrome-done-item '((t :inherit romacs-ui-muted))
-  "Dimmed text face for checked `[X]' Org checklist items.")
+  "Dimmed text face for checked `[X]' Org checklist items."
+  :group 'org-faces)
 (defface romacs-org-chrome-emphasis-marker
   '((t :inherit romacs-ui-muted :weight normal :slant normal :underline nil :strike-through nil))
-  "Dimmed delimiter face for Org emphasis markers.")
+  "Dimmed delimiter face for Org emphasis markers."
+  :group 'org-faces)
 (defface romacs-org-chrome-fold-badge '((t :inherit romacs-ui-pill-muted :weight normal))
-  "Compact soft pill showing hidden line count on a folded heading.")
+  "Compact soft pill showing hidden line count on a folded heading."
+  :group 'org-faces)
 (defface romacs-org-chrome-meta-label '((t :inherit romacs-ui-kv-label :weight normal))
-  "Uniform dimmed chrome label face for Org metadata keywords and block headers.")
+  "Uniform dimmed chrome label face for Org metadata keywords and block headers."
+  :group 'org-faces)
 (defface romacs-org-chrome-src-band '((t :extend t))
-  "Subtle lifted surface for Org source and example blocks.")
+  "Subtle lifted surface for Org source and example blocks."
+  :group 'org-faces)
 (defface romacs-org-chrome-beacon '((t :inherit romacs-ui-accent))
-  "Colour of the active Org section's breathing GPU beacon.")
+  "Colour of the active Org section's breathing GPU beacon."
+  :group 'org-faces)
 
 (defun romacs-org-chrome--surface-band (bg fg)
   "Derive a subtle theme-undertone block surface off BG keeping FG legible."
@@ -107,8 +115,8 @@ Nil keeps it breathing while the buffer has focus."
 (defun romacs-org-chrome--level-face (level)
   "Heading face symbol for Org outline LEVEL (1-based)."
   (cond
-   ((and (= level 1) (romacs-org-chrome--override-colour-p 'romacs-org-modern-level-1)) 'romacs-org-modern-level-1)
-   ((and (= level 2) (romacs-org-chrome--override-colour-p 'romacs-org-modern-level-2)) 'romacs-org-modern-level-2)
+   ((and (= level 1) (romacs-org-chrome--override-colour-p 'org-display-level-1)) 'org-display-level-1)
+   ((and (= level 2) (romacs-org-chrome--override-colour-p 'org-display-level-2)) 'org-display-level-2)
    (t (let ((sym (intern (format "org-level-%d" (1+ (mod (1- level) 8))))))
         (if (facep sym) sym 'romacs-ui-accent)))))
 
@@ -129,7 +137,7 @@ Nil keeps it breathing while the buffer has focus."
 
 ;;;; Heading overlays & active section tracking
 
-(defvar-local romacs-org-chrome--title-overlays nil "Overlays styling `#+title:' masthead.")
+(defvar-local romacs-org-chrome--installed nil "Buffer that installed heading display, or nil.")
 (defvar-local romacs-org-chrome--heading-overlays nil "Legacy heading list kept empty; cleared by range.")
 (defvar-local romacs-org-chrome--reveal-range nil "List (BEG END INVISIBLE) of revealed emphasis markers.")
 (defvar-local romacs-org-chrome--active-l1 nil "Marker at active level-1 heading start, or nil.")
@@ -137,7 +145,7 @@ Nil keeps it breathing while the buffer has focus."
 
 (defvar-local romacs-org-chrome--beacon-settled nil "Non-nil once active section's entry beacon settled.")
 (defvar-local romacs-org-chrome--refresh-timer nil "Idle timer coalescing chrome refreshes after edits.")
-(defvar-local romacs-org-chrome--saved-ellipsis nil "Saved `buffer-display-table' slot 4 value.")
+(defvar-local romacs-org-chrome--saved-ellipsis nil "List of the `buffer-display-table' to restore.")
 (defvar-local romacs-org-chrome--meta-remap nil "Face-remap cookie for `org-document-info-keyword'.")
 
 (defun romacs-org-chrome--subtree-end (bol level)
@@ -242,10 +250,11 @@ BOL is nil before the first level-1 heading; END is the next one's start."
   (romacs-org-motion-start-beacon
    bol 'romacs-org-chrome-beacon romacs-org-chrome-beacon-settle-seconds
    (lambda (m)
-     (and (marker-buffer m) (buffer-local-value 'romacs-org-chrome-mode (marker-buffer m))
+     (and (org-display-headings--active-p (marker-buffer m))
           (eq (marker-position m) (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1)))))
    (lambda (pos)
-     (when (and romacs-org-chrome-mode romacs-org-chrome--active-l1 (eql (marker-position romacs-org-chrome--active-l1) pos))
+     (when (and (org-display-headings--active-p) romacs-org-chrome--active-l1
+                (eql (marker-position romacs-org-chrome--active-l1) pos))
        (setq romacs-org-chrome--beacon-settled t) (romacs-org-motion-stop-beacon)
        (org-with-wide-buffer (romacs-org-chrome--refresh-heading-at pos pos))))))
 
@@ -285,19 +294,47 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
         (when (looking-at "^\\(\\*+\\) ")
           (romacs-org-chrome--style-heading bol (match-end 0) eol (- (match-end 1) (match-beginning 1)) active-bol))))))
 
+(defun romacs-org-chrome--scan-headings (beg end)
+  "List (BOL STARS-END EOL LEVEL) of Org headings in BEG..END by regexp."
+  (save-excursion
+    (goto-char beg)
+    (let (out)
+      (while (re-search-forward "^\\(\\*+\\) " end t)
+        (push (list (match-beginning 0) (match-end 0) (line-end-position)
+                    (- (match-end 1) (match-beginning 1)))
+              out))
+      (nreverse out))))
+
+(defun romacs-org-chrome--native-headings (beg end)
+  "List (BOL STARS-END EOL LEVEL) of headings in BEG..END from the native index.
+Return `fallback' when the native Org engine cannot answer here."
+  (let ((found (if (and (fboundp 'romacs-org--headlines) (fboundp 'org-romacs-engine--active-p)
+                        (org-romacs-engine--active-p))
+                   (romacs-org--headlines beg end nil nil 'positions nil)
+                 'fallback)))
+    (if (not (listp found)) 'fallback
+      (cl-loop for (bol _ level eol) in found
+               for stars-end = (+ bol level 1)
+               ;; Keep only the `* ' form the overlays are built for.
+               when (and (<= stars-end (1+ eol)) (eq (char-before stars-end) ?\s))
+               collect (list bol stars-end eol level)))))
+
+(defun romacs-org-chrome--headings-in (beg end)
+  "List (BOL STARS-END EOL LEVEL) of Org headings in BEG..END.
+Ask the native index when it can answer, else scan by regexp."
+  (let ((native (romacs-org-chrome--native-headings beg end)))
+    (if (listp native) native (romacs-org-chrome--scan-headings beg end))))
+
 (defun romacs-org-chrome--refresh-headings-in (beg end active-bol)
   "Rebuild heading chrome overlays in BEG..END in one O(N) monotonic-stack pass."
   (remove-overlays beg end 'romacs-org-chrome 'heading)
   (save-excursion
-    (goto-char beg)
     (let ((last-pos beg) (line 0) (stack nil))
-      (while (re-search-forward "^\\(\\*+\\) " end t)
-        (let* ((bol (match-beginning 0)) (stars-end (match-end 0))
-               (eol (line-end-position)) (level (- (match-end 1) (match-beginning 1))))
-          (setq line (+ line (count-lines last-pos bol)) last-pos bol
-                stack (romacs-org-chrome--pop-folded stack level line))
-          (when (and (romacs-org-chrome--style-heading bol stars-end eol level active-bol t) (> eol stars-end))
-            (push (list eol level line) stack))))
+      (pcase-dolist (`(,bol ,stars-end ,eol ,level) (romacs-org-chrome--headings-in beg end))
+        (setq line (+ line (count-lines last-pos bol)) last-pos bol
+              stack (romacs-org-chrome--pop-folded stack level line))
+        (when (and (romacs-org-chrome--style-heading bol stars-end eol level active-bol t) (> eol stars-end))
+          (push (list eol level line) stack)))
       (when stack (romacs-org-chrome--pop-folded stack nil (+ line (count-lines last-pos end)))))))
 
 (defun romacs-org-chrome--sync-active-l1 (section prev &optional extra-pos)
@@ -319,43 +356,28 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
     (let ((active-bol (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1))))
       (org-with-wide-buffer (romacs-org-chrome--refresh-headings-in (point-min) (point-max) active-bol)))))
 
-;;;; Document title masthead
-
-(defun romacs-org-chrome--clear-title ()
-  "Remove all `#+title:' masthead overlays in this buffer."
-  (mapc #'delete-overlay romacs-org-chrome--title-overlays)
-  (setq romacs-org-chrome--title-overlays nil))
-
-(defun romacs-org-chrome-refresh-title (&optional shimmer)
-  "Give `#+title:' the muted label `#+author:' and `#+date:' wear."
-  (romacs-org-chrome--clear-title)
-  (when romacs-org-chrome-title
-    (org-with-wide-buffer
-      (goto-char (point-min))
-      (let ((case-fold-search t))
-        (when (re-search-forward "^\\([ \t]*#\\+title:\\)[ \t]*\\(.*\\)$" (min (point-max) 2048) t)
-          (push (romacs-org-chrome--overlay (match-beginning 0) (match-end 1) 'title 14
-                                            'face 'romacs-org-chrome-meta-label)
-                romacs-org-chrome--title-overlays)
-          (when (and shimmer (< (match-beginning 2) (match-end 0)))
-            (romacs-org-motion-flash-range
-             (match-beginning 2) (match-end 0) romacs-org-chrome-motion 'romacs-ui-flash 280)))))))
-
-(defvar-local romacs-org-chrome--started-blocks nil)
-
 ;;;; Study polish: dimmed emphasis markers, done-item dimming & pathway arrows
 
 (defconst romacs-org-chrome--arrow-table
   '(("<->" . "↔") ("->" . "→") ("<-" . "←") ("=>" . "⇒"))
   "Prose pathway arrow replacements.")
 
-(defconst romacs-org-chrome--polish-keywords
-  `((romacs-org-chrome--dim-emphasis-markers)
-    (,(regexp-opt (mapcar #'car romacs-org-chrome--arrow-table) t)
-     (0 (romacs-org-chrome--fontify-arrow)))
-    ("^[ \t]*[-+*0-9.)]+[ \t]+\\[X\\][ \t]+\\(.+\\)$"
-     (1 'romacs-org-chrome-done-item prepend)))
-  "Font-lock keywords for dimmed emphasis markers, prose arrows, and done items.")
+(defconst romacs-org-chrome--arrow-regexp
+  (regexp-opt (mapcar #'car romacs-org-chrome--arrow-table) t)
+  "Prose pathway arrows to prettify.")
+
+(defconst romacs-org-chrome--done-item-regexp
+  "^[ \t]*[-+*0-9.)]+[ \t]+\\[X\\][ \t]+\\(.+\\)$"
+  "Checked list item; group 1 is its dimmed text.")
+
+(defun romacs-org-chrome--prepend-face (beg end face)
+  "Prepend FACE over BEG..END wherever the text does not already have it."
+  (let ((pos beg))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'face nil end)))
+        (unless (memq face (ensure-list (get-text-property pos 'face)))
+          (font-lock-prepend-text-property pos next 'face face))
+        (setq pos next)))))
 
 (defun romacs-org-chrome--face-any-p (face targets)
   "Return non-nil if FACE mentions any face symbol in TARGETS."
@@ -380,11 +402,13 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
         (when (and (get-text-property pos 'org-emphasis)
                    (not (get-text-property pos 'src-block))
                    (not (romacs-org-chrome--face-any-p (get-text-property pos 'face) skip)))
-          (when (or (= pos (point-min)) (not (get-text-property (1- pos) 'org-emphasis)))
-            (font-lock-prepend-text-property pos (1+ pos) 'face 'romacs-org-chrome-emphasis-marker))
-          (when (and (> end (1+ pos))
-                     (or (= end (point-max)) (not (get-text-property end 'org-emphasis))))
-            (font-lock-prepend-text-property (1- end) end 'face 'romacs-org-chrome-emphasis-marker)))
+          (let ((opens (or (= pos (point-min)) (not (get-text-property (1- pos) 'org-emphasis)))))
+            (when opens
+              (romacs-org-chrome--prepend-face pos (1+ pos) 'romacs-org-chrome-emphasis-marker))
+            ;; A region may start on a span's last character, its closing marker.
+            (when (and (or (not opens) (> end (1+ pos)))
+                       (or (= end (point-max)) (not (get-text-property end 'org-emphasis))))
+              (romacs-org-chrome--prepend-face (1- end) end 'romacs-org-chrome-emphasis-marker))))
         (setq pos end))))
   nil)
 
@@ -396,6 +420,36 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
       (when-let* ((glyph (cdr (assoc (match-string-no-properties 1) romacs-org-chrome--arrow-table))))
         (put-text-property beg end 'display (propertize glyph 'face 'romacs-org-chrome-arrow)))))
   nil)
+
+(defun org-display-headings--fontify (beg end)
+  "Polish BEG..END after Org fontified it, src blocks included.
+Dim emphasis markers and checked items and prettify prose arrows, once."
+  (when (and romacs-org-chrome-study-polish (org-display-headings--active-p) (< beg end))
+    (save-excursion
+      (save-match-data
+        (with-silent-modifications
+          (goto-char beg)
+          (romacs-org-chrome--dim-emphasis-markers end)
+          (goto-char beg)
+          (while (re-search-forward romacs-org-chrome--arrow-regexp end t)
+            (romacs-org-chrome--fontify-arrow))
+          (goto-char beg)
+          (while (re-search-forward romacs-org-chrome--done-item-regexp end t)
+            (romacs-org-chrome--prepend-face (match-beginning 1) (match-end 1)
+                                             'romacs-org-chrome-done-item)))))))
+
+(defun org-display-headings--clear (beg end)
+  "Remove the prose arrow glyphs `org-display-headings--fontify' put in BEG..END."
+  (save-excursion
+    (with-silent-modifications
+      (let ((pos beg))
+        (while (< pos end)
+          (let ((next (next-single-property-change pos 'display nil end))
+                (disp (get-text-property pos 'display)))
+            (when (and (stringp disp) (> (length disp) 0)
+                       (eq (get-text-property 0 'face disp) 'romacs-org-chrome-arrow))
+              (remove-text-properties pos next '(display nil)))
+            (setq pos next)))))))
 
 (defun romacs-org-chrome--clear-reveal ()
   "Restore any emphasis markers currently revealed at point."
@@ -460,7 +514,6 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
   (when-let* ((pending (romacs-org-motion-take-pending)))
     (pcase-let ((`(,kind . ,pos) pending))
       (pcase kind
-        ('title (romacs-org-chrome-refresh-title t))
         ('heading
          (when romacs-org-chrome-headings
            (romacs-org-chrome--sync-active-l1
@@ -470,11 +523,11 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
         ('rule
          (romacs-org-motion-sweep-rule
           pos romacs-org-chrome-motion
-          (lambda (m) (and (marker-buffer m) (buffer-local-value 'romacs-org-chrome-mode (marker-buffer m))))))))))
+          (lambda (m) (org-display-headings--active-p (marker-buffer m)))))))))
 
 (defun romacs-org-chrome--on-cycle (state)
   "Refresh headings on `org-cycle-hook' and gently flash an unfolded heading."
-  (when (and romacs-org-chrome-mode romacs-org-chrome-headings)
+  (when (and (org-display-headings--active-p) romacs-org-chrome-headings)
     (if (memq state '(folded children subtree))
         (let ((active-bol (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1)))
               (bol (line-beginning-position)))
@@ -488,49 +541,48 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
                  bol (romacs-org-chrome--subtree-end bol (- (match-end 1) (match-beginning 1))) active-bol)))))
       (setq romacs-org-chrome--beacon-settled nil)
       (romacs-org-chrome-refresh-headings)))
-  (when (and romacs-org-chrome-mode (memq state '(children subtree)))
+  (when (and (org-display-headings--active-p) (memq state '(children subtree)))
     (romacs-org-motion-flash-line romacs-org-chrome-motion 'romacs-ui-flash 260)))
 
 (defun romacs-org-chrome--on-todo-change ()
   "Give a subtle success flash when a heading transitions to DONE."
-  (when (and romacs-org-chrome-mode (fboundp 'org-entry-is-done-p) (org-entry-is-done-p))
+  (when (and (org-display-headings--active-p) (fboundp 'org-entry-is-done-p) (org-entry-is-done-p))
     (romacs-org-motion-flash-line romacs-org-chrome-motion 'romacs-ui-success 280)))
 
 (defun romacs-org-chrome--on-checkbox ()
   "Give a subtle success flash when a checkbox on the current line is checked."
-  (when (and romacs-org-chrome-mode
+  (when (and (org-display-headings--active-p)
              (save-excursion (beginning-of-line) (looking-at-p "^[ \t]*[-+*0-9.)]+[ \t]+\\[X\\]")))
     (romacs-org-motion-flash-line romacs-org-chrome-motion 'romacs-ui-success 240)))
 
 (defun romacs-org-chrome--post-command ()
   "Flush newline transitions, sync active beacon, and reveal markers at point."
-  (romacs-org-chrome--flush-transition)
-  (when (and romacs-org-chrome-headings (not (romacs-org-chrome--in-active-l1-p)))
-    (let ((section (romacs-org-chrome--l1-section))
-          (prev (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1))))
-      (if (eql (car section) prev) (romacs-org-chrome--cache-active-l1 section)
-        (romacs-org-chrome--sync-active-l1 section prev))))
-  (romacs-org-chrome--update-reveal))
+  (when (org-display-headings--active-p)
+    (romacs-org-chrome--flush-transition)
+    (when (and romacs-org-chrome-headings (not (romacs-org-chrome--in-active-l1-p)))
+      (let ((section (romacs-org-chrome--l1-section))
+            (prev (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1))))
+        (if (eql (car section) prev) (romacs-org-chrome--cache-active-l1 section)
+          (romacs-org-chrome--sync-active-l1 section prev))))
+    (romacs-org-chrome--update-reveal)))
 
 (defun romacs-org-chrome--structural-change-p (beg end old-len)
   "Return non-nil if the edit BEG..END (replacing OLD-LEN chars) may affect
-heading stars, fold lines, or the title.  An edit that splits or joins
-lines does so only beside a chrome overlay, where it inserts a heading or
-`#+' line, or deleting a line's start: a newline typed in prose does not."
+heading stars or fold lines.  An edit that splits or joins lines does so
+only beside a chrome overlay, where it inserts a heading line, or deleting
+a line's start: a newline typed in prose does not."
   (or (> old-len 1)
       (save-excursion
-        (let ((lines (or (= old-len 1) (progn (goto-char beg) (search-forward "\n" end t))))
-              (case-fold-search t))
+        (let ((lines (or (= old-len 1) (progn (goto-char beg) (search-forward "\n" end t)))))
           (goto-char beg)
           (beginning-of-line)
-          (or (and (looking-at "^\\([ \t]*#\\+title:\\)") (<= beg (match-end 1)))
-              (and (looking-at "^\\(\\*+\\)[ \t]*") (<= beg (+ (match-end 0) 1)))
+          (or (and (looking-at "^\\(\\*+\\)[ \t]*") (<= beg (+ (match-end 0) 1)))
               (and lines
                    (or (and (= old-len 1) (= beg (point)))
                        (cl-some (lambda (ov) (overlay-get ov 'romacs-org-chrome))
                                 (overlays-in (max (point-min) (1- beg)) (min (point-max) (1+ end))))
                        (and (zerop (forward-line 1)) (<= (point) end)
-                            (re-search-forward "^\\(?:\\*\\|[ \t]*#\\+\\)"
+                            (re-search-forward "^\\*"
                                                (save-excursion (goto-char end) (line-end-position)) t)))))))))
 
 (defun romacs-org-chrome--refresh-later ()
@@ -543,12 +595,12 @@ lines does so only beside a chrome overlay, where it inserts a heading or
                       (when (buffer-live-p buf)
                         (with-current-buffer buf
                           (setq romacs-org-chrome--refresh-timer nil)
-                          (when romacs-org-chrome-mode (romacs-org-chrome-refresh)))))))))
+                          (when (org-display-headings--active-p) (romacs-org-chrome--refresh)))))))))
 
 (defun romacs-org-chrome--schedule-refresh (beg end old-len)
   "Queue newline commit transitions or coalesce chrome refresh after edits.
 A structural edit also drops the cached active level-1 section."
-  (when romacs-org-chrome-mode
+  (when (org-display-headings--active-p)
     (let* ((queued (romacs-org-motion-queue-newline beg end old-len))
            (single-commit
             (and queued (zerop old-len)
@@ -579,97 +631,84 @@ A structural edit also drops the cached active level-1 section."
         (kill-local-variable 'romacs-spell-exclude-faces))
       (setq romacs-org-chrome--saved-spell-exclude nil))))
 
-(defun romacs-org-chrome-refresh (&optional shimmer-title)
-  "Refresh masthead and headings in the current Org buffer."
-  (interactive)
-  (when romacs-org-chrome-mode
-    (romacs-org-chrome-refresh-title shimmer-title) (romacs-org-chrome-refresh-headings)
-    (romacs-org-chrome--update-reveal)))
+(defun romacs-org-chrome--refresh ()
+  "Rebuild heading overlays and revealed emphasis markers."
+  (romacs-org-chrome-refresh-headings)
+  (romacs-org-chrome--update-reveal))
 
-(defun romacs-org-chrome--clear-arrows (beg end &optional _loud)
-  "Remove prose arrow display properties left by `romacs-org-chrome-mode'."
-  (let ((pos beg))
-    (with-silent-modifications
-      (while (< pos end)
-        (let ((next (next-single-property-change pos 'display nil end))
-              (disp (get-text-property pos 'display)))
-          (when (and (stringp disp) (> (length disp) 0) (eq (get-text-property 0 'face disp) 'romacs-org-chrome-arrow))
-            (remove-text-properties pos next '(display nil)))
-          (setq pos next))))))
+(defun romacs-org-chrome-refresh ()
+  "Refresh heading display in the current presented Org buffer."
+  (interactive)
+  (when (org-display-headings--active-p) (romacs-org-chrome--refresh)))
 
 (defun romacs-org-chrome--set-ellipsis (hide)
-  "Hide Org's default fold ellipsis when HIDE is non-nil, else restore it."
+  "Hide Org's fold ellipsis when HIDE is non-nil, else restore it.
+Org may share one display table among buffers, so hide it in a private copy."
   (if hide
       (when (and romacs-org-chrome-headings (display-graphic-p))
-        (unless buffer-display-table
-          (setq buffer-display-table (make-display-table)))
-        (setq romacs-org-chrome--saved-ellipsis (cons t (display-table-slot buffer-display-table 4)))
+        (setq romacs-org-chrome--saved-ellipsis (list buffer-display-table))
+        (setq buffer-display-table (if buffer-display-table (copy-sequence buffer-display-table)
+                                     (make-display-table)))
         (set-display-table-slot buffer-display-table 4 []))
-    (when (and romacs-org-chrome--saved-ellipsis buffer-display-table)
-      (set-display-table-slot buffer-display-table 4 (cdr romacs-org-chrome--saved-ellipsis)))
+    (when romacs-org-chrome--saved-ellipsis
+      (setq buffer-display-table (car romacs-org-chrome--saved-ellipsis)))
     (setq romacs-org-chrome--saved-ellipsis nil)))
 
-(defun romacs-org-chrome--leave ()
-  "Remove chrome before a mode change discards its buffer-local state."
-  (save-restriction
-    (widen)
-    (if (buffer-base-buffer)
-        ;; A clone has its own overlays but inherits handles to the base
-        ;; buffer's overlays, markers and timers.  Leave those alone.
-        (dolist (ov (overlays-in (point-min) (point-max)))
-          (when (overlay-get ov 'romacs-org-chrome)
-            (delete-overlay ov)))
-      (romacs-org-chrome--teardown))))
-
 (defconst romacs-org-chrome--hooks
-  '((change-major-mode-hook romacs-org-chrome--leave nil)
+  '((clone-indirect-buffer-hook org-display-headings--setup 90)
     (org-cycle-hook romacs-org-chrome--on-cycle 90)
     (org-after-todo-state-change-hook romacs-org-chrome--on-todo-change nil)
     (org-checkbox-statistics-hook romacs-org-chrome--on-checkbox nil)
     (post-command-hook romacs-org-chrome--post-command nil)
     (after-change-functions romacs-org-chrome--schedule-refresh nil))
-  "Buffer-local hooks installed by `romacs-org-chrome-mode'.")
+  "Buffer-local hooks installed by `org-display-headings--setup'.")
 
-(defun romacs-org-chrome--teardown ()
-  "Remove all hooks, timers, markers, and overlays owned by Org chrome."
-  (romacs-org-chrome--set-ellipsis nil) (romacs-org-chrome--exclude-tag-spell nil)
-  (when romacs-org-chrome--meta-remap
-    (face-remap-remove-relative romacs-org-chrome--meta-remap) (setq romacs-org-chrome--meta-remap nil))
-  (font-lock-remove-keywords nil romacs-org-chrome--polish-keywords)
-  (pcase-dolist (`(,hook ,fn ,_) romacs-org-chrome--hooks) (remove-hook hook fn t))
+(defun romacs-org-chrome--forget-inherited ()
+  "Drop the handles an indirect clone copied from its base buffer.
+The markers, timers and animations belong to the base, which still uses them."
+  (org-with-wide-buffer
+   (remove-overlays (point-min) (point-max) 'romacs-org-chrome 'heading))
+  (setq romacs-org-chrome--refresh-timer nil romacs-org-chrome--active-l1 nil
+        romacs-org-chrome--active-l1-end nil romacs-org-chrome--reveal-range nil)
+  (romacs-org-motion-forget))
+
+(defun romacs-org-chrome--release-own ()
+  "Cancel the timers, markers, motion and overlays this buffer made."
   (when (timerp romacs-org-chrome--refresh-timer) (cancel-timer romacs-org-chrome--refresh-timer))
   (setq romacs-org-chrome--refresh-timer nil)
   (romacs-org-chrome--cache-active-l1 nil) (romacs-org-motion-teardown)
-  (romacs-org-chrome--clear-title) (romacs-org-chrome--clear-headings)
-  (when romacs-org-chrome--started-blocks
-    (org-presentation-blocks-mode -1)
-    (setq romacs-org-chrome--started-blocks nil))
-  (romacs-org-chrome--clear-reveal)
-  (remove-function (local 'font-lock-unfontify-region-function) #'romacs-org-chrome--clear-arrows)
-  (org-with-wide-buffer
-   (romacs-org-chrome--clear-arrows (point-min) (point-max))
-   (font-lock-flush)))
+  (romacs-org-chrome--clear-headings) (romacs-org-chrome--clear-reveal))
 
-;;;###autoload
-(define-minor-mode romacs-org-chrome-mode
-  "Architectural headings, block colours, study polish, and motion for Org."
-  :global nil :group 'romacs-org-chrome
-  (if romacs-org-chrome-mode
-      (progn
-        (setq romacs-org-chrome--beacon-settled nil
-              romacs-org-chrome--meta-remap
-              (face-remap-add-relative 'org-document-info-keyword 'romacs-org-chrome-meta-label))
-        (romacs-org-chrome--set-ellipsis t) (romacs-org-chrome--exclude-tag-spell t)
-        (when (and romacs-org-chrome-blocks (not (bound-and-true-p org-presentation-blocks-mode)))
-          (org-presentation-blocks-mode 1)
-          (setq romacs-org-chrome--started-blocks t))
-        (when romacs-org-chrome-study-polish
-          (add-function :before (local 'font-lock-unfontify-region-function) #'romacs-org-chrome--clear-arrows)
-          (font-lock-add-keywords nil romacs-org-chrome--polish-keywords 'append))
-        (font-lock-flush)
-        (pcase-dolist (`(,hook ,fn ,depth) romacs-org-chrome--hooks) (add-hook hook fn depth t))
-        (romacs-org-chrome-refresh t))
-    (romacs-org-chrome--teardown)))
+(defun romacs-org-chrome--uninstall ()
+  "Remove hooks, timers, markers, remaps and overlays of heading display.
+Buffer-local settings come back in a clone too; shared handles stay the base's."
+  (pcase-dolist (`(,hook ,fn ,_) romacs-org-chrome--hooks) (remove-hook hook fn t))
+  (romacs-org-chrome--set-ellipsis nil) (romacs-org-chrome--exclude-tag-spell nil)
+  (when romacs-org-chrome--meta-remap
+    (face-remap-remove-relative romacs-org-chrome--meta-remap) (setq romacs-org-chrome--meta-remap nil))
+  (cond ((eq romacs-org-chrome--installed (current-buffer)) (romacs-org-chrome--release-own))
+        (romacs-org-chrome--installed (romacs-org-chrome--forget-inherited)))
+  (setq romacs-org-chrome--installed nil))
 
-(provide 'romacs-org-chrome)
-;;; romacs-org-chrome.el ends here
+(defun org-display-headings--teardown ()
+  "Remove heading display from the current buffer; safe to repeat.
+An indirect clone drops only its own overlays and the base's copied state.
+Text polish goes with the caller's `org-display-headings--clear'
+and refontification."
+  (romacs-org-chrome--uninstall))
+
+(defun org-display-headings--setup ()
+  "Install heading display in the current Org buffer; safe to repeat.
+Hooks act only while `org-display--active' is non-nil.  Text polish
+comes with the caller's refontification through `org-display-headings--fontify'."
+  (romacs-org-chrome--uninstall)
+  (setq romacs-org-chrome--installed (current-buffer)
+        romacs-org-chrome--beacon-settled nil
+        romacs-org-chrome--meta-remap
+        (face-remap-add-relative 'org-document-info-keyword 'romacs-org-chrome-meta-label))
+  (romacs-org-chrome--set-ellipsis t) (romacs-org-chrome--exclude-tag-spell t)
+  (pcase-dolist (`(,hook ,fn ,depth) romacs-org-chrome--hooks) (add-hook hook fn depth t))
+  (romacs-org-chrome--refresh))
+
+(provide 'org-display-headings)
+;;; org-display-headings.el ends here

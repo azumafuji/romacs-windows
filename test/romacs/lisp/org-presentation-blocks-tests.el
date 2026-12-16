@@ -30,7 +30,8 @@
                  (wrap (get-text-property body 'wrap-prefix))
                  (end (save-excursion (search-forward "  #+end_quote")
                                       (line-beginning-position))))
-            (org-presentation-blocks-mode 1)
+            (setq-local org-presentation t)
+            (org-display-refresh)
             (dotimes (_ 2) (font-lock-ensure))
             (should (= (point) body))
             (should (equal (get-text-property open 'display) "Quote"))
@@ -41,7 +42,8 @@
             (should (memq 'bold (get-text-property (+ body 4) 'face)))
             (should (eq (get-text-property body 'face) 'org-presentation-blocks-quotation))
             (narrow-to-region body end)
-            (org-presentation-blocks-mode -1)
+            (setq-local org-presentation nil)
+            (org-display-refresh)
             (should (and (= body (point-min) (point)) (= end (point-max))))
             (should (eq line (get-text-property body 'line-prefix)))
             (should (eq wrap (get-text-property body 'wrap-prefix)))
@@ -55,7 +57,8 @@
 (ert-deftest org-presentation-blocks-source ()
   (org-presentation-blocks-tests--with
       "#+BEGIN_SRC emacs-lisp :results raw\n(message \"foo\")\n#+END_SRC\n"
-    (org-presentation-blocks-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     (font-lock-ensure)
     (goto-char (point-min))
     (should (equal (get-text-property (point) 'display) "emacs-lisp"))
@@ -80,7 +83,8 @@
   (org-presentation-blocks-tests--with "#+begin_note\nText\n#+end_note\n"
     (goto-char (point-min))
     (forward-char 3)
-    (org-presentation-blocks-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     (font-lock-ensure)
     (should-not (get-text-property (point-min) 'display))
     (search-forward "#+end_note")
@@ -95,7 +99,8 @@
 
 (ert-deftest org-presentation-blocks-narrowed-reveal ()
   (org-presentation-blocks-tests--with "  #+begin_tip\nTry this.\n  #+end_tip\n"
-    (org-presentation-blocks-mode 1)
+    (setq-local org-presentation t)
+    (org-display-refresh)
     (font-lock-ensure)
     (goto-char (point-min))
     (search-forward "#+beg")
@@ -118,11 +123,13 @@
       "#+begin_quote\nText\n#+end_quote\n#+begin_tip\nMore\n* Heading\n"
     (let ((custom '(("quote" . success))))
       (setq-local org-block-faces custom)
-      (org-presentation-blocks-mode 1)
+      (setq-local org-presentation t)
+      (org-display-refresh)
       (font-lock-ensure)
       (should (memq 'success (get-text-property (point-min) 'face)))
       (should-not (text-property-not-all (point-min) (point-max) 'display nil))
-      (org-presentation-blocks-mode -1)
+      (setq-local org-presentation nil)
+      (org-display-refresh)
       (should (eq custom org-block-faces)))))
 
 (provide 'org-presentation-blocks-tests)

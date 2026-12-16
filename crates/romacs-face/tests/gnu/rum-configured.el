@@ -26,7 +26,7 @@
 (defconst rum-configured--modus "5.3.0" "The modus-themes the look is built on.")
 (defconst rum-configured--notmuch "0.40" "The notmuch whose faces the look covers.")
 
-(defconst rum-configured--init-only '(org-modern-symbol variable-pitch)
+(defconst rum-configured--init-only '(gnosis-face-hint variable-pitch)
   "Faces whose look is the font block's, not the theme's.")
 
 (require 'lisp-mnt)
@@ -53,12 +53,13 @@
   ;; The font block.
   (custom-set-faces
    '(default ((t (:height 120 :family "Iosevka"))))
-   '(org-modern-symbol ((t (:inherit default :family "Iosevka Aile"))))
+   '(gnosis-face-hint ((t (:inherit default :family "Iosevka Aile"))))
    '(variable-pitch ((t (:inherit default :family "Iosevka"))))
    '(italic ((t (:family "Iosevka" :slant italic)))))
   ;; The Modus block: its options, and dividers in the default background
   ;; whenever a theme is enabled.
   (add-to-list 'load-path inputs)
+  (add-to-list 'load-path (expand-file-name "../../../../etc/modus" rum-configured--here))
   (add-hook 'enable-theme-functions
             (lambda (&rest _)
               (let ((bg (face-background 'default)))
