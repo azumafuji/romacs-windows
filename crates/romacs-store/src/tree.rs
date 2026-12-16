@@ -275,28 +275,28 @@ fn insert_interior<T: Item>(
 }
 
 /// Mutate the item holding offset AT, given AT within it: UNIQUE requires
-/// `Arc::get_mut` along the path; BUMP then brings each node's summary up to date.
-fn update_node<T: Item, const UNIQUE: bool>(
+/// `Arc::get_mut` along the path; a successful edit returns the adjustment to each ancestor.
+fn update_node<T: Item, const UNIQUE: bool, D: Copy>(
     link: &mut Link<T>,
     at: usize,
-    bump: &impl Fn(&mut Node<T>),
-    f: impl FnOnce(&mut T, usize) -> bool,
-) -> bool
+    bump: &impl Fn(&mut Node<T>, D),
+    f: impl FnOnce(&mut T, usize) -> Option<D>,
+) -> Option<D>
 where
     T::Summary: MonoidSummary,
 {
-    let Some(node) = link.as_mut() else { return false };
-    let n = if UNIQUE { let Some(n) = Arc::get_mut(node) else { return false }; n } else { Arc::make_mut(node) };
+    let node = link.as_mut()?;
+    let n = if UNIQUE { Arc::get_mut(node)? } else { Arc::make_mut(node) };
     let (before, len) = (total(n.left.as_ref()), item_len(n));
-    let ok = if at < before {
-        update_node::<T, UNIQUE>(&mut n.left, at, bump, f)
+    let delta = if at < before {
+        update_node::<T, UNIQUE, _>(&mut n.left, at, bump, f)
     } else if at < before + len || n.right.is_none() {
         f(&mut n.item, at - before)
     } else {
-        update_node::<T, UNIQUE>(&mut n.right, at - before - len, bump, f)
-    };
-    if ok { bump(n); }
-    ok
+        update_node::<T, UNIQUE, _>(&mut n.right, at - before - len, bump, f)
+    }?;
+    bump(n, delta);
+    Some(delta)
 }
 
 /// Whether every node on the path to offset AT is uniquely owned (`Arc::strong_count == 1`).
@@ -652,15 +652,15 @@ where
     }
 
     pub(crate) fn update_at(&mut self, at: usize, f: impl FnOnce(&mut T)) {
-        update_node::<T, false>(&mut self.root, at, &Node::fix, |t, _| { f(t); true });
+        update_node::<T, false, _>(&mut self.root, at, &|n, ()| n.fix(), |t, _| { f(t); Some(()) });
     }
 
     pub(crate) fn try_update_unique(&mut self, at: usize, f: impl FnOnce(&mut T) -> bool) -> bool {
-        update_node::<T, true>(&mut self.root, at, &Node::fix, |t, _| f(t))
+        update_node::<T, true, _>(&mut self.root, at, &|n, ()| n.fix(), |t, _| f(t).then_some(())).is_some()
     }
 
     pub(crate) fn update_len_unique(&mut self, at: usize, delta: isize, f: impl FnOnce(&mut T)) {
-        update_node::<T, true>(&mut self.root, at, &|n| n.summary.add_len(delta), |t, _| { f(t); true });
+        update_node::<T, true, _>(&mut self.root, at, &|n, ()| n.summary.add_len(delta), |t, _| { f(t); Some(()) });
     }
 }
 
@@ -668,10 +668,13 @@ impl<T: Item> Tree<T>
 where
     T::Summary: CumulativeSummary,
 {
-    /// Grow the item holding AT by what F, given AT within it, adds when it
-    /// can: GROWN, added to each summary on the path; false, changing nothing.
-    pub(crate) fn grow_at(&mut self, at: usize, grown: &T::Summary, f: impl FnOnce(&mut T, usize) -> bool) -> bool {
-        update_node::<T, false>(&mut self.root, at, &|n| n.summary = n.summary.add(grown), f)
+    /// Grow one item and update its path by the change the item reports.
+    /// A refused insertion leaves every summary unchanged.
+    pub(crate) fn grow_at<D: Copy>(
+        &mut self, at: usize, insert: impl FnOnce(&mut T, usize) -> Option<D>,
+        grow: impl Fn(&mut T::Summary, D),
+    ) -> bool {
+        update_node::<T, false, _>(&mut self.root, at, &|n, d| grow(&mut n.summary, d), insert).is_some()
     }
 
     /// The first item whose cumulative summary satisfies `reached` (or the

@@ -17,9 +17,11 @@ impl Text {
         let flat = if lower { None } else { piece.flat() };
         if let Some((bytes, enc)) = flat {
             let probe = at.saturating_sub(1);
-            if self.tree.grow_at(probe, &piece.summary, |chunk, local| {
-                chunk.try_insert(local + (at - probe), bytes, enc, piece.summary)
-            }) {
+            if self.tree.grow_at(
+                probe,
+                |chunk, local| chunk.try_insert(local + (at - probe), bytes, enc, piece.summary),
+                |s, retired| s.grow(&piece.summary, retired),
+            ) {
                 return;
             }
         }

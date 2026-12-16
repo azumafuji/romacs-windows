@@ -95,7 +95,7 @@ impl Piece {
         let enc = Encoding::Internal { utf8: true };
         Self {
             data: PieceData::Inline { buf, len, enc },
-            summary: enc.summary(bytes.len(), chars, newlines, 0),
+            summary: enc.summary(bytes.len(), chars, newlines, 0, crate::chunk::non_printable(bytes), crate::chunk::unproved(bytes)),
             multibyte: true,
         }
     }
@@ -109,7 +109,7 @@ impl Piece {
         let enc = Encoding::raw(multibyte, high);
         Self {
             data: PieceData::Inline { buf, len, enc },
-            summary: enc.summary(bytes.len(), bytes.len(), newlines, high),
+            summary: enc.summary(bytes.len(), bytes.len(), newlines, high, crate::chunk::non_printable(bytes), crate::chunk::unproved(bytes)),
             multibyte,
         }
     }
@@ -243,7 +243,7 @@ impl Piece {
     /// Whether the piece carries any raw (non-UTF-8) bytes.
     #[must_use]
     pub fn has_raw(&self) -> bool {
-        self.summary.has_raw
+        self.summary.has_raw()
     }
 
     /// Weak handles to each chunk's backing allocation, for retention tests.
@@ -290,7 +290,7 @@ impl Piece {
     }
 
     pub(super) fn needs_lower(&self, multibyte: bool) -> bool {
-        self.multibyte != multibyte && self.summary.non_ascii
+        self.multibyte != multibyte && self.summary.non_ascii()
     }
 
     /// Cross-mode insert converts octets above ASCII to GNU byte8 characters

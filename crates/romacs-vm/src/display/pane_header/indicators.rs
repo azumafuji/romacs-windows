@@ -1,6 +1,6 @@
 //! Read a buffer's position, selection and editing indicators for one header.
 use super::mode_line::{percent99, pint2hrstr};
-use crate::{Known, Result, Value, Vm, annotations::AnnotatedBuffer, coordinates::{ByteOffset, CharOffset, text_count}};
+use crate::{Known, Result, Value, Vm, annotations::AnnotatedBuffer, coordinates::{CharOffset, text_count}};
 use std::fmt::Write as _;
 
 pub(super) enum BufferStatus { Clean, Modified, ReadOnly }
@@ -83,9 +83,9 @@ impl Vm {
             (end < acc.end.0).then(|| percent99(start - begv, zv - begv))
         } else { None };
         let from = crate::window::line_start(b, acc.start.0, at.0);
-        let prefix = b.slice(ByteOffset(from)..at)?;
-        let col = if prefix.bytes().all(|x| (0x20..0x7f).contains(&x)) { prefix.len() } else {
-            drop(prefix);
+        let col = if b.body().store_text().printable_ascii(from..at.0) {
+            at.0 - from
+        } else {
             let rule = self.buffer_width_rule(buf)?;
             self.shown_text(buf)?.column_range(from..at.0, &rule, None)?.unwrap_or(0)
         };

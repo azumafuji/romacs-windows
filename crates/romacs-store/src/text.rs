@@ -4,6 +4,8 @@
 //! buffer every byte has GNU width 1; in a multibyte buffer raw bytes above
 //! 127 have GNU width 2 (`#x3FFF00 + b`).
 
+#[cfg(test)]
+mod low_ascii_tests;
 mod piece;
 mod remove;
 mod stream;
@@ -16,7 +18,7 @@ pub use stream::{Chars, ChunksFrom, Cursor};
 
 use crate::buffer::Error;
 use crate::chunk::{Chunk, Slice};
-use crate::tree::{Item, Tree};
+use crate::tree::{Item, SubtreeDecision, Tree};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -94,13 +96,49 @@ impl Text {
     #[must_use]
     #[inline]
     pub fn is_ascii(&self) -> bool {
-        !self.tree.summary_ref().is_some_and(|s| s.non_ascii)
+        !self.tree.summary_ref().is_some_and(|s| s.non_ascii())
+    }
+
+    /// An O(1) upper bound in characters on runs of codes
+    /// 0..=32 (including horizontal blanks). Counts complete chunks and
+    /// two boundary chunks. Declines if the cached total saturated.
+    #[must_use]
+    pub fn low_ascii_run_bound(&self) -> Option<usize> {
+        self.tree.summary().low_ascii_run_bound()
+    }
+
+    /// Are all internal bytes in RANGE printable ASCII, including space?
+    /// Whole subtrees certify success. Only the two edge chunks can
+    /// contain an offending byte outside the requested interval.
+    #[must_use]
+    pub fn printable_ascii(&self, range: Range<usize>) -> bool {
+        if range.start > range.end || range.end > self.len_bytes() {
+            return false;
+        }
+        let mut at = range.start;
+        while at < range.end {
+            let (hit, _) = self.tree.find_in(true, at, range.end, |s| {
+                if s.non_printable() { SubtreeDecision::Descend } else { SubtreeDecision::Skip }
+            }, |chunk| chunk.non_printable);
+            let Some((_, Some((chunk, base)))) = hit else { break };
+            let len = chunk.gnu_len();
+            let part = at.saturating_sub(base)..(range.end - base).min(len);
+            if part.len() == len { return false; }
+            let (lo, hi) = chunk.raw_range_of_gnu(part.clone());
+            // Both internal bytes of an expanded raw octet fail, including
+            // a range cut in the middle of the pair.
+            if hi - lo != part.len() || crate::chunk::non_printable(&chunk.raw_slice()[lo..hi]) {
+                return false;
+            }
+            at = base + len;
+        }
+        true
     }
 
     /// Whether any chunk holds raw bytes (`>= 0x80`).
     #[must_use]
     pub fn has_raw(&self) -> bool {
-        self.tree.summary().has_raw
+        self.tree.summary().has_raw()
     }
 
     /// Whether byte B starts a character (the end included).
@@ -179,9 +217,9 @@ impl Text {
     /// The line holding byte B, from 0.
     #[must_use]
     pub fn line_of_byte(&self, b: usize) -> usize {
-        let b = b.min(self.len_bytes());
-        if b == self.len_bytes() {
-            return self.tree.summary().newlines;
+        let summary = self.tree.summary();
+        if summary.newlines == 0 || b >= summary.bytes {
+            return summary.newlines;
         }
         self.tree.seek_by(|s| b < s.bytes).map_or(0, |(c, before)| {
             before.newlines + c.line_of_byte(b - before.bytes)
@@ -315,7 +353,7 @@ impl Text {
     #[must_use]
     pub fn newline_after(&self, at: usize, limit: usize) -> Option<usize> {
         let limit = limit.min(self.len_bytes());
-        if at >= limit {
+        if at >= limit || self.tree.summary().newlines == 0 {
             return None;
         }
         let (chunk, before) = self.tree.seek_by(|s| at < s.bytes)?;
@@ -334,7 +372,7 @@ impl Text {
     /// The last newline before AT and at or after LIMIT, in O(log n).
     #[must_use]
     pub fn newline_before(&self, at: usize, limit: usize) -> Option<usize> {
-        if at <= limit {
+        if at <= limit || self.tree.summary().newlines == 0 {
             return None;
         }
         let (chunk, before) = self.tree.seek_by(|s| at <= s.bytes)?;
@@ -365,6 +403,102 @@ impl Text {
 mod tests {
     use super::*;
     use crate::{CHUNK_BYTES, internal};
+
+    fn check_printable(text: &Text, points: &[usize]) {
+        let bytes = text.internal(0..text.len_bytes());
+        for &start in points {
+            for &end in points.iter().filter(|&&end| start <= end) {
+                let expected = bytes[start..end].iter().all(|b| (0x20..=0x7e).contains(b));
+                assert_eq!(text.printable_ascii(start..end), expected, "{start}..{end}");
+            }
+        }
+    }
+
+    #[test]
+    fn printable_ascii_matches_internal_bytes_even_inside_characters() {
+        for text in [
+            Text::default(),
+            Text::new(&Piece::plain("\0 ~\t\r\n\x7fα🦀!"), true),
+            Text::new(&Piece::octets(b"a\x80 ~\xffb"), false),
+            Text::new(&Piece::raw_multibyte(b"a\x80 ~\xffb"), true),
+            Text::new(&Piece::internal(b"a\xed\xa0\x80 ~").expect("surrogate"), true),
+        ] {
+            check_printable(&text, &(0..=text.len_bytes()).collect::<Vec<_>>());
+        }
+        let octets: Vec<u8> = (0..=255).collect();
+        let text = Text::new(&Piece::octets(&octets), false);
+        for byte in 0..=255 {
+            assert_eq!(text.printable_ascii(byte..byte + 1), (32..=126).contains(&byte));
+        }
+        assert!(!text.printable_ascii(257..257));
+        assert!(!text.printable_ascii(text.len_bytes()..0));
+    }
+
+    #[test]
+    fn printable_prefixes_ignore_raw_bytes_outside_an_indexed_slice() {
+        let mut bytes = vec![b' '; CHUNK_BYTES];
+        bytes[31] = 0xfe;
+        bytes[CHUNK_BYTES - 15] = 0xff;
+        let mut text = Text::new(&Piece::from_raw(bytes, true), true);
+        let cut = text.byte_of_char(CHUNK_BYTES - 15);
+        let points = [31, 32, 33, cut, cut + 1, cut + 2, text.len_bytes()];
+        check_printable(&text, &points);
+        let removed = text.remove(cut..cut + 2, true).expect("kept");
+        assert!(text.printable_ascii(33..text.len_bytes()));
+        text.insert(cut, &removed);
+        check_printable(&text, &points);
+    }
+
+    #[test]
+    fn printable_blocks_keep_exact_coordinates_across_a_wide_insertion() {
+        let n = 2 * CHUNK_BYTES + 1;
+        let s = "~".repeat(n);
+        for piece in [Piece::plain(&s), Piece::from_raw(s.as_bytes().to_vec(), true)] {
+            let old = Text::new(&piece, true);
+            for cut in [511, 512, 513, CHUNK_BYTES - 1, CHUNK_BYTES, CHUNK_BYTES + 1] {
+                let mut next = old.clone();
+                next.insert(cut, &Piece::plain("β\n"));
+                assert_eq!(next.len_chars(), n + 2);
+                assert_eq!(next.len_bytes(), n + 3);
+                assert_eq!(next.byte_of_line(1), cut + 3);
+                assert!(!next.printable_ascii(0..next.len_bytes()));
+                assert!(next.printable_ascii(cut + 3..next.len_bytes()));
+                for c in [0, cut - 1, cut, cut + 1, cut + 2, n, n + 1, n + 2] {
+                    let byte = c + usize::from(c > cut);
+                    let (i, work) = next.byte_of_char_with_work(c);
+                    assert_eq!((i, next.char_of_byte(byte)), (byte, c));
+                    assert!(work.scanned_bytes <= crate::chunk::BLOCK_BYTES);
+                }
+                next.remove(cut..cut + 3, true).expect("present");
+                assert!(next.printable_ascii(0..n));
+                assert_eq!(next.bytes(0..n), old.bytes(0..n));
+                assert_eq!(old.len_chars(), n);
+                assert!(old.printable_ascii(0..n));
+            }
+        }
+    }
+
+    #[test]
+    fn printable_line_survives_splits_joins_and_undo() {
+        let prefix = "α\t\n";
+        let line = " ~".repeat(2 * CHUNK_BYTES + 19);
+        let mut text = Text::new(&Piece::plain(&format!("{prefix}{line}\n\rβ")), true);
+        let (start, end) = (prefix.len(), prefix.len() + line.len());
+        let cut = CHUNK_BYTES + 37;
+        let original = text.clone();
+        text.insert(cut, &Piece::plain("\t"));
+        text.insert(cut + 1, &Piece::plain("~"));
+        let edited = text.clone();
+        let tab = text.remove(cut..cut + 1, true).expect("kept");
+        assert!(text.printable_ascii(start..end + 1));
+        let deleted = text.clone();
+        text.insert(cut, &tab);
+        assert!(!text.printable_ascii(start..end + 2));
+        for version in [&original, &edited, &deleted, &text] {
+            let last = version.len_bytes() - "\n\rβ".len();
+            check_printable(version, &[start - 1, start, cut, cut + 1, last, last + 1]);
+        }
+    }
 
     #[test]
     fn positions_lines_and_raw_bytes() {

@@ -26,7 +26,7 @@ impl Piece {
     /// Whether every byte in this piece is 7-bit ASCII, in O(1).
     #[must_use]
     pub fn is_ascii(&self) -> bool {
-        !self.summary.non_ascii
+        !self.summary.non_ascii()
     }
 
     /// Backing storage bytes owned by this piece, for heap accounting.
@@ -90,7 +90,7 @@ impl Piece {
     /// Re-tag a raw/unibyte piece as `multibyte` (zero-copy over shared chunks).
     #[must_use]
     pub fn retag_raw(self, multibyte: bool) -> Self {
-        if self.multibyte == multibyte || !self.summary.has_raw {
+        if self.multibyte == multibyte || !self.summary.has_raw() {
             return Self { multibyte, ..self };
         }
         match &self.data {
@@ -110,7 +110,7 @@ impl Piece {
     /// Decode a unibyte piece as UTF-8/raw mixed text without copying valid chunks.
     #[must_use]
     pub fn decode_utf8_mixed(self, multibyte: bool) -> Self {
-        if !multibyte || !self.summary.has_raw {
+        if !multibyte || !self.summary.has_raw() {
             return self.retag_raw(multibyte);
         }
         match &self.data {
@@ -130,7 +130,7 @@ impl Piece {
     /// that could form Emacs-extended UTF-8 (`> U+10FFFF`) or five-byte forms.
     #[must_use]
     pub fn has_extended_utf8_raw(&self) -> bool {
-        if !self.summary.has_raw {
+        if !self.summary.has_raw() {
             return false;
         }
         match &self.data {

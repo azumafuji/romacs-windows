@@ -148,6 +148,11 @@ impl TextBody {
         rule: &crate::width_rule::WidthRule,
         stop: Option<&crate::quit::NativeStop>,
     ) -> Result<Option<usize>> {
+        // WidthRule assigns exactly one column to each printable ASCII
+        // byte. Avoid another tree descent for short prefixes.
+        if r.len() > 256 && self.store.text().printable_ascii(r.clone()) {
+            return Ok((!stop.is_some_and(crate::quit::NativeStop::due)).then_some(r.len()));
+        }
         let chunks = self.store.text().chunks(r.clone()).map_err(|_| "index out of range")?;
         let mut column = 0;
         let mut end = r.start;
