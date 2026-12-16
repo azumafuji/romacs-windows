@@ -16,6 +16,8 @@
 
 ;;; Code:
 
+(require 'org-macs)
+
 (defgroup org-romacs-engine nil
   "Native Rust Org-mode engine integration."
   :group 'org
