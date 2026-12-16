@@ -213,7 +213,7 @@ store for a row on each tick."
          (start (romacs-agent-turn-start session))
          (elapsed (and start (zerop pending) (memq state '(starting running))
                        (not (romacs-agent--background-waiting-p session))
-                       (round (- (float-time) start)))))
+                       (max 0 (round (- (float-time) start))))))
     (list (romacs-agent-log--header-inputs session) pending elapsed (eq state 'history))))
 
 (defun romacs-agent-log--header-show ()

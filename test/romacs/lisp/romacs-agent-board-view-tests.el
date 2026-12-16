@@ -5,6 +5,11 @@
 (require 'ert)
 (require 'romacs-agent-board-view)
 
+(ert-deftest romacs-agent-board-view-counts-from-zero-for-a-future-turn ()
+  (let* ((summary (romacs-agent-summary--make :turn-start (+ (float-time) 3600)))
+         (row (list :key 'working :summary summary)))
+    (should (equal (romacs-agent-board-time row) "0s"))))
+
 (ert-deftest romacs-agent-board-view-reads-and-refreshes-without-commands ()
   (with-temp-buffer
     (let ((romacs-agent-board--name (buffer-name))

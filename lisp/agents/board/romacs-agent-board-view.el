@@ -407,7 +407,7 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
   "How long ROW's turn has run, else how long ago it last did something."
   (let* ((summary (plist-get row :summary)) (start (romacs-agent-summary-turn-start summary)))
     (propertize (if (and (eq (plist-get row :key) 'working) (numberp start))
-                    (romacs-agent-board--span (floor (- (float-time) start)))
+                    (romacs-agent-board--span (max 0 (floor (- (float-time) start))))
                   (romacs-agent-board--age (romacs-agent-summary-last-time summary)))
                 'face 'romacs-popup-also)))
 
