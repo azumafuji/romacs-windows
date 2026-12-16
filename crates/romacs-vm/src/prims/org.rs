@@ -11,7 +11,11 @@ use super::Value;
 //  FOOTNOTE-SECTION HEADLINE-DEFERRED LINK-ABBREVS].
 // Runs inside `with-silent-modifications'; signals otherwise.
 // Returns (START END . SRC-BLOCKS) where each src block is
-// (LANG BODY-BEG BODY-END PRESERVE-INDENT).
+// (LANG BODY-BEG BODY-END PRESERVE-INDENT).  FLAGS bit 256 appends display
+// records after them, in buffer order: (:block TYPE BEG HEAD-END LANG BODY
+// CLOSE END) taking `org--fontify-block-end' arguments, (:info KEY HASH VALUE)
+// for document info keywords, both outside other blocks, and
+// (:properties BEG END LINE-END) for the zeroth section's property drawer.
 defsubr! { name = "romacs-org--fontify-region", gnu = "romacs:org", effect = Global,
 fn org_fontify_region(cx, beg: Value, end: Value, config: Value) {
     cx.quittable(|cx| cx.org_fontify_region(beg, end, config))

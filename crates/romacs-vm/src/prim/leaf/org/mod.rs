@@ -7,6 +7,7 @@ mod ast;
 mod fontify;
 mod objects;
 mod parse;
+mod presentation;
 mod query;
 mod syms;
 mod window;
@@ -342,5 +343,6 @@ fn decode_fontify_options(bits: i64) -> FontifyOptions {
     if (bits & (1 << 5)) != 0 { opts = opts.union(FontifyOptions::FONTIFY_TODO_HEADLINE); }
     if (bits & (1 << 6)) != 0 { opts = opts.union(FontifyOptions::FONTIFY_WHOLE_HEADING_LINE); }
     if (bits & (1 << 7)) != 0 { opts = opts.union(FontifyOptions::FONTIFY_WHOLE_BLOCK_DELIMITER); }
+    if (bits & (1 << 8)) != 0 { opts = opts.union(FontifyOptions::PRESENTATION); }
     opts
 }

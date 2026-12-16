@@ -146,3 +146,24 @@ fn org_primitives_mid_scan_quit_deterministic() {
     }
     vm.leave_busy();
 }
+
+#[test]
+fn org_fontify_region_reports_presentation_records_on_request() {
+    let mut vm = Vm::new();
+    let code = r##"(progn
+                     (set-buffer (get-buffer-create " *org-presentation*"))
+                     (erase-buffer)
+                     (insert "#+title: Ünï\n#+begin_quote\nq\n#+end_quote\n#+begin_src\nx\n#+end_src\n")
+                     (let* ((inhibit-modification-hooks t)
+                            (buffer-undo-list t)
+                            (plain (romacs-org--fontify-region (point-min) (point-max) nil))
+                            (shown (romacs-org--fontify-region (point-min) (point-max) [nil nil nil 384])))
+                       (if (and (equal plain '(1 66 (nil 54 56 nil)))
+                                (equal shown '(1 66 (nil 54 56 nil)
+                                               (:info "title" 1 10)
+                                               (:block "quote" 14 27 nil 28 30 42)
+                                               (:block "src" 42 53 nil 54 56 66))))
+                           t
+                         (format "%S %S" plain shown))))"##;
+    assert_eq!(eval_str(&mut vm, code).unwrap(), "t");
+}

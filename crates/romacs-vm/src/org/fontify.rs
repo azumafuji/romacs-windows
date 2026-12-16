@@ -14,6 +14,7 @@ use super::fontify_runs::{
     flatten_overlapping,
 };
 use super::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects_polled};
+use super::presentation::{PresentationSpan, block_span, properties_span};
 use super::scanner::{RangeStart, parse_elements_in_range, starts_new_element};
 use super::scanner_cache::ScanCache;
 use super::{Config, OrgInterrupted, OrgPoll};
@@ -56,6 +57,9 @@ pub(crate) fn fontify_runs_in_polled(
         spans: Vec::with_capacity(64),
         src_blocks: Vec::new(),
         links: Vec::new(),
+        presentation: Vec::new(),
+        leading: start == RangeStart::Document,
+        outer_block_end: 0,
         has_overlap: false,
         last_end: 0,
     };
@@ -83,6 +87,11 @@ struct EmitCtx<'a, 'p, 's> {
     spans: Vec<RawSpan>,
     src_blocks: Vec<SrcBlockSpan>,
     links: Vec<LinkSpan>,
+    presentation: Vec<PresentationSpan>,
+    /// No headline seen yet in a parse from the zeroth section.
+    leading: bool,
+    /// End of the last block seen; GNU's block search skips what it encloses.
+    outer_block_end: usize,
     has_overlap: bool,
     last_end: usize,
 }
@@ -144,6 +153,9 @@ impl EmitCtx<'_, '_, '_> {
     }
 
     fn emit_element(&mut self, elem: Element, depth: u16) -> Result<(), OrgInterrupted> {
+        if matches!(elem.kind, ElementKind::Headline(_)) {
+            self.leading = false;
+        }
         if elem.end <= self.clip.start || elem.begin >= self.clip.end {
             return Ok(());
         }
@@ -260,6 +272,12 @@ impl EmitCtx<'_, '_, '_> {
     ) -> Result<(), OrgInterrupted> {
         let open_end = self.line_end_abs(post_aff);
         self.push(post_aff..open_end, depth, FaceKind::Drawer, RunFlags::NONE);
+        if self.leading
+            && self.meets_clip(post_aff..self.line_end_with_nl_abs(post_aff))
+            && let Some(span) = properties_span(self.bytes, self.base, post_aff)
+        {
+            self.presentation.push(span);
+        }
         for prop in properties {
             self.poll.tick()?;
             if let ElementKind::NodeProperty { key, value } = &prop.kind {
@@ -298,6 +316,7 @@ impl EmitCtx<'_, '_, '_> {
         self.push(value.clone(), depth, FaceKind::Block, RunFlags::FONT_LOCK_MULTILINE);
         let close_end = self.block_delim_end_abs(value.end);
         self.push(value.end..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
+        self.note_block(post_aff, value.end, close_end);
         if value.end > self.clip.start && value.start < self.clip.end {
             self.src_blocks.push(SrcBlockSpan {
                 lang: language.unwrap_or(post_aff..post_aff),
@@ -313,6 +332,7 @@ impl EmitCtx<'_, '_, '_> {
         self.push(value.clone(), depth, body_face, RunFlags::FONT_LOCK_MULTILINE);
         let close_end = self.block_delim_end_abs(value.end);
         self.push(value.end..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
+        self.note_block(post_aff, value.end, close_end);
     }
 
     fn emit_greater_block(
@@ -333,6 +353,7 @@ impl EmitCtx<'_, '_, '_> {
                 }
             }
             let close_end = self.block_delim_end_abs(ce);
+            self.note_block(post_aff, ce, close_end);
             self.work.push(FontifyWork::Span {
                 range: ce..close_end, depth, face: FaceKind::BlockEndLine, flags: RunFlags::FONT_LOCK_MULTILINE,
             });
@@ -386,6 +407,7 @@ impl EmitCtx<'_, '_, '_> {
         if key_bytes.eq_ignore_ascii_case(b"title") {
             self.push(kw_prefix, depth, FaceKind::DocumentInfoKeyword, RunFlags::NONE);
             self.push(value.start..val_end, depth, FaceKind::DocumentTitle, RunFlags::NONE);
+            self.note_info(key, value.start, post_aff..val_end);
         } else if key_bytes.eq_ignore_ascii_case(b"author")
             || key_bytes.eq_ignore_ascii_case(b"date")
             || key_bytes.eq_ignore_ascii_case(b"email")
@@ -393,6 +415,7 @@ impl EmitCtx<'_, '_, '_> {
         {
             self.push(kw_prefix, depth, FaceKind::DocumentInfoKeyword, RunFlags::NONE);
             self.push(value.start..val_end, depth, FaceKind::DocumentInfo, RunFlags::NONE);
+            self.note_info(key, value.start, post_aff..val_end);
         } else {
             let line_end = self.line_end_abs(post_aff);
             self.push(post_aff..line_end, depth, FaceKind::MetaLine, RunFlags::NONE);
@@ -637,12 +660,39 @@ impl EmitCtx<'_, '_, '_> {
         }
     }
 
+    /// Report the block from `begin` to `end` whose `#+end_` line starts at
+    /// `close`, unless it lies inside another block.
+    fn note_block(&mut self, begin: usize, close: usize, end: usize) {
+        if begin < self.outer_block_end {
+            return;
+        }
+        self.outer_block_end = end;
+        if self.meets_clip(begin..end)
+            && let Some(span) = block_span(self.bytes, self.base, begin, close, end)
+        {
+            self.presentation.push(span);
+        }
+    }
+
+    /// Report the info keyword whose line spans `line`.
+    fn note_info(&mut self, key: Range<usize>, value: usize, line: Range<usize>) {
+        if line.start >= self.outer_block_end && self.meets_clip(line) {
+            self.presentation.push(PresentationSpan::Info { hash: key.start.saturating_sub(2), key, value });
+        }
+    }
+
+    /// True when presentation spans are asked for and `range` meets the clip;
+    /// elements also own their trailing blank lines, which must not count.
+    fn meets_clip(&self, range: Range<usize>) -> bool {
+        self.cfg.presentation() && range.end > self.clip.start && range.start < self.clip.end
+    }
+
     fn finish(self) -> Result<FontifyResult, OrgInterrupted> {
         let runs = if self.has_overlap {
             flatten_overlapping(&self.spans, self.poll)?
         } else {
             coalesce_ordered(&self.spans, self.poll)?
         };
-        Ok(FontifyResult { runs, src_blocks: self.src_blocks, links: self.links })
+        Ok(FontifyResult { runs, src_blocks: self.src_blocks, links: self.links, presentation: self.presentation })
     }
 }

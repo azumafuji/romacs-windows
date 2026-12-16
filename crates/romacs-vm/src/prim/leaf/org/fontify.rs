@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use super::presentation::{MappedSpan, collect_spans};
 use super::window::{FontifyChunk, plan_fontify_chunks, widen_to_lines};
 use super::{OrgPrimConfig, POLL_STRIDE, R, align_byte_ceil, align_byte_floor, read_byte_slice};
 use crate::buffer::bulk_runs::{ByteCharMapper, PropRunBatch};
@@ -102,8 +103,8 @@ impl Leaf<'_> {
             let tail = self.cons(e, Value::NIL);
             return Ok(self.cons(s, tail));
         }
-        let blocks = self.org_fontify_chunks(buffer, &store_text, &chunks, &cfg)?;
-        self.org_fontify_return(&store_text, write_range, blocks)
+        let (blocks, spans) = self.org_fontify_chunks(buffer, &store_text, &chunks, &cfg)?;
+        self.org_fontify_return(&store_text, write_range, blocks, spans)
     }
 
     fn org_plan_fontify(
@@ -143,14 +144,14 @@ impl Leaf<'_> {
         store_text: &romacs_store::Text,
         chunks: &[FontifyChunk],
         cfg: &OrgPrimConfig,
-    ) -> R<Vec<MappedSrcBlock>> {
+    ) -> R<(Vec<MappedSrcBlock>, Vec<MappedSpan>)> {
         let keys = FontifyKeys::resolve(self)?;
         let clear = keys.clear_list();
         let stop = self.vm.native_stop();
         let mut face_cache = FaceCache::default();
         let mut link_cache = LinkCache::default();
         let mut mapper = ByteCharMapper::new(store_text);
-        let mut blocks = Vec::new();
+        let (mut blocks, mut spans, mut last_span) = (Vec::new(), Vec::new(), None);
         for chunk in chunks {
             self.vm.native_poll()?;
             let slice = match read_byte_slice(store_text, chunk.parse_win.clone(), Some(&stop)) {
@@ -181,8 +182,9 @@ impl Leaf<'_> {
                 body.org.borrow_mut().clear_pending_unfontify_range(chunk.write_chunk.clone());
             }
             collect_src_blocks(&slice, chunk.parse_win.start, &chunk.write_chunk, &result.src_blocks, &mut mapper, &mut blocks);
+            collect_spans(&slice, chunk.parse_win.start, &result.presentation, &mut mapper, &mut last_span, &mut spans);
         }
-        Ok(blocks)
+        Ok((blocks, spans))
     }
 
     fn org_build_link_props(
@@ -292,11 +294,12 @@ impl Leaf<'_> {
         store_text: &romacs_store::Text,
         write_range: Range<usize>,
         blocks: Vec<MappedSrcBlock>,
+        spans: Vec<MappedSpan>,
     ) -> R<Value> {
         let mut mapper = ByteCharMapper::new(store_text);
         let start_val = Value::integer(mapper.char_of_byte(write_range.start)).map_err(Fault::Error)?;
         let end_val = Value::integer(mapper.char_of_byte(write_range.end)).map_err(Fault::Error)?;
-        let mut list = Value::NIL;
+        let mut list = self.org_presentation_records(spans, Value::NIL)?;
         for (idx, sb) in blocks.into_iter().rev().enumerate() {
             if idx != 0 && idx.is_multiple_of(POLL_STRIDE) {
                 self.vm.native_poll()?;
@@ -472,7 +475,7 @@ fn hexify_into(bytes: &[u8], out: &mut Vec<u8>) {
 }
 
 #[inline]
-fn slice_bytes<'a>(slice: &'a [u8], base: usize, range: &Range<usize>) -> &'a [u8] {
+pub(super) fn slice_bytes<'a>(slice: &'a [u8], base: usize, range: &Range<usize>) -> &'a [u8] {
     if range.start < base || range.end < range.start || range.end > base + slice.len() {
         return &[];
     }

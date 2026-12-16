@@ -12,16 +12,20 @@ pub(crate) mod index;
 mod index_scan;
 pub(crate) mod objects;
 mod objects_scan;
+pub(crate) mod presentation;
 pub(crate) mod scanner;
 pub(crate) mod scanner_cache;
 mod scanner_lists;
 
 #[cfg(test)]
 mod org_tests;
+#[cfg(test)]
+mod presentation_tests;
 
 pub(crate) use fontify::fontify_runs_in_polled;
 pub(crate) use fontify_runs::{FaceKind, LinkSpan, OrgRun, RunFlags, SrcBlockSpan};
 pub(crate) use index::{HeadingInfo, Index};
+pub(crate) use presentation::PresentationSpan;
 #[cfg(test)]
 pub(crate) use elements::{CheckboxState, ElementKind, GreaterBlockKind, IndexedBlockKind, ListKind};
 #[cfg(test)]
@@ -70,7 +74,7 @@ impl<'a> OrgPoll<'a> {
 
 /// Fontification toggle bitflags read once from buffer-local Lisp variables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FontifyOptions(u8);
+pub(crate) struct FontifyOptions(u16);
 
 impl FontifyOptions {
     pub(crate) const NONE: Self = Self(0);
@@ -82,6 +86,8 @@ impl FontifyOptions {
     pub(crate) const FONTIFY_TODO_HEADLINE: Self = Self(1 << 5);
     pub(crate) const FONTIFY_WHOLE_HEADING_LINE: Self = Self(1 << 6);
     pub(crate) const FONTIFY_WHOLE_BLOCK_DELIMITER: Self = Self(1 << 7);
+    /// Also report [`PresentationSpan`]s for Org's built-in display.
+    pub(crate) const PRESENTATION: Self = Self(1 << 8);
 
     #[inline]
     pub(crate) const fn union(self, other: Self) -> Self {
@@ -171,5 +177,10 @@ impl Config {
     #[inline]
     pub(crate) const fn fontify_whole_block_delimiter(&self) -> bool {
         self.options.contains(FontifyOptions::FONTIFY_WHOLE_BLOCK_DELIMITER)
+    }
+
+    #[inline]
+    pub(crate) const fn presentation(&self) -> bool {
+        self.options.contains(FontifyOptions::PRESENTATION)
     }
 }

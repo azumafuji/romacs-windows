@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use super::objects::LinkKind;
+use super::presentation::PresentationSpan;
 use super::{OrgInterrupted, OrgPoll};
 
 pub(super) const NO_LINK: u32 = u32::MAX;
@@ -148,6 +149,8 @@ pub(crate) struct FontifyResult {
     pub(crate) runs: Vec<OrgRun>,
     pub(crate) src_blocks: Vec<SrcBlockSpan>,
     pub(crate) links: Vec<LinkSpan>,
+    /// Display spans, reported only under [`super::FontifyOptions::PRESENTATION`].
+    pub(crate) presentation: Vec<PresentationSpan>,
 }
 
 #[derive(Clone, Copy)]
