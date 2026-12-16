@@ -55,8 +55,10 @@ pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
     TcpStream::connect(addr)
 }
 
-// sockaddr_un's sun_path holds the name and its NUL.
-pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
+// sockaddr_un's sun_path holds the name and its NUL: 107 bytes of name on
+// Linux, 103 on macOS.
+pub(crate) const LOCAL_SOCKET_PATH_MAX: usize =
+    std::mem::size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path) - 1;
 
 /// A listening local (Unix domain) stream socket bound to PATH.
 ///
@@ -175,4 +177,36 @@ pub fn keeper_reconnect(client: &mut romacs_keeper::Client) -> Result<(), String
 pub fn keeper_exec(client: &mut romacs_keeper::Client, program: &Path) -> Result<(), String> {
     gate(|| format!("keeper {} exec {}", bytes(client.path()), bytes(program))).map_err(|e| e.to_string())?;
     client.exec(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LOCAL_SOCKET_PATH_MAX;
+
+    /// The longest local socket name is `sun_path`'s, less its NUL.
+    #[test]
+    fn a_local_socket_name_fits_sun_path() {
+        assert_eq!(LOCAL_SOCKET_PATH_MAX, if cfg!(target_os = "macos") { 103 } else { 107 });
+    }
+
+    /// A local socket's name past `sun_path` is "Service name too long" to a
+    /// server, a client and a client that does not wait alike; one that
+    /// fits is bound and reached.
+    #[test]
+    fn a_local_socket_name_past_sun_path_is_too_long() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let name = |n: usize| { let d = dir.path().to_str().unwrap(); format!("{d}/{}", "a".repeat(n - d.len() - 1)) };
+        let mut vm = crate::Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let mut made = |args: &str, path: &str| vm.eval_source(&format!(
+            r#"(condition-case e (progn (make-network-process :name "t" :family 'local :noquery t {args} {path:?}) 'made)
+                 (error (if (string-match "\\`Service name too long" (car (cdr e))) 'too-long e)))"#))
+            .and_then(crate::Local::display).unwrap();
+        let (fits, past) = (name(LOCAL_SOCKET_PATH_MAX), name(LOCAL_SOCKET_PATH_MAX + 1));
+        for args in [":server t :service", ":service", ":nowait t :service", ":remote", ":nowait t :remote"] {
+            assert_eq!(made(args, &past), "too-long", "{args}");
+        }
+        assert_eq!(made(":server t :service", &fits), "made");
+        assert_eq!(made(":service", &fits), "made");
+    }
 }

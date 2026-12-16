@@ -71,9 +71,10 @@ pub(crate) fn inspect_answer(socket: &std::path::Path) -> std::io::Result<Vec<u8
 }
 
 /// The native socket `romacs/NAME/server.sock` under `$XDG_RUNTIME_DIR`.
-/// Without it, `romacs-server--runtime-directory` and
+/// Without it, `romacs-server-directory` and
 /// `romacs_keeper::run::runtime_base` use `romacsUID` under `$TMPDIR` or
-/// `/tmp`, with the effective uid. Returns `None` for an invalid name.
+/// `/tmp` (always `/tmp` on macOS), with the effective uid. Returns
+/// `None` for an invalid name.
 #[cfg(unix)]
 pub(crate) fn server_socket(name: &str) -> Option<std::path::PathBuf> {
     let valid = (1..=32).contains(&name.len()) && !name.starts_with('.')
@@ -83,9 +84,10 @@ pub(crate) fn server_socket(name: &str) -> Option<std::path::PathBuf> {
     valid.then(|| runtime.join("romacs").join(name).join("server.sock"))
 }
 
-/// RUNTIME, else `romacsUID` under TEMPORARY, else under /tmp.
+/// Match the keeper's fallback. macOS's `$TMPDIR` leaves little room for socket names.
 #[cfg(unix)]
 fn runtime_base(runtime: Option<std::path::PathBuf>, temporary: Option<std::path::PathBuf>, uid: u32) -> std::path::PathBuf {
+    let temporary = temporary.filter(|_| !cfg!(target_os = "macos"));
     runtime.unwrap_or_else(|| temporary.unwrap_or_else(|| std::path::PathBuf::from("/tmp")).join(format!("romacs{uid}")))
 }
 
@@ -117,10 +119,11 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn the_runtime_directory_falls_back_to_temporary_then_tmp() {
+    fn the_runtime_directory_uses_the_platform_fallback() {
         let (runtime, temporary) = (Some(PathBuf::from("/run/user/7")), Some(PathBuf::from("/var/folders/x/T")));
         assert_eq!(super::runtime_base(runtime, temporary.clone(), 7), PathBuf::from("/run/user/7"));
-        assert_eq!(super::runtime_base(None, temporary, 7), PathBuf::from("/var/folders/x/T/romacs7"));
+        let fallback = if cfg!(target_os = "macos") { "/tmp/romacs7" } else { "/var/folders/x/T/romacs7" };
+        assert_eq!(super::runtime_base(None, temporary, 7), PathBuf::from(fallback));
         assert_eq!(super::runtime_base(None, None, 7), PathBuf::from("/tmp/romacs7"));
     }
 }
