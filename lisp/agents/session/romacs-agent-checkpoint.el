@@ -193,6 +193,7 @@
                    :renew-continuation (romacs-agent--value (gethash "continue" record))))))
 
 (add-hook 'romacs-agent-caught-up-functions #'romacs-agent-checkpoint--winner -90)
+(add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent-checkpoint--winner -90)
 (add-hook 'romacs-agent-loaded-functions #'romacs-agent-checkpoint--restore -90)
 
 (provide 'romacs-agent-checkpoint)
