@@ -285,6 +285,27 @@ fn option_columns_take_no_ellipsis_and_collectible_keys() {
     compare("(FN rt-option-rows (vector (vector 1 8 nil nil (list :whole (list rt-key 1) :elide 'display)) (vector 2 nil nil (list rt-key 2))) rt-props)");
 }
 
+/// A column can use a symbol with the same name as a built-in property.
+/// Keep only a weak witness once the key has passed into the buffer.
+#[test]
+fn the_printed_columns_own_their_uninterned_key() {
+    let mut vm = session("ignore", "rt-rows", "rt-columns");
+    vm.eval_source(r#"(setq rt-seen (make-hash-table :test 'eq :weakness 'key))
+        (set-buffer (get-buffer-create "*columns*"))
+        (let ((key (make-symbol "face")))
+          (puthash key t rt-seen)
+          (romacs-insert-rows [["a" "b"]]
+            (vector (vector 0 1 nil (list key 1))
+                    (vector 1 1 nil (list key 2)))))"#).unwrap();
+    let live = r"(garbage-collect)
+        (let ((key (car (text-properties-at 1))))
+          (list (gethash key rt-seen) (eq key 'face) (eq key (car (text-properties-at 3)))
+                (get-text-property 1 key) (get-text-property 3 key)))";
+    assert_eq!(eval_display(&mut vm, live).unwrap(), "(t nil t 1 2)");
+    vm.eval_source(r#"(kill-buffer "*columns*")"#).unwrap();
+    assert_eq!(eval_display(&mut vm, "(garbage-collect) (hash-table-count rt-seen)").unwrap(), "0");
+}
+
 #[test]
 fn a_change_that_must_be_seen_in_pieces_is_refused() {
     for setup in [

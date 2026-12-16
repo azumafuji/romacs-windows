@@ -152,7 +152,6 @@ impl Leaf<'_> {
     /// whether its function is `compose-gstring-and-emoji`.
     fn composition_at(&mut self, table: Value, string: Value, text: &[(u32, usize)], from: usize, start: usize)
         -> std::result::Result<Option<(usize, bool)>, Fault> {
-        let emoji = self.intern("compose-gstring-and-emoji");
         for k in 0..=3usize.min(text.len() - 1 - start) {
             let mut rules = self.vm.char_table_get(table, text[start + k].0 as usize).map_err(Fault::Error)?;
             while let Some((item, rest)) = self.pair(rules) {
@@ -163,7 +162,10 @@ impl Leaf<'_> {
                     self.vm.string_looking_at(string, pattern, from + start, text[start].1)?
                         .map(|end| end - from).filter(|&end| end > start)
                 } else { None };
-                if let Some(end) = end { return Ok(Some((end, function == emoji))); }
+                if let Some(end) = end {
+                    let emoji = self.obarray_lookup("compose-gstring-and-emoji");
+                    return Ok(Some((end, emoji == Some(function))));
+                }
             }
         }
         Ok(None)
@@ -174,6 +176,26 @@ impl Leaf<'_> {
 mod tests {
     use super::{Leaf, Value};
     use crate::prim::leaf::display_elements::{Method, Shape, Source, View};
+
+    /// Looking up the emoji function must not create it. Only the interned
+    /// function makes a matching composition two columns wide.
+    #[test]
+    fn width_observes_emoji_function_identity_without_interning_it() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let source = r#"(let ((name "compose-gstring-and-emoji")
+                             (composition-function-table (make-char-table nil)))
+          (list (intern-soft name)
+                (string-width "é")
+                (intern-soft name)
+                (progn (aset composition-function-table ?é (list (vector nil 0 (make-symbol name))))
+                       (string-width "é"))
+                (intern-soft name)
+                (progn (aset composition-function-table ?é (list (vector nil 0 (intern name))))
+                       (string-width "é"))))"#;
+        let widths = vm.eval_source_raw(source)?;
+        assert_eq!(vm.display(widths)?, "(nil 1 nil 1 nil 2)");
+        Ok(())
+    }
 
     #[test]
     fn display_table_glyphs_are_decoded_for_columns_and_display() -> crate::Result<()> {
