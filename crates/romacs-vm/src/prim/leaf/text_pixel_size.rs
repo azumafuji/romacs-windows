@@ -181,7 +181,7 @@ impl Leaf<'_> {
             vm.native_poll_text()?;
             let rows = span.rows.iter().map(|r| (shown.buffer_byte(r.start), r.y, r.height)).collect();
             Ok(Some((rows, span.widest)))
-        }).map_err(|e| self.rows_fault(e))
+        }).map_err(|e| self.vm.rows_fault(e))
     }
 
     /// The byte of BUFFER's position POS.
@@ -248,7 +248,7 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
     pub(crate) fn move_to_window_line(&mut self, target: Option<i64>) -> super::super::Out {
-        let moved = self.vm.move_to_window_line(target).map_err(Fault::Error)?;
+        let moved = self.vm.move_to_window_line(target).map_err(|e| self.vm.rows_fault(e))?;
         Value::integer(moved).map_err(Fault::Error)
     }
 
@@ -285,7 +285,7 @@ impl Leaf<'_> {
         let moved = if self.vm.ui.has_layout() && self.vm.shown_text(buffer).is_ok() {
             let byte = self.byte_of(buffer, pt)?;
             let moved = self.vm.showing(area.window, buffer, |vm| vm.rows_vertical_motion(area.window, byte, lines, goal));
-            moved.map_err(|error| self.rows_fault(error))?.map(|(byte, moved)| self.position_of(buffer, byte).map(|at| (at, moved))).transpose()?
+            moved.map_err(|error| self.vm.rows_fault(error))?.map(|(byte, moved)| self.position_of(buffer, byte).map(|at| (at, moved))).transpose()?
         } else {
             None
         };
@@ -310,18 +310,6 @@ impl Leaf<'_> {
         Ok(Some(px::truncate64(x) + area.first_visible * area.column))
     }
 
-    /// A quittable row question's ERROR as this primitive's fault: the quit
-    /// or escape its poll or display iterator took (`Vm::iterator_refused`)
-    /// as raised there, else the text.
-    pub(super) fn rows_fault(&mut self, error: String) -> Fault {
-        if error != crate::quit::ESCAPED { return Fault::Error(error) }
-        match self.vm.mutator.propagated_escape.take() {
-            Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
-            escape @ Some(_) => { self.vm.mutator.propagated_escape = escape; Fault::Escape }
-            None => Fault::Error(error),
-        }
-    }
-
     /// The start of the buffer line LINES lines from PT's, within the
     /// accessible text (its end past the last line), and the lines moved:
     /// vertical motion where every buffer line is one screen line
@@ -339,7 +327,7 @@ impl Leaf<'_> {
     pub(crate) fn line_pixel_height(&mut self) -> super::super::Out {
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
         let area = self.windows().text_area(window, "line-pixel-height")?;
-        let height = self.vm.rows_line_height(window).map_err(|error| self.rows_fault(error))?.map_or(area.line, i64::from);
+        let height = self.vm.rows_line_height(window).map_err(|error| self.vm.rows_fault(error))?.map_or(area.line, i64::from);
         Value::integer(height).map_err(Fault::Error)
     }
 

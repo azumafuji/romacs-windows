@@ -224,7 +224,7 @@ impl Vm {
                 crate::window::Windows::new(self).redraw_display();
             }
         }
-        self.recenter_window_in(window, buffer, target).map_err(crate::prim::Fault::Error)
+        self.recenter_window_in(window, buffer, target).map_err(|e| self.rows_fault(e))
     }
 
     fn recenter_window_in(&mut self, window: Value, buffer: Value, target: Option<i64>) -> Result<()> {
@@ -250,7 +250,7 @@ impl Vm {
         let saved = self.replace_buffer_cell(buffer);
         let res = self.scroll_window_in(window, buffer, whole, n);
         self.set_buffer_cell(saved);
-        if let Some(sig) = res.map_err(crate::prim::Fault::Error)? {
+        if let Some(sig) = res.map_err(|e| self.rows_fault(e))? {
             return Err(crate::prim::Fault::Signal(self.known_symbol(sig), Value::NIL));
         }
         if follow { crate::window::Windows::new(self).old_point_to_point(window)?; }

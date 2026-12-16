@@ -329,7 +329,7 @@ impl Vm {
     /// The display iterator's FAULT: Ok where it only refused the text,
     /// which then shows as characters. Under a question Lisp asked, a quit its
     /// poll took (C-g, `debug-on-event`) and an escape leave the question,
-    /// behind [`crate::quit::ESCAPED`] (`Leaf::rows_fault` raises them
+    /// behind [`crate::quit::ESCAPED`] (`Vm::rows_fault` raises them
     /// again); redisplay's polls quit nothing.
     fn iterator_refused(&mut self, fault: &crate::prim::Fault) -> Result<()> {
         if !self.mutator.native_quit { return Ok(()); }

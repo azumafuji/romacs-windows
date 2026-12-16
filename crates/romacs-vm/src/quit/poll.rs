@@ -102,6 +102,15 @@ impl Vm {
         }
     }
 
+    /// Row queries run with a borrowed view. Once it is released, raise
+    /// the escape their poll or display iterator left for the caller.
+    pub(crate) fn rows_fault(&mut self, error: String) -> crate::prim::Fault {
+        if error == ESCAPED && let Some(escape) = self.mutator.propagated_escape.take() {
+            return self.quit_as_fault(escape);
+        }
+        crate::prim::Fault::Error(error)
+    }
+
     fn quit_as_fault(&mut self, escape: Escape) -> crate::prim::Fault {
         match escape {
             Escape::Signal(condition, data) => crate::prim::Fault::Signal(condition, data),
