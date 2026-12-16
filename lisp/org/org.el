@@ -5512,6 +5512,10 @@ by a #."
   :version "24.1"
   :group 'org-appearance)
 
+(defvar-local org-block-faces nil
+  "Alist mapping lowercase block names to faces for the entire block.
+Use t as a fallback key.  Background-only faces preserve syntax colours.")
+
 (defun org-fontify-meta-lines-and-blocks (limit)
   (condition-case nil
       (org-fontify-meta-lines-and-blocks-1 limit)
@@ -5601,13 +5605,13 @@ by a #."
 	     beg (if whole-blockline bol-after-beginline end-of-beginline)
 	     '(face org-block-begin-line))
 	    (unless (eq (char-after beg-of-endline) ?*)
-	      (add-text-properties
-	       beg-of-endline
-	       (if whole-blockline
-		   (let ((beg-of-next-line (1+ end-of-endline)))
-		     (min (point-max) beg-of-next-line))
-		 (min (point-max) end-of-endline))
-	       '(face org-block-end-line)))
+              (let ((end (if whole-blockline (min (point-max) (1+ end-of-endline))
+                           end-of-endline)))
+                (add-text-properties beg-of-endline end '(face org-block-end-line))
+                (when-let* ((face (and org-block-faces
+                                       (or (cdr (assoc block-type org-block-faces))
+                                           (cdr (assq t org-block-faces))))))
+                  (add-face-text-property beg end face))))
 	    t))
 	 ((member dc1 '("+title:" "+subtitle:" "+author:" "+email:" "+date:"))
 	  (org-remove-flyspell-overlays-in

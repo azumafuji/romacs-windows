@@ -186,32 +186,19 @@ paragraph after the link is plain again."
 
 ;;;; romacs-org-chrome
 
-(defun romacs-org-perf-tests--cap-display (n)
-  "The display of the Nth `#+end_' cap overlay in the buffer."
-  (let ((caps (sort (cl-remove-if-not (lambda (ov) (eq (overlay-get ov 'romacs-org-chrome) 'block-end))
-                                      (overlays-in (point-min) (point-max)))
-                    (lambda (a b) (< (overlay-start a) (overlay-start b))))))
-    (overlay-get (nth n caps) 'display)))
-
-(ert-deftest romacs-org-perf-chrome-block-caps-reveal-at-point ()
-  "Only the cap on point's line shows raw, at its end too, and it hides
-again when point leaves."
+(ert-deftest romacs-org-perf-chrome-block-typing ()
+  "No per-line overlays, delayed rebuild or cap changes when editing."
   (romacs-org-perf-tests--in-org
-      "* A\n#+begin_src c\nx\n#+end_src\ntext\n#+begin_quote\nq\n#+end_quote\n"
-    (romacs-org-perf-tests--command)
-    (should (equal (romacs-org-perf-tests--cap-display 0) " "))
-    (search-forward "#+end_src")
-    (romacs-org-perf-tests--command)
-    (should-not (romacs-org-perf-tests--cap-display 0))
-    (should (equal (romacs-org-perf-tests--cap-display 1) " "))
+      (concat "#+begin_quote\n" (apply #'concat (make-list 500 "word\n")) "#+end_quote\n")
+    (font-lock-ensure)
+    (forward-line 250)
+    (insert "more")
+    (romacs-org-perf-tests--command 'self-insert-command)
     (search-forward "#+end_quote")
     (romacs-org-perf-tests--command)
-    (should (equal (romacs-org-perf-tests--cap-display 0) " "))
-    (should-not (romacs-org-perf-tests--cap-display 1))
-    (goto-char (point-min))
-    (romacs-org-perf-tests--command)
-    (should (equal (romacs-org-perf-tests--cap-display 1) " "))
-    (should-not romacs-org-chrome--revealed-cap)))
+    (should-not romacs-org-chrome--refresh-timer)
+    (should-not (cl-some (lambda (ov) (overlay-get ov 'romacs-org-chrome))
+                         (overlays-in 1 (point-max))))))
 
 (ert-deftest romacs-org-perf-chrome-level-1-section-cache ()
   "The active level-1 section follows point across sections and edits
@@ -246,15 +233,15 @@ without searching while point stays inside it."
     (should-not (romacs-org-chrome--in-active-l1-p))))
 
 (ert-deftest romacs-org-perf-chrome-prose-newline-is-not-structural ()
-  "A newline typed in prose, at a line's end or start, rebuilds nothing; one
-in a block body, or one inserting a headline, does."
+  "Only the insertion of a heading needs chrome to rebuild here.
+Plain newlines in prose and source blocks stay local."
   (romacs-org-perf-tests--in-org "* A\ntext a\n#+begin_src c\nx\n#+end_src\n"
     (search-forward "text a")
     (should-not (romacs-org-chrome--structural-change-p (point) (progn (insert "\n") (point)) 0))
     (should-not (romacs-org-chrome--structural-change-p (point) (progn (insert "\n") (point)) 0))
     (should (romacs-org-chrome--structural-change-p (point) (progn (insert "\n* B") (point)) 0))
     (search-forward "x")
-    (should (romacs-org-chrome--structural-change-p (point) (progn (insert "\n") (point)) 0))))
+    (should-not (romacs-org-chrome--structural-change-p (point) (progn (insert "\n") (point)) 0))))
 
 (ert-deftest romacs-org-perf-chrome-reveal-scans-only-emphasis ()
   "A prose line without emphasis never runs the emphasis scan."

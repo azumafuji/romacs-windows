@@ -620,10 +620,10 @@ as it is: a rebuild would close the columns."
                              (overlays-in (point-min) (point-max)))))
           (should (= (cl-count 'title kinds) 1))
           (should (= (cl-count 'heading kinds) 2))
-          (should (= (cl-count 'block-end kinds) 2)))))))
+          (should (= (cl-count 'block-end kinds) 0)))))))
 
 (ert-deftest romacs-org-chrome-styles-headings-blocks-and-arrows ()
-  "Headings get geometric markers and level-1 trailing rules; blocks get rails;
+  "Headings get geometric markers and level-1 trailing rules; blocks get faces;
 prose arrows prettify while src blocks stay untouched; mode off restores all."
   (require 'romacs-org-chrome)
   (romacs-org-modern-tests--with-mode t
@@ -648,11 +648,10 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
       (search-forward "fn f() ")
       (search-forward "->")
       (should-not (get-text-property (match-beginning 0) 'display))
-      ;; Blocks have continuous-rail overlays.
       (goto-char (point-min))
       (search-forward "Study note")
-      (should (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block))
-                       (overlays-at (point))))
+      (should (memq 'romacs-org-chrome-callout-info
+                    (ensure-list (get-text-property (point) 'face))))
       ;; Turning the mode off clears every overlay and prose arrow display.
       (romacs-org-modern-mode -1)
       (should-not (cl-some (lambda (o) (overlay-get o 'romacs-org-chrome))
@@ -749,30 +748,27 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
     (should (> (romacs-org-table--display-width cell) (string-width cell)))
     (should (= (length lines) 2))))
 
-(ert-deftest romacs-org-chrome-block-end-cap-reveals-at-point ()
-  "Block closing fences render a quiet cap away from point and reveal raw at point."
-  (require 'romacs-org-chrome)
+(ert-deftest romacs-org-chrome-block-delimiters-are-text ()
+  "Keep both lines visible before, during and after editing a block."
   (romacs-org-modern-tests--with-mode t
     (with-temp-buffer
-      (insert "* Section\n#+begin_quote\nHello\n#+end_quote\n")
+      (insert "#+begin_quote\nHello\n#+end_quote\n")
       (org-mode)
-      (goto-char (point-min))
-      (run-hooks 'post-command-hook)
-      (let ((cap (cl-find-if (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block-end))
-                             (overlays-in (point-min) (point-max)))))
-        (should cap)
-        (should (equal (overlay-get cap 'display) " "))
-        ;; Move point onto #+end_quote: raw text reveals in place.
-        (goto-char (overlay-start cap))
+      (font-lock-ensure)
+      (dolist (pos '(1 16 24 1))
+        (goto-char pos)
         (run-hooks 'post-command-hook)
-        (should-not (overlay-get cap 'display))
-        ;; Leave #+end_quote: quiet cap returns.
-        (goto-char (point-min))
-        (run-hooks 'post-command-hook)
-        (should (equal (overlay-get cap 'display) " "))))))
+        (should-not (text-property-not-all 1 (point-max) 'display nil))
+        (should-not (text-property-not-all 1 (point-max) 'invisible nil)))
+      (should org-block-faces)
+      (romacs-org-modern-mode -1)
+      (font-lock-ensure)
+      (should-not org-block-faces)
+      (should-not (memq 'romacs-org-chrome-callout-info
+                        (ensure-list (get-text-property 16 'face)))))))
 
 (ert-deftest romacs-org-motion-classifies-newline-commits ()
-  "Newline classifier detects title, heading, block-end, and horizontal rules."
+  "Newline classifier detects title, heading, and horizontal rules."
   (require 'romacs-org-chrome)
   (with-temp-buffer
     (insert "#+title: Systems Notes\n* Heading\n#+end_quote\n-----\nPlain prose\n")
@@ -783,7 +779,7 @@ prose arrows prettify while src blocks stay untouched; mode off restores all."
                      (should (eq (romacs-org-motion-classify-newline eol (1+ eol) 0) expected))))))
       (funcall check "^#\\+title:" 'title)
       (funcall check "^\\* Heading" 'heading)
-      (funcall check "^#\\+end_quote" 'block-end)
+      (funcall check "^#\\+end_quote" nil)
       (funcall check "^-----" 'rule)
       (funcall check "^Plain prose" nil))
     ;; Typing words inside #+title: is not a structural rebuild.

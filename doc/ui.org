@@ -714,14 +714,14 @@ which keeps a =romacs-ui-section-heading= chevron true.
   - *Headings, blocks & polish (=lisp/ui/romacs-org-chrome.el=):* fixed-axis
     GPU SDF orb markers (larger hollow ring folded, filled orb expanded,
     haloed =match= orb on the active level-1 section; smaller hollow ring on
-    level 2 distinct from =–= list dashes), continuous 3px GPU left rails on
-    blocks with undertone-matched surfaces and quiet rail-only bottom caps
-    that reveal raw =#+end_*= text at point, dimmed emphasis markers
+    level 2 distinct from =–= list dashes), theme-tinted Org blocks with
+    fully editable opening and closing lines (=org-block-faces=),
+    dimmed emphasis markers
     (with reveal-at-point when =org-hide-emphasis-markers= is set),
     dimmed completed checklist items, and prose pathway arrows (=->= as =→=).
   - *GPU motion & newline transitions (=lisp/ui/romacs-org-motion.el=):*
     brief active-section entry beacon, one-shot GPU =rule-sweep= on
-    =-----<RET>=, title/heading/block commit washes on =RET=, and subtle
+    =-----<RET>=, title/heading commit washes on =RET=, and subtle
     GPU flashes on unfold and checkbox/TODO completion.
   - =#+title:= is a property like =#+author:= and =#+date:=: it stays
     visible and directly editable, its title in the theme's title colour

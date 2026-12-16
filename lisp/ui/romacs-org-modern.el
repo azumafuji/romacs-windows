@@ -80,7 +80,7 @@
   :group 'org-modern)
 
 (defcustom romacs-org-modern-blocks t
-  "When non-nil, style Org quote, callout, and source blocks with GPU rails."
+  "When non-nil, style Org quote, callout, and source blocks with Org faces."
   :type 'boolean
   :group 'org-modern)
 
@@ -230,7 +230,8 @@ saving a base of the user's own; else give that base back, if ours is on."
       (push (cons 'org-modern-star nil) opts)
       (push (cons 'org-modern-hide-stars nil) opts))
     (when romacs-org-modern-blocks
-      (push (cons 'org-modern-block-fringe nil) opts))
+      (push (cons 'org-modern-block-fringe nil) opts)
+      (push (cons 'org-modern-block-name nil) opts))
     (nreverse opts)))
 
 (defun romacs-org-modern--options (on)
@@ -248,6 +249,10 @@ heading leads when ON, else restore every option and remap it touched."
     (setq romacs-org-modern--remaps
           (list (face-remap-add-relative 'org-level-1 'romacs-org-modern-level-1)
                 (face-remap-add-relative 'org-level-2 'romacs-org-modern-level-2)))
+    (when romacs-org-modern-blocks
+      (dolist (face '(org-block-begin-line org-block-end-line))
+        (push (face-remap-add-relative face 'romacs-org-chrome-meta-label)
+              romacs-org-modern--remaps)))
     (setq romacs-org-modern--set-options nil)
     (pcase-dolist (`(,option . ,value) (romacs-org-modern--option-values))
       (when (romacs-org-modern--standard-p option)
