@@ -2,9 +2,15 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Sample a long turn in the background.  Hold delivery only once the
+;; turn yields, until the ordinary renewal journal selects a thread.
+
 ;;; Code:
 
 (require 'romacs-agent-renew)
+(require 'romacs-agent-status)
+(require 'romacs-agent-watch-state)
 (require 'romacs-agent-codex)
 (require 'romacs-agent-codex-stage)
 
@@ -31,6 +37,8 @@ setting `romacs-agent-renew-at' to nil."
        (eq (romacs-agent-harness session) 'codex)
        (plist-get (romacs-agent-driver-state session) :experimental)
        (not (romacs-agent-settled-p session))
+       (not (plist-get (romacs-agent-options session) :parent))
+       (romacs-agent--work-turn-p (romacs-agent-own-turn session))
        (not (romacs-agent-cancelled session))
        (not (romacs-agent-stopped session))
        (not (romacs-agent-pending-selection session))
@@ -40,6 +48,12 @@ setting `romacs-agent-renew-at' to nil."
   "Whether SESSION has no outstanding deliveries or native children."
   (let ((state (romacs-agent-driver-state session)))
     (and (romacs-agent-renew--settled-p session)
+         (not (romacs-agent-watch-active-p session))
+         (not (romacs-agent-ui--workers-live-p session))
+         (not (cl-some (lambda (child)
+                         (or (memq (romacs-agent-state child) '(starting running waiting-approval))
+                             (romacs-agent-queue child) (romacs-agent-watch-active-p child)))
+                       (romacs-agent-children session)))
          (not (or (plist-get state :steers) (plist-get state :owed)
                   (plist-get state :compaction) (plist-get state :compact-turn)
                   (romacs-agent-renew--unechoed-p session))))))
@@ -71,6 +85,10 @@ setting `romacs-agent-renew-at' to nil."
   (when (eq job (gethash session romacs-agent-cooperative--pending))
     (remhash session romacs-agent-cooperative--pending)
     (when-let* ((timer (romacs-agent-cooperative--timer job))) (cancel-timer timer))
+    (when (and (not reason) (plist-get (romacs-agent-driver-state session) :checkpoint-ready)
+               (not (romacs-agent-renewing session)) (not (romacs-agent-queue session))
+               (not (romacs-agent--pending-renewal-input session)))
+      (setq reason "continuation held pending ordinary input"))
     (when reason
       (romacs-agent--raise session (list :type 'status :text (concat "Renewal deferred: " reason))))
     (romacs-agent-renew--release session job)))
@@ -121,7 +139,7 @@ setting `romacs-agent-renew-at' to nil."
         (when (and (numberp used) (numberp window) (> window 0) (> used 0))
           (setq count (if (>= used (* 0.60 window)) (1+ count) 0))
           (puthash session (list turn count nil) romacs-agent-cooperative--pressure)
-          (when (= count 2)
+          (when (and (>= count 2) (zerop (% count 2)))
             (run-at-time 0 nil #'romacs-agent-cooperative--begin session turn))))))))
 
 (defun romacs-agent-cooperative--sample-turn (session job result)
@@ -151,7 +169,7 @@ setting `romacs-agent-renew-at' to nil."
               "type" "checkpoint" "source" (romacs-agent-cooperative--source job)
               "run" (romacs-agent-cooperative--run job) "turn" (romacs-agent-cooperative--turn job)
               "marker" (romacs-agent-cooperative--marker job)
-              "continue" (if (plist-get (romacs-agent-driver-state session) :renew-block)
+              "continue" (if (romacs-agent-cooperative--goal job)
                              :null romacs-agent-renew--continue-prompt)))))
 
 (defun romacs-agent-cooperative--steer (session job)
@@ -227,8 +245,8 @@ setting `romacs-agent-renew-at' to nil."
           (list :source (romacs-agent-cooperative--source job)
                 :initial-goal (romacs-agent-cooperative--goal job)
                 :brief (romacs-agent-cooperative--brief job event)))
-    (when (romacs-agent-cooperative--valid-p session job)
-      (romacs-agent-cooperative--advance session job nil))))
+    (unless (romacs-agent-cooperative--valid-p session job) (error "Source changed at checkpoint"))
+    (romacs-agent-cooperative--advance session job nil)))
 
 (defun romacs-agent-cooperative--answer (session job event)
   "Handle a matching maintenance reply EVENT for SESSION's JOB."
@@ -249,9 +267,14 @@ setting `romacs-agent-renew-at' to nil."
     (cond
      ((eq (romacs-agent-cooperative--request job) 'committing))
      ((eq type 'done) (romacs-agent-cooperative--complete session job event))
+     ;; Codex clears :turn immediately before delivering the same record's done.
+     ((and (eq type 'handshake) (not (plist-get event :last))
+           (plist-member (plist-get event :state) :turn)))
      ((or (memq type '(exit run renewed rolled-back settled))
           (not (romacs-agent-cooperative--valid-p session job)))
       (romacs-agent-cooperative--drop session job))
+     ((and (eq type 'answered) (romacs-agent-cooperative--cutoff job))
+      (error "Answer received after the handoff sample"))
      ((eq type 'maintenance) (romacs-agent-cooperative--answer session job event))
      ((and (eq type 'checkpoint)
            (equal (plist-get event :marker) (romacs-agent-cooperative--marker job)))
@@ -259,14 +282,14 @@ setting `romacs-agent-renew-at' to nil."
      ((and (eq type 'input) (romacs-agent-cooperative--cutoff job)
            (> (plist-get event :seq) (romacs-agent-cooperative--cutoff job)))
       (let ((tail (concat (romacs-agent-cooperative--tail job) "\n\nLater input:\n" (plist-get event :text))))
-        (when (or (plist-get event :images) (> (length tail) 16000))
+        (when (or (plist-get event :images) (plist-get event :messages) (> (length tail) 16000))
           (error "Cannot carry later input safely"))
         (setf (romacs-agent-cooperative--tail job) tail))))))
 
 (defun romacs-agent-cooperative--event (session event)
   "Advance cooperative renewal for live SESSION on EVENT."
   (when (and (memq (plist-get event :type)
-                   '(handshake usage checkpoint maintenance input done run exit renewed rolled-back settled))
+                   '(handshake usage checkpoint maintenance input answered done run exit renewed rolled-back settled))
              (eq (romacs-agent-harness session) 'codex) (romacs-agent--live-p session))
     (if-let* ((job (gethash session romacs-agent-cooperative--pending)))
         (condition-case err

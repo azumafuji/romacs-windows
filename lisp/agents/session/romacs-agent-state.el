@@ -454,7 +454,7 @@ clear its stale approvals and mark the turn interrupted so resume ends it."
 
 (defun romacs-agent--apply-event (session event)
   "Apply a public EVENT to SESSION."
-  (when (memq (plist-get event :type) '(checkpoint maintenance done input exit run settled rolled-back))
+  (when (memq (plist-get event :type) '(checkpoint maintenance handshake done input exit run settled rolled-back))
     (romacs-agent-checkpoint-fold session event))
   (when (and (memq (plist-get event :type) '(compacted done error exit))
              (plist-get (romacs-agent-driver-state session) :compaction))

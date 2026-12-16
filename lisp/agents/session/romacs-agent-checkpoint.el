@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Recover the right to continue only from a matching request, accepted
+;; steer and successful completion in the same native turn.
+
 ;;; Code:
 
 (require 'romacs-agent-journal)
@@ -33,6 +37,17 @@
          (equal (plist-get event :native-turn) (plist-get intent :turn))
          (stringp text) (string-suffix-p marker (string-trim-right text)) marker)))
 
+(defun romacs-agent-checkpoint--uncertain-p (event)
+  "Whether EVENT invalidates a checkpoint's permission to continue."
+  (or (and (eq (plist-get event :type) 'handshake)
+           (plist-member (plist-get event :state) :renew-block))
+      (and (eq (plist-get event :purpose) 'stage)
+           (eq (plist-get event :direction) 'out)
+           (equal (plist-get event :method) "thread/goal/get")
+           (let ((result (plist-get event :result)))
+             (or (not (hash-table-p result))
+                 (romacs-agent--value (gethash "goal" result :missing)))))))
+
 (defun romacs-agent-checkpoint-fold (session event)
   "Derive SESSION's continuation from journal EVENT, including during replay."
   (let* ((state (romacs-agent-driver-state session))
@@ -44,9 +59,13 @@
                         (equal (plist-get event :run) (plist-get state :run))
                         (equal (plist-get event :turn) (plist-get state :turn)))
                (list :checkpoint event)))
-            ('maintenance
-             (when (and intent (eq (plist-get event :purpose) 'checkpoint))
-               (list :checkpoint (romacs-agent-checkpoint--reply intent event))))
+            ((or 'maintenance 'handshake)
+             (cond
+              ((and (or intent (plist-get state :checkpoint-ready))
+                    (romacs-agent-checkpoint--uncertain-p event))
+               (list :renew-continuation nil :checkpoint (and intent (plist-put (copy-sequence intent) :continue nil))))
+              ((and intent (eq (plist-get event :purpose) 'checkpoint))
+                (list :checkpoint (romacs-agent-checkpoint--reply intent event)))))
             ('done
              (when intent
                (let ((marker (romacs-agent-checkpoint--finished intent event)))
