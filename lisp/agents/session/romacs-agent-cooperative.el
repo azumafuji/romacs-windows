@@ -302,6 +302,7 @@ setting `romacs-agent-renew-at' to nil."
           (error (romacs-agent-cooperative--drop session job (error-message-string err))))
       (romacs-agent-cooperative--pressure-event session event))))
 
+(add-hook 'romacs-agent-loaded-functions #'romacs-agent-checkpoint--restore -90)
 (add-hook 'romacs-agent-event-functions #'romacs-agent-cooperative--event -50)
 
 (provide 'romacs-agent-cooperative)
