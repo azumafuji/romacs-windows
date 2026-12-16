@@ -469,6 +469,8 @@ as it is: a rebuild would close the columns."
   (require 'romacs-org-table)
   (should (equal (romacs-org-table-solve-widths '(10 12 15) '(10 12 15) 80)
                  '(10 12 15)))
+  (let ((narrow (romacs-org-table-solve-widths '(13 5 7 6 9) '(7 4 3 3 6) 44)))
+    (should (= (romacs-org-table--span narrow) 44)))
   (let ((fitted (romacs-org-table-solve-widths '(28 54 55) '(16 6 41) 108)))
     ;; Overhead for 3 cols is 8, so content budget is 100.
     (should (<= (apply #'+ fitted) 100))
@@ -493,6 +495,24 @@ as it is: a rebuild would close the columns."
   ;; Spaced slashes and pluses are literal operators, never italic/strike markup.
   (let ((ops (romacs-org-table-format-cell "CPU / GTK / X11 and a + b + c")))
     (should (equal (substring-no-properties ops) "CPU / GTK / X11 and a + b + c"))))
+
+(ert-deftest romacs-org-table-aligns-numbers-and-folds-rules ()
+  "Numeric columns stay aligned through highlighting and section breaks."
+  (require 'romacs-org-table)
+  (romacs-org-modern-tests--with-mode t
+    (with-temp-buffer
+      (insert "| Item | Count | Rate |\n|--+--+--|\n| A | 123 | -2.5% |\n"
+              "| 2 | 4 | 8% |\n|--+--+--|\n| Total | 127 | |\n")
+      (org-mode)
+      (goto-char (point-min))
+      (forward-line 3)
+      (let ((ov (romacs-org-table--overlay-at (point))))
+        (dolist (active '(nil t nil))
+          (romacs-org-table--set-row-active ov active)
+          (should (equal (overlay-get ov 'display) " 2           4      8% ")))
+        (should (plist-get (overlay-get ov 'romacs-org-table-meta) :bottom)))
+      (forward-line 1)
+      (should (overlay-get (romacs-org-table--overlay-at (point)) 'invisible)))))
 
 (ert-deftest romacs-org-table-renders-overlays-and-toggles-raw-editing ()
   "Tables render with header, hline, and zebra overlays, unwrap on edit, and clean up."

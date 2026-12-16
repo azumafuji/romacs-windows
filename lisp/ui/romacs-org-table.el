@@ -3,12 +3,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Responsive booktabs Org table surfaces for Romacs, replacing
-;; `org-modern''s fixed-width box hacks (which shatter when wrapping in a
-;; narrow split pane).  Renders a lifted header band with a flush 1px
-;; accent rule (collapsing `|---+---|'), subtle zebra bands, airy column
-;; gutters, a quiet bottom rule, and an active-row highlight.  Editing or
-;; typing a table keeps it raw until point leaves, then crystallizes it.
+;; Fit tables to the pane, align numeric columns, and draw section rules
+;; on the preceding row.  Editing reveals the original Org source.
 
 ;;; Code:
 
@@ -27,7 +23,7 @@
   :group 'org-modern :group 'romacs-ui)
 
 (defcustom romacs-org-table-min-column-width 8
-  "Minimum character width reserved for a wrapped table column."
+  "Preferred minimum width for a wrapped column when space permits."
   :type 'natnum :group 'romacs-org-table)
 
 (defcustom romacs-org-table-transition-motion t
@@ -78,10 +74,10 @@ in Oklch lightness so bands stay visible on pure-black backgrounds."
   (let ((bg (plist-get colours :bg)) (fg (plist-get colours :fg)) (accent (plist-get colours :accent)))
     (when (and bg fg)
       (let* ((hue (romacs-ui-faces--hue accent))
-             (header-bg (romacs-org-table--mix-step bg fg 0.14 0.095 0.24))
+             (header-bg (romacs-org-table--mix-step bg fg 0.11 0.075 0.22))
              (alt-bg (romacs-org-table--mix-step bg fg 0.06 0.045 0.175))
              (active-bg (romacs-org-table--step-bg bg fg 0.055 0.20 -0.042 hue 0.042))
-             (header-fg (romacs-ui-faces--on fg (list header-bg) 7.0))
+             (header-fg (romacs-ui-faces--on (or accent fg) (list header-bg) 7.0))
              (cell-fg (romacs-ui-faces--on fg (list bg alt-bg) 7.0))
              (active-fg (romacs-ui-faces--on fg (list active-bg) 7.0))
              (rule-col (romacs-ui-faces--on (romacs-color-mix bg fg 0.24) (list bg alt-bg) 1.6))
@@ -173,16 +169,27 @@ in Oklch lightness so bands stay visible on pure-black backgrounds."
           (setq i (1+ i)))))
     w))
 
+(defun romacs-org-table--numeric-columns (body ncols)
+  "Return alignment flags for NCOLS, ignoring empty cells and rules in BODY."
+  (let ((right (make-vector ncols nil)))
+    (dolist (row body)
+      (unless (eq row 'hline)
+        (cl-loop for cell in row for i from 0
+                 unless (or (eq (aref right i) 'text) (string-empty-p cell))
+                 do (aset right i (if (string-match-p
+                                       "\\`[+-]?[0-9]+\\(?:\\.[0-9]+\\)?%?\\'" cell)
+                                      t 'text)))))
+    (mapcar (lambda (flag) (eq flag t)) right)))
+
 (defun romacs-org-table--column-stats (rows ncols)
   "Return (MAX-WIDTHS . TYPICAL-WIDTHS) lists across formatted ROWS."
   (let ((maxw (make-vector ncols 1)) (samples (make-vector ncols nil)) (typical (make-vector ncols 1)))
     (dolist (row rows)
       (unless (eq row 'hline)
-        (let ((i 0) (cells row))
-          (while (< i ncols)
-            (let ((w (if cells (romacs-org-table--display-width (or (car cells) "")) 0)))
-              (when (> w (aref maxw i)) (aset maxw i w)) (push w (aref samples i)))
-            (setq i (1+ i) cells (cdr cells))))))
+        (cl-loop for cell in row for i from 0
+                 for w = (romacs-org-table--display-width cell)
+                 do (aset maxw i (max w (aref maxw i)))
+                 (push w (aref samples i)))))
     (dotimes (i ncols)
       (let* ((sorted (sort (aref samples i) #'<)) (len (length sorted)))
         (aset typical i (max 1 (or (nth (min (max 0 (1- len)) (floor (* 0.75 len))) sorted) 1)))))
@@ -220,14 +227,21 @@ in Oklch lightness so bands stay visible on pure-black backgrounds."
                       (aset widths col (- (aref nat col) (- lvl (if (< j r) 1 0))))))
                   (setq p (1+ k)))))))))))
 
+(defun romacs-org-table--gutter (ncols)
+  "Return the space between columns in a table with NCOLS columns."
+  (if (>= ncols 5) "  " "   "))
+
+(defun romacs-org-table--overhead (ncols)
+  "Return padding and gutter width for NCOLS columns."
+  (+ 2 (* (length (romacs-org-table--gutter ncols)) (max 0 (1- ncols)))))
+
 (defun romacs-org-table-solve-widths (natural typical budget)
   "Compute column widths fitting BUDGET from NATURAL and TYPICAL widths.
 Columns that fit their natural width keep it; overflowing columns share
 remaining space weighted by their typical and max widths."
   (let* ((nat (vconcat natural)) (ncols (length nat))
-         ;; 1 left pad + 1 right pad + 3 cols (" │ ") between columns.
-         (overhead (+ 2 (* 3 (max 0 (1- ncols)))))
-         (avail (max (* ncols romacs-org-table-min-column-width) (- budget overhead))))
+         (overhead (romacs-org-table--overhead ncols))
+         (avail (max ncols (- budget overhead))))
     (if (<= (apply #'+ natural) avail) (copy-sequence natural)
       (let ((widths (make-vector ncols nil)) (rem avail)
             (open (number-sequence 0 (1- ncols))) (changed t))
@@ -239,7 +253,12 @@ remaining space weighted by their typical and max widths."
                   (progn (aset widths i (aref nat i)) (setq rem (- rem (aref nat i)) changed t))
                 (push i keep)))
             (setq open (nreverse keep))))
-        (when open (romacs-org-table--distribute-open widths natural typical open rem))
+        (when open
+          (romacs-org-table--distribute-open widths natural typical open rem)
+          (when (> (cl-loop for i in open sum (aref widths i)) rem)
+            (let ((n (length open)))
+              (cl-loop for i in open for j from 0
+                       do (aset widths i (+ (/ rem n) (if (< j (% rem n)) 1 0)))))))
         (append widths nil)))))
 
 (defun romacs-org-table--simple-token-p (token len full-w)
@@ -287,50 +306,44 @@ remaining space weighted by their typical and max widths."
                 (t (push cur lines) (setq cur tok cur-w tw))))))
     (when cur (push cur lines)) (or (nreverse lines) (list ""))))
 
-(defun romacs-org-table--pad (text width)
-  "Pad propertized TEXT with trailing spaces to WIDTH display columns."
-  (let ((gap (- width (romacs-org-table--display-width text))))
-    (if (> gap 0) (concat text (make-string gap ?\s)) text)))
+(defun romacs-org-table--pad (text width right)
+  "Pad TEXT to WIDTH display columns, aligning to the right if RIGHT."
+  (let ((pad (make-string (max 0 (- width (romacs-org-table--display-width text))) ?\s)))
+    (if right (concat pad text) (concat text pad))))
 
-(defun romacs-org-table--render-line (cells widths row-face bottom-face indent)
-  "Render one visual line of CELLS padded to WIDTHS in ROW-FACE and BOTTOM-FACE."
-  (let ((parts (list " ")) (cs cells) (ws widths))
-    (while (and cs ws)
-      (unless (eq cs cells) (push "   " parts))
-      (push (romacs-org-table--pad (car cs) (car ws)) parts)
-      (setq cs (cdr cs) ws (cdr ws)))
-    (let ((line (apply #'concat (nreverse (cons " " parts)))))
-      (add-face-text-property 0 (length line) (or row-face 'romacs-org-table-cell) t line)
-      (when bottom-face (add-face-text-property 0 (length line) bottom-face t line))
-      (concat indent line))))
+(defun romacs-org-table--render-line (cells widths right row-face bottom-face indent)
+  "Pad CELLS to WIDTHS per RIGHT flags and apply ROW-FACE and BOTTOM-FACE."
+  (let* ((parts (cl-loop for text in cells for width in widths
+                         collect (romacs-org-table--pad text width (pop right))))
+         (line (concat " " (string-join parts (romacs-org-table--gutter (length widths))) " ")))
+    (add-face-text-property 0 (length line) row-face t line)
+    (when bottom-face (add-face-text-property 0 (length line) bottom-face t line))
+    (concat indent line)))
 
-(defun romacs-org-table-render-row (cells widths &optional kind indent bottom-p)
+(defun romacs-org-table-render-row (cells widths &optional kind indent bottom-p right)
   "Render formatted CELLS into WIDTHS as a (possibly multi-line) display string.
 KIND is `header', `header-ruled', `alt', `active', or nil.  INDENT is leading
-whitespace.  When BOTTOM-P is non-nil, add a quiet bottom rule on the last line."
-  (let* ((indent (or indent "")) (wrapped nil) (height 1) (cs cells) (ws widths) (lines nil)
+whitespace.  RIGHT lists per-column right alignment flags.
+When BOTTOM-P is non-nil, add a quiet bottom rule on the last line."
+  (let* ((wrapped (cl-mapcar #'romacs-org-table-wrap-cell cells widths))
+         (height (apply #'max 1 (mapcar #'length wrapped)))
          (row-face (pcase kind
                      ((or 'header 'header-ruled) 'romacs-org-table-header)
                      ('alt 'romacs-org-table-row-alt) ('active 'romacs-org-table-row-active)
                      (_ 'romacs-org-table-cell))))
-    (while (and cs ws)
-      (let ((w (romacs-org-table-wrap-cell (car cs) (car ws))))
-        (when (> (length w) height) (setq height (length w)))
-        (push w wrapped) (setq cs (cdr cs) ws (cdr ws))))
-    (let* ((cursors (vconcat (nreverse wrapped))) (ncols (length cursors)))
-      (dotimes (r height)
-        (let ((last-line (= r (1- height))) (row nil))
-          (cl-loop for c from (1- ncols) downto 0 for cell = (aref cursors c)
-                   do (if cell (progn (push (car cell) row) (aset cursors c (cdr cell))) (push "" row)))
-          (push (romacs-org-table--render-line
-                 row widths (if (and last-line (eq kind 'header-ruled)) 'romacs-org-table-header-ruled row-face)
-                 (and last-line bottom-p 'romacs-org-table-bottom-rule) indent)
-                lines))))
-    (mapconcat #'identity (nreverse lines) "\n")))
+    (string-join
+     (cl-loop for r from 1 to height
+              for row = (cl-loop for tail on wrapped collect (or (pop (car tail)) ""))
+              collect (romacs-org-table--render-line
+                       row widths right
+                       (if (and (= r height) (eq kind 'header-ruled))
+                           'romacs-org-table-header-ruled row-face)
+                       (and (= r height) bottom-p 'romacs-org-table-bottom-rule) indent))
+     "\n")))
 
 (defun romacs-org-table--span (widths)
   "Total display column width of a rendered table for column WIDTHS."
-  (+ (apply #'+ widths) (* 3 (max 0 (1- (length widths)))) 2))
+  (+ (apply #'+ widths) (romacs-org-table--overhead (length widths))))
 
 (defun romacs-org-table-render-hline (widths &optional indent)
   "Render a fallback string for an interior table rule of WIDTHS."
@@ -362,8 +375,7 @@ whitespace.  When BOTTOM-P is non-nil, add a quiet bottom rule on the last line.
 
 (defun romacs-org-table--budget ()
   "Available character width for fitting tables flush with the window edge."
-  (let ((win (or (get-buffer-window (current-buffer) t) (selected-window))))
-    (max 40 (if (and win (window-live-p win)) (window-body-width win) 80))))
+  (window-body-width (get-buffer-window (current-buffer) t)))
 
 (defun romacs-org-table--line-p ()
   "Non-nil when point's line is an Org table line: `|' after its indentation."
@@ -438,7 +450,7 @@ Return plist (:beg BEG :end END :indent STR :lines ((BOL EOL PARSED) ...))."
         ((cl-oddp body-num) 'alt)
         (t nil)))
 
-(defun romacs-org-table--make-overlay (bol eol row widths kind collapse-p bottom-p indent)
+(defun romacs-org-table--make-overlay (bol eol row widths kind collapse-p bottom-p indent right)
   "Create one fitted row overlay covering BOL..EOL."
   (let ((ov (make-overlay bol (if collapse-p (min (point-max) (1+ eol)) eol) nil t nil)))
     (overlay-put ov 'romacs-org-table t)
@@ -458,52 +470,41 @@ Return plist (:beg BEG :end END :indent STR :lines ((BOL EOL PARSED) ...))."
         (overlay-put ov 'romacs-org-table-meta (list :row 'hline :kind 'hline :disp disp))
         (overlay-put ov 'display disp)))
      (t
-      (let ((disp (romacs-org-table-render-row row widths kind indent bottom-p)))
+      (let ((disp (romacs-org-table-render-row row widths kind indent bottom-p right)))
         (overlay-put ov 'romacs-org-table-meta
-                     (list :row row :widths widths :kind kind :indent indent :bottom bottom-p :disp disp))
+                     (list :row row :widths widths :right right :kind kind :indent indent :bottom bottom-p :disp disp))
         (overlay-put ov 'display disp))))))
 
 (defun romacs-org-table--format-rows (lines)
   "Format and column-pad parsed rows in LINES."
-  (let* ((formatted (mapcar (lambda (l)
-                              (let ((p (nth 2 l)))
-                                (if (eq p 'hline) 'hline
-                                  (mapcar #'romacs-org-table-format-cell p))))
-                            lines))
-         (ncols (apply #'max 1 (mapcar (lambda (r) (if (eq r 'hline) 0 (length r))) formatted))))
+  (let ((ncols (cl-loop for (_ _ row) in lines maximize (if (eq row 'hline) 1 (max 1 (length row))))))
     (cons ncols
-          (mapcar (lambda (r)
-                    (if (eq r 'hline) 'hline
-                      (append r (make-list (max 0 (- ncols (length r))) ""))))
-                  formatted))))
+          (cl-loop for (_ _ row) in lines
+                   collect (if (eq row 'hline) row
+                             (append (mapcar #'romacs-org-table-format-cell row)
+                                     (make-list (- ncols (length row)) "")))))))
 
 (defun romacs-org-table--render-block (block budget)
   "Create fitted display overlays for table BLOCK within BUDGET columns."
-  (let ((beg (plist-get block :beg))
-        (end (plist-get block :end)))
-    (unless (romacs-org-table--editing-contains-p beg end)
-      (pcase-let* ((indent (plist-get block :indent))
-                   (lines (plist-get block :lines))
-                   (`(,ncols . ,rows) (romacs-org-table--format-rows lines))
-                   (stats (romacs-org-table--column-stats rows ncols))
-                   (widths (romacs-org-table-solve-widths
-                            (car stats) (cdr stats)
-                            (max 32 (- budget (string-width indent)))))
-                   (header-idx (romacs-org-table--header-cutoff lines))
-                   (last-row (cl-position-if-not (lambda (r) (eq r 'hline)) rows :from-end t))
-                   (body-num 0)
-                   (idx 0))
-        (cl-mapc
-         (lambda (line row)
-           (let* ((kind (romacs-org-table--row-kind row idx header-idx body-num))
-                  (collapse (and header-idx (= idx header-idx)))
-                  (bottom (and last-row (= idx last-row))))
-             (unless (or (eq row 'hline) (memq kind '(header header-ruled)))
-               (setq body-num (1+ body-num)))
-             (romacs-org-table--make-overlay
-              (nth 0 line) (nth 1 line) row widths kind collapse bottom indent)
-             (setq idx (1+ idx))))
-         lines rows)))))
+  (unless (romacs-org-table--editing-contains-p (plist-get block :beg) (plist-get block :end))
+    (pcase-let* ((indent (plist-get block :indent))
+                 (lines (plist-get block :lines))
+                 (`(,ncols . ,rows) (romacs-org-table--format-rows lines))
+                 (stats (romacs-org-table--column-stats rows ncols))
+                 (widths (romacs-org-table-solve-widths
+                          (car stats) (cdr stats)
+                          (- budget (string-width indent))))
+                 (header-idx (romacs-org-table--header-cutoff lines))
+                 (right (romacs-org-table--numeric-columns
+                         (if header-idx (nthcdr (1+ header-idx) rows) rows) ncols))
+                 (body-num 0))
+      (cl-loop for (bol eol) in lines for (row . rest) on rows for idx from 0
+               for kind = (romacs-org-table--row-kind row idx header-idx body-num)
+               for bottom = (and (not (eq kind 'header-ruled))
+                                 (or (null rest) (eq (car rest) 'hline)))
+               do (when (memq kind '(nil alt)) (cl-incf body-num))
+               (romacs-org-table--make-overlay
+                bol eol row widths kind (and (> idx 0) (eq row 'hline)) bottom indent right)))))
 
 (defun romacs-org-table--clear (&optional beg end)
   "Remove the Org table overlays over BEG..END, by default all, narrowed or not."
@@ -574,7 +575,7 @@ O(1) off tables: a line not starting with `|' is never looked up."
                      (if active
                          (romacs-org-table-render-row
                           (plist-get meta :row) (plist-get meta :widths)
-                          'active (plist-get meta :indent) (plist-get meta :bottom))
+                          'active (plist-get meta :indent) (plist-get meta :bottom) (plist-get meta :right))
                        (plist-get meta :disp)))))))
 
 (defun romacs-org-table--update-active-row ()
@@ -742,7 +743,7 @@ Prose typing arms nothing: only an edit that may change a table does."
     (let ((buf (window-buffer win)))
       (when (buffer-local-value 'romacs-org-table-mode buf)
         (with-current-buffer buf
-          (unless (eql (max 40 (window-body-width win)) romacs-org-table--last-width)
+          (unless (eql (window-body-width win) romacs-org-table--last-width)
             (romacs-org-table-refresh)))))))
 
 ;;;###autoload
