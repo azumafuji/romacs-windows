@@ -641,11 +641,11 @@ mod tests {
     fn the_first_query_classifies_all_three_thousand_runs() {
         let mut vm = Vm::new();
         vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-        vm.eval_source(r#"(progn (insert (make-string 3000 ?x))
+        vm.eval_source(r"(progn (insert (make-string 3000 ?x))
           (setq char-property-alias-alist '((face font-lock-face)))
           (let ((i 0)) (while (< i 3000)
             (put-text-property (1+ i) (+ i 2) 'font-lock-face (if (= (% i 2) 0) 'bold 'italic))
-            (setq i (1+ i)))))"#).unwrap();
+            (setq i (1+ i)))))").unwrap();
         assert_eq!(first_geometry_pass(&mut vm, 0..3000), (true, 2));
     }
 

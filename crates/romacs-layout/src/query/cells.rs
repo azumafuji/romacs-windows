@@ -148,6 +148,6 @@ mod tests {
                 done = count;
             }
         }
-        assert_eq!(repeated(1.0, usize::MAX), 16_777_216.0);
+        assert_eq!(repeated(1.0, usize::MAX).to_bits(), 16_777_216.0_f32.to_bits());
     }
 }

@@ -44,7 +44,7 @@ impl Vm {
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
         // The layout reader borrows identities from this process only.
-        *self.ui.face_inputs.get_mut() = Default::default();
+        *self.ui.face_inputs.get_mut() = romacs_store::runs::Samples::default();
         // Keep the current charge until the first collection after restore.
         // Its first minor counts only promotions made in the new process.
         self.gc.reset_promotions();
@@ -430,10 +430,10 @@ mod tests {
         let mut vm = Vm::new();
         let window = vm.selected_window_value().unwrap();
         let buffer = vm.window(window).unwrap().buffer;
-        vm.eval_source(r#"(progn (insert (make-string 128 ?x))
+        vm.eval_source(r"(progn (insert (make-string 128 ?x))
           (let ((i 0)) (while (< i 128)
             (put-text-property (1+ i) (+ i 2) 'face (if (= (% i 2) 0) 'bold 'italic))
-            (setq i (1+ i)))))"#).unwrap();
+            (setq i (1+ i)))))").unwrap();
         let sample = |vm: &Vm, mut cold| {
             let props = vm.shown_text(buffer).unwrap().store().props();
             let keys = [Key::FACE, Key::FONT_LOCK_FACE].map(store_key);

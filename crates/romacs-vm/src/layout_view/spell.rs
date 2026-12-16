@@ -56,12 +56,12 @@ fn spelling_tracks_bare_faces_remapping_filters_and_overlays() {
     assert!(compare(&mut vm, 10..16));
     vm.eval_source(r#"(put-text-property 11 16 'face "tall")"#).unwrap();
     assert!(compare(&mut vm, 10..16), "a bare string paints in the default face");
-    vm.eval_source(r#"(set-text-properties 11 16 nil)
+    vm.eval_source(r"(set-text-properties 11 16 nil)
         (setq char-property-alias-alist '((face font-lock-face)))
-        (put-text-property 11 16 'font-lock-face '(comment))"#).unwrap();
+        (put-text-property 11 16 'font-lock-face '(comment))").unwrap();
     assert!(!compare(&mut vm, 10..16));
-    vm.eval_source(r#"(setq char-property-alias-alist nil)
+    vm.eval_source(r"(setq char-property-alias-alist nil)
         (put-text-property 11 16 'face '(comment))
-        (overlay-put (make-overlay 12 15) 'face '(:height 185))"#).unwrap();
+        (overlay-put (make-overlay 12 15) 'face '(:height 185))").unwrap();
     assert!(!compare(&mut vm, 10..16));
 }

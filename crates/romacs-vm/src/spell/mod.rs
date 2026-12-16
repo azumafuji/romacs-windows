@@ -96,7 +96,7 @@ impl SpellText {
     pub(crate) fn land(&mut self) -> bool {
         match self.receive() {
             ControlFlow::Break(changed) => changed,
-            ControlFlow::Continue(answer) => self.land_matching(answer, |_| true),
+            ControlFlow::Continue(answer) => self.land_matching(&answer, |_| true),
         }
     }
 
@@ -113,7 +113,7 @@ impl SpellText {
 
     /// Report additions only if they match. Removing old marks always
     /// counts, and the text keeps every new error.
-    pub(crate) fn land_matching(&mut self, answer: Delivery, matches: impl FnMut(Range<usize>) -> bool) -> bool {
+    pub(crate) fn land_matching(&mut self, answer: &Delivery, matches: impl FnMut(Range<usize>) -> bool) -> bool {
         self.marks.land_matching(answer.id, &answer.errors, matches)
     }
 

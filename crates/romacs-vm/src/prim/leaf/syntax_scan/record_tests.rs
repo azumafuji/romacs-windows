@@ -291,11 +291,11 @@ fn a_diagnostic_stop_uses_up_its_reads_id() {
     vm.install_lisp_prelude().unwrap();
     // Give the checker a real stale summary, even though a normal setcar
     // now invalidates it. The two scans and both reruns are unmodified.
-    let cell = vm.eval_source_raw(r#"(progn
+    let cell = vm.eval_source_raw(r"(progn
       (setq diagnostic-table (make-char-table 'syntax-table) diagnostic-cell (cons 1 nil))
       (set-char-table-parent diagnostic-table (standard-syntax-table))
       (aset diagnostic-table ?x diagnostic-cell)
-      diagnostic-cell)"#).unwrap();
+      diagnostic-cell)").unwrap();
     vm.conses.watch.unwatch(cell.index_if(3).unwrap(), crate::list_index::Kind::SyntaxTable as usize);
     let value = vm.eval_source_raw(r#"(let ((a (get-buffer-create "a")) (b (get-buffer-create "b"))
           (st diagnostic-table) (descriptor diagnostic-cell) (switched nil))

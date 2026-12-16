@@ -111,7 +111,7 @@ impl Vm {
         };
         let rules = self.spell_faces(buffer);
         let Some(text) = self.spell_text(buffer) else { return false };
-        text.spell.borrow_mut().land_matching(answer, |mark| {
+        text.spell.borrow_mut().land_matching(&answer, |mark| {
             if rules.unrestricted() { return true; }
             self.spell_mark_face(text, mark).is_none_or(|face| rules.shows(&self.face_symbols(face)))
         })

@@ -415,12 +415,12 @@ fn an_unrelated_tall_line_does_not_disable_local_color_runs() {
     assert!(compare_line(&mut h, &mut control, INK) < 8192);
     // A few input changes fit in the local budget. The nearby rows
     // are still uniform even if the buffer as a whole is not.
-    let bands = r##"(progn
+    let bands = r#"(progn
       (dotimes (i 4)
         (let ((p (1+ (* 2000 i))))
           (put-text-property p (+ p 1000) 'font-lock-face 'hosted-ink)))
       (save-excursion (goto-char (point-max)) (insert "A\n")
-                      (put-text-property 36002 36003 'face 'hosted-big)))"##;
+                      (put-text-property 36002 36003 'face 'hosted-big)))"#;
     let bytes = compare_line(&mut h, &mut control, bands);
     assert!(bytes < 8192, "one tall letter on another line published {bytes} bytes");
 }
@@ -431,12 +431,12 @@ fn starting_at_the_accessible_end_of_an_unterminated_line_preserves_the_full_wal
     let (mut full, _) = counted(false);
     for (body, last) in [("?a", ""), ("?α", ""), ("?a", "(insert \"\\t\")"),
                         ("?a", "(insert \"tail\") (narrow-to-region 1 (- (point-max) 4))")] {
-        let setup = format!(r#"(progn (widen) (erase-buffer) (delete-all-overlays)
+        let setup = format!(r"(progn (widen) (erase-buffer) (delete-all-overlays)
           (setq noninteractive nil truncate-partial-width-windows nil)
           (set (make-local-variable 'truncate-lines) nil) (set (make-local-variable 'word-wrap) nil)
           (insert (make-string 36001 {body})) {last}
           (goto-char (point-max)) (set-window-start nil (point))
-          (= (point-max) (window-start)))"#);
+          (= (point-max) (window-start)))");
         for h in [&mut indexed, &mut full] { assert_eq!(h.eval(&setup), "t"); }
         let a = indexed.paint();
         let b = full.paint();

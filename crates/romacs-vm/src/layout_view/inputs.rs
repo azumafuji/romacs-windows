@@ -1,6 +1,6 @@
 //! Certify geometry with the live window's face table. No resolved
 //! metrics are cached in the buffer or shared between windows.
-use super::*;
+use super::{FaceHandle, Key, PropSet, Range, Result, ViewFaces, spell_marks, store_key};
 
 impl ViewFaces<'_> {
     fn samples(&self, range: Range<usize>) -> Result<Option<impl Iterator<Item = PropSet> + use<>>> {

@@ -226,7 +226,7 @@ fn check_branch(
     node: &Part<'_, V>,
     rows: &[(Range<usize>, &PropSet<V>)],
 ) {
-    let root = rows.iter().position(|(_, set)| std::ptr::eq(*set, &node.item().value))
+    let root = rows.iter().position(|(_, set)| std::ptr::eq(*set, &raw const node.item().value))
         .expect("branch root in the in-order walk");
     let span = rows[0].0.start..rows[rows.len() - 1].0.end;
     assert_eq!(node.summary().len, span.len());
@@ -328,7 +328,7 @@ fn a_smaller_version_with_a_retained_snapshot_is_cached_after_one_read() {
     let snapshot = runs.clone();
     // Delete at the end opposite the root item, keeping its priority.
     let root = runs.tree.branch().unwrap();
-    let at_front = std::ptr::eq(&root.item().value, runs.at(0).unwrap().0);
+    let at_front = std::ptr::eq(&raw const root.item().value, runs.at(0).unwrap().0);
     let id = root.id();
     drop(runs.remove(if at_front { len - 128..len } else { 0..128 }));
     assert_eq!(runs.tree.branch().unwrap().id(), id);
