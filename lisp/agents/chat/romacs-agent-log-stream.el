@@ -64,7 +64,7 @@ parts the rest once in the transcript."
   "The fenced code blocks of FROM..END, read as Markdown from FROM, a
 block's start, as (START . STOP) each, the last first, and where END
 is (`romacs-agent-log-stream-fence'): `out' of fenced code, in an open
-fence its depth, or nil when its last line may be a closing fence."
+fence its depth, or nil when its last line may open or close a fence."
   (let ((code nil) (at 'out))
     (pcase-dolist (`(,kind ,start ,stop . ,plist) (romacs-markdown-blocks from end))
       ;; Fenced: its code after its opening fence.
@@ -73,7 +73,8 @@ fence its depth, or nil when its last line may be a closing fence."
         ;; It reaches the end: open, unless what follows its code, a
         ;; last line not read as code, may close it.
         (when (= stop end)
-          (setq at (and (not (string-match-p "[`~]" (buffer-substring-no-properties
+          (setq at (and (< (car (plist-get plist :body)) stop)
+                        (not (string-match-p "[`~]" (buffer-substring-no-properties
                                                       (cdr (plist-get plist :body)) stop)))
                         (plist-get plist :depth))))))
     (cons code at)))
@@ -82,13 +83,13 @@ fence its depth, or nil when its last line may be a closing fence."
   "Leave at most one blank line between paragraphs in BEG..END, text just
 streamed into STREAM: its fenced code keeps every blank line, as
 written.  It is read as Markdown only for such a run after what may
-open or close a fence, a fence's mark or, in a fence in a list or
+open or close a fence, three fence marks or, in a fence in a list or
 quote, a line not indented."
   (save-excursion
     (save-restriction
       (widen)
-      (goto-char beg)
-      (when (or (re-search-forward "[`~]" end t)
+      (goto-char (max (point-min) (- beg 2)))
+      (when (or (re-search-forward "```\\|~~~" end t)
                 (and (natnump (romacs-agent-log-stream-fence stream)) (> (romacs-agent-log-stream-fence stream) 0)
                      (progn (goto-char beg) (re-search-forward "\n[^ \t\n]" end t))))
         (setf (romacs-agent-log-stream-fence stream) nil))

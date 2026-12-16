@@ -96,6 +96,37 @@ reply streams; its prose still parts paragraphs by one blank line."
                                '("import" "x\n" "   a"))
                        code))))))
 
+(defun romacs-agent-log-stream-tests--parsed-chars (n)
+  "Count characters parsed while streaming N chunks inside a fence."
+  (with-temp-buffer
+    (setq romacs-agent-log--end (copy-marker (point-min) t))
+    (let ((parse (symbol-function 'romacs-markdown-blocks))
+          (chars 0)
+          (opening "```python\nx = 1")
+          (chunk "\n\n\nprint(~x)  # `x`"))
+      (cl-letf (((symbol-function 'romacs-markdown-blocks)
+                 (lambda (beg end)
+                   (cl-incf chars (- end beg))
+                   (funcall parse beg end))))
+        (romacs-agent-log--stream-root 'text opening)
+        (dotimes (_ n) (romacs-agent-log--stream-root 'text chunk)))
+      (should (equal (buffer-string) (concat opening (apply #'concat (make-list n chunk)) "\n")))
+      chars)))
+
+(ert-deftest romacs-agent-log-stream-isolated-marks-in-code ()
+  "Isolated marks in code do not make every paragraph reparse the reply."
+  (let ((small (romacs-agent-log-stream-tests--parsed-chars 16))
+        (large (romacs-agent-log-stream-tests--parsed-chars 32)))
+    (should (<= large (* 2 small)))))
+
+(ert-deftest romacs-agent-log-stream-unfinished-fence-info ()
+  "A backtick in the info string can still invalidate an opening fence."
+  (with-temp-buffer
+    (setq romacs-agent-log--end (copy-marker (point-min) t))
+    (dolist (piece '("Before.\n\n\n```lang" "`" "\n\n\nAfter."))
+      (romacs-agent-log--stream-root 'text piece))
+    (should (equal (buffer-string) "Before.\n\n```lang`\n\nAfter.\n"))))
+
 (ert-deftest romacs-agent-log-stream-parts-prose-after-a-list-fence ()
   "Prose that ends a list, and the fence left open in it, parts its
 paragraphs again, however the reply streams."
