@@ -1,13 +1,12 @@
-//! editfns.c `Ftranslate_region_internal` over a multibyte buffer. Like the
-//! other text primitives it runs no change hooks and records no undo
-//! (ledger/divergences VM2-EDIT-HOOKS1).
+//! editfns.c `Ftranslate_region_internal` over a multibyte buffer. Plan in
+//! batches only when no undo or change hook can observe individual edits.
+//! Otherwise read up to the next edit, resuming from the live text and table.
 use super::casing::char_offsets;
 use super::charset::{character, charset_character};
 use super::{Fault, Leaf, Value, data};
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::{ByteOffset, text_count};
 use crate::text_access::TextMut;
 use romacs_store::{AnchorId, Bias};
-use std::ops::Range;
 
 const SCAN_CHUNK: usize = 4096;
 const STEPWISE_POLL_EDITS: usize = 256;
@@ -47,13 +46,22 @@ fn char_byte_len(c: u32) -> usize {
 }
 
 enum TranslationTable {
-    String(Vec<u32>),
-    CharTable(Value),
+    Indexed(Vec<u32>),
+    Live(Value),
 }
 
 enum TableSource<'a> {
-    String(&'a [u32]),
+    Indexed(&'a [u32]),
+    Bytes(&'a [u8]),
+    Multibyte(Value),
     Table(crate::char_table::TableReader<'a>),
+}
+
+/// A scalar overwrite is complete. A replacement still needs its own
+/// before-change, with the text chosen before those hooks can run.
+pub(crate) enum Translation {
+    Overwritten(i64),
+    Replace { at: i64, old: i64, text: Value },
 }
 
 /// Only an equal-width scalar overwrites in place. A sequence match
@@ -66,6 +74,16 @@ enum Replacement<'a> {
 }
 
 impl Replacement<'_> {
+    fn write(self, out: &mut Vec<u8>) -> Result<(), Fault> {
+        match self {
+            Self::Scalar(c) | Self::SequenceChar(c) => { encode_char(c, out); }
+            Self::Vector(items) => {
+                for &v in items { encode_char(character(v)?, out); }
+            }
+        }
+        Ok(())
+    }
+
     fn size(self) -> Result<(usize, usize), Fault> {
         match self {
             Self::Scalar(c) | Self::SequenceChar(c) => Ok((1, char_byte_len(c))),
@@ -207,16 +225,7 @@ impl Plan {
             }
         }
         let new_start = self.out_bytes.len();
-        match rep {
-            Replacement::Scalar(c) | Replacement::SequenceChar(c) => {
-                encode_char(c, &mut self.out_bytes);
-            }
-            Replacement::Vector(items) => {
-                for &v in items {
-                    encode_char(character(v)?, &mut self.out_bytes);
-                }
-            }
-        }
+        rep.write(&mut self.out_bytes)?;
         let in_place = matches!(rep, Replacement::Scalar(_)) && old_bytes == new_len;
         self.all_in_place &= in_place;
         self.edits.push(Edit {
@@ -234,37 +243,54 @@ impl Plan {
 }
 
 impl Leaf<'_> {
-    fn translation_table(&mut self, table: Value) -> Result<TranslationTable, Fault> {
-        if let Some(view) = self.string_ref(table) {
-            // A unibyte table's non-ASCII bytes are raw bytes (BYTE8_STRING).
-            let raw = !view.is_multibyte();
-            let codes = view.chars().map(|c| if raw && c >= 128 { crate::lstring::BYTE8_OFFSET + c } else { c });
-            return Ok(TranslationTable::String(codes.collect()));
-        }
-        let purpose = self.intern("translation-table");
-        if matches!(self.vm.object_if(table), Some(data::Object::CharTable(t)) if t.purpose() == purpose) {
+    pub(crate) fn check_translation_table(&mut self, table: Value) -> Result<(), Fault> {
+        if self.string_ref(table).is_none() {
+            let purpose = self.intern("translation-table");
+            if !matches!(self.vm.object_if(table), Some(data::Object::CharTable(t)) if t.purpose() == purpose) {
+                return Err(Fault::Error("Not a translation table".into()));
+            }
             self.vm.flatten_table(table);
-            Ok(TranslationTable::CharTable(table))
-        } else {
-            Err(Fault::Error("Not a translation table".into()))
         }
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        if !self.vm.text_at(index).map_err(Fault::Error)?.multibyte() {
+            return Err(Fault::Error("Romacs VM translate-region-internal in a unibyte buffer is unsupported".into()));
+        }
+        Ok(())
     }
 
     /// Hold a reader only between polls, like the vectors it resolves.
     fn translation_source<'a>(&'a self, table: &'a TranslationTable) -> TableSource<'a> {
         match table {
-            TranslationTable::String(s) => TableSource::String(s),
-            TranslationTable::CharTable(t) => TableSource::Table(self.vm.char_table_reader(*t)),
+            TranslationTable::Indexed(s) => TableSource::Indexed(s),
+            TranslationTable::Live(t) => match self.string_ref(*t) {
+                Some(s) if s.is_multibyte() => TableSource::Multibyte(*t),
+                Some(s) => TableSource::Bytes(s.bytes()),
+                None => TableSource::Table(self.vm.char_table_reader(*t)),
+            },
         }
     }
 
-    /// The length of INPUT's matching prefix and the text to replace it with.
     fn translate_char<'a>(&'a self, table: &TableSource<'_>, input: &[u32])
         -> Result<Option<(usize, Replacement<'a>)>, Fault> {
-        let code = input[0];
+        self.translate_code(table, input[0], |from| {
+            from.len() <= input.len() && from.iter().zip(input).all(|(f, &c)| f.integer_value() == Some(i64::from(c)))
+        })
+    }
+
+    /// Compare a unibyte table's octet with the input character *before*
+    /// `BYTE8_STRING` converts a non-ASCII replacement to a raw byte.
+    fn translate_code<'a>(&'a self, table: &TableSource<'_>, code: u32, matches: impl Fn(&[Value]) -> bool)
+        -> Result<Option<(usize, Replacement<'a>)>, Fault> {
         let scalar = |n| (n != code).then_some((1, Replacement::Scalar(n)));
         let value = match table {
-            TableSource::String(chars) => return Ok(chars.get(code as usize).copied().and_then(scalar)),
+            TableSource::Indexed(chars) => return Ok(chars.get(code as usize).copied().and_then(scalar)),
+            TableSource::Multibyte(t) => return Ok(self.string_char(*t, code as usize)?.and_then(scalar)),
+            TableSource::Bytes(bytes) => return Ok(bytes.get(code as usize).and_then(|&b| {
+                let n = u32::from(b);
+                if n == code { return None; }
+                let replacement = if n >= 128 { crate::lstring::BYTE8_OFFSET + n } else { n };
+                Some((1, Replacement::Scalar(replacement)))
+            })),
             TableSource::Table(reader) => reader.get(code).map_err(Fault::Error)?,
         };
         if let Some(n) = charset_character(value) {
@@ -273,7 +299,7 @@ impl Leaf<'_> {
         if let Some(data::Object::Vector(items)) = self.vm.object_if(value) {
             return Ok(Some((1, Replacement::Vector(items))));
         }
-        let Some((len, to)) = self.translation_match(value, input)? else { return Ok(None) };
+        let Some((len, to)) = self.translation_match(value, matches)? else { return Ok(None) };
         let rep = match self.vm.object_if(to) {
             Some(data::Object::Vector(items)) => Replacement::Vector(items),
             _ => Replacement::SequenceChar(character(to)?),
@@ -281,16 +307,15 @@ impl Leaf<'_> {
         Ok(Some((len, rep)))
     }
 
-    /// `check_translation`: the first (FROM-VECTOR . TO) matching INPUT.
-    fn translation_match(&self, alist: Value, input: &[u32]) -> Result<Option<(usize, Value)>, Fault> {
+    /// `check_translation`: the first (FROM-VECTOR . TO) matching the input.
+    fn translation_match(&self, alist: Value, matches: impl Fn(&[Value]) -> bool) -> Result<Option<(usize, Value)>, Fault> {
         let mut tail = alist;
         let mut walk = crate::tails::TailWalk::new(tail);
         while let Some((entry, rest)) = self.pair(tail) {
             if let Some((from, to)) = self.pair(entry)
                 && let Some(data::Object::Vector(from)) = self.vm.object_if(from)
                 // A zero-length match would leave the input unchanged forever.
-                && !from.is_empty() && from.len() <= input.len()
-                && from.iter().zip(input).all(|(f, &c)| f.integer_value() == Some(i64::from(c)))
+                && !from.is_empty() && matches(from)
             {
                 return Ok(Some((from.len(), to)));
             }
@@ -298,28 +323,6 @@ impl Leaf<'_> {
             if walk.cycle(tail) { return Err(Fault::Circular(alist)); }
         }
         Ok(None)
-    }
-
-    /// `modify_text` and the input to translate, after the write claim.
-    fn prepare_translation(&mut self, buffer: Value, index: usize, span: &Range<usize>) -> Result<Range<ByteOffset>, Fault> {
-        if !self.vm.text_at(index).map_err(Fault::Error)?.multibyte() {
-            return Err(Fault::Error("Romacs VM translate-region-internal in a unibyte buffer is unsupported".into()));
-        }
-        self.vm.claim_write(index, "text")?;
-        let text = self.vm.text_at(index).map_err(Fault::Error)?;
-        let from = text.byte_of_char(CharOffset(span.start)).map_err(Fault::Error)?;
-        let to = text.byte_of_char(CharOffset(span.end)).map_err(Fault::Error)?;
-        // An empty region is checked as an insertion point.
-        self.vm.check_text_property_edit(buffer, from..to)?;
-        if from == to {
-            let inhibit = self.intern("inhibit-read-only");
-            let inhibit = self.variable_value(inhibit)?.unwrap_or(Value::NIL);
-            self.check_insertion_read_only(from, inhibit)?;
-        }
-        // The region counts as modified whatever changes.
-        let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-        text.state_mut().modification.changed(span.len(), true);
-        Ok(from..to)
     }
 
     fn read_region_chars(
@@ -496,13 +499,76 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    pub fn translate_region_internal(&mut self, start: Value, end: Value, table: Value) -> super::super::Out {
-        let (lo, hi) = self.validate_region(start, end)?;
-        let table = self.translation_table(table)?;
+    /// Keep a large vector expansion from filling the store, including
+    /// when undo or hooks require individual edits. Check each actual
+    /// replacement too, since hooks can change the table.
+    pub(crate) fn check_translation_size(&mut self, pos: i64, end: i64, table: Value) -> Result<(), Fault> {
+        if self.string_ref(table).is_some() || pos == end { return Ok(()); }
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let range = text.accessible_span(pos, end).map_err(Fault::Error)?;
+        let projected = text.len_bytes();
+        let input = self.read_region_chars(index, range.start.0, range.end.0, char_offsets(pos, end)?.len())?;
+        self.check_remaining_size(&TranslationTable::Live(table), &input, projected)
+    }
+
+    /// Find and consume no more than one observable change. A hook may
+    /// have edited the remaining input or the table since the last call.
+    pub(crate) fn next_translation(&mut self, mut pos: i64, end: i64, table: Value) -> Result<Option<Translation>, Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        let table = TranslationTable::Live(table);
+        while pos < end {
+            self.native_poll()?;
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            if !text.multibyte() { return Err(Fault::Error("Buffer is no longer multibyte".into())); }
+            let span = text.accessible_span(pos, end).map_err(Fault::Error)?;
+            let mut byte = span.start.0;
+            let source = self.translation_source(&table);
+            let mut cur = text.store_text().cursor();
+            for _ in 0..SCAN_CHUNK {
+                if pos == end { return Ok(None); }
+                let (code, width) = cur.char_at(byte).ok_or_else(|| Fault::Error("position out of range".into()))?;
+                let matches = |from: &[Value]| {
+                    if text_count(from.len()) > end - pos { return false; }
+                    let mut at = byte;
+                    let mut cursor = text.store_text().cursor();
+                    from.iter().all(|v| cursor.char_at(at).is_some_and(|(c, len)| {
+                        at += len;
+                        v.integer_value() == Some(i64::from(c))
+                    }))
+                };
+                if let Some((len, rep)) = self.translate_code(&source, code, matches)? {
+                    let old = text_count(len);
+                    let to = text.byte_of_position(pos + old).map_err(Fault::Error)?;
+                    let (_, new_len) = rep.size()?;
+                    check_projected(text.len_bytes(), to.0 - byte, new_len)?;
+                    let mut bytes = Vec::new();
+                    bytes.try_reserve(new_len).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                    rep.write(&mut bytes)?;
+                    if matches!(rep, Replacement::Scalar(_)) && width == new_len {
+                        self.vm.record_change(index, pos).map_err(Fault::Error)?;
+                        self.vm.text_at_mut(index).and_then(|mut t| t.overwrite(ByteOffset(byte)..to, &bytes)).map_err(Fault::Error)?;
+                        self.vm.display_state.version += 1;
+                        return Ok(Some(Translation::Overwritten(pos)));
+                    }
+                    return Ok(Some(Translation::Replace { at: pos, old, text: self.make_string(bytes, true) }));
+                }
+                byte += width;
+                pos += 1;
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn translate_bulk(&mut self, lo: i64, hi: i64, table: Value) -> super::super::Out {
+        let table = match self.string_ref(table) {
+            Some(s) if s.is_multibyte() => TranslationTable::Indexed(s.chars().collect()),
+            _ => TranslationTable::Live(table),
+        };
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let buffer = self.vm.buffer_cell();
         let offsets = char_offsets(lo, hi)?;
-        let range = self.prepare_translation(buffer, index, &offsets)?;
+        let range = self.vm.text_at(index).and_then(|t| t.accessible_span(lo, hi)).map_err(Fault::Error)?;
         let chars = self.read_region_chars(index, range.start.0, range.end.0, offsets.len())?;
         let mut scan = Scan { at: 0, byte: range.start.0 };
         let mut buf_bytes = self.vm.text_at(index).map_err(Fault::Error)?.len_bytes();

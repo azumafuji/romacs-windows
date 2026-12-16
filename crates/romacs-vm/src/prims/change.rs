@@ -27,7 +27,10 @@ type Answer<T> = std::result::Result<T, Fault>;
 /// nothing more (`InsertReturn`) or of a deletion (`DeleteDone`), the
 /// primitive returns: its after hooks then run in its own activation.
 #[derive(Clone, Copy)]
-pub(crate) enum Resume { InsertEdit, InsertNext, DeleteEdit, DeleteDone, InsertReturn }
+pub(crate) enum Resume {
+    InsertEdit, InsertNext, DeleteEdit, DeleteDone, InsertReturn,
+    TranslateStart, TranslateNext, TranslateReplace,
+}
 
 /// An entry's outcome: done at once, with the before entry's PRESERVE and
 /// OVERLAYS (nil for an after entry), so the caller goes straight on; or a
@@ -42,6 +45,9 @@ impl Resume {
             Some(1) => super::insdel::insert_next,
             Some(2) => super::insdel::delete_edit,
             Some(3) => super::RETURN_SAVED,
+            Some(5) => super::translate_region::start_translation,
+            Some(6) => super::translate_region::next_translation,
+            Some(7) => super::translate_region::replace_translation,
             _ => super::RETURN_NIL,
         }
     }

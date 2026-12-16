@@ -140,6 +140,84 @@
       (kill-buffer b1)
       (kill-buffer b2))))
 
+(ert-deftest perf-buf-core-translate-region-unibyte-table ()
+  "Compare a byte with the input character before turning it into raw text."
+  (with-temp-buffer
+    (insert "aéÿ")
+    (let ((table (make-string 256 0)))
+      (dotimes (i 256) (aset table i i))
+      (aset table ?a ?A)
+      (aset table ?ÿ 233)
+      (should-not (multibyte-string-p table))
+      (should (= (translate-region 1 4 table) 2))
+      (should (equal (string-to-list (buffer-string)) (list ?A ?é (unibyte-char-to-multibyte 233)))))))
+
+(ert-deftest perf-buf-core-translate-region-undo-without-hooks ()
+  "Undo ROT13 or normalization without crossing into the preceding insertion."
+  (require 'ucs-normalize)
+  (dolist (case '((rot13-region "Secret text" "Frperg grkg")
+                  (ucs-normalize-NFC-region "Cafe\u0301 \u212b" "Café Å")))
+    (with-temp-buffer
+      (buffer-enable-undo)
+      (insert "Keep. ")
+      (undo-boundary)
+      (insert (nth 1 case))
+      (undo-boundary)
+      (let ((inhibit-modification-hooks t))
+        (funcall (car case) 7 (point-max)))
+      (should (equal (buffer-string) (concat "Keep. " (nth 2 case))))
+      (primitive-undo 1 buffer-undo-list)
+      (should (equal (buffer-string) (concat "Keep. " (nth 1 case)))))))
+
+(ert-deftest perf-buf-core-translate-region-change-order-and-undo ()
+  "Hooks see each edit in order and undo restores only this translation."
+  (with-temp-buffer
+    (buffer-enable-undo)
+    (insert (propertize "Ωabcdfg!" 'face 'bold))
+    (narrow-to-region 2 8)
+    (goto-char 6)
+    (set-buffer-modified-p nil)
+    (undo-boundary)
+    (let* ((table (make-char-table 'translation-table))
+           (log nil)
+           (first-change-hook (list (lambda () (push 'first log))))
+           (before-change-functions (list (lambda (a z) (push (list 'before a z) log))))
+           (after-change-functions
+            (list (lambda (a z old)
+                    (push (list 'after a z old (buffer-string) (point)) log)))))
+      (aset table ?a ?A)
+      (aset table ?b ?λ)
+      (aset table ?c [?C ?D])
+      (aset table ?d [])
+      (aset table ?f '(([?f ?g] . ?X)))
+      (should (= 5 (translate-region-internal 8 2 table)))
+      (should (equal (nreverse log)
+                     '(first (before 2 8) (after 2 3 1 "Abcdfg" 6)
+                       (before 3 4) (after 3 4 1 "Aλcdfg" 6)
+                       (before 4 5) (after 4 6 1 "AλCDdfg" 7)
+                       (before 6 7) (after 6 6 1 "AλCDfg" 6)
+                       (before 6 8) (after 6 7 2 "AλCDX" 6)))))
+    (primitive-undo 1 buffer-undo-list)
+    (should-not (buffer-modified-p))
+    (should (equal-including-properties (buffer-string) (propertize "abcdfg" 'face 'bold)))))
+
+(ert-deftest perf-buf-core-translate-region-hook-error ()
+  "A hook can change later mappings and leave an undoable prefix on error."
+  (with-temp-buffer
+    (insert "abc")
+    (buffer-enable-undo)
+    (let* ((table (make-char-table 'translation-table))
+           (after-change-functions
+            (list (lambda (beg _end _old)
+                    (if (= beg 1) (aset table ?b ?B) (error "Stop"))))))
+      (aset table ?a ?A)
+      (aset table ?c ?C)
+      (should-error (translate-region-internal 1 4 table))
+      (should-not after-change-functions)
+      (should (equal (buffer-string) "ABc")))
+    (primitive-undo 1 buffer-undo-list)
+    (should (equal (buffer-string) "abc"))))
+
 (ert-deftest perf-buf-core-translate-region-mixed-props-markers-point ()
   "Single-pass `translate-region-internal' keeps GNU props, markers, point."
   (let ((tt (make-translation-table-from-alist
