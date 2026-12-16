@@ -6,9 +6,33 @@ use std::path::PathBuf;
 
 /// `--help`.
 const USAGE: &str = "\
-usage: romacs-vm-gui [--loadup | --gnu-lisp | --no-gnu-lisp] [OPTION...] [FILE...]
-  --version             print the Romacs release and exit
+Usage: romacs [OPTION...] [[+LINE[:COLUMN]] FILE]...
+
+  FILE                  Visit FILE
+  +LINE[:COLUMN] FILE   Go to LINE and optional COLUMN (both start at 1)
+  -q, --no-init-file    Skip your init file
+  -Q, --quick           Also skip site Lisp and Romacs defaults
+  -l, --load FILE       Load a Lisp file
+  -f, --funcall FUNC    Call a Lisp function
+  --eval EXPR           Evaluate a Lisp expression
+  --batch               Run without a window and exit
+  --server NAME         Start or reuse a named session
+  -n, --no-wait         With --server, return without waiting for C-x #
+  --version             Show the Romacs version
+  --help                Show this help
+  --help-all            Also show startup and diagnostic options
+
+Examples:
+  romacs +42 notes.org
+  romacs -q +42:10 main.rs
+  romacs --batch --eval '(princ (+ 2 2))'
+";
+
+const ADVANCED: &str = "
+Startup and diagnostics:
   --loadup              run GNU's loadup chain; a live launch boots from its world
+  --gnu-lisp            load GNU Lisp alone
+  --no-gnu-lisp         start the workspace without GNU Lisp
   --world-store DIR     keep worlds in DIR (default $XDG_CACHE_HOME/romacs/worlds)
   --world-build         prepare the live and batch worlds without opening
                         a window, then exit. Before --batch, prepare only
@@ -19,13 +43,7 @@ usage: romacs-vm-gui [--loadup | --gnu-lisp | --no-gnu-lisp] [OPTION...] [FILE..
                         not capture, so the next launch builds again
   --world-reset=all     remove the store's worlds and files altogether
   --geometry WxH        the window's size
-  -Q, -q, --no-init     do not load the user's init file
-  -l, --load FILE       load FILE after the init, in order with the files
-  -f, --funcall FUNC    call FUNC (as a command when it is one) there
-  --eval EXPR           evaluate EXPR there
-  --restore IMAGE       restore the session image IMAGE (`romacs-restart') there
-  --batch ARG...        GNU's `emacs --batch ARG...', from a batch world of its own
-                        once one is prepared in an existing store
+  --restore IMAGE       restore the session image IMAGE after the init
   --compile-lisp FILE   compile FILE into the compiled-Lisp store (what a
                         compiled load runs on a miss)
   --compile-lisp-tree [--jobs N]  compile the installation's Lisp into its
@@ -192,6 +210,7 @@ pub(super) fn parse(arguments: Vec<String>) -> Result<Command, String> {
     while let Some(arg) = remaining.next() {
         let end = match arg.as_str() {
             "--help" => { print!("{USAGE}"); None }
+            "--help-all" => { print!("{USAGE}{ADVANCED}"); None }
             "--version" => { println!("Romacs {}", env!("CARGO_PKG_VERSION")); None }
             "--loadup-report" => { loadup_report(remaining.collect())?; None }
             "--batch" => { options.worlds.batch(options.session.init == Init::Quick, remaining)?; None }
@@ -249,7 +268,7 @@ impl Options {
             "--wayland" => { session.socket = Some(remaining.next().ok_or("missing socket")?); session.live = false; }
             "--geometry" => session.geometry = Some(parse_geometry(&remaining.next().ok_or("missing geometry WIDTHxHEIGHT")?)?),
             "--live" => session.live = true,
-            "-Q" => session.init = Init::Quick,
+            "-Q" | "-quick" | "--quick" => session.init = Init::Quick,
             "--no-init" | "-q" | "-no-init-file" | "--no-init-file" => {
                 if session.init == Init::User { session.init = Init::Skip; }
             }
@@ -319,6 +338,15 @@ fn loadup_report(exprs: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipping_the_user_init_keeps_site_lisp_unless_quick() {
+        for arg in ["-q", "-no-init-file", "--no-init-file", "--no-init", "-Q", "-quick", "--quick"] {
+            let Command::Session(options) = parse(vec![arg.to_owned()]).unwrap() else { panic!("expected a session") };
+            let quick = matches!(arg, "-Q" | "-quick" | "--quick");
+            assert!(options.session.init == if quick { Init::Quick } else { Init::Skip }, "{arg}");
+        }
+    }
 
     #[test]
     fn quick_launch_survives_no_init_and_live_keeps_the_named_socket() {

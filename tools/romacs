@@ -4,10 +4,11 @@
 #   tools/romacs [--loadup | --gnu-lisp | --no-gnu-lisp] [--geometry WxH] [--trace-latency]
 #
 #   (default)      connect to the server named $ROMACS_SERVER (default romacs)
-#                  and open a window there; a server this starts runs
-#                  --loadup unless a mode flag is given. ROMACS_SERVER=off,
-#                  --batch, --world-build, --world-reset and --wayland run a
-#                  standalone session instead, whose default is --no-gnu-lisp.
+#                  and open a window there. A new server runs --loadup
+#                  unless a mode flag is given. -q and -Q replace implicit
+#                  server launches with a fresh --loadup session.
+#                  ROMACS_SERVER=off, --batch, --world-build, --world-reset
+#                  and --wayland run standalone (default --no-gnu-lisp).
 #   --no-gnu-lisp  Romacs's own workspace with no GNU Lisp; every journey key
 #                  is a romacs stand-in.
 #   --loadup       run GNU's lisp/loadup.el in its own order, every load site
@@ -70,10 +71,27 @@ unset RUST_MIN_STACK
 # unit when none runs, and ask it for a window; ROMACS_SERVER=off runs a
 # standalone session as before. Batch and installer runs stay standalone.
 server=${ROMACS_SERVER-romacs}
-case " $* " in
-    *" --version "*|*" --help "*) exec "$bin" "$@" ;;
-    *" --batch "*|*" --world-build "*|*" --world-reset"*|*" --wayland "*) server=off ;;
-esac
+# An existing server has already read its init. Respect option arguments
+# and literal file names when deciding whether to start a fresh session.
+fresh=false
+value=false
+for arg in "$@"; do
+    if "$value"; then value=false; continue; fi
+    case "$arg" in
+        --) break ;;
+        --help|--help-all|--version|--batch) exec "$bin" "$@" ;;
+        --server|--server=*) export ROMACS_BUILD_WATCH="$bin"; exec "$bin" "$@" ;;
+        --world-build|--world-reset|--world-reset=all) server=off ;;
+        --wayland) server=off; value=true ;;
+        -q|-no-init-file|--no-init-file|--no-init|-Q|-quick|--quick) fresh=true ;;
+        -l|-load|--load|-f|-funcall|--funcall|-e|-eval|--eval|-execute|--execute|\
+        --restore|--geometry|--world-store|--gc-floor) value=true ;;
+    esac
+done
+if "$fresh" && [ "$server" != off ]; then
+    set -- --loadup "$@"
+    server=off
+fi
 if [ "$server" != off ]; then
     # The server tells when the binary a new launch would run is rebuilt.
     export ROMACS_BUILD_WATCH="$bin"

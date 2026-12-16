@@ -30,7 +30,19 @@ const LOCAL_ENV: [&str; 12] = ["PWD", "OLDPWD", "SHLVL", "_", "TERM", "COLUMNS",
 
 /// Whether ARGV makes this process a client rather than a session.
 pub fn selected(argv: &[String]) -> bool {
-    argv.iter().any(|arg| arg == "--server" || arg.starts_with("--server="))
+    let mut args = argv.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" | "--batch" => break,
+            "--server" => return true,
+            flag if flag.starts_with("--server=") => return true,
+            flag if VALUED.contains(&flag) || crate::startup::StartupOption::parse(flag).is_some() => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// NAME as a server's name: a socket directory's name, short enough for
@@ -44,6 +56,7 @@ pub fn server_name(name: &str) -> Result<String, String> {
 #[derive(Debug, Default, PartialEq)]
 struct Request {
     name: String,
+    help: bool,
     /// Absolute paths, each with its line and column.
     files: Vec<(PathBuf, Option<(u64, u64)>)>,
     eval: Option<String>,
@@ -75,7 +88,7 @@ fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
             "-e" | "--eval" => request.eval = Some(value()?),
             "--stop" => request.stop = Some("ask".into()),
             "--no-start" => request.start = false,
-            "--help" => return Err(USAGE.into()),
+            "--help" | "--help-all" => { request.help = true; break; }
             option if option.starts_with("--server=") => request.name = server_name(&option["--server=".len()..])?,
             option if option.starts_with("--stop=") => {
                 let save = &option["--stop=".len()..];
@@ -470,6 +483,10 @@ fn run(argv: &[String]) -> Result<i32, String> {
     let begun = Instant::now();
     let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     let request = parse(argv, &cwd)?;
+    if request.help {
+        println!("{USAGE}");
+        return Ok(0);
+    }
     let (mut stream, started) = connect(&request)?;
     let connected = begun.elapsed();
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
@@ -591,6 +608,13 @@ mod tests {
         assert!(options.windows(2).any(|pair| pair == ["-p", "MemorySwapMax=0"]), "{options:?}");
         assert!(options.contains(&"--unit=romacs-server-work".to_string()));
         assert!(argv.ends_with(&args(&["--", "/bin/romacs", "--serve", "work", "-Q"])), "{argv:?}");
+    }
+
+    #[test]
+    fn only_a_server_option_selects_the_client() {
+        assert!(!selected(&args(&["-q", "--", "--server"])));
+        assert!(!selected(&args(&["--eval", "--server=literal"])));
+        assert!(selected(&args(&["-Q", "--server", "work"])));
     }
 
     #[test]
