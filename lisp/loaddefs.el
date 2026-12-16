@@ -28641,6 +28641,11 @@ Interactively, the revision at point in a log, else one read.
 (register-definition-prefixes "vc-change-marks" '("vc-change-marks-"))
 
 
+;;; Generated autoloads from vc/vc-change-patch.el
+
+(register-definition-prefixes "vc-change-patch" '("vc-change-"))
+
+
 ;;; Generated autoloads from vc/vc-change-syntax.el
 
 (register-definition-prefixes "vc-change-syntax" '("vc-change-"))
