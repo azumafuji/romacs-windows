@@ -156,7 +156,7 @@ Nil keeps it breathing while the buffer has focus."
 (defvar-local romacs-org-chrome--reveal-range nil "List (BEG END INVISIBLE) of revealed emphasis markers.")
 (defvar-local romacs-org-chrome--active-l1 nil "Marker at active level-1 heading start, or nil.")
 (defvar-local romacs-org-chrome--active-l1-end nil "Marker at next level-1 heading after cached section.")
-(defvar-local romacs-org-chrome--revealed-cap nil "Currently revealed `#+end_*' cap overlay, or nil.")
+(defvar-local romacs-org-chrome--revealed-cap nil "Block fence revealed at point, or nil.")
 (defvar-local romacs-org-chrome--beacon-settled nil "Non-nil once active section's entry beacon settled.")
 (defvar-local romacs-org-chrome--refresh-timer nil "Idle timer coalescing chrome refreshes after edits.")
 (defvar-local romacs-org-chrome--saved-ellipsis nil "Saved `buffer-display-table' slot 4 value.")
@@ -177,10 +177,13 @@ Nil keeps it breathing while the buffer has focus."
 
 (defun romacs-org-chrome--overlay (beg end kind priority &rest props)
   "Evaporating chrome overlay of KIND over BEG..END at PRIORITY with PROPS."
-  (let ((ov (make-overlay beg end nil t nil)))
-    (overlay-put ov 'romacs-org-chrome kind) (overlay-put ov 'evaporate t) (overlay-put ov 'priority priority)
-    (while props (overlay-put ov (pop props) (pop props)))
-    ov))
+  (romacs-org-chrome--decorate (make-overlay beg end nil t) kind priority props))
+
+(defun romacs-org-chrome--decorate (ov kind priority props)
+  "Set chrome properties on OV and return it."
+  (overlay-put ov 'romacs-org-chrome kind) (overlay-put ov 'evaporate t) (overlay-put ov 'priority priority)
+  (while props (overlay-put ov (pop props) (pop props)))
+  ov)
 
 (defun romacs-org-chrome--l1-section ()
   "Return (BOL . END) of the level-1 section around point.
@@ -357,55 +360,74 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
              (match-beginning 2) (match-end 0) romacs-org-chrome-motion 'romacs-ui-flash 280)))))))
 
 ;;;; Callout-style blocks
-
-(defconst romacs-org-chrome--block-tones
-  '(("note" . info) ("info" . info) ("tip" . info)
-    ("important" . warning) ("warning" . warning) ("caution" . warning) ("danger" . error))
-  "Mapping from lowercase Org callout block type to `romacs-ui' tone.
-Quotes and source blocks use neutral theme surfaces rather than violet.")
-
 (defun romacs-org-chrome--block-faces (type)
   "Return (BAND-FACE . RAIL-FACE) for lowercase Org block TYPE."
-  (cond
-   ((string= type "quote")
-    (cons 'romacs-org-chrome-src-band 'romacs-ui-rule-accent))
-   ((when-let* ((tone (cdr (assoc type romacs-org-chrome--block-tones))))
-      (cons (if (eq tone 'info) 'romacs-org-chrome-callout-info
-              (romacs-ui-faces--tone-face 'callout tone))
-            (romacs-ui-faces--tone-face 'callout-rail tone))))
-   (t (cons 'romacs-org-chrome-src-band 'romacs-ui-rule))))
+  (pcase type
+    ("quote" '(romacs-org-chrome-src-band . romacs-ui-rule-accent))
+    ((or "note" "info" "tip") '(romacs-org-chrome-callout-info . romacs-ui-callout-rail-info))
+    ((or "important" "warning" "caution") '(romacs-ui-callout-warning . romacs-ui-callout-rail-warning))
+    ("danger" '(romacs-ui-callout-error . romacs-ui-callout-rail-error))
+    (_ '(romacs-org-chrome-src-band . romacs-ui-rule))))
 
-(defun romacs-org-chrome--style-block-body (from to band prefix)
-  "Apply continuous rail PREFIX and BAND face to each line in FROM..TO."
+(defun romacs-org-chrome--rails (from to band)
+  "Keep rails before new text inside BAND.  Only the opener follows insertions."
   (save-excursion
     (goto-char from)
-    (while (< (point) to)
-      (romacs-org-chrome--overlay
-       (line-beginning-position) (min to (1+ (line-end-position))) 'block 7
-       'face band 'before-string prefix 'wrap-prefix prefix)
-      (forward-line 1))))
+    (let ((prefix (overlay-get band 'romacs-org-block-prefix)) (opener (overlay-start band)))
+      (while (< (point) to)
+        (romacs-org-chrome--decorate (make-overlay (point) (min to (1+ (line-end-position))) nil (= (point) opener))
+                                     'block 7 (list 'before-string prefix 'wrap-prefix prefix))
+        (forward-line 1)))))
 
-(defun romacs-org-chrome--style-block (beg beg-eol end-bol end-eol type _rest)
-  "Apply continuous GPU rail and surface overlays to one Org block.
-Keeps `#+begin_' and `#+end_' lines directly editable in place, using a
-quiet rail-only bottom cap on `#+end_' that reveals raw text at point."
+(defun romacs-org-chrome--repair-rails (beg end)
+  "Realign only the lines split or joined by an edit at BEG..END."
+  (when-let* ((band (cl-find-if (lambda (o) (overlay-get o 'romacs-org-block-prefix)) (overlays-at beg))))
+    (org-with-wide-buffer
+      (goto-char beg)
+      (let ((from (max (overlay-start band) (line-beginning-position)))
+            (to (min (overlay-end band) (progn (goto-char end) (1+ (line-end-position))))))
+        (dolist (ov (overlays-in from to))
+          (when (eq (overlay-get ov 'before-string) (overlay-get band 'romacs-org-block-prefix)) (delete-overlay ov)))
+        (romacs-org-chrome--rails from to band)))))
+
+(defun romacs-org-chrome--plain-fence-p (beg end &optional end-type)
+  "Whether BEG..END spans a plain quote opener or the closing line of END-TYPE."
+  (let ((case-fold-search t)
+        (re (if end-type (format "^[ \t]*#\\+end_%s[ \t]*$" (regexp-quote end-type)) "^#\\+begin_quote[ \t]*$")))
+    (org-with-wide-buffer (goto-char beg) (and (= end (pos-eol)) (looking-at-p re)))))
+
+(defun romacs-org-chrome--edit-cap (ov after &rest _)
+  "Uncover a changed fence even when point never visited OV."
+  (when (and after (overlay-buffer ov)
+             (not (romacs-org-chrome--plain-fence-p (overlay-start ov) (overlay-end ov) (overlay-get ov 'romacs-org-end-type))))
+    (delete-overlay ov) (romacs-org-chrome--refresh-later)))
+
+(defun romacs-org-chrome--cap (ov label)
+  "Show LABEL on OV until the fence is edited or visited."
+  (dolist (prop '(romacs-org-cap display)) (overlay-put ov prop label))
+  (dolist (prop '(modification-hooks insert-in-front-hooks insert-behind-hooks))
+    (overlay-put ov prop '(romacs-org-chrome--edit-cap))))
+
+(defun romacs-org-chrome--style-block (beg beg-eol end-bol end-eol type)
+  "Style one Org block, keeping both fences editable at point."
   (pcase-let* ((`(,band . ,rail) (romacs-org-chrome--block-faces type))
-               (prefix (concat (romacs-ui-rail rail) " ")))
+               (prefix (concat (romacs-ui-rail rail) "  "))
+               (to (min (point-max) (1+ end-eol))))
     (add-face-text-property 0 (length prefix) band t prefix)
-    (romacs-org-chrome--style-block-body beg (min (point-max) (1+ end-eol)) band prefix)
-    (when (< beg beg-eol)
-      (romacs-org-chrome--overlay beg beg-eol 'block 9 'face 'romacs-org-chrome-meta-label))
-    (when (< end-bol end-eol)
-      (romacs-org-chrome--overlay end-bol end-eol 'block-end 11 'display " "))))
+    (romacs-org-chrome--rails beg to (romacs-org-chrome--overlay beg to 'block 7 'face band 'romacs-org-block-prefix prefix))
+    (let ((header (romacs-org-chrome--overlay beg beg-eol 'block 9 'face 'romacs-org-chrome-meta-label)))
+      (when (and (equal type "quote") (eq (bound-and-true-p org-modern-block-name) t)
+                 (romacs-org-chrome--plain-fence-p beg beg-eol))
+        (romacs-org-chrome--cap header (propertize "“" 'face 'romacs-ui-accent))))
+    (when (romacs-org-chrome--plain-fence-p end-bol end-eol type)
+      (romacs-org-chrome--cap (romacs-org-chrome--overlay end-bol end-eol 'block-end 11 'romacs-org-end-type type) " "))))
 
 (defun romacs-org-chrome--update-block-caps ()
-  "Reveal raw `#+end_*' text when point enters a block's closing line.
-O(1): only the overlays on point's line and the one cap revealed before."
-  (let ((cap (cl-find 'block-end (overlays-in (line-beginning-position) (line-end-position))
-                      :key (lambda (ov) (overlay-get ov 'romacs-org-chrome)))))
-    (unless (eq cap romacs-org-chrome--revealed-cap)
-      (when (and romacs-org-chrome--revealed-cap (overlay-buffer romacs-org-chrome--revealed-cap))
-        (overlay-put romacs-org-chrome--revealed-cap 'display " "))
+  "Reveal a decorated block fence while point is on its line."
+  (let ((old romacs-org-chrome--revealed-cap)
+        (cap (cl-find-if (lambda (ov) (overlay-get ov 'romacs-org-cap)) (overlays-in (pos-bol) (pos-eol)))))
+    (unless (eq cap old)
+      (when (and old (overlay-buffer old)) (overlay-put old 'display (overlay-get old 'romacs-org-cap)))
       (when cap (overlay-put cap 'display nil))
       (setq romacs-org-chrome--revealed-cap cap))))
 
@@ -416,41 +438,22 @@ O(1): only the overlays on point's line and the one cap revealed before."
     (remove-overlays (point-min) (point-max) 'romacs-org-chrome 'block-end))
   (setq romacs-org-chrome--revealed-cap nil))
 
-(defun romacs-org-chrome--enclosed-block-p (beg end-bol end-eol)
-  "Return non-nil if BEG..END-EOL lies inside an enclosing outer Org block."
-  (let ((body-at (lambda (p) (cl-some (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
-                                                       (not (eql (overlay-get o 'priority) 9))))
-                                      (overlays-at p))))
-        (head-at (lambda (p) (cl-some (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
-                                                       (eql (overlay-get o 'priority) 9)))
-                                      (overlays-at p)))))
-    (or (cl-some (lambda (o) (and (eq (overlay-get o 'romacs-org-chrome) 'block)
-                                  (< (overlay-start o) beg) (> (overlay-end o) end-bol)))
-                 (overlays-at beg))
-        (and (funcall body-at beg) (not (funcall head-at beg)))
-        (and (> beg (point-min)) (< (1+ end-eol) (point-max))
-             (funcall body-at (1- beg)) (funcall body-at (1+ end-eol))
-             (not (funcall head-at (1+ end-eol)))
-             (not (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'block-end))
-                           (overlays-at (max (point-min) (- beg 2)))))))))
-
 (defun romacs-org-chrome--refresh-block-at (end-pos)
   "Rebuild chrome overlays for the single Org block ending at END-POS."
-  (let ((defer nil))
+  (let ((case-fold-search t) defer)
     (org-with-wide-buffer
       (goto-char end-pos)
-      (let ((case-fold-search t))
-        (when (looking-at "^[ \t]*#\\+end_\\([^ \t\n]+\\).*$")
-          (let ((end-bol (match-beginning 0)) (end-eol (match-end 0)) (type (downcase (match-string-no-properties 1))))
-            (goto-char end-bol)
-            (when (and (re-search-backward (format "^[ \t]*#\\+\\(begin\\|end\\)_%s\\b\\(.*\\)$" (regexp-quote type)) nil t)
-                       (string-equal-ignore-case (match-string-no-properties 1) "begin"))
-              (let ((beg (match-beginning 0)) (beg-eol (match-end 0)) (to (min (point-max) (1+ end-eol))))
-                (if (romacs-org-chrome--enclosed-block-p beg end-bol end-eol)
-                    (setq defer t)
-                  (remove-overlays beg to 'romacs-org-chrome 'block)
-                  (remove-overlays beg to 'romacs-org-chrome 'block-end)
-                  (romacs-org-chrome--style-block beg beg-eol end-bol end-eol type (match-string-no-properties 2)))))))))
+      (when (looking-at "^[ \t]*#\\+end_\\([^ \t\n]+\\).*$")
+        (let ((end-bol (match-beginning 0)) (end-eol (match-end 0)) (type (downcase (match-string-no-properties 1))))
+          (when (and (re-search-backward (format "^[ \t]*#\\+\\(begin\\|end\\)_%s\\b.*$" (regexp-quote type)) nil t)
+                     (string-equal-ignore-case (match-string-no-properties 1) "begin"))
+            (let ((beg (match-beginning 0)) (beg-eol (match-end 0)) (to (min (point-max) (1+ end-eol))))
+              (if (cl-some (lambda (o) (and (overlay-get o 'romacs-org-block-prefix) (< (overlay-start o) beg)))
+                           (overlays-at beg))
+                  (setq defer t)
+                (remove-overlays beg to 'romacs-org-chrome 'block)
+                (remove-overlays beg to 'romacs-org-chrome 'block-end)
+                (romacs-org-chrome--style-block beg beg-eol end-bol end-eol type)))))))
     (if defer (romacs-org-chrome-refresh-blocks) (romacs-org-chrome--update-block-caps))))
 
 (defun romacs-org-chrome-refresh-blocks ()
@@ -460,11 +463,10 @@ O(1): only the overlays on point's line and the one cap revealed before."
     (org-with-wide-buffer
       (goto-char (point-min))
       (let ((case-fold-search t))
-        (while (re-search-forward "^[ \t]*#\\+begin_\\([^ \t\n]+\\)\\(.*\\)$" nil t)
-          (let ((beg (match-beginning 0)) (beg-eol (match-end 0))
-                (type (downcase (match-string-no-properties 1))) (rest (match-string-no-properties 2)))
+        (while (re-search-forward "^[ \t]*#\\+begin_\\([^ \t\n]+\\).*$" nil t)
+          (let ((beg (match-beginning 0)) (beg-eol (match-end 0)) (type (downcase (match-string-no-properties 1))))
             (when (re-search-forward (format "^[ \t]*#\\+end_%s\\b.*$" (regexp-quote type)) nil t)
-              (romacs-org-chrome--style-block beg beg-eol (match-beginning 0) (match-end 0) type rest))))))
+              (romacs-org-chrome--style-block beg beg-eol (match-beginning 0) (match-end 0) type))))))
     (romacs-org-chrome--update-block-caps)))
 
 ;;;; Study polish: dimmed emphasis markers, done-item dimming & pathway arrows
@@ -690,6 +692,7 @@ A structural edit also drops the cached active level-1 section."
                    (and (search-forward "\n" end t)
                         (not (re-search-forward "[^ \t]" end t)))))))
       (when (or queued (romacs-org-chrome--structural-change-p beg end old-len))
+        (when romacs-org-chrome-blocks (romacs-org-chrome--repair-rails beg end))
         (when romacs-org-chrome--active-l1-end (set-marker romacs-org-chrome--active-l1-end nil))
         (unless single-commit (romacs-org-chrome--refresh-later))))))
 
