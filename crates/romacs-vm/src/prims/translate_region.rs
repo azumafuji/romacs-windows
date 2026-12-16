@@ -30,15 +30,7 @@ pub(super) fn start_translation(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) 
 fn begin_translation(cx: &mut Leaf<'_>, pos: i64, end: i64, table: Value, overlays: Value) -> Next {
     cx.modify_text(pos, end)?;
     cx.quittable(|cx| cx.check_translation_size(pos, end, table))?;
-    // Build at most one index, after any initial undo notification. A hook
-    // can mutate the string, so subsequent continuations read it live.
-    let lookup = if end - pos > 1 && !cx.after_change_runs(overlays != Value::NIL, false)?
-        && !cx.after_change_deferred()? && !cx.after_changes_pending()? {
-        cx.quittable(|cx| cx.translation_table(table))?
-    } else {
-        TranslationTable::Live(table)
-    };
-    translate(cx, &lookup, Progress { pos, end, table, changed: 0, overlays })
+    translate(cx, Progress { pos, end, table, changed: 0, overlays })
 }
 
 /// The scan survives Lisp only in traced registers. POS and END are
@@ -87,9 +79,13 @@ impl Progress {
     }
 }
 
-fn translate(cx: &mut Leaf<'_>, lookup: &TranslationTable, mut scan: Progress) -> Next {
+fn translate(cx: &mut Leaf<'_>, mut scan: Progress) -> Next {
+    // Lisp can mutate the table. Both the index and its walk budget expire
+    // when we return a call, even if the hook leaves the string untouched.
+    let mut lookup = TranslationTable::Live(scan.table);
+    let mut walked = 0;
     loop {
-        let edit = cx.quittable(|cx| cx.next_translation(scan.pos, scan.end, lookup))?;
+        let edit = cx.quittable(|cx| cx.next_translation(scan.pos, scan.end, &mut lookup, &mut walked))?;
         let step = match edit {
             None => return Ok(Step::Done(Value::expect_fixnum(scan.changed))),
             Some(Translation::Overwritten(at)) => {
@@ -112,15 +108,14 @@ fn translate(cx: &mut Leaf<'_>, lookup: &TranslationTable, mut scan: Progress) -
 }
 
 pub(super) fn next_translation(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let scan = Progress::resume(saved)?;
-    translate(cx, &TranslationTable::Live(scan.table), scan)
+    translate(cx, Progress::resume(saved)?)
 }
 
 pub(super) fn replace_translation(cx: &mut Leaf<'_>, _: Value, resumed: &[Value]) -> Next {
     let mut scan = Progress::resume(&resumed[2..])?;
     match scan.replace(cx, position(resumed[0])?, position(resumed[7])?, resumed[8], resumed[1])? {
         Some(step) => Ok(step),
-        None => translate(cx, &TranslationTable::Live(scan.table), scan),
+        None => translate(cx, scan),
     }
 }
 
@@ -145,6 +140,38 @@ mod tests {
                  table)")?;
         let (Object::String(s) | Object::RawString(s)) = vm.object(result)? else { panic!("table") };
         assert!(s.scanned.get() <= 2 * s.len(), "{} cursor steps", s.scanned.get());
+        Ok(())
+    }
+
+    #[test]
+    fn translation_bounds_identity_walks_before_and_after_a_hook() -> crate::Result<()> {
+        for (first, changes, indices, limit) in [
+            (4096, 0, "4096 8192 12288", 2 * 16384),
+            (4097, 1, "4096 8192 12288", 2 * 16384),
+            // Two stable cursors walk only once to their respective quarters.
+            (4096, 0, "4096 12288", 8192),
+        ] {
+            let mut vm = Vm::new();
+            vm.install_lisp_prelude()?;
+            let result = vm.eval_source_raw(&format!(r"
+                (setq table (concat (make-string 8192 4096) (make-string 4096 8192)
+                                    (make-string 4096 12288)))
+                (insert (string {first}))
+                (let ((n 64))
+                  (while (> n 0)
+                    (insert (string {indices}))
+                    (setq n (1- n))))
+                (let* ((expected (concat (string 4096) (buffer-substring 2 (point-max))))
+                       (calls 0)
+                       (after-change-functions
+                        (list (lambda (_beg _end _old) (setq calls (1+ calls))))))
+                  (and (= {changes} (translate-region-internal 1 (point-max) table))
+                       (= {changes} calls)
+                       (string= (buffer-string) expected)
+                       table))"))?;
+            let (Object::String(s) | Object::RawString(s)) = vm.object(result)? else { panic!("table") };
+            assert!(s.scanned.get() <= limit, "{} cursor steps", s.scanned.get());
+        }
         Ok(())
     }
 

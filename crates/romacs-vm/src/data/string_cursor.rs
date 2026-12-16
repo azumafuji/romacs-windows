@@ -11,6 +11,28 @@ use super::LispString;
 use crate::coordinates::CharOffset;
 
 impl LispString {
+    #[inline]
+    fn nearest_cursor(&self, target: usize) -> (usize, usize, usize) {
+        let a = self.cursors[0].get();
+        let z = self.cursors[1].get();
+        let near = usize::from(target.abs_diff(z.0) < target.abs_diff(a.0));
+        let (mut character, mut byte) = self.cursors[near].get();
+        let mut slot = near;
+        if target < target.abs_diff(character) {
+            (character, byte, slot) = (0, 0, 1 - near);
+        }
+        if self.chars - target < target.abs_diff(character) {
+            (character, byte, slot) = (self.chars, self.bytes.len(), 1 - near);
+        }
+        (character, byte, slot)
+    }
+
+    /// Characters the next lookup would step, without moving either cursor.
+    pub(crate) fn cursor_distance(&self, c: CharOffset) -> usize {
+        if c.0 >= self.chars || !self.is_multibyte() || self.is_ascii() { return 0; }
+        c.0.abs_diff(self.nearest_cursor(c.0).0)
+    }
+
     pub(crate) fn byte_offset(&self, c: CharOffset) -> Option<usize> {
         let target = c.0;
         if target > self.chars {
@@ -25,17 +47,7 @@ impl LispString {
         if target == self.chars {
             return Some(self.bytes.len());
         }
-        let a = self.cursors[0].get();
-        let z = self.cursors[1].get();
-        let near = usize::from(target.abs_diff(z.0) < target.abs_diff(a.0));
-        let (mut character, mut byte) = self.cursors[near].get();
-        let mut slot = near;
-        if target < target.abs_diff(character) {
-            (character, byte, slot) = (0, 0, 1 - near);
-        }
-        if self.chars - target < target.abs_diff(character) {
-            (character, byte, slot) = (self.chars, self.bytes.len(), 1 - near);
-        }
+        let (mut character, mut byte, slot) = self.nearest_cursor(target);
         #[cfg(test)]
         self.scanned
             .set(self.scanned.get() + target.abs_diff(character));

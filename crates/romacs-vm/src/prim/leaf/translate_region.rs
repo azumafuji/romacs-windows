@@ -4,7 +4,7 @@
 use super::casing::char_offsets;
 use super::charset::{character, charset_character};
 use super::{Fault, Leaf, Value, data};
-use crate::coordinates::{ByteOffset, text_count};
+use crate::coordinates::{ByteOffset, CharOffset, text_count};
 use crate::text_access::TextMut;
 use romacs_store::{AnchorId, Bias};
 
@@ -50,10 +50,14 @@ pub(crate) enum TranslationTable {
     Live(Value),
 }
 
+fn index_len(chars: usize) -> usize {
+    chars.min(crate::lstring::MAX_CHAR as usize + 1)
+}
+
 enum TableSource<'a> {
     Indexed(&'a [u32]),
     Bytes(&'a [u8]),
-    Multibyte(Value),
+    Multibyte(Value, &'a data::LispString),
     Table(crate::char_table::TableReader<'a>),
 }
 
@@ -262,10 +266,13 @@ impl Leaf<'_> {
     fn translation_source<'a>(&'a self, table: &'a TranslationTable) -> TableSource<'a> {
         match table {
             TranslationTable::Indexed(s) => TableSource::Indexed(s),
-            TranslationTable::Live(t) => match self.string_ref(*t) {
-                Some(s) if s.len() != s.bytes.len() => TableSource::Multibyte(*t),
-                Some(s) => TableSource::Bytes(s.bytes()),
-                None => TableSource::Table(self.vm.char_table_reader(*t)),
+            TranslationTable::Live(t) => match self.vm.object_if(*t) {
+                Some(data::Object::String(s) | data::Object::RawString(s)) => {
+                    if s.len() != s.bytes().len() { TableSource::Multibyte(*t, s) }
+                    else { TableSource::Bytes(s.bytes()) }
+                }
+                Some(data::Object::Bytes(bytes)) => TableSource::Bytes(bytes),
+                _ => TableSource::Table(self.vm.char_table_reader(*t)),
             },
         }
     }
@@ -284,7 +291,7 @@ impl Leaf<'_> {
         let scalar = |n| (n != code).then_some((1, Replacement::Scalar(n)));
         let value = match table {
             TableSource::Indexed(chars) => return Ok(chars.get(code as usize).copied().and_then(scalar)),
-            TableSource::Multibyte(t) => return Ok(self.string_char(*t, code as usize)?.and_then(scalar)),
+            TableSource::Multibyte(t, _) => return Ok(self.string_char(*t, code as usize)?.and_then(scalar)),
             TableSource::Bytes(bytes) => return Ok(bytes.get(code as usize).and_then(|&b| {
                 let n = u32::from(b);
                 if n == code { return None; }
@@ -512,11 +519,11 @@ impl Leaf<'_> {
         self.check_remaining_size(&TranslationTable::Live(table), &input, projected)
     }
 
-    pub(crate) fn translation_table(&mut self, table: Value) -> Result<TranslationTable, Fault> {
+    fn translation_table(&mut self, table: Value) -> Result<TranslationTable, Fault> {
         let Some(s) = self.string_ref(table).filter(|s| s.len() != s.bytes.len()) else {
             return Ok(TranslationTable::Live(table));
         };
-        let len = s.len().min(crate::lstring::MAX_CHAR as usize + 1);
+        let len = index_len(s.len());
         let mut chars = Vec::new();
         chars.try_reserve_exact(len).map_err(|_| Fault::Error("Memory exhausted".into()))?;
         while chars.len() < len {
@@ -530,7 +537,7 @@ impl Leaf<'_> {
     /// Find and consume no more than one observable change. A hook may
     /// have edited the remaining input or the table since the last call.
     pub(crate) fn next_translation(
-        &mut self, mut pos: i64, end: i64, table: &TranslationTable,
+        &mut self, mut pos: i64, end: i64, table: &mut TranslationTable, walked: &mut usize,
     ) -> Result<Option<Translation>, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         while pos < end {
@@ -544,6 +551,15 @@ impl Leaf<'_> {
             for _ in 0..SCAN_CHUNK {
                 if pos == end { return Ok(None); }
                 let (code, width) = cur.char_at(byte).ok_or_else(|| Fault::Error("position out of range".into()))?;
+                // Pay for one index only when cursor walks would cost more.
+                // Retry this position with a fresh reader after polling.
+                if let TableSource::Multibyte(t, s) = source {
+                    *walked += s.cursor_distance(CharOffset(code as usize));
+                    if *walked > index_len(s.len()) {
+                        *table = self.translation_table(t)?;
+                        break;
+                    }
+                }
                 let matches = |from: &[Value]| {
                     if text_count(from.len()) > end - pos { return false; }
                     let mut at = byte;
