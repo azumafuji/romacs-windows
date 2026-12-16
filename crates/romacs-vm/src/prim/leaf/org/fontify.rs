@@ -9,7 +9,7 @@ use super::{OrgPrimConfig, POLL_STRIDE, R, align_byte_ceil, align_byte_floor, re
 use crate::buffer::bulk_runs::{ByteCharMapper, PropRunBatch};
 use crate::coordinates::CharOffset;
 use crate::org::objects::LinkKind;
-use crate::org::{FaceKind, LinkSpan, OrgPoll, OrgRun, RunFlags, SrcBlockSpan, fontify_runs_in_polled};
+use crate::org::{FaceKind, LinkSpan, OrgInterrupted, OrgPoll, OrgRun, RunFlags, SrcBlockSpan, fontify_runs_in_polled};
 use crate::prim::{Fault, Leaf};
 use crate::properties::Key;
 use crate::{HashMap, Value, data};
@@ -194,7 +194,10 @@ impl Leaf<'_> {
         keys: &FontifyKeys,
         cache: &mut LinkCache,
     ) -> R<Vec<LinkProps>> {
+        let stop = self.vm.native_stop();
+        let mut poll = OrgPoll::new(Some(&stop));
         let mut out = Vec::with_capacity(links.len());
+        let mut normalized = Vec::new();
         let mut expanded = Vec::with_capacity(64);
         let mut echo_buf = Vec::with_capacity(72);
         for (idx, link) in links.iter().enumerate() {
@@ -208,8 +211,11 @@ impl Leaf<'_> {
                 out.push(cached);
                 continue;
             }
-            let target = if is_bracket && !abbrevs.is_empty() {
-                expand_link_abbrev(raw, abbrevs, &mut expanded)
+            let target = if is_bracket {
+                let Ok(path) = bracket_link_target(raw, &mut normalized, &mut poll) else {
+                    return Err(self.org_handle_interrupted());
+                };
+                expand_link_abbrev(path, abbrevs, &mut expanded)
             } else {
                 raw
             };
@@ -372,11 +378,55 @@ fn collect_src_blocks(
     }
 }
 
+/// Fold indentation and unescape the target as in GNU org-element-link-parser.
+fn bracket_link_target<'a>(
+    raw: &'a [u8],
+    out: &'a mut Vec<u8>,
+    poll: &mut OrgPoll<'_>,
+) -> Result<&'a [u8], OrgInterrupted> {
+    if memchr::memchr2(b'\n', b'\\', raw).is_none() {
+        return Ok(raw);
+    }
+    out.clear();
+    let mut i = 0;
+    while let Some(&byte) = raw.get(i) {
+        poll.tick()?;
+        let start = i;
+        i += 1;
+        match byte {
+            b'\n' => out.push(b' '),
+            b' ' | b'\t' => {
+                while matches!(raw.get(i), Some(b' ' | b'\t')) {
+                    poll.tick()?;
+                    i += 1;
+                }
+                if !raw[..start].ends_with(b"\n") && raw.get(i) != Some(&b'\n') {
+                    out.extend_from_slice(&raw[start..i]);
+                }
+            }
+            b'\\' => {
+                while raw.get(i) == Some(&b'\\') {
+                    poll.tick()?;
+                    i += 1;
+                }
+                let n = i - start;
+                let keep = if matches!(raw.get(i), None | Some(b'[' | b']')) { n / 2 } else { n };
+                out.extend_from_slice(&raw[start..start + keep]);
+            }
+            _ => out.push(byte),
+        }
+    }
+    Ok(out)
+}
+
 fn expand_link_abbrev<'a>(
     raw: &'a [u8],
     abbrevs: &[(String, String)],
     scratch: &'a mut Vec<u8>,
 ) -> &'a [u8] {
+    if abbrevs.is_empty() {
+        return raw;
+    }
     let (key, tag) = match memchr::memchr(b':', raw) {
         Some(colon) => {
             let after = if raw.get(colon + 1) == Some(&b':') { colon + 2 } else { colon + 1 };

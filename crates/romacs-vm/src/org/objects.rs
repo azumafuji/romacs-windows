@@ -349,7 +349,7 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
         while p < self.bytes.len() {
             self.poll.tick()?;
             let b = self.bytes[p];
-            if b == b'\n' || (!escaped && b == b'[') {
+            if !escaped && b == b'[' {
                 return Ok(None);
             }
             if escaped {
