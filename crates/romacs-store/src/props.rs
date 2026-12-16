@@ -652,7 +652,7 @@ impl<V: Value> Merge<'_, V> {
 
 /// Classify a subtree summary when searching for bytes where KEY fails PRED.
 fn classify_key_unlike<V: Value>(
-    s: &crate::runs::RunSummary<PropSet<V>>,
+    (s, sample): (&crate::runs::RunSummary, &PropSet<V>),
     key: Key,
     bit: u64,
     absent_ok: bool,
@@ -662,7 +662,7 @@ fn classify_key_unlike<V: Value>(
     if (s.mask & bit) == 0 {
         if absent_ok { Skip } else { AllMatch }
     } else if (s.changed_mask & bit) == 0 {
-        if pred(s.first.get(key)) { Skip } else { AllMatch }
+        if pred(sample.get(key)) { Skip } else { AllMatch }
     } else {
         Descend
     }
@@ -692,7 +692,7 @@ impl<V: Value> crate::runs::Runs<PropSet<V>> {
         let end = range.end.min(self.len());
         if range.start >= end { return (None, 0); }
         let (bit, absent_ok) = (key_bit(key), pred(None));
-        if let Some(root) = self.root_summary() {
+        if let Some(root) = self.root_sample() {
             match classify_key_unlike(root, key, bit, absent_ok, &pred) {
                 crate::tree::SubtreeDecision::Skip => return (None, 0),
                 crate::tree::SubtreeDecision::AllMatch => {

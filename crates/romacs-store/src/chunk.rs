@@ -646,15 +646,15 @@ impl Item for Chunk {
     fn fix_summary(
         &self,
         dst: &mut TextSummary,
-        left: Option<&TextSummary>,
-        right: Option<&TextSummary>,
+        left: Option<crate::tree::Branch<'_, Self>>,
+        right: Option<crate::tree::Branch<'_, Self>>,
     ) {
         let mut s = self.summary();
         if let Some(l) = left {
-            s = l.add(&s);
+            s = l.summary().add(&s);
         }
         if let Some(r) = right {
-            s = s.add(r);
+            s = s.add(r.summary());
         }
         *dst = s;
     }

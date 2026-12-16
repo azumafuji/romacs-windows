@@ -201,6 +201,32 @@ mod tests {
         PropSet::default().put(KEY, &H::new(id), &Typed::None)
     }
 
+    #[test]
+    fn a_pair_summary_neither_clones_handles_nor_keeps_replaced_sets() {
+        use crate::props::Prop;
+        use crate::runs::Runs;
+
+        let tagged = |id: u32| PropSet::from_distinct([
+            Prop { key: KEY, value: H::new(id % 2), typed: Typed::None },
+            Prop { key: Key(3), value: H::new(10 + id), typed: Typed::None },
+        ]);
+        let before = clones();
+        let mut runs = Runs::from_coalesced((0..65).map(|id| (1, tagged(id))));
+        let mut cache = crate::runs::Samples::default();
+        for (i, id) in (0..65).enumerate() {
+            let snapshot = (i % 2 == 0).then(|| runs.clone());
+            assert!(runs.map_changed(i..i + 1, |_, _| tagged(id + 100)));
+            drop(snapshot);
+            assert_eq!(count(10 + id), 0, "old tag at {i}");
+            let samples = cache.in_range(&runs, 0..65, [KEY, Key(2)], &mut 128).expect("two pairs");
+            assert_eq!(samples.len(), 2);
+            assert_eq!(clones(), before);
+        }
+        drop(runs);
+        assert!(counts().iter().all(|&n| n == 0));
+        drop(cache);
+    }
+
     /// How often WALKING meets each handle: its copies the walked hold.
     fn walked(walking: impl FnOnce(&mut LiveWalk<'_, H>)) -> Vec<i64> {
         let mut met = vec![0; 2 * TWIN as usize];

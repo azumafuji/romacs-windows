@@ -117,7 +117,7 @@ impl Text {
         }
         let mut at = range.start;
         while at < range.end {
-            let (hit, _) = self.tree.find_in(true, at, range.end, |s| {
+            let (hit, _) = self.tree.find_in(true, at, range.end, |s, _| {
                 if s.non_printable() { SubtreeDecision::Descend } else { SubtreeDecision::Skip }
             }, |chunk| chunk.non_printable);
             let Some((_, Some((chunk, base)))) = hit else { break };
