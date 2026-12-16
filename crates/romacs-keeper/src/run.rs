@@ -21,10 +21,11 @@ use crate::table::Table;
 
 /// The directory a session's sockets live under, as romacs-server.el
 /// names it: RUNTIME (`$XDG_RUNTIME_DIR`), else `romacsUID` under
-/// TEMPORARY (`$TMPDIR`), else under /tmp, as GNU's server.el falls back:
-/// on macOS a directory of the user's own.
+/// TEMPORARY (`$TMPDIR`) or /tmp. macOS uses /tmp because its long
+/// `$TMPDIR` leaves too little room for the socket name.
 #[must_use]
 pub fn runtime_base(runtime: Option<PathBuf>, temporary: Option<PathBuf>, uid: u32) -> PathBuf {
+    let temporary = temporary.filter(|_| !cfg!(target_os = "macos"));
     runtime.unwrap_or_else(|| temporary.unwrap_or_else(|| PathBuf::from("/tmp")).join(format!("romacs{uid}")))
 }
 
@@ -135,13 +136,12 @@ pub fn main(build: Build) -> ExitCode {
 mod tests {
     use std::path::PathBuf;
 
-    /// The runtime directory, else romacsUID under the temporary one, else
-    /// under /tmp, as GNU's server.el falls back.
     #[test]
-    fn a_runtime_base_falls_back_as_gnus_server_does() {
+    fn a_runtime_base_uses_the_platform_fallback() {
         let base = |runtime: Option<&str>, temporary: Option<&str>| super::runtime_base(runtime.map(PathBuf::from), temporary.map(PathBuf::from), 501);
         assert_eq!(base(Some("/run/user/501"), Some("/var/t")), PathBuf::from("/run/user/501"));
-        assert_eq!(base(None, Some("/var/t/")), PathBuf::from("/var/t/romacs501"));
+        let fallback = if cfg!(target_os = "macos") { "/tmp/romacs501" } else { "/var/t/romacs501" };
+        assert_eq!(base(None, Some("/var/t/")), PathBuf::from(fallback));
         assert_eq!(base(None, None), PathBuf::from("/tmp/romacs501"));
     }
 }

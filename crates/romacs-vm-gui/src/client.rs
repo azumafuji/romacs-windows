@@ -107,9 +107,7 @@ fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
     Ok(request)
 }
 
-/// `$XDG_RUNTIME_DIR`, else the private directory GNU's server.el would
-/// use (`romacs_keeper::run::runtime_base`), the effective uid's, as
-/// `user-uid` gives it to `romacs-server-directory`.
+/// Match `romacs-server-directory` using the keeper's platform fallback.
 fn runtime_dir() -> PathBuf {
     let var = |name| std::env::var_os(name).map(PathBuf::from);
     romacs_keeper::run::runtime_base(var("XDG_RUNTIME_DIR"), var("TMPDIR"), rustix::process::geteuid().as_raw())
@@ -546,12 +544,12 @@ mod tests {
 
     /// Without `$XDG_RUNTIME_DIR` (macOS sets none), the socket is under
     /// the directory `romacs-server-directory` names: `romacsUID` under
-    /// `$TMPDIR`, else under /tmp.
+    /// `$TMPDIR` or /tmp, always /tmp on macOS.
     #[test]
     fn a_socket_without_a_runtime_dir_is_under_the_temporary_directory_by_uid() {
         if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
             let uid = rustix::process::geteuid().as_raw();
-            let temporary = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+            let temporary = std::env::var_os("TMPDIR").filter(|_| !cfg!(target_os = "macos")).map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
             assert_eq!(socket_path("work"), temporary.join(format!("romacs{uid}/romacs/work/server.sock")));
         }
     }

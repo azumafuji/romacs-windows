@@ -28,6 +28,7 @@
 (require 'cl-lib)
 (require 'server)
 (require 'romacs-build)
+(require 'romacs-keeper)
 (require 'romacs-mcp)
 (require 'warm-restart-paths)
 (require 'romacs-service-socket)
@@ -87,31 +88,24 @@ any more is unlinked at once.")
       (if previous (aset previous 1 next) (setq romacs-server--order next))
       (if next (aset next 0 previous) (setq romacs-server--order-last previous)))))
 
-(defun romacs-server--runtime-directory ()
-  "The directory the native sockets live under: `$XDG_RUNTIME_DIR', else
-romacsUID under `$TMPDIR', else under /tmp, as GNU's `server-socket-dir'
-falls back, its links resolved."
-  (or (getenv "XDG_RUNTIME_DIR")
-      (expand-file-name (format "romacs%d" (user-uid))
-                        (file-truename (or (getenv "TMPDIR") "/tmp")))))
-
 (defun romacs-server-directory (name)
-  "The private directory of server NAME's native socket."
-  (expand-file-name (concat "romacs/" name "/") (romacs-server--runtime-directory)))
+  "Return the private directory shared by server NAME and its keeper."
+  (file-name-directory (expand-file-name (romacs-keeper-socket name))))
 
 (defun romacs-server--make-directory (name)
-  "Make server NAME's directory and return it.  Under `$XDG_RUNTIME_DIR',
-the system's private directory, it is made with its parents and given
-mode 700.  Elsewhere each directory from the runtime directory down is
-made, or checked, as this user's own with mode 700
-\(`romacs-service-ensure-private-dir'), as another user may have made
-one first in a shared temporary directory."
+  "Make server NAME's directory and return it.
+Under `$XDG_RUNTIME_DIR' make it with its parents and give it mode 700.
+In shared temporary space check each private directory from romacsUID
+down.  Resolve only the temporary directory's own links for those
+checks so that sockets keep their short /tmp names on macOS."
   (let ((directory (romacs-server-directory name)))
     (if (getenv "XDG_RUNTIME_DIR")
         (progn (make-directory directory t)
                (set-file-modes directory #o700))
-      (let ((base (romacs-server--runtime-directory)))
-        (dolist (dir (list base (expand-file-name "romacs" base) directory))
+      (let* ((temporary (file-truename (expand-file-name "../../.." directory)))
+             (base (expand-file-name (format "romacs%d" (user-uid)) temporary))
+             (servers (expand-file-name "romacs" base)))
+        (dolist (dir (list base servers (expand-file-name name servers)))
           (romacs-service-ensure-private-dir dir))))
     directory))
 

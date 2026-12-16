@@ -66,11 +66,11 @@ fn local_socket(path: Vec<u8>, server: bool, nowait: bool) -> Result<Socket, Ope
     use crate::host::LOCAL_SOCKET_PATH_MAX;
     use std::os::unix::ffi::OsStrExt;
     let file = std::path::Path::new(std::ffi::OsStr::from_bytes(&path));
+    if path.len() > LOCAL_SOCKET_PATH_MAX {
+        return Err(OpenError::Name(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
+                                           file.display(), path.len())));
+    }
     let (fd, remote) = if server {
-        if path.len() > LOCAL_SOCKET_PATH_MAX {
-            return Err(OpenError::Name(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
-                                               file.display(), path.len())));
-        }
         let listener = host::listen_local(file).map_err(OpenError::Bind)?;
         (OwnedFd::from(listener), None)
     } else {
