@@ -52,7 +52,7 @@ to the first Wayland capture showing the cursor move).
 [How we measured, and where we lost](doc/benchmarks.md#editing-at-scale)
 
 <details>
-<summary>Earlier run against pinned GNU Emacs 32.0.50</summary>
+<summary>More benchmarks against pinned GNU Emacs</summary>
 
 | | Romacs | GNU Emacs | |
 | --- | ---: | ---: | ---: |

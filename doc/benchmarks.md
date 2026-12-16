@@ -204,12 +204,12 @@ and refresh differ.
 
 | Initial line | Romacs | GNU Emacs | Neomacs |
 | --- | ---: | ---: | ---: |
-| X11, 64 bytes | 1.50 ms | **1.39 ms** | 1.51 ms |
+| X11, 64 bytes | 1.50 ms | 1.39 ms | 1.51 ms |
 | X11, 32 KiB | **1.50 ms** | 14.25 ms | 3.14 ms |
-| X11, 2 MiB | **1.52 ms** | 2.66 ms | 3.15 ms |
-| Wayland, 64 bytes | **9.37 ms** | 9.71 ms | 9.96 ms |
+| X11, 2 MiB | 1.52 ms | 2.66 ms | 3.15 ms |
+| Wayland, 64 bytes | 9.37 ms | 9.71 ms | 9.96 ms |
 | Wayland, 32 KiB | **9.93 ms** | 19.96 ms | 11.81 ms |
-| Wayland, 2 MiB | **9.85 ms** | 11.01 ms | 11.08 ms |
+| Wayland, 2 MiB | 9.85 ms | 11.01 ms | 11.08 ms |
 
 ---
 
