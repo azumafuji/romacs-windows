@@ -136,7 +136,7 @@ impl Installation {
 
     fn check_session(&self, tree: &Path, lisp: &Path, source_only: &HashSet<String>) {
         // A session of the same user loads what the tree compiled, the stock
-        // theme and dired-x: an artifact that holds is taken, and no load
+        // theme, dired-x and Org: an artifact that holds is taken, and no load
         // compiles (its compile trace, and `romacs-compiled-lisp-stats' written
         // to a file in its HOME). A load that reads source does so for a file
         // the tree's compile found refused (`not-compiled'). -Q: the system's
@@ -144,13 +144,21 @@ impl Installation {
         // identity, every load compiled again.
         let form = "(progn (load (expand-file-name \"themes/romacs-theme-rum\" data-directory) nil t)
       (require 'dired-x)
+      (require 'org)
+      (with-temp-buffer
+        (insert \"* Heading\\nParagraph.\\n\")
+        (org-mode)
+        (goto-char (point-min))
+        (unless (and (org-romacs-engine--active-p)
+                     (eq (org-element-type (org-element-at-point)) 'headline))
+          (error \"Org engine failed to recognize a headline\")))
       (let ((s (romacs-compiled-lisp-stats)))
         (with-temp-file (expand-file-name \"stats\" (getenv \"HOME\"))
           (prin1 (list (featurep 'dired-x) (plist-get s :taken) (plist-get s :compiled)
                        (plist-get s :source-on-miss) (plist-get s :misses))
                  (current-buffer)))))";
-        let (theme, dired) = ("/etc/themes/romacs-theme-rum.el", "/lisp/dired-x.el");
-        let before = (self.hits(theme), self.hits(dired));
+        let before = ["/etc/themes/romacs-theme-rum.el", "/lisp/dired-x.el", "/lisp/org/org-romacs-engine.el"]
+            .map(|file| (file, self.hits(file)));
         let output = self.command().args(["-Q", "--batch", "--eval", form])
             .env("ROMACS_COMPILED_LISP", "on").env("ROMACS_COMPILED_LISP_STORE", &self.store)
             .env("ROMACS_RUNTIME_ROOT", tree).env("ROMACS_LISP_DIR", lisp)
@@ -162,8 +170,9 @@ impl Installation {
         assert!(compile_trace.is_empty(), "{named}: the session compiled what the tree did:\n{}", compile_trace.join("\n"));
         let written = std::fs::read_to_string(self.home.join("stats")).unwrap_or_else(|e| panic!("the session wrote no stats ({e}): {stderr}"));
         check_stats(tree, &written, source_only);
-        assert!(self.hits(theme) > before.0, "{named}: the session's stock theme ran no artifact: {written}");
-        assert!(self.hits(dired) > before.1, "{named}: the session's dired-x ran no artifact: {written}");
+        for (file, hits) in before {
+            assert!(self.hits(file) > hits, "{named}: the session ran no artifact for {file}: {written}");
+        }
         std::fs::remove_file(self.home.join("stats")).unwrap();
     }
 }
