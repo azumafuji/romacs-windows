@@ -289,6 +289,9 @@ impl Realized {
     pub(crate) fn uniform_ascii(&self, faces: &mut Faces, fonts: &mut Fonts<'_>) -> Option<f32> {
         if !self.per_glyph { return Some(self.metrics.2); }
         *self.ascii.get_or_init(|| {
+            if let Some(width) = fonts.resolver().and_then(|r| r.ascii_advance(&self.font().primary)) {
+                return Some(width);
+            }
             let width = self.advance(' ', faces, fonts);
             let same = (b'!'..=b'~').all(|b| {
                 self.advance(char::from(b), faces, fonts).to_bits() == width.to_bits()
@@ -612,5 +615,29 @@ fn fallback_tries_each_family_once_at_the_default_size() {
         });
         assert_eq!(tried, expected);
         assert!(result.is_err_and(|e| e.ends_with("\"requested\"")), "the first failure should be reported");
+    }
+}
+
+#[test]
+fn the_ascii_probe_needs_no_second_round_of_glyph_bindings() {
+    crate::test_fonts::iosevka();
+    let mut resolver = FontResolver::new().unwrap();
+    let mut fonts = Fonts::Resolver(&mut resolver);
+    let mut faces = Faces::default();
+    for size in [13.0, 18.666_666, 21.0] {
+        let request = crate::test_fonts::face("Iosevka", size);
+        let face = faces.realize(&request, None, &mut fonts).unwrap();
+        let a = face.advance('a', &mut faces, &mut fonts);
+        let old = face.chars.borrow().len();
+        let cell = face.uniform_ascii(&mut faces, &mut fonts).unwrap();
+        assert_eq!(a.to_bits(), cell.to_bits());
+        assert_eq!(face.chars.borrow().len(), old, "ASCII was bound twice");
+        for ch in ' '..='~' {
+            let width = face.advance(ch, &mut faces, &mut fonts);
+            assert_eq!(cell.to_bits(), width.to_bits(), "{ch:?} at {size}");
+        }
+        // The ellipsis can use Romacs Icons. It still needs its own binding.
+        face.advance('…', &mut faces, &mut fonts);
+        assert!(face.chars.borrow().contains_key(&'…'));
     }
 }

@@ -11,7 +11,7 @@ fn subpixels(value: impl Into<i64>) -> f32 {
 /// the same file face the metrics came from.
 pub(super) enum OpenedFace {
     /// Scalable outlines: `FreeType`'s hinted advance, as GNU's Cairo backend.
-    FreeType(freetype::Face),
+    FreeType { face: freetype::Face, ascii: Option<i64> },
     /// Faces `FreeType` cannot size freely (colour bitmap strikes such as
     /// Noto Color Emoji's CBDT): design-unit advances scaled to the size.
     Sfnt {
@@ -40,7 +40,7 @@ impl OpenedFace {
     /// CH's glyph and advance in whole pixels.
     pub(super) fn glyph(&self, ch: char) -> Option<(ResolvedGlyphId, f32)> {
         match self {
-            Self::FreeType(face) => freetype_glyph(face, ch),
+            Self::FreeType { face, .. } => freetype_glyph(face, ch),
             Self::Sfnt { data, index, pixel_size } => {
                 let face = ttf_parser::Face::parse(data, *index).ok()?;
                 sfnt_glyph(&face, ch, *pixel_size).map(|(glyph, advance)| (ResolvedGlyphId::from(glyph.0), advance))
@@ -51,7 +51,7 @@ impl OpenedFace {
     /// CH's glyph, advance, bearings and ink, read in one lookup.
     pub(super) fn extents(&self, ch: char) -> Option<GlyphExtents> {
         match self {
-            Self::FreeType(face) => {
+            Self::FreeType { face, .. } => {
                 let (glyph, advance) = freetype_glyph(face, ch)?;
                 let metrics = face.glyph().metrics();
                 let left = subpixels(metrics.horiBearingX);

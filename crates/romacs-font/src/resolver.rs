@@ -540,6 +540,17 @@ impl FontResolver {
             .glyph(ch)
     }
 
+    /// A width already proved by the primary font's metrics probe.
+    /// Printable ASCII always tries this face before any fallback.
+    pub fn ascii_advance(&mut self, font: &ResolvedFont) -> Option<f32> {
+        let file = font.identity.file_path.as_deref()?;
+        let selector = font.identity.freetype_selector()?;
+        match self.opened_face(file, selector, font.pixel_size)? {
+            OpenedFace::FreeType { ascii, .. } => ascii.map(px::signed),
+            OpenedFace::Sfnt { .. } => None,
+        }
+    }
+
     /// CH's glyph in FONT and its advance, or None when FONT lacks it or
     /// cannot be opened.
     pub fn glyph_in_font(&mut self, font: &ResolvedFont, ch: char) -> Option<(ResolvedGlyphId, f32)> {
@@ -589,11 +600,8 @@ impl FontResolver {
     }
 
     fn open_face(&mut self, file: &str, selector: u32, px: u32) -> Option<OpenedFace> {
-        if let Some(face) = crate::probe::open_face(&self.library, file, selector)
-            && face.is_scalable()
-            && face.set_pixel_sizes(0, px).is_ok()
-        {
-            return Some(OpenedFace::FreeType(face));
+        if let Some((face, ascii)) = crate::probe::scalable_face(&self.library, file, selector, px) {
+            return Some(OpenedFace::FreeType { face, ascii });
         }
         Some(OpenedFace::Sfnt {
             data: self.file_bytes(file)?,

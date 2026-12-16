@@ -293,7 +293,7 @@ fn failed_read_is_retryable_and_cache_is_bounded() {
 fn px_cache() -> PxMetricsCache {
     std::sync::Mutex::new(FileCache::new(256))
 }
-fn px_counted(cache: &PxMetricsCache, file: &str, px: u32, probes: &mut usize) -> Option<FontPxMetrics> {
+fn px_counted(cache: &PxMetricsCache, file: &str, px: u32, probes: &mut usize) -> Option<Measured> {
     observe_file(cache, file, (0, px, None), || {
         *probes += 1;
         probe_px_metrics(file, 0, px, None)
@@ -305,7 +305,7 @@ fn px_counted(cache: &PxMetricsCache, file: &str, px: u32, probes: &mut usize) -
 fn px_metrics_are_probed_once_per_unchanged_file_and_size() {
     let font = Fixture::new(&std::fs::read(romacs_test_fonts::noto_sans_mono_variable()).unwrap());
     let direct = probe_px_metrics(font.path(), 0, 19, None).unwrap();
-    assert_eq!(probe_font_px_metrics(font.path(), 0, 19, None), Some(direct));
+    assert_eq!(probe_font_px_metrics(font.path(), 0, 19, None), Some(direct.metrics));
     let cache = px_cache();
     let mut probes = 0;
     for _ in 0..5 {
@@ -320,6 +320,34 @@ fn px_metrics_are_probed_once_per_unchanged_file_and_size() {
     std::fs::File::open(&font.0).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
     assert_eq!(px_counted(&cache, font.path(), 19, &mut probes), Some(direct));
     assert_eq!(probes, 3);
+}
+
+#[test]
+fn the_ascii_width_belongs_to_one_file_and_exact_size() {
+    let library = Library::init().unwrap();
+    let fixed = std::fs::read(&romacs_test_fonts::bundled_iosevka()[0]).unwrap();
+    let font = Fixture::new(&fixed);
+    let width = |size| scalable_face(&library, font.path(), 0, size).unwrap().1;
+    assert_eq!(width(20), None);
+    probe_font_px_metrics(font.path(), 0, 20, Some(400.0)).unwrap();
+    assert_eq!(width(20), None);
+    let measured = probe_font_px_metrics(font.path(), 0, 20, None).unwrap();
+    assert_eq!(width(20), Some(i64::from(measured.space_width)));
+    assert_eq!(width(19), None);
+    let data = std::fs::read(romacs_test_fonts::noto_sans_mono_variable()).unwrap();
+    let new = Fixture::new(&data);
+    std::fs::rename(&new.0, &font.0).unwrap();
+    assert_eq!(width(20), None, "a different file needs its own measurement");
+}
+
+#[test]
+fn absent_glyphs_cannot_prove_one_ascii_advance() {
+    let file = romacs_test_fonts::noto_color_emoji_colrv1();
+    let library = Library::init().unwrap();
+    let face = open_face(&library, file.to_str().unwrap(), 0).unwrap();
+    face.set_pixel_sizes(20, 20).unwrap();
+    assert_eq!(face.get_char_index(usize::from(b'A')).unwrap_or_default(), 0);
+    assert_eq!(printable_widths(&face).unwrap().ascii, None);
 }
 
 // The FreeType probe exists only with the Fontconfig adapter.

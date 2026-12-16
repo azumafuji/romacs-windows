@@ -53,6 +53,13 @@ pub(crate) fn open_face(library: &Library, file: &str, selector: u32) -> Option<
     library.new_face(file, isize::try_from(selector).ok()?).ok()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Measured {
+    metrics: FontPxMetrics,
+    /// The common hinted advance when this face has every printable ASCII glyph.
+    ascii: Option<i64>,
+}
+
 /// Probe `file`[`face_index`] like GNU `font_open_entity`: try
 /// `pixel_size`, bumping upward (at most 15 times) until average
 /// width and height are positive.
@@ -61,7 +68,7 @@ fn probe_px_metrics(
     face_index: u32,
     pixel_size: u32,
     wght: Option<f32>,
-) -> Option<FontPxMetrics> {
+) -> Option<Measured> {
     let library = Library::init().ok()?;
     let mut face = open_face(&library, file, face_index)?;
     // Variable fonts: GNU probes the MATCHED named instance (the
@@ -73,11 +80,11 @@ fn probe_px_metrics(
     }
     let start = pixel_size.max(1);
     for psize in start..=start.saturating_add(15) {
-        if let Some(metrics) = probe_at_exact_px(&face, psize)
-            && metrics.average_width > 0
-            && metrics.height > 0
+        if let Some(found) = probe_at_exact_px(&face, psize)
+            && found.metrics.average_width > 0
+            && found.metrics.height > 0
         {
-            return Some(metrics);
+            return Some(found);
         }
     }
     None
@@ -193,9 +200,14 @@ pub(crate) fn hinted_pixels(value: impl Into<i64>) -> i64 {
     value.into().saturating_add(32) >> 6
 }
 
-fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMetrics> {
-    face.set_pixel_sizes(pixel_size, pixel_size).ok()?;
+struct Widths {
+    space: i32,
+    max: i32,
+    average: i32,
+    ascii: Option<i64>,
+}
 
+fn printable_widths(face: &freetype::Face) -> Option<Widths> {
     // ASCII printables loop (ftcrfont.c ftcrfont_open): per-glyph
     // width is the hinted advance rounded to integer pixels (cairo
     // lround of x_advance with hint-metrics on). Glyphs a char is
@@ -212,12 +224,24 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
     // would widen some glyphs (Noto '@'-class) to 2px where GNU
     // reports 1.
     let load_flags = LoadFlag::TARGET_LIGHT;
+    let mut same = true;
+    let mut cell = 0;
     for c in 32u8..127 {
-        if face.load_char(c as usize, load_flags).is_err()
-            && face.load_glyph(0, load_flags).is_err()
-        {
-            continue;
+        let loaded = match face.get_char_index(usize::from(c)) {
+            Some(id) if id != 0 => face.load_glyph(id, load_flags),
+            _ => {
+                same = false;
+                face.load_char(usize::from(c), load_flags)
+            }
+        };
+        if loaded.is_err() {
+            same = false;
+            if face.load_glyph(0, load_flags).is_err() { continue; }
         }
+        // Layout uses horiAdvance, the GNU metric uses advance.x.
+        let width = hinted_pixels(face.glyph().metrics().horiAdvance);
+        if c == 32 { cell = width; }
+        same &= width == cell;
         // 26.6 fixed-point hinted advance → integer pixels, round
         // half up (lround semantics for the non-negative advances
         // fonts produce).
@@ -237,7 +261,18 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
     if n > 0 {
         average_width /= n;
     }
+    Some(Widths {
+        space: space_width,
+        max: max_width,
+        average: i32::try_from(average_width).ok()?,
+        ascii: (same && cell > 0).then_some(cell),
+    })
+}
 
+fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<Measured> {
+    face.set_pixel_sizes(pixel_size, pixel_size).ok()?;
+
+    let widths = printable_widths(face)?;
     // Font extents (cairo_scaled_font_extents → lround): for an FT
     // backend with hint-metrics on these are the grid-fitted size
     // metrics.
@@ -257,16 +292,17 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
     } else {
         romacs_display_protocol::font::FontUnderline::default()
     };
-    Some(FontPxMetrics {
+    let metrics = FontPxMetrics {
         pixel_size,
         height: ascent.checked_add(descent)?,
         ascent,
         descent,
-        max_width,
-        space_width,
-        average_width: i32::try_from(average_width).ok()?,
+        max_width: widths.max,
+        space_width: widths.space,
+        average_width: widths.average,
         underline,
-    })
+    };
+    Some(Measured { metrics, ascii: widths.ascii })
 }
 
 // The probe tests exercise the FreeType functions against real fonts.
@@ -394,7 +430,7 @@ pub fn observe_file<A: Clone + Eq + std::hash::Hash, V: Clone>(
     Some(value)
 }
 
-type PxMetricsCache = std::sync::Mutex<FileCache<(u32, u32, Option<u32>), FontPxMetrics>>;
+type PxMetricsCache = std::sync::Mutex<FileCache<(u32, u32, Option<u32>), Measured>>;
 type OtfCapabilityCache = std::sync::Mutex<FileCache<u32, Option<OtfCapability>>>;
 
 fn px_metrics_cache() -> &'static PxMetricsCache {
@@ -418,7 +454,25 @@ pub fn probe_font_px_metrics(
 ) -> Option<FontPxMetrics> {
     observe_file(px_metrics_cache(), file, (face_index, pixel_size, wght.map(f32::to_bits)), || {
         probe_px_metrics(file, face_index, pixel_size, wght)
-    })
+    }).map(|found| found.metrics)
+}
+
+/// Keep an existing ASCII measurement with this opening of the file.
+/// A cache miss, a different file during open, a variation override or a
+/// bumped size leaves the layout engine to resolve the actual characters.
+pub(crate) fn scalable_face(
+    library: &Library, file: &str, selector: u32, px: u32,
+) -> Option<(freetype::Face, Option<i64>)> {
+    let before = FontFileIdentity::for_file(file);
+    let face = open_face(library, file, selector)?;
+    if !face.is_scalable() { return None; }
+    face.set_pixel_sizes(0, px).ok()?;
+    let ascii = before.filter(|id| Some(id) == FontFileIdentity::for_file(file).as_ref())
+        .and_then(|id| px_metrics_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .hit(file, &(selector, px, None), Some(&id)))
+        .filter(|found| found.metrics.pixel_size == px)
+        .and_then(|found| found.ascii);
+    Some((face, ascii))
 }
 
 /// The GSUB/GPOS capability of `file`[`face_index`], read once per
