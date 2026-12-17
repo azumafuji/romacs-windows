@@ -7,6 +7,7 @@ use super::elements::{
     parse_block_open, parse_drawer_open, parse_footnote_def_start, parse_latex_env_open,
 };
 use super::index::{Anchor, ChunkReader};
+use super::planning::Planning;
 
 /// Find the byte offset of the line start at or before `pos`, bounded below by `floor`.
 pub(super) fn find_line_start(floor: usize, pos: usize, for_each_chunk: &mut ChunkReader<'_>) -> usize {
@@ -96,7 +97,8 @@ enum OpenState {
 
 pub(super) struct LineScanner {
     state: OpenState,
-    anchors: Vec<(usize, Anchor)>,
+    pub(super) anchors: Vec<(usize, Anchor)>,
+    pub(super) planning: Vec<(usize, Planning)>,
     cur_headline_idx: Option<usize>,
     pub(super) initial_section_unclosed: bool,
 }
@@ -106,6 +108,7 @@ impl LineScanner {
         Self {
             state: OpenState::Normal,
             anchors: Vec::new(),
+            planning: Vec::new(),
             cur_headline_idx: None,
             initial_section_unclosed: false,
         }
@@ -133,6 +136,9 @@ impl LineScanner {
             self.cur_headline_idx = Some(self.anchors.len());
             self.anchors.push((line_start, Anchor::headline(level, line.len())));
             return;
+        }
+        if let Some(plan) = Planning::parse(line) {
+            self.planning.push((line_start, plan));
         }
         match &self.state {
             OpenState::Normal => self.feed_normal(line_start, line, next_start),
@@ -218,9 +224,5 @@ impl LineScanner {
             self.mark_unclosed();
             self.state = OpenState::Normal;
         }
-    }
-
-    pub(super) fn into_anchors(self) -> Vec<(usize, Anchor)> {
-        self.anchors
     }
 }

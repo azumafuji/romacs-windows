@@ -6209,6 +6209,22 @@ See also the user option `org-agenda-clock-consistency-checks'."
        (equal org-element--headline-comment-re "COMMENT\\(?: \\|$\\)")
        (equal org-outline-regexp-bol "^\\*+ ")))
 
+(defun org-agenda--planning-window (scheduled current todayp)
+  "Return a conservative native search window for CURRENT absolute day.
+SCHEDULED selects schedules.  TODAYP also admits overdue entries and
+deadline warnings.  Org evaluates all nonliteral timestamps itself."
+  (when org-romacs-engine--read-only-cache-map
+    (if (or (buffer-narrowed-p)
+            (and todayp scheduled (bound-and-true-p org-habit-show-all-today)))
+        t
+      (let ((past (cond ((not todayp) 0)
+                        (scheduled (max org-scheduled-past-days
+                                        (or (bound-and-true-p org-habit-scheduled-past-days) 0)))
+                        (t (max org-deadline-past-days 0))))
+            (future (if (or scheduled (not todayp)) 0 (abs org-deadline-warning-days))))
+        ;; Local time conversion can normalize a skipped civil date.
+        (vector scheduled (- current past 1) (+ current future 1))))))
+
 (defun org-agenda--get-deadlines (&optional with-hour)
   "Return the deadline information for agenda display.
 When WITH-HOUR is non-nil, only return deadlines with an hour
@@ -6227,6 +6243,8 @@ specification like [h]h:mm."
 	 (today (org-today))
 	 (today? (org-agenda-today-p date)) ; DATE bound by calendar.
 	 (current (calendar-absolute-from-gregorian date))
+         (org-romacs-engine--read-only-cache-map
+          (org-agenda--planning-window nil current today?))
          deadline-items)
     (org-element-cache-map
      (lambda (el)
@@ -6441,6 +6459,8 @@ scheduled items with an hour specification like [h]h:mm."
 		    (let ((m (get-text-property 0 'org-hd-marker d)))
 		      (and m (marker-position m))))
 		  deadlines))
+         (org-romacs-engine--read-only-cache-map
+          (org-agenda--planning-window t current todayp))
          scheduled-items)
     (org-element-cache-map
      (lambda (el)

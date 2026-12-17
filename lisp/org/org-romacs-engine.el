@@ -39,7 +39,8 @@ zero-hook typing when the Elisp element cache is empty, and fast local
 (defvar org-highlight-latex-and-related)
 (defvar org-romacs-engine--read-only-cache-map nil
   "Non-nil inside read-only callers like `org-scan-tags' where native
-headline mapping is safe without exposing cached element identity.")
+headline mapping is safe without exposing cached element identity.
+For agenda planning, [SCHEDULED FIRST LAST] limits the candidate days.")
 (defvar org-hide-leading-stars)
 (defvar org-hide-macro-markers)
 (defvar org-hide-emphasis-markers)
@@ -86,6 +87,7 @@ headline mapping is safe without exposing cached element identity.")
 (declare-function org-presentation-blocks--properties "org-presentation-blocks" (beg end line-end))
 (declare-function romacs-org--fontify-region "org.rs" (beg end config))
 (declare-function romacs-org--headlines "org.rs" (&optional beg end filter-str max-count mode config))
+(declare-function romacs-org--next-planning "org.rs" (pos scheduled first last))
 (declare-function romacs-org--heading-nav "org.rs" (op pos))
 (declare-function romacs-org--element-at "org.rs" (pos &optional config))
 (declare-function romacs-org--context-at "org.rs" (pos &optional element config))
@@ -518,13 +520,29 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
           (car h)
         from-pos)))))
 
-(defun org-romacs-engine--map-re-loop (func next-re fail-re start to-pos limit-count cfg)
+(defun org-romacs-engine--next-planning-heading (cur to-pos re window)
+  "Find a headline matching RE in [CUR, TO-POS) within planning WINDOW."
+  (let (section found)
+    (while (and (not found) (< cur to-pos)
+                (setq section (romacs-org--next-planning
+                               cur (aref window 0) (aref window 1) (aref window 2))))
+      (when (>= (car section) cur)
+        (goto-char (car section))
+        (when (re-search-forward re (min to-pos (cdr section)) t)
+          (setq found (romacs-org--heading-nav 'at-or-before (match-beginning 0)))))
+      (setq cur (cdr section)))
+    found))
+
+(defun org-romacs-engine--map-re-loop (func next-re fail-re start to-pos limit-count cfg window)
   "Run native headline cache-map with NEXT-RE / FAIL-RE without building Elisp AVL."
   (let ((cur start) (last-match t) (count 0) (next-mk (make-marker)) result done fallback ran)
     (unwind-protect
         (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
           (let* ((to-val (min (point-max) (marker-position to-pos)))
-                 (h (org-romacs-engine--next-re-heading cur to-val (if last-match next-re fail-re))))
+                 (re (if last-match next-re fail-re))
+                 (h (if window
+                        (org-romacs-engine--next-planning-heading cur to-val re window)
+                      (org-romacs-engine--next-re-heading cur to-val re))))
             (if (null h)
                 (setq done t)
               (let* ((hbeg (car h))
@@ -689,7 +707,9 @@ Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp."
              (or (null restrict-elements)
                  (equal restrict-elements '(headline))
                  (equal restrict-elements '(headline inlinetask))))
-    (let ((org-romacs-engine--read-only-cache-map nil))
+    (let ((window (and (vectorp org-romacs-engine--read-only-cache-map)
+                       org-romacs-engine--read-only-cache-map))
+          (org-romacs-engine--read-only-cache-map nil))
       (save-excursion
         (save-restriction
           (unless narrow (widen))
@@ -702,7 +722,7 @@ Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp."
              ((and hl-re-p (equal next-re fail-re))
               (org-romacs-engine--map-batch-loop func start to-pos next-re limit-count cfg))
              (t
-              (org-romacs-engine--map-re-loop func next-re fail-re start to-pos limit-count cfg)))))))))
+              (org-romacs-engine--map-re-loop func next-re fail-re start to-pos limit-count cfg window)))))))))
 
 (provide 'org-romacs-engine)
 ;;; org-romacs-engine.el ends here

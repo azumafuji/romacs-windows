@@ -78,6 +78,29 @@ impl Leaf<'_> {
         }
     }
 
+    pub(crate) fn org_next_planning(&mut self, pos: Value, scheduled: Value, first: Value, last: Value) -> R<Value> {
+        fn day(v: Value) -> R<u32> {
+            let n = v.integer_value().ok_or(Fault::Wrong("integerp", v))?;
+            Ok(u32::try_from(n.max(0)).unwrap_or(u32::MAX))
+        }
+        let buffer = self.org_multibyte_buffer()?;
+        let (start, end, text, doc_len) = self.org_query_bounds(buffer, pos, Value::NIL)?;
+        let (first, last) = (day(first)?, day(last)?);
+        let stop = self.vm.native_stop();
+        let section = self.org_synced(buffer, |index, _| {
+            let hit = index.next_planning(start, scheduled != Value::NIL, first, last, &stop)
+                .filter(|&line| line < end)
+                .map(|line| index.section_range_at(line, doc_len));
+            Ok((hit, 0..0))
+        })?;
+        self.vm.native_poll()?;
+        let Some(section) = section else { return Ok(Value::NIL) };
+        let mut mapper = ByteCharMapper::new(&text);
+        let beg = Value::integer(mapper.char_of_byte(section.beg)).map_err(Fault::Error)?;
+        let end = Value::integer(mapper.char_of_byte(section.end.min(end))).map_err(Fault::Error)?;
+        Ok(self.cons(beg, end))
+    }
+
     /// O(log N) Org heading navigation at `pos`.
     pub(crate) fn org_heading_nav(&mut self, op: Value, pos: Value) -> R<Value> {
         let buffer = self.org_multibyte_buffer()?;

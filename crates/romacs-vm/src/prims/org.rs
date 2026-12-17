@@ -36,6 +36,15 @@ fn org_headlines(
     cx.quittable(|cx| cx.org_headlines(beg, end, filter_str, max_count, mode, config))
 }}
 
+// Return (BEG . END) of the section containing the next candidate planning
+// line at or after POS, or nil. SCHEDULED selects schedules instead of
+// deadlines. FIRST and LAST are inclusive absolute calendar days. Nonliteral
+// stamps always qualify. The caller must check the regexp and parse the node.
+defsubr! { name = "romacs-org--next-planning", gnu = "romacs:org", effect = Global,
+fn org_next_planning(cx, pos: Value, scheduled: Value, first: Value, last: Value) {
+    cx.quittable(|cx| cx.org_next_planning(pos, scheduled, first, last))
+}}
+
 // Perform O(log N) Org heading navigation at buffer position POS.
 // OP is one of:
 //   `at-or-before'  -> (BEG END LEVEL LINE-END) of enclosing headline or nil

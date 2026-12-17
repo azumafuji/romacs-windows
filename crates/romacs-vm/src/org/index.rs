@@ -13,6 +13,7 @@ use crate::offset_tree::{OffsetTree, Summary};
 
 use super::elements::{IndexedBlockKind, headline_level};
 use super::index_scan::{LineScanner, find_line_start, stream_lines};
+use super::planning::PlanningTree;
 
 /// Chunk reader callback compatible with `romacs_store::Text::chunks_in`.
 ///
@@ -152,6 +153,7 @@ pub(crate) struct SectionRange {
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Index {
     anchors: OffsetTree<Anchor, OrgSummary>,
+    pub(super) planning: PlanningTree,
     dirty: Vec<Range<usize>>,
     /// Damaged byte ranges whose `'fontified` marks have not yet been cleared or rewritten.
     pending_unfontify: Vec<Range<usize>>,
@@ -234,6 +236,7 @@ impl Index {
     /// prior or newly invalidated fontification damage across the next rebuild.
     pub(crate) fn mark_sync_interrupted(&mut self, was_built: bool, len_bytes: usize) {
         self.anchors = OffsetTree::default();
+        self.planning = OffsetTree::default();
         self.dirty.clear();
         self.len = 0;
         self.built = false;
@@ -271,6 +274,7 @@ impl Index {
             self.expand_damage_for_merged_unclosed(start, end, &shift, &mut dmg_end);
         }
         self.anchors.edit_remove_and_shift(start, end, inserted);
+        self.planning.edit_remove_and_shift(start, end, inserted);
         for d in &mut self.dirty {
             *d = shift(d.start)..shift(d.end);
         }
@@ -470,10 +474,16 @@ impl Index {
         }
         let initial_unclosed = scanner.initial_section_unclosed;
         let damage_end = stop_at.unwrap_or(len_bytes);
-        let new_items = scanner.into_anchors();
-        let _ = self.anchors.replace_range(replace_lo..replace_hi, new_items);
+        let _ = self.anchors.replace_range(replace_lo..replace_hi, scanner.anchors);
+        self.replace_planning(scan_from, stop_at, scanner.planning);
         self.apply_initial_unclosed(scan_from, replace_lo, initial_unclosed);
         scan_from..damage_end
+    }
+
+    fn replace_planning(&mut self, start: usize, stop: Option<usize>, lines: Vec<(usize, super::planning::Planning)>) {
+        let lo = self.planning.partition_point_lt(start);
+        let hi = stop.map_or_else(|| self.planning.len(), |end| self.planning.partition_point_lt(end));
+        let _ = self.planning.replace_range(lo..hi, lines);
     }
 
     fn apply_initial_unclosed(&mut self, scan_from: usize, replace_lo: usize, initial_unclosed: bool) {
@@ -505,7 +515,8 @@ impl Index {
         });
         scanner.finish_eof();
         self.preamble_has_unclosed = scanner.initial_section_unclosed;
-        self.anchors = OffsetTree::from_sorted(scanner.into_anchors());
+        self.anchors = OffsetTree::from_sorted(scanner.anchors);
+        self.planning = OffsetTree::from_sorted(scanner.planning);
         self.len = len_bytes;
         self.built = true;
         self.dirty.clear();

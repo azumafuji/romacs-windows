@@ -398,6 +398,56 @@
                (org-agenda-get-scheduled)))
      0 t)))
 
+(ert-deftest org-agenda-planning-windows-retain-org-date-semantics ()
+  "Compare reordered dates, warning and delay cookies, and repeaters with Org."
+  (let* ((today '(6 5 2035))
+         (absolute (calendar-absolute-from-gregorian today))
+         (org-deadline-past-days 5)
+         (org-deadline-warning-days 3)
+         (org-scheduled-past-days 5)
+         (org-agenda-show-future-repeats t))
+    (cl-letf (((symbol-function 'org-today) (lambda () absolute)))
+      (org-tags-agenda-test--check-agenda
+       (concat "* Far\nDEADLINE: <2045-06-08 Thu>\n"
+               "* Cookie\nDEADLINE: <2035-07-01 Sun -4w>\n"
+               "* Boundary\nDEADLINE: <2035-06-08 Fri>\n"
+               "* Late\nDEADLINE: <2035-05-31 Thu>\n"
+               "* Old\nDEADLINE: <2001-06-01 Fri>\n")
+       today #'org-agenda-get-deadlines 3 t)
+      (org-tags-agenda-test--check-agenda
+       (concat "* Past\nSCHEDULED: <2035-05-31 Thu>\n"
+               "* Delayed\nSCHEDULED: <2035-06-03 Sun --4d>\n"
+               "* Future\nSCHEDULED: <2045-06-08 Thu>\n")
+       today #'org-agenda-get-scheduled 1 t)
+      (org-tags-agenda-test--check-agenda
+       (concat "* Repeat\nSCHEDULED: <2035-06-04 Mon +1d>\n"
+               "* Same\nDEADLINE: <2045-06-08 Thu> SCHEDULED: <2035-06-08 Fri>\n"
+               "* Diary\nSCHEDULED: <%%(diary-date 6 8 2035)>\n")
+       '(6 8 2035) #'org-agenda-get-scheduled 3 t))))
+
+(ert-deftest org-agenda-planning-index-follows-edits ()
+  "Repair edited planning dates, shifted headings, and the final line."
+  (skip-unless (fboundp 'romacs-org--next-planning))
+  (with-temp-buffer
+    (insert "* Ω\nDEADLINE: <2000-06-05 Mon>\n* Last\nDEADLINE: <2035-06-05 Tue>")
+    (org-mode)
+    (setq-local buffer-file-name (expand-file-name "planning.org" temporary-file-directory))
+    (let ((date '(6 5 2035))
+          (org-prefix-format-compiled '(nil ""))
+          (case-fold-search nil))
+      (cl-flet ((titles () (mapcar #'substring-no-properties (org-agenda-get-deadlines))))
+        (should (equal (titles) '("Last")))
+        (goto-char (point-min))
+        (search-forward "2000")
+        (replace-match "2035")
+        (goto-char (point-min))
+        (insert "* Before\n")
+        (should (equal (titles) '("Ω" "Last")))
+        (goto-char (point-max))
+        (delete-region (line-beginning-position) (point-max))
+        (should (equal (titles) '("Ω")))
+        (should (zerop org-element--cache-size))))))
+
 (ert-deftest org-agenda-native-map-avoids-unsafe-cases ()
   "Verify agenda planning avoids native cache-map for custom skip functions and keywords."
   (let ((today '(12 17 2026))

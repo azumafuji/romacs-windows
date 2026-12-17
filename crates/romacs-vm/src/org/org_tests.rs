@@ -245,6 +245,7 @@ fn index_chunk_split_invariance_and_gnu_headline_ends_blocks() {
 fn random_org_edit(text: &mut String, index: &mut Index, next: &mut impl FnMut(usize) -> usize) {
     let snippets = [
         "\n", "x", "* New H1\n", "** New H2\n",
+        "DEADLINE: <2035-06-05 Tue>\n", "SCHEDULED: <2035-05-01 Tue +1d>\n",
         "#+begin_src elisp\n", "#+end_src\n", "#+begin_quote\n", "#+end_quote\n",
         ":PROPERTIES:\n", ":LOGBOOK:\n", ":END:\n",
         "\\begin{align}\n", "\\end{align}\n", "[fn:9] note\n", "plain line\n",
@@ -302,6 +303,8 @@ fn index_incremental_edit_and_sync_fuzz_matches_full_rebuild() {
             fresh.anchors_vec(),
             "mismatch at step {step} in:\n---\n{text}\n---"
         );
+        index.planning.assert_invariants();
+        assert_eq!(index.planning.to_vec(), fresh.planning.to_vec(), "planning step {step}");
         assert_eq!(index.heading_count(), fresh.heading_count(), "heading_count step {step}");
     }
 }

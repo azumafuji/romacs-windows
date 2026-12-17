@@ -12,6 +12,7 @@ pub(crate) mod index;
 mod index_scan;
 pub(crate) mod objects;
 mod objects_scan;
+mod planning;
 pub(crate) mod presentation;
 pub(crate) mod scanner;
 pub(crate) mod scanner_cache;
