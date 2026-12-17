@@ -14,12 +14,22 @@
 (require 'romacs-agent-log-faces)
 (require 'romacs-markdown)
 
+(defconst romacs-agent-log--breaks (make-string 64 ?\n)
+  "A block of line breaks to skip at once in long runs.")
+
 (defun romacs-agent-log--stream-split (text)
   "TEXT as (LEAD BODY TRAIL): the count of line breaks before its body,
 its body, and the count after."
-  (let* ((lead (or (string-match-p "[^\n]" text) (length text)))
-         (end (if (= lead (length text)) lead (string-match-p "\n*\\'" text lead))))
-    (list lead (substring text lead end) (- (length text) end))))
+  (let* ((size (length text))
+         (lead (or (string-match-p "[^\n]" text) size))
+         (end size)
+         (span (length romacs-agent-log--breaks)))
+    (while (and (> (- end lead) span)
+                (eq t (compare-strings text (- end span) end romacs-agent-log--breaks nil nil)))
+      (setq end (- end span)))
+    (while (and (> end lead) (= (aref text (1- end)) ?\n))
+      (setq end (1- end)))
+    (list lead (substring text lead end) (- size end))))
 
 (defun romacs-agent-log--whole-lines (text)
   "TEXT as (LINES . REST): its whole lines without their last newline, nil
