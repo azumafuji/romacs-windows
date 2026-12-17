@@ -120,15 +120,7 @@ impl Leaf<'_> {
     /// `make_process`: a running process named NAME, made unique, with the
     /// default filter and sentinel, pushed onto `Vprocess_alist`.
     pub(crate) fn make_process(&mut self, name: Value) -> Out {
-        let mut unique = name;
-        let mut i = 1;
-        while self.process_named(unique)? != Value::NIL {
-            let base = self.string_ref(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
-            let mut bytes = base.bytes().to_vec();
-            bytes.extend_from_slice(format!("<{i}>").as_bytes());
-            unique = self.make_string(bytes, base.is_multibyte());
-            i += 1;
-        }
+        let unique = self.unique_process_name(name)?;
         let readmax = {
             let symbol = self.intern("read-process-output-max");
             self.variable_value(symbol)?.and_then(Value::integer_value).unwrap_or(65536)
@@ -149,6 +141,37 @@ impl Leaf<'_> {
         let alist = self.cons(pair, alist);
         self.set_hidden_value(ALIST, alist);
         Ok(value)
+    }
+    /// `name` if unused in `Vprocess_alist`, else `name<N>` for the smallest
+    /// positive `N` not in `Vprocess_alist`, preserving `name`'s representation.
+    fn unique_process_name(&mut self, name: Value) -> Out {
+        let mut tail = self.process_alist();
+        let base = self.string_ref(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
+        let mut collided = false;
+        let mut suffixes = Vec::new();
+        while let Some((key, proc)) = self.next_process(&mut tail) {
+            if proc == Value::NIL {
+                continue;
+            }
+            let Some(rest) = self.string_ref(key).and_then(|k| k.bytes().strip_prefix(base.bytes())) else {
+                continue;
+            };
+            if rest.is_empty() {
+                collided = true;
+            } else if let Some(n) = parse_angle_suffix(rest) {
+                suffixes.push(n);
+            }
+        }
+        if !collided {
+            return Ok(name);
+        }
+        let next = smallest_unused_suffix(&suffixes);
+        let suffix = format!("<{next}>");
+        let mut bytes = Vec::with_capacity(base.bytes().len() + suffix.len());
+        bytes.extend_from_slice(base.bytes());
+        bytes.extend_from_slice(suffix.as_bytes());
+        let multibyte = base.is_multibyte();
+        Ok(self.make_string(bytes, multibyte))
     }
     /// `remove_process`: drop PROC from `Vprocess_alist` and deactivate it.
     pub(crate) fn remove_process(&mut self, proc: Value) -> Out {
@@ -487,9 +510,33 @@ impl Leaf<'_> {
     }
 }
 
+/// Parse a canonical `<N>` suffix (`N >= 1`, no leading zeros or sign).
+fn parse_angle_suffix(rest: &[u8]) -> Option<usize> {
+    let digits = rest.strip_prefix(b"<")?.strip_suffix(b">")?;
+    if !matches!(digits.first(), Some(b'1'..=b'9')) { return None; }
+    std::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+/// Smallest `n >= 1` not present in `suffixes`.
+fn smallest_unused_suffix(suffixes: &[usize]) -> usize {
+    let mut seen = vec![false; suffixes.len()];
+    for &n in suffixes {
+        if let Some(slot) = seen.get_mut(n - 1) { *slot = true; }
+    }
+    1 + seen.iter().position(|&used| !used).unwrap_or(seen.len())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Leaf, Vm};
+    use super::{Fault, Leaf, Slot, Value, Vm};
+
+    fn make_named(cx: &mut Leaf<'_>, bytes: &[u8], multibyte: bool) -> (Value, Vec<u8>, bool) {
+        let name = cx.make_string(bytes.to_vec(), multibyte);
+        let Ok(proc) = cx.make_process(name) else { panic!("make-process") };
+        let Ok(actual) = cx.process_slot(proc, Slot::Name) else { panic!("process-name") };
+        let Some(view) = cx.string_ref(actual) else { panic!("name view") };
+        (proc, view.bytes().to_vec(), view.is_multibyte())
+    }
 
     #[test]
     fn formatting_a_status_preserves_the_pending_child_exit() {
@@ -504,5 +551,57 @@ mod tests {
                   (process-exit-status p)
                   (romacs--proc-get p 'raw-status-new)))"#).and_then(crate::Local::display);
         assert_eq!(result.as_deref(), Ok(r#"("run" t 7 nil)"#));
+    }
+
+    #[test]
+    fn make_process_suffix_seeks_gaps_and_ignores_non_canonical_spellings() {
+        let mut vm = Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let (base, bytes, _) = make_named(&mut cx, b"p", true);
+        assert_eq!(bytes, b"p");
+        for decoy in [
+            &b"p<0>"[..],
+            b"p<01>",
+            b"p<+1>",
+            b"p<-1>",
+            b"p<>",
+            b"p<1a>",
+            b"p<2>",
+            b"p<99999999999999999999999999999>",
+        ] {
+            let (_, got, _) = make_named(&mut cx, decoy, true);
+            assert_eq!(got, decoy);
+        }
+        let (_, first, _) = make_named(&mut cx, b"p", true);
+        assert_eq!(first, b"p<1>");
+        let (_, third, _) = make_named(&mut cx, b"p", true);
+        assert_eq!(third, b"p<3>");
+        let (_, nested, _) = make_named(&mut cx, b"p<1>", true);
+        assert_eq!(nested, b"p<1><1>");
+        let (_, empty0, _) = make_named(&mut cx, b"", true);
+        assert_eq!(empty0, b"");
+        let (_, empty1, _) = make_named(&mut cx, b"", true);
+        assert_eq!(empty1, b"<1>");
+        assert!(cx.remove_process(base).is_ok());
+        let fresh_name = cx.string("p");
+        let Ok(reused) = cx.make_process(fresh_name) else { panic!("reuse base") };
+        assert_eq!(cx.process_slot(reused, Slot::Name).ok(), Some(fresh_name));
+    }
+
+    #[test]
+    fn make_process_preserves_unibyte_and_multibyte_representation() {
+        let mut vm = Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        assert!(matches!(cx.make_process(Value::NIL), Err(Fault::Wrong("stringp", Value::NIL))));
+        for (name, multibyte) in [(&b"\xffa"[..], false), ("café".as_bytes(), true)] {
+            make_named(&mut cx, name, multibyte);
+            let (_, actual, mode) = make_named(&mut cx, name, multibyte);
+            assert_eq!(actual, [name, b"<1>"].concat());
+            assert_eq!(mode, multibyte);
+        }
+        make_named(&mut cx, b"asc", false);
+        let (_, actual, mode) = make_named(&mut cx, b"asc", true);
+        assert!(mode);
+        assert_eq!(actual, b"asc<1>");
     }
 }

@@ -2,6 +2,7 @@
 use super::{Leaf, Out, Result, Value, Vm, sp};
 use super::super::gnutls::Handshake;
 use crate::subprocess::{Channel, Wake};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::os::fd::{AsRawFd, RawFd};
 
 /// The descriptors a process select polls, and the owner and meaning of each.
@@ -94,7 +95,7 @@ impl Leaf<'_> {
         let ready = if waited.starts_with(&fds) {
             &revents[..fds.len()]
         } else {
-            remapped = fds.iter().map(|fd| waited.iter().position(|w| w == fd).map_or(0, |i| revents[i])).collect::<Vec<_>>();
+            remapped = remap_revents(waited, &revents, &fds);
             &remapped
         };
         self.vm.subprocesses.activity += 1;
@@ -231,9 +232,19 @@ impl Vm {
     }
 }
 
+/// Remap poll `revents` from `waited` descriptors to `fds`, taking the
+/// first matching `(fd, events)` entry in `waited` for each element of `fds`.
+fn remap_revents(waited: &[(RawFd, i16)], revents: &[i16], fds: &[(RawFd, i16)]) -> Vec<i16> {
+    let mut first = FxHashMap::with_capacity_and_hasher(waited.len(), FxBuildHasher);
+    for (&key, &event) in waited.iter().zip(revents) {
+        first.entry(key).or_insert(event);
+    }
+    fds.iter().map(|fd| first.get(fd).copied().unwrap_or(0)).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Leaf, Value, Vm, sp};
+    use super::{Leaf, Value, Vm, remap_revents, sp};
     use std::os::fd::AsFd;
 
     fn pipe(cx: &mut Leaf<'_>) -> Value {
@@ -242,6 +253,39 @@ mod tests {
         assert!(cx.process_pipe(proc).is_ok());
         cx.set_process_reading(proc, true);
         proc
+    }
+
+    #[test]
+    fn remap_revents_uses_first_position_and_preserves_order_and_duplicates() {
+        let waited = [
+            (10, libc::POLLIN),
+            (11, libc::POLLIN),
+            (10, libc::POLLIN),
+            (11, libc::POLLOUT),
+            (12, libc::POLLIN),
+            (12, libc::POLLIN),
+        ];
+        let revents = [
+            0,
+            libc::POLLIN,
+            libc::POLLHUP,
+            libc::POLLOUT,
+            libc::POLLIN,
+            libc::POLLERR,
+        ];
+        let fds = [
+            (12, libc::POLLIN),
+            (99, libc::POLLIN),
+            (10, libc::POLLIN),
+            (11, libc::POLLOUT),
+            (12, libc::POLLIN),
+            (11, libc::POLLIN),
+        ];
+        assert_eq!(
+            remap_revents(&waited, &revents, &fds),
+            vec![libc::POLLIN, 0, 0, libc::POLLOUT, libc::POLLIN, libc::POLLIN]
+        );
+        assert_eq!(remap_revents(&[], &[], &[(10, libc::POLLIN)]), vec![0]);
     }
 
     #[test]
@@ -265,5 +309,29 @@ mod tests {
         cx.set_process_reading(ready, false);
         assert!(cx.process_channels_quiet());
         Ok(())
+    }
+
+    #[test]
+    fn resumed_wait_uses_first_matching_waited_entry_on_duplicate() {
+        let mut vm = Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let ready = pipe(&mut cx);
+        let other = pipe(&mut cx);
+        let nil = Value::NIL;
+        let (mut waited, _) = cx.select_set(nil, false, nil, None, false);
+        let Some(ready_fd) = cx.process_read_fd(ready) else { panic!("pipe fd") };
+        let ready_entry = (ready_fd, libc::POLLIN);
+        let Some(first_pos) = waited.iter().position(|&w| w == ready_entry) else { panic!("ready entry") };
+        waited.push(ready_entry);
+        cx.set_process_reading(other, false);
+
+        let mut events = vec![0; waited.len()];
+        let last = events.len() - 1;
+        events[last] = libc::POLLIN;
+        assert_eq!(cx.process_select_finish(nil, false, false, nil, &waited, Ok(events)).ok(), Some(Value::TRUE));
+
+        let mut events = vec![0; waited.len()];
+        events[first_pos] = libc::POLLIN;
+        assert_eq!(cx.process_select_finish(nil, false, false, nil, &waited, Ok(events)).ok(), Some(ready));
     }
 }
