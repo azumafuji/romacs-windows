@@ -89,7 +89,15 @@ builtin_keys! {
     DISPLAY = "display";
     INVISIBLE = "invisible";
     FONT_LOCK_FACE = "font-lock-face";
+    BEFORE_STRING = "before-string";
+    AFTER_STRING = "after-string";
+    LINE_PREFIX = "line-prefix";
+    WRAP_PREFIX = "wrap-prefix";
+    LINE_HEIGHT = "line-height";
+    LINE_SPACING = "line-spacing";
 }
+
+const _: () = assert!(Key::BUILTIN.len() + 2 <= 32, "built-in keys must keep exact store mask bits");
 
 /// One character's properties, read by key.
 /// A text property set as the printer and Lisp see it: (KEY, VALUE) pairs.

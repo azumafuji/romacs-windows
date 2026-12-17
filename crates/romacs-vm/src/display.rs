@@ -118,10 +118,6 @@ pub(super) struct DisplayState {
     /// are display state no buffer modification tick counts, and each
     /// buffer's windows read its own revision.
     pub(super) overlays: u64,
-    /// The last overlay revision `Vm::overlays_only_face` read, and its
-    /// answer: a revision names one buffer's overlays as they were.
-    #[snapshot(fresh)]
-    pub(crate) only_face: Option<(u64, bool)>,
     /// Per window id, how its last publication's display text maps to
     /// buffer text, when overlay strings were spliced in.
     #[snapshot(fresh)]

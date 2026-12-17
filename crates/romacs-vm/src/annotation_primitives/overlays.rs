@@ -51,14 +51,14 @@ impl AnnotatedBuffer {
         Ok(found)
     }
 
-    fn visit_overlay_bytes(
-        &self, range: Range<ByteOffset>, point: bool, mut visitor: impl FnMut(Value, Range<ByteOffset>),
+    fn visit_overlay_bytes_masked(
+        &self, range: Range<ByteOffset>, point: bool, mask: u64, mut visitor: impl FnMut(Value, Range<ByteOffset>),
     ) -> Result<()> {
         if range.start > range.end { return Err("invalid range".into()); }
         self.char_of_byte(range.start)?;
         self.char_of_byte(range.end)?;
         let query = if point { Query::At(range.start.0) } else { Query::In(range.start.0..range.end.0) };
-        self.visit_owned(query, |value, span| {
+        self.visit_owned_masked(query, mask, |value, span| {
             visitor(value, ByteOffset(span.start)..ByteOffset(span.end));
             Ok(())
         })
@@ -125,7 +125,7 @@ impl Vm {
         position: ByteOffset,
         visitor: impl FnMut(Value, std::ops::Range<ByteOffset>),
     ) -> Result<()> {
-        self.annotated(buffer)?.visit_overlay_bytes(position..position, true, visitor)
+        self.annotated(buffer)?.visit_overlay_bytes_masked(position..position, true, u64::MAX, visitor)
     }
 
     /// Visit intersecting overlays, including empty overlays in the half-open range.
@@ -138,7 +138,19 @@ impl Vm {
         range: std::ops::Range<ByteOffset>,
         visitor: impl FnMut(Value, std::ops::Range<ByteOffset>),
     ) -> Result<()> {
-        self.annotated(buffer)?.visit_overlay_bytes(range, false, visitor)
+        self.visit_overlays_in_masked(buffer, range, u64::MAX, visitor)
+    }
+
+    /// Masked [`visit_overlays_in`]: skips overlay subtrees whose conservative
+    /// `subtree_prop_mask & mask == 0` (`u64::MAX` = unmasked).
+    pub(crate) fn visit_overlays_in_masked(
+        &self,
+        buffer: Value,
+        range: std::ops::Range<ByteOffset>,
+        mask: u64,
+        visitor: impl FnMut(Value, std::ops::Range<ByteOffset>),
+    ) -> Result<()> {
+        self.annotated(buffer)?.visit_overlay_bytes_masked(range, false, mask, visitor)
     }
 
     /// Next overlay endpoint strictly after a checked UTF-8 byte boundary, or buffer end.

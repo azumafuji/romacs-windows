@@ -167,9 +167,8 @@ impl Vm {
     /// checks and hooks, and what `signal_before_change` would run.
     pub(crate) fn prepare_change(&mut self, start: i64, end: i64) -> Faulty<Prepared> {
         let buffer = self.current_buffer_value()?;
-        let index = buffer.index(0).map_err(Fault::Error)? - 1;
         let intervals = self.buffer_has_intervals(buffer);
-        let overlays = self.buffer_has_overlays(index);
+        let overlays = self.overlay_change_hooks_mask(buffer, start == end) != 0;
         // Positions are read only for the text's intervals and overlays.
         let bytes = if intervals || overlays {
             Some((self.change_byte(buffer, start)?, self.change_byte(buffer, end)?))
@@ -192,8 +191,7 @@ impl Vm {
     /// of BUFFER, the current one: `add_text_properties_1` gives the text an
     /// interval tree before it prepares, so the read-only checks always run.
     pub(crate) fn prepare_property_change(&mut self, buffer: Value, start: i64, end: i64, bytes: std::ops::Range<ByteOffset>) -> Faulty<Prepared> {
-        let index = buffer.object_index().map_err(Fault::Error)?;
-        let overlays = self.buffer_has_overlays(index);
+        let overlays = self.overlay_change_hooks_mask(buffer, start == end) != 0;
         let prepared = self.prepare_change_at(buffer, start, end, Some((bytes.start, bytes.end)), true, overlays)?;
         self.noticed(buffer, prepared)
     }
@@ -393,8 +391,7 @@ impl Vm {
     /// current buffer.
     pub(crate) fn overlay_change_hooks_at(&mut self, start: i64, end: i64) -> Faulty<Vec<(Value, Value)>> {
         let buffer = self.current_buffer_value()?;
-        let index = buffer.index(0).map_err(Fault::Error)? - 1;
-        if !self.buffer_has_overlays(index) {
+        if self.overlay_change_hooks_mask(buffer, start == end) == 0 {
             return Ok(Vec::new());
         }
         // Earlier hooks may have shrunk the buffer below the change's
@@ -411,57 +408,75 @@ impl Vm {
         self.overlay_change_hooks(buffer, start, end)
     }
 
-    /// `report_overlay_modification` for bounds past Z, in character
-    /// positions: `ITREE_FOREACH`'s selection over BEGIN..END (widened by one
-    /// for an insertion; an empty overlay is met at its position) and the
-    /// three hook tests, all with the original bounds and insertion flag.
-    fn overlay_change_hooks_beyond(&mut self, buffer: Value, begin: i64, end: i64) -> Faulty<Vec<(Value, Value)>> {
-        let Some(Object::Buffer(b)) = self.object_if(buffer) else { return Ok(Vec::new()) };
-        let whole = ByteOffset(0)..ByteOffset(b.len_bytes());
-        let mut spans = Vec::new();
-        self.visit_overlays_in(buffer, whole, |overlay, span| spans.push((span.start, span.end, overlay))).map_err(Fault::Error)?;
-        let Some(Object::Buffer(b)) = self.object_if(buffer) else { return Ok(Vec::new()) };
-        let mut found = Vec::new();
-        for (s, e, overlay) in spans {
-            let s = b.char_of_byte(s).map_err(Fault::Error)?.position();
-            let e = b.char_of_byte(e).map_err(Fault::Error)?.position();
-            found.push((s, e, overlay));
-        }
+    /// Sort candidate `(start, end, overlay)` spans in ascending start order
+    /// and collect matching `insert-in-front-hooks`, `insert-behind-hooks` and
+    /// `modification-hooks` via `Foverlay_get` (including `category` and aliases).
+    fn collect_overlay_change_hooks<P: Copy + Ord>(
+        &self,
+        mut found: Vec<(P, P, Value)>,
+        start: P,
+        end: P,
+    ) -> Faulty<Vec<(Value, Value)>> {
         found.sort_by_key(|&(s, _, _)| s);
-        let insertion = begin == end;
-        let (low, high) = if insertion { (begin - 1, end + 1) } else { (begin, end) };
-        let names = [self.intern("insert-in-front-hooks"), self.intern("insert-behind-hooks"), self.intern("modification-hooks")];
+        let insertion = start == end;
+        let (front, behind, modify) = (
+            Key::INSERT_IN_FRONT_HOOKS.symbol(),
+            Key::INSERT_BEHIND_HOOKS.symbol(),
+            Key::MODIFICATION_HOOKS.symbol(),
+        );
         let mut hooks = Vec::new();
         for (s, e, overlay) in found {
-            if !((low < e && s < high) || (s == e && low == s)) {
-                continue;
-            }
-            let get = |vm: &Self, name: Value| vm.overlay_property(overlay, name).unwrap_or(Value::NIL);
-            if insertion && (begin == s || end == s) {
-                let prop = get(self, names[0]);
+            if insertion && (start == s || end == s) {
+                let prop = self.overlay_get(overlay, front).map_err(Fault::Error)?;
                 if prop != Value::NIL { hooks.push((prop, overlay)); }
             }
-            if insertion && (begin == e || end == e) {
-                let prop = get(self, names[1]);
+            if insertion && (start == e || end == e) {
+                let prop = self.overlay_get(overlay, behind).map_err(Fault::Error)?;
                 if prop != Value::NIL { hooks.push((prop, overlay)); }
             }
-            if end > s && begin < e {
-                let prop = get(self, names[2]);
+            if end > s && start < e {
+                let prop = self.overlay_get(overlay, modify).map_err(Fault::Error)?;
                 if prop != Value::NIL { hooks.push((prop, overlay)); }
             }
         }
         Ok(hooks)
     }
 
+    /// `report_overlay_modification` for bounds past Z, in character
+    /// positions: `ITREE_FOREACH`'s selection over BEGIN..END (widened by one
+    /// for an insertion; an empty overlay is met at its position) and the
+    /// three hook tests, all with the original bounds and insertion flag.
+    fn overlay_change_hooks_beyond(&self, buffer: Value, begin: i64, end: i64) -> Faulty<Vec<(Value, Value)>> {
+        let insertion = begin == end;
+        let mask = self.overlay_change_hooks_mask(buffer, insertion);
+        if mask == 0 { return Ok(Vec::new()); }
+        let Some(b) = self.overlay_store(buffer) else { return Ok(Vec::new()) };
+        let whole = ByteOffset(0)..ByteOffset(b.len_bytes());
+        let mut spans = Vec::new();
+        self.visit_overlays_in_masked(buffer, whole, mask, |overlay, span| spans.push((span.start, span.end, overlay))).map_err(Fault::Error)?;
+        let (low, high) = if insertion { (begin - 1, end + 1) } else { (begin, end) };
+        let mut found = Vec::new();
+        for (s, e, overlay) in spans {
+            let s = b.char_of_byte(s).map_err(Fault::Error)?.position();
+            let e = b.char_of_byte(e).map_err(Fault::Error)?.position();
+            if (low < e && s < high) || (s == e && low == s) {
+                found.push((s, e, overlay));
+            }
+        }
+        self.collect_overlay_change_hooks(found, begin, end)
+    }
+
     /// `report_overlay_modification`'s scan before a change of START..END:
     /// each overlay's insert-in-front-hooks when an insertion is at its
     /// start, insert-behind-hooks at its end, and modification-hooks when
     /// the change overlaps it, in ascending overlay order.
-    pub(crate) fn overlay_change_hooks(&mut self, buffer: Value, start: ByteOffset, end: ByteOffset) -> Faulty<Vec<(Value, Value)>> {
-        let Some(b) = self.overlay_store(buffer) else { return Ok(Vec::new()) };
-        if b.overlay_values.is_empty() {
+    pub(crate) fn overlay_change_hooks(&self, buffer: Value, start: ByteOffset, end: ByteOffset) -> Faulty<Vec<(Value, Value)>> {
+        let insertion = start == end;
+        let mask = self.overlay_change_hooks_mask(buffer, insertion);
+        if mask == 0 {
             return Ok(Vec::new());
         }
+        let Some(b) = self.overlay_store(buffer) else { return Ok(Vec::new()) };
         // A unibyte buffer's offsets are its characters.
         let (start, end) = if matches!(self.object_if(buffer), Some(Object::ByteBuffer(_))) {
             let byte = |at: ByteOffset| b.byte_of_char(CharOffset(at.0)).map_err(Fault::Error);
@@ -469,7 +484,6 @@ impl Vm {
         } else {
             (start, end)
         };
-        let insertion = start == end;
         // An insertion also meets the overlays that end or start at it.
         let (low, high) = if insertion {
             let c = b.char_of_byte(start).map_err(Fault::Error)?.0;
@@ -480,26 +494,8 @@ impl Vm {
             (start, end)
         };
         let mut found = Vec::new();
-        self.visit_overlays_in(buffer, low..high, |overlay, span| found.push((span.start, span.end, overlay))).map_err(Fault::Error)?;
-        found.sort_by_key(|&(s, _, _)| s);
-        let names = [self.intern("insert-in-front-hooks"), self.intern("insert-behind-hooks"), self.intern("modification-hooks")];
-        let mut hooks = Vec::new();
-        for (s, e, overlay) in found {
-            let get = |vm: &Self, name: Value| vm.overlay_property(overlay, name).unwrap_or(Value::NIL);
-            if insertion && (start == s || end == s) {
-                let prop = get(self, names[0]);
-                if prop != Value::NIL { hooks.push((prop, overlay)); }
-            }
-            if insertion && (start == e || end == e) {
-                let prop = get(self, names[1]);
-                if prop != Value::NIL { hooks.push((prop, overlay)); }
-            }
-            if end > s && start < e {
-                let prop = get(self, names[2]);
-                if prop != Value::NIL { hooks.push((prop, overlay)); }
-            }
-        }
-        Ok(hooks)
+        self.visit_overlays_in_masked(buffer, low..high, mask, |overlay, span| found.push((span.start, span.end, overlay))).map_err(Fault::Error)?;
+        self.collect_overlay_change_hooks(found, start, end)
     }
 
     /// Whether `signal_after_change` has Lisp to run now, given whether the

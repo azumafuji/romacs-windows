@@ -4,9 +4,12 @@ mod changes;
 mod keys;
 mod markers;
 mod overlay_mask;
+pub(crate) use overlay_mask::overlay_display_non_face_mask;
 mod overlays;
 mod properties;
 mod runs;
+#[cfg(test)]
+mod overlay_summary_tests;
 #[cfg(test)]
 mod tests;
 

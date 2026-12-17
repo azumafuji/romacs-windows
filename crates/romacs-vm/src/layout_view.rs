@@ -402,21 +402,11 @@ impl Vm {
 
     /// Whether BUFFER's overlays at most give its text faces: none has a
     /// non-nil property that shows something else (`display`, `invisible`, a
-    /// string, a prefix, a line height) or a `category` that could. Read
-    /// once per overlay revision.
-    fn overlays_only_face(&mut self, buffer: Value) -> bool {
-        let Some(store) = self.overlay_store(buffer) else { return true };
-        if store.overlay_values.is_empty() { return true; }
-        let revision = store.overlay_revision;
-        if let Some((known, only)) = self.display_state.only_face && known == revision && revision != 0 { return only; }
-        let mut shows: Vec<Value> = [Known::Display, Known::Invisible, Known::Category, Known::BeforeString, Known::AfterString]
-            .map(|k| self.known_symbol(k)).into();
-        shows.extend(["line-prefix", "wrap-prefix", "line-height", "line-spacing"].into_iter()
-            .filter_map(|name| self.names.get(name)).map(|&slot| Value::reference(slot + 1, 7)));
-        let only = self.overlay_store(buffer).is_none_or(|store| store.overlay_values.values()
-            .all(|&overlay| self.overlay(overlay).is_ok_and(|o| !o.properties.iter().any(|(key, value)| *value != Value::NIL && shows.contains(key)))));
-        self.display_state.only_face = Some((revision, only));
-        only
+    /// string, a prefix, a line height), a `category` that could, or an
+    /// opaque non-symbol key. Answered in O(1) from the store's conservative
+    /// overlay property mask.
+    fn overlays_only_face(&self, buffer: Value) -> bool {
+        (self.owner_overlay_prop_mask(buffer) & crate::annotation_primitives::overlay_display_non_face_mask()) == 0
     }
 
     fn region_matches_default_layout(&mut self, window: Value) -> Result<bool> {

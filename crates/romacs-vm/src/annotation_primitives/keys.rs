@@ -16,24 +16,6 @@ impl AnnotatedBuffer {
 }
 
 impl Vm {
-    /// Union overlay query mask for KEYS on BUFFER, or 0 when BUFFER has no
-    /// overlays whose properties can affect KEYS (O(1) skip for unrelated
-    /// overlays such as `'face` during `'invisible` or `'display` walks).
-    fn keys_overlay_mask(&self, buffer: Value, keys: &[Key]) -> u64 {
-        let owner_mask = self.owner_overlay_prop_mask(buffer);
-        if owner_mask == 0 || keys.is_empty() {
-            return 0;
-        }
-        let mut mask = 0u64;
-        for &key in keys {
-            mask |= self.overlay_query_mask(key.symbol());
-            if mask == u64::MAX {
-                return u64::MAX;
-            }
-        }
-        if (owner_mask & mask) == 0 { 0 } else { mask }
-    }
-
     pub(crate) fn next_keys_change(&self, buffer: Value, span: (i64, i64), keys: &[Key]) -> Result<i64> {
         self.keys_change(buffer, Forward, span, keys, self.keys_overlay_mask(buffer, keys))
     }

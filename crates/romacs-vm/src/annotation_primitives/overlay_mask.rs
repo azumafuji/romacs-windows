@@ -14,6 +14,30 @@ pub(super) fn opaque_overlay_bit() -> u64 {
     romacs_store::props::key_bit(crate::store_val::store_key(crate::properties::Key::CATEGORY))
 }
 
+/// Exact collision-free bit union of overlay properties that can show more than
+/// a face (`display`, `invisible`, strings, prefixes, line height/spacing) or
+/// conceal them via `category` / non-symbol keys.
+#[inline]
+pub(crate) fn overlay_display_non_face_mask() -> u64 {
+    use crate::properties::Key;
+    const KEYS: [Key; 9] = [
+        Key::DISPLAY,
+        Key::INVISIBLE,
+        Key::CATEGORY,
+        Key::BEFORE_STRING,
+        Key::AFTER_STRING,
+        Key::LINE_PREFIX,
+        Key::WRAP_PREFIX,
+        Key::LINE_HEIGHT,
+        Key::LINE_SPACING,
+    ];
+    let mut mask = 0u64;
+    for key in KEYS {
+        mask |= romacs_store::props::key_bit(crate::store_val::store_key(key));
+    }
+    mask
+}
+
 /// Compute an overlay's 64-bit property-presence mask from its plist entries.
 /// Any `category` entry (even with nil value, since `(put nil ...)` resolves)
 /// or any non-symbol key with non-nil value sets the opaque fallback bit.
@@ -49,9 +73,41 @@ impl Vm {
 
     /// Union overlay property mask for OBJECT's owner, or 0 when it has none.
     #[inline]
-    pub(super) fn owner_overlay_prop_mask(&self, object: Value) -> u64 {
+    pub(crate) fn owner_overlay_prop_mask(&self, object: Value) -> u64 {
         self.overlay_store(object)
             .map_or(0, |b| b.store().overlays().prop_mask(b.overlay_owner))
+    }
+
+    /// Union overlay query mask for KEYS on BUFFER, or 0 when BUFFER has no
+    /// overlays whose properties can affect KEYS (O(1) skip for unrelated
+    /// overlays such as `'face` during `'invisible`, `'display` or hook walks).
+    pub(crate) fn keys_overlay_mask(&self, buffer: Value, keys: &[crate::properties::Key]) -> u64 {
+        let owner_mask = self.owner_overlay_prop_mask(buffer);
+        if owner_mask == 0 || keys.is_empty() {
+            return 0;
+        }
+        let mut mask = 0u64;
+        for &key in keys {
+            mask |= self.overlay_query_mask(key.symbol());
+            if mask == u64::MAX {
+                return u64::MAX;
+            }
+        }
+        if (owner_mask & mask) == 0 { 0 } else { mask }
+    }
+
+    /// Conservative overlay mask for change hooks on BUFFER: insertions may
+    /// fire `insert-in-front-hooks`, `insert-behind-hooks` or `modification-hooks`,
+    /// while non-insertions only check `modification-hooks`. Returns 0 when no
+    /// overlay in BUFFER can supply any of those hooks directly, via `category`,
+    /// or via `char-property-alias-alist`.
+    pub(crate) fn overlay_change_hooks_mask(&self, buffer: Value, insertion: bool) -> u64 {
+        use crate::properties::Key;
+        if insertion {
+            self.keys_overlay_mask(buffer, &[Key::MODIFICATION_HOOKS, Key::INSERT_IN_FRONT_HOOKS, Key::INSERT_BEHIND_HOOKS])
+        } else {
+            self.keys_overlay_mask(buffer, &[Key::MODIFICATION_HOOKS])
+        }
     }
 
     /// Query mask for PROPERTY on OBJECT, returning 0 immediately when OBJECT
