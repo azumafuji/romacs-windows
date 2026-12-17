@@ -557,6 +557,9 @@ impl Vm {
 }
 
 #[cfg(test)]
+mod overlay_tests;
+
+#[cfg(test)]
 mod spell_tests;
 
 #[cfg(test)]

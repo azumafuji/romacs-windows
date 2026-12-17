@@ -587,6 +587,27 @@ impl Itree {
         if begin <= *begins.end() { self.walk_in(n.r, child, (reach, begins), mask, f); }
     }
 
+    /// Is any begin below END paired with an end above START?
+    pub(crate) fn intersects(&self, start: usize, end: usize) -> bool {
+        let (mut t, mut off) = (self.root, 0u32);
+        while t != NIL {
+            let n = self.n(t);
+            visit();
+            let child = off.wrapping_add(n.lazy);
+            if wide(n.begin.wrapping_add(off)) >= end {
+                t = n.l;
+            } else {
+                // All left begins qualify, so their maximum end suffices.
+                if wide(n.end.wrapping_add(off)) > start
+                    || (n.l != NIL && wide(self.n(n.l).limit.wrapping_add(child)) > start)
+                { return true; }
+                t = n.r;
+            }
+            off = child;
+        }
+        false
+    }
+
     /// The smallest start strictly after POS matching MASK, in O(log o) (O(1) on root miss).
     pub(crate) fn first_begin_after_masked(&self, pos: usize, mask: u64) -> Option<usize> {
         if mask == u64::MAX { return self.first_begin_after(pos); }

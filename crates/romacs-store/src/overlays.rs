@@ -351,6 +351,12 @@ impl Overlays {
         Self::sorted(hits)
     }
 
+    /// Whether an overlay overlaps RANGE, including empty overlays strictly inside it.
+    #[must_use]
+    pub fn intersects(&self, owner: u32, range: Range<usize>) -> bool {
+        !range.is_empty() && self.tree(owner).is_some_and(|tree| tree.intersects(range.start, range.end))
+    }
+
     /// Visit OWNER's overlays matching `(beg..end, point, include_end)` without sorting.
     pub fn visit_in(&self, owner: u32, beg: usize, end: usize, point: bool, include_end: bool, f: &mut impl FnMut(OverlayId, usize, usize)) {
         self.visit_in_masked(owner, beg, end, point, include_end, u64::MAX, f);

@@ -23,11 +23,21 @@ impl ViewFaces<'_> {
         Ok(inputs)
     }
 
+    // Structural overlays can extend beyond their bounds via display strings.
+    // Face-only overlays matter just where they intersect the queried line.
+    fn has_overlay_in(&self, range: Range<usize>) -> bool {
+        if !self.overlaid { return false; }
+        let overlays = self.text.store().overlays();
+        let owner = self.text.overlay_owner;
+        overlays.prop_mask(owner) & crate::annotation_primitives::overlay_display_non_face_mask() != 0
+            || overlays.intersects(owner, range)
+    }
+
     /// The store proves absence or a constant face across arbitrarily
     /// many unrelated runs. When the input set is too large, inspect at
     /// most a row's worth of changes before returning to the walker.
     pub(super) fn matches_default(&self, range: Range<usize>) -> Result<bool> {
-        if self.overlaid { return Ok(false); }
+        if self.has_overlay_in(range.clone()) { return Ok(false); }
         if range.is_empty() { return Ok(true); }
         let props = self.text.store().props();
         let mask = self.aliases.iter().copied().chain([Key::FACE]).fold(0, |bits, key| {
