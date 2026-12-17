@@ -46,8 +46,12 @@ impl AnnotatedBuffer {
     }
 
     pub(super) fn matching_overlays(&self, query: Query) -> Result<Vec<Value>> {
+        self.matching_overlays_masked(query, u64::MAX)
+    }
+
+    pub(super) fn matching_overlays_masked(&self, query: Query, mask: u64) -> Result<Vec<Value>> {
         let mut found = Vec::new();
-        self.visit_owned(query, |v, _| { found.push(v); Ok(()) })?;
+        self.visit_owned_masked(query, mask, |v, _| { found.push(v); Ok(()) })?;
         Ok(found)
     }
 

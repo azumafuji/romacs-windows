@@ -4,6 +4,10 @@ use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
 
 impl Leaf<'_> {
+    pub fn overlay_candidates(&mut self, beg: Value, end: Value, key: Value) -> std::result::Result<Value, Fault> {
+        self.vm.query_overlays_primitive(crate::Primitive::OverlaysIn, &[beg, end], Some(key)).map_err(Fault::Error)
+    }
+
     pub fn overlay_buffer(&self, overlay: Value) -> std::result::Result<Value, Fault> {
         match self.vm.object(overlay) {
             Ok(Object::Overlay(o)) => Ok(o.buffer),

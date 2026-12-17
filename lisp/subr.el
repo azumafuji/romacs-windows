@@ -4493,7 +4493,10 @@ If either NAME or VAL are specified, both should be specified."
   (if (< end beg)
       (setq beg (prog1 end (setq end beg))))
   (save-excursion
-    (dolist (o (overlays-in beg end))
+    (dolist (o (if (and val (subrp (symbol-function 'overlays-in))
+                        (subrp (symbol-function 'overlay-get)))
+                   (romacs--overlay-candidates beg end name)
+                 (overlays-in beg end)))
       (when (eq (overlay-get o name) val)
 	;; Either push this overlay outside beg...end
 	;; or split it to exclude beg...end

@@ -55,7 +55,7 @@ impl Vm {
             Op::OverlayGet => self.overlay_get(x, args[1]),
             Op::OverlayPut => self.overlay_put_primitive(x, args),
             Op::RemoveOverlays => self.remove_overlays_primitive(args),
-            Op::OverlaysAt | Op::OverlaysIn | Op::NextOverlayChange => self.query_overlays_primitive(p, args),
+            Op::OverlaysAt | Op::OverlaysIn | Op::NextOverlayChange => self.query_overlays_primitive(p, args, None),
             _ => self.marker_primitive(p, x, args),
         }
     }
@@ -188,7 +188,7 @@ impl Vm {
         Ok(args[2])
     }
 
-    fn query_overlays_primitive(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
+    pub(crate) fn query_overlays_primitive(&mut self, p: Primitive, args: &[Value], property: Option<Value>) -> Result<Value> {
         use Primitive::{NextOverlayChange, OverlaysAt, OverlaysIn};
         let buffer = self.current_annotation_buffer()?;
         let (a, b) = if p == OverlaysIn {
@@ -222,7 +222,8 @@ impl Vm {
             let ordered = crate::overlay_order::sort_overlays(items, |&i| i);
             return Ok(ordered.into_iter().fold(Value::NIL, |tail, item| self.alloc_cons(item.overlay, tail)));
         }
-        let found = target.matching_overlays(query)?;
+        let mask = property.map_or(u64::MAX, |key| self.overlay_query_mask_for(buffer, key));
+        let found = target.matching_overlays_masked(query, mask)?;
         Ok(self.list_value(&found))
     }
 

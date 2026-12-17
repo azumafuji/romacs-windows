@@ -20,3 +20,9 @@ defsubr! { name = "overlay-properties", gnu = "buffer.c:3898", effect = Reads,
 fn overlay_properties(cx, overlay: Value) {
     cx.overlay_plist(overlay)
 }}
+
+defsubr! { name = "romacs--overlay-candidates", gnu = "subr.el:4473", effect = Reads,
+fn overlay_candidates(cx, beg: Value, end: Value, key: Value) {
+    // A conservative superset of overlays with a non-nil KEY in BEG..END.
+    cx.overlay_candidates(beg, end, key)
+}}
