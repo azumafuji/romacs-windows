@@ -560,6 +560,8 @@ crosses block VALID-1 into EDIT-POS; fall back to 0 past two step-backs."
 (defun romacs-fontify--can-retain-p (state)
   "Non-nil if STATE holds finalized prefix blocks eligible for retention."
   (and (> (aref state 7) 0)
+       (not undo--combining-change-calls)
+       (<= (length (aref state 4)) (* 2 (romacs-fontify--block-count)))
        (>= (buffer-size) romacs-fontify-isolate-size)
        (romacs-fontify--incremental-mode-p)
        (romacs-fontify--meta-current-p (aref state 1))

@@ -460,6 +460,11 @@
         (kill-buffer buf)))))
 
 (ert-deftest romacs-fontify-inc-after-change-inhibited-edit-drops-prefix ()
+  (romacs-fontify-inc-tests--hidden-edit nil)
+  (romacs-fontify-inc-tests--hidden-edit t))
+
+(defun romacs-fontify-inc-tests--hidden-edit (combined)
+  "Check hidden edits during a tail edit grouped when COMBINED."
   (romacs-fontify-inc-tests--with-worker-env
     (let ((buf (romacs-fontify-inc-tests--setup-elisp-buf (romacs-fontify-inc-tests--make-elisp 26000)))
           (sneak (lambda (&rest _)
@@ -471,7 +476,9 @@
             ;; Earlier depth-0 after-change hook edits pos 1 while hooks inhibited during tail edit.
             (add-hook 'after-change-functions sneak nil t)
             (goto-char (- (point-max) 20))
-            (insert " ")
+            (if combined
+                (combine-change-calls (point) (1+ (point)) (insert " "))
+              (insert " "))
             (remove-hook 'after-change-functions sneak t)
             (should-not romacs-fontify--state)
             (romacs-fontify-inc-tests--run-job buf)
@@ -485,7 +492,12 @@
         (with-current-buffer buf (romacs-fontify--drop))
         (kill-buffer buf)))))
 
-(ert-deftest romacs-fontify-inc-releases-snapshot-and-drops-below-threshold ()
+(ert-deftest romacs-fontify-inc-releases-snapshot-on-shrink ()
+  (romacs-fontify-inc-tests--shrink (* 24 1024))
+  (romacs-fontify-inc-tests--shrink (* 80 1024)))
+
+(defun romacs-fontify-inc-tests--shrink (size)
+  "Check that a hidden buffer shrunk to SIZE releases its cache."
   (with-temp-buffer
     (let ((romacs-fontify-isolate-size 65536)
           (block romacs-fontify--block))
@@ -514,9 +526,9 @@
               (should romacs-fontify--state)
               (should-not (buffer-snapshot-p (aref romacs-fontify--state 1)))
               (should (romacs-fontify--covering 1 block))
-              ;; Shrink multi-MiB buffer down to 24 KiB (< 65536 threshold): drops entire state.
-              (delete-region (+ 1 (* 24 1024)) (point-max))
-              (should (= (buffer-size) (* 24 1024)))
+              (should-not (get-buffer-window (current-buffer) t))
+              (delete-region (1+ size) (point-max))
+              (should (= (buffer-size) size))
               (should-not romacs-fontify--state))
           (romacs-fontify--drop))))))
 
