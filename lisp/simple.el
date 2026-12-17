@@ -7098,10 +7098,13 @@ If ARG is zero, move to the beginning of the current line."
 	      (or (zerop (forward-line 1))
 		  (signal 'end-of-buffer nil))
 	      ;; If the newline we just skipped is invisible,
-	      ;; don't count it.
+	      ;; don't count it, and skip across any uniform invisible span.
 	      (if (invisible-p (1- (point)))
-		  (setq arg (1+ arg)))
-	      (setq arg (1- arg)))
+		  (while (and (not (eobp))
+			      (invisible-p (point)))
+		    (goto-char (next-single-char-property-change
+				(point) 'invisible)))
+		(setq arg (1- arg))))
 	    ;; If invisible text follows, and it is a number of complete lines,
 	    ;; skip it.
 	    (let ((opoint (point)))
@@ -7116,10 +7119,16 @@ If ARG is zero, move to the beginning of the current line."
 		(goto-char opoint))))
 	(let ((first t))
 	  (while (or first (<= arg 0))
-	    (if first
-		(beginning-of-line)
+	    (cond
+	     (first
+	      (beginning-of-line))
+	     ((and (bolp) (not (bobp)) (invisible-p (1- (point))))
+	      (goto-char (previous-single-char-property-change
+			  (point) 'invisible))
+	      (forward-line 0))
+	     (t
 	      (or (zerop (forward-line -1))
-		  (signal 'beginning-of-buffer nil)))
+		  (signal 'beginning-of-buffer nil))))
 	    ;; If the newline we just moved to is invisible,
 	    ;; don't count it.
 	    (unless (bobp)
