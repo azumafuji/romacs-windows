@@ -135,10 +135,10 @@ the last six variable declarators. We passed that sample to
 the tree, names, kinds, regions and destinations. The clock starts with
 the reply in memory. Server work and full-file indexing are excluded.
 
-Converting just those ten UTF-16 ranges with `eglot-range-region` took
-**142 µs** in Romacs, 2.63 s in GNU (**18,557×**) and 4.51 s in Neomacs
-(**31,823×**). ASCII lets Eglot add a column offset directly. On the
-original bundle’s 10,007,192-character final line, which also contains
+Timed separately, converting just those ten UTF-16 ranges with
+`eglot-range-region` took **142 µs** in Romacs, 2.63 s in GNU
+(**18,557×**) and 4.51 s in Neomacs (**31,823×**). ASCII lets Eglot add
+a column offset directly. On the original bundle’s 10,007,192-character final line, which also contains
 non-ASCII text, eight identifier ranges took **128 ms**, 4.20 s and 8.51 s
 respectively. We checked both ends and the source text.
 
@@ -353,8 +353,8 @@ python3 -B crates/romacs-vm-gui/harness/perfbench/perfbench.py --romacs BINARY -
 ### Interactive Responsiveness & Session Operations (GUI)
 
 Measured under headless `labwc` (1280×900).  "UI freeze" is the longest gap
-between ticks of a 5 ms main-loop timer (a 60 Hz frame is 16.7 ms).  Every
-interactive operation below keeps Romacs under a single frame (`<= 12.8 ms`).
+between ticks of a 5 ms main-loop timer. Across the UI freeze rows below,
+the largest gap in Romacs was **12.8 ms**. A 60 Hz frame lasts 16.7 ms.
 
 | Workload | Romacs | GNU Emacs | Speedup (wall) | Instr (R/G) |
 | --- | ---: | ---: | ---: | ---: |
@@ -460,7 +460,8 @@ with sub-millisecond query latency.)*
 Romacs's bytecode VM (compiled store, no JIT yet) against GNU `.elc` bytecode
 and GNU native compilation (`libgccjit`).  20 of 22 members ran on both
 engines (`elb-bytecomp` skipped for missing `read-positioning-symbols`;
-`elb-scroll` skipped for missing `elb-scroll-entry`).
+`elb-scroll` skipped for missing `elb-scroll-entry`).  We report the median ratio because
+very short native runs such as `fibn` and `fibn-rec` skew the mean.
 
 | Member | Romacs | GNU `.elc` | GNU native | R / `.elc` wall (instr) | R / native wall |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -527,7 +528,7 @@ btrfs).  Even on 2011 mobile hardware, `keep-lines` UI freeze drops from
 | Workload | Romacs | GNU Emacs | Speedup (wall) | Instr (R/G) |
 | --- | ---: | ---: | ---: | ---: |
 | `syntax-ppss` `xdisp.c` (`c-ts-mode`, 10 edits) | **1.48 ms** | 257 ms | **173×** | `0.004×` |
-| `undo keep-lines` 23.4 MB (20K Occur markers) | **946 ms** | timeout (>45 s) | **>48×** | — |
+| `undo keep-lines` 23.4 MB (20K Occur markers) | **946 ms** | timeout (>45 s) | **>47×** | — |
 | `syntax-ppss` `fileio.c` (`c-ts-mode`, 10 edits) | **1.00 ms** | 46.3 ms | **46×** | `0.01×` |
 | `undo flush-lines` 23.4 MB (20K Occur markers) | **753 ms** | 12.6 s | **17×** | `0.31×` |
 | `keep-lines` 23.4 MB plain | **1.14 s** | 13.4 s | **12×** | `0.07×` |

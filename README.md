@@ -44,8 +44,12 @@ It's an independent downstream fork, currently in developer preview. Go check it
 <details>
 <summary>Installation details and uninstall instructions</summary>
 
-The installer checks the download against `SHA256SUMS`, installs under
-`~/.local`, and asks before using `sudo` to add missing system libraries.
+The installer checks `SHA256SUMS` and installs under `~/.local`.
+By default it asks before using `sudo` for missing tools, libraries
+or Arch's optional `cef` package. The built-in browser needs CEF.
+Use `--no-cef` to skip it or `--with-cef` to request it. If needed,
+the installer downloads and verifies a user-local copy.
+
 On aarch64, startup world images require a 47- or 48-bit VA kernel.
 On kernels with fewer address bits, Romacs boots from source.
 
