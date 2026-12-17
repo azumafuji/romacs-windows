@@ -1,13 +1,14 @@
 # Romacs
 
-**An Emacs Lisp machine. Scales to infinity and beyond. RAM permitting.**
+**An Emacs Lisp machine. Scales to infinity and beyond.**
 
 [Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#benchmarks) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
-While Emacs Lisp [counts to 1,200,000,000](crates/romacs-vm-gui/tests/responsive_input.rs),
-hit `C-x C-f`, edit another file and save it.
+I see no reason why evaluating Lisp should interrupt Mozart.
+
+`C-x o`
 
 ## Benchmarks
 
