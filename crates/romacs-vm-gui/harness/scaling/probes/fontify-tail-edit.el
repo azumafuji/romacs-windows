@@ -30,7 +30,7 @@
                       (state (romacs-fontify--new-state 1 snap nil)))
                  (setq romacs-fontify--state state)
                  (puthash 1 buf romacs-fontify--jobs)
-                 (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+                 (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
                  (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
                  (cl-letf (((symbol-function 'isolate-send)
                             (lambda (_dest msg) (romacs-fontify--receive nil msg))))

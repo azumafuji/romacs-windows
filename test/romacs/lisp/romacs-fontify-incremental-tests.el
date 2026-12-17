@@ -168,7 +168,8 @@
 
 (ert-deftest romacs-fontify-inc-boundary-line-and-escape-back-up ()
   (with-temp-buffer
-    (let* ((block romacs-fontify--block)
+    (let* ((romacs-fontify-isolate-size 1)
+           (block romacs-fontify--block)
            (line-prefix (concat (make-string (- block 10) ?\n) "(defun abcd"))
            (line-suffix "efgh () t)\n(defun z () 1)\n"))
       (insert line-prefix line-suffix)
@@ -184,7 +185,7 @@
         (aset state 5 t)
         (aset state 7 (length blocks))
         (setq romacs-fontify--state state)
-        (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+        (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
         (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
         (unwind-protect
             (progn
@@ -195,7 +196,8 @@
 
 (ert-deftest romacs-fontify-inc-multiline-prop-in-worker-block-backs-up ()
   (with-temp-buffer
-    (let ((block romacs-fontify--block))
+    (let ((romacs-fontify-isolate-size 1)
+          (block romacs-fontify--block))
       (insert (make-string (* 3 block) ?\n))
       (let ((emacs-lisp-mode-hook (remq #'ert--activate-font-lock-keywords emacs-lisp-mode-hook)))
         (emacs-lisp-mode))
@@ -213,7 +215,7 @@
         (aset state 5 t)
         (aset state 7 3)
         (setq romacs-fontify--state state)
-        (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+        (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
         (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
         (unwind-protect
             (progn
@@ -228,7 +230,8 @@
 
 (ert-deftest romacs-fontify-inc-incomplete-and-stale-responses-guarded ()
   (with-temp-buffer
-    (let ((block romacs-fontify--block))
+    (let ((romacs-fontify-isolate-size 1)
+          (block romacs-fontify--block))
       (insert (make-string (* 3 block) ?\n))
       (let ((emacs-lisp-mode-hook (remq #'ert--activate-font-lock-keywords emacs-lisp-mode-hook)))
         (emacs-lisp-mode))
@@ -242,7 +245,7 @@
               (aset (aref state 4) 0 (list [] [] nil '(face)))
               (setq romacs-fontify--state state)
               (puthash 41 (current-buffer) romacs-fontify--jobs)
-              (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+              (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
               (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
               (goto-char (* 2 block))
               (insert "a")
@@ -259,7 +262,7 @@
                    (state (romacs-fontify--new-state 42 snap nil blocks 2 2)))
               (setq romacs-fontify--state state)
               (puthash 42 (current-buffer) romacs-fontify--jobs)
-              (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+              (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
               (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
               ;; Stale block index < FROM-BLOCK is rejected.
               (romacs-fontify--receive nil (list 'romacs-fontify 42 (aref state 3) 1 (1+ block)
@@ -281,7 +284,8 @@
 (ert-deftest romacs-fontify-inc-setup-silent-edit-and-c-mode-guards ()
   ;; Setup change, syntax change, snapshot-invalidate, silent edit, and semantic mode.
   (with-temp-buffer
-    (let ((block romacs-fontify--block))
+    (let ((romacs-fontify-isolate-size 1)
+          (block romacs-fontify--block))
       (insert (make-string (* 3 block) ?\n))
       (let ((emacs-lisp-mode-hook (remq #'ert--activate-font-lock-keywords emacs-lisp-mode-hook)))
         (emacs-lisp-mode))
@@ -296,7 +300,7 @@
                     (aset state 5 t)
                     (aset state 7 (length (aref state 4)))
                     (setq romacs-fontify--state state)
-                    (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+                    (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
                     (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
                     (goto-char (- (point-max) 10))
                     (insert "z")
@@ -344,7 +348,7 @@
                   (aset state 5 t)
                   (aset state 7 (length (aref state 4)))
                   (setq romacs-fontify--state state)
-                  (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+                  (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
                   (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
                   (goto-char (- (point-max) 10))
                   (insert "q")
@@ -353,7 +357,8 @@
   ;; Classic C mode always falls back to full invalidation.
   (require 'cc-mode)
   (with-temp-buffer
-    (let ((block romacs-fontify--block))
+    (let ((romacs-fontify-isolate-size 1)
+          (block romacs-fontify--block))
       (insert (make-string (* 3 block) ?\n))
       (c-mode)
       (let ((noninteractive nil)) (font-lock-mode 1))
@@ -365,7 +370,7 @@
         (aset state 5 t)
         (aset state 7 (length (aref state 4)))
         (setq romacs-fontify--state state)
-        (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+        (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
         (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
         (unwind-protect
             (progn
@@ -377,7 +382,8 @@
 
 (ert-deftest romacs-fontify-inc-bounded-backward-scan-falls-back ()
   (with-temp-buffer
-    (let ((block romacs-fontify--block))
+    (let ((romacs-fontify-isolate-size 1)
+          (block romacs-fontify--block))
       (insert (make-string (* 5 block) ?a))
       (let ((emacs-lisp-mode-hook (remq #'ert--activate-font-lock-keywords emacs-lisp-mode-hook)))
         (emacs-lisp-mode))
@@ -392,7 +398,7 @@
         (aset state 5 t)
         (aset state 7 (length (aref state 4)))
         (setq romacs-fontify--state state)
-        (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+        (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
         (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
         (unwind-protect
             (progn
@@ -452,6 +458,67 @@
         (when (buffer-live-p clone) (kill-buffer clone))
         (with-current-buffer buf (romacs-fontify--drop))
         (kill-buffer buf)))))
+
+(ert-deftest romacs-fontify-inc-after-change-inhibited-edit-drops-prefix ()
+  (romacs-fontify-inc-tests--with-worker-env
+    (let ((buf (romacs-fontify-inc-tests--setup-elisp-buf (romacs-fontify-inc-tests--make-elisp 26000)))
+          (sneak (lambda (&rest _)
+                   (let ((inhibit-modification-hooks t))
+                     (save-excursion (goto-char (point-min)) (insert ";"))))))
+      (unwind-protect
+          (with-current-buffer buf
+            (romacs-fontify-inc-tests--run-job buf)
+            ;; Earlier depth-0 after-change hook edits pos 1 while hooks inhibited during tail edit.
+            (add-hook 'after-change-functions sneak nil t)
+            (goto-char (- (point-max) 20))
+            (insert " ")
+            (remove-hook 'after-change-functions sneak t)
+            (should-not romacs-fontify--state)
+            (romacs-fontify-inc-tests--run-job buf)
+            (let ((blocks (romacs-fontify--covering (point-min) (point-max))))
+              (should blocks)
+              (romacs-fontify--apply (point-min) (point-max) blocks)
+              (should (equal (romacs-fontify-inc-tests--runs buf)
+                             (romacs-fontify-inc-tests--reference-runs
+                              (buffer-substring-no-properties (point-min) (point-max))
+                              #'emacs-lisp-mode)))))
+        (with-current-buffer buf (romacs-fontify--drop))
+        (kill-buffer buf)))))
+
+(ert-deftest romacs-fontify-inc-releases-snapshot-and-drops-below-threshold ()
+  (with-temp-buffer
+    (let ((romacs-fontify-isolate-size 65536)
+          (block romacs-fontify--block))
+      ;; 2 MiB buffer above threshold.
+      (insert (make-string (* 2 1024 1024) ?\n))
+      (let ((emacs-lisp-mode-hook (remq #'ert--activate-font-lock-keywords emacs-lisp-mode-hook)))
+        (emacs-lisp-mode))
+      (let ((noninteractive nil)) (font-lock-mode 1))
+      (font-lock-set-defaults)
+      (let* ((snap (buffer-snapshot))
+             (state (romacs-fontify--new-state 80 snap nil))
+             (blocks (aref state 4)))
+        (dotimes (i (length blocks))
+          (aset blocks i (list [] [] nil '(face))))
+        (aset state 5 t)
+        (aset state 7 (length blocks))
+        (setq romacs-fontify--state state)
+        (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
+        (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
+        (unwind-protect
+            (progn
+              ;; Tail edit above threshold retains prefix and releases obsolete frozen snapshot.
+              (should (buffer-snapshot-p (aref romacs-fontify--state 1)))
+              (goto-char (- (point-max) 100))
+              (insert "x")
+              (should romacs-fontify--state)
+              (should-not (buffer-snapshot-p (aref romacs-fontify--state 1)))
+              (should (romacs-fontify--covering 1 block))
+              ;; Shrink multi-MiB buffer down to 24 KiB (< 65536 threshold): drops entire state.
+              (delete-region (+ 1 (* 24 1024)) (point-max))
+              (should (= (buffer-size) (* 24 1024)))
+              (should-not romacs-fontify--state))
+          (romacs-fontify--drop))))))
 
 (provide 'romacs-fontify-incremental-tests)
 ;;; romacs-fontify-incremental-tests.el ends here

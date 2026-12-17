@@ -5,43 +5,27 @@
 
 ;;; Commentary:
 
-;; A large buffer a window shows is fontified ahead of redisplay in a
-;; worker isolate (lisp/vm/isolate.el) from a snapshot of its text, once
-;; the session idles after a window first shows it: the worker
-;; runs the buffer's major mode on its own copy, turns on Font Lock and
-;; calls `jit-lock-function' over it chunk by chunk, as this session's
-;; redisplay would, starting where the window's text ends.  It
-;; streams the text properties that left, block by block, as frozen
-;; messages.  When redisplay here asks Font Lock for a region the worker
-;; has covered, `font-lock-fontify-region' puts the worker's properties
-;; on it instead of fontifying it again, which costs a fraction of a
-;; millisecond where fontifying costs a hundred or more.  Regions the
-;; worker has not reached are fontified here as usual, so nothing ever
-;; waits for the worker.  The worker is retired once its job is done:
-;; fontifying a large buffer leaves it hundreds of megabytes of private
-;; memory, and a new one starts in a fraction of a second.
+;; A large shown buffer is fontified ahead of redisplay in a worker isolate
+;; (lisp/vm/isolate.el) from a snapshot of its text once the session idles.
+;; The worker runs the major mode and `jit-lock-function' chunk by chunk from
+;; where the window ends, streaming text properties block by block.  When
+;; redisplay asks for a covered region, `font-lock-fontify-region' applies the
+;; worker's properties instead of fontifying again; uncovered regions and
+;; non-plain property values (holes) fontify in the session as usual.  The
+;; worker is retired once done.
 ;;
-;; Results apply only while the snapshot is current
-;; (`buffer-snapshot-current-p': the text, the mode, the generation) and
-;; the worker's Font Lock setup is the session's (a fingerprint of the
-;; keywords and region functions, so a user's mode hooks that add
-;; keywords make the buffer fontify here).  In proved Lisp modes
+;; Results apply only while the snapshot/tick is current and the Font Lock
+;; setup matches the fingerprint.  In proved Lisp modes
 ;; (`romacs-fontify--incremental-modes', without semantic highlighting or
-;; custom region extenders), an edit retains finalized prefix blocks
-;; strictly before the edit's backward-safe boundary (backing over lines,
-;; line continuations, `font-lock-multiline', literals, and holes so no
-;; multiline span crosses the prefix boundary) and the idle refill job
-;; fontifies only the dirty tail.  Classic C/C++ modes and any other mode
-;; fall back to full invalidation: `c-found-types' and
-;; `c-fontify-new-found-type' mutate highlighting retroactively across
-;; the whole buffer and a fresh worker lacks prior `c-found-types'
-;; provenance.  A buffer no window shows is never snapshotted: redisplay
-;; fontifies it once shown, as GNU's jit-lock does, and its job starts
-;; then.  GNU's stealth fontification, a user's opt-in
-;; (`jit-lock-stealth-time'), still fontifies hidden buffers in the
-;; session.  Property values that are not plain data (keymaps, functions,
-;; nested lists) are not sent: such a run stays a hole the session
-;; fontifies itself.  ledger/divergences VM2-FONTIFY-ISOLATE.
+;; custom region extenders), an edit keeps finalized prefix blocks strictly
+;; before the backward-safe boundary (lines, escapes, `font-lock-multiline',
+;; literals, holes, and crossing top-level forms), releases the obsolete
+;; frozen snapshot, drops below `romacs-fontify-isolate-size', and refills
+;; only the dirty tail.  Classic C/C++ modes and any other mode fall back to
+;; full invalidation because `c-found-types' and `c-fontify-new-found-type'
+;; invalidate earlier blocks retroactively and fresh workers lack prior type
+;; provenance.  Unshown buffers are never snapshotted (`jit-lock-stealth-time'
+;; still runs in the session).  ledger/divergences VM2-FONTIFY-ISOLATE.
 
 ;;; Code:
 
@@ -112,11 +96,11 @@ frames are drawn the same way while their edits stay within
 than a frame.")
 
 (defvar-local romacs-fontify--state nil
-  "This buffer's worker job: [TOKEN SNAPSHOT FUTURE FINGERPRINT BLOCKS DONE
-SETUP VALID CHARS-TICK FROM-BLOCK BEFORE-OK].
-TOKEN is nil when retaining VALID finalized prefix blocks after an edit;
-BLOCKS holds nil or (PLISTS RUNS HOLES NAMES TOP-INFO) per block;
-BEFORE-OK records that `before-change-functions' saw CHARS-TICK intact.")
+  "Worker job: [TOKEN SNAPSHOT FUTURE FINGERPRINT BLOCKS DONE SETUP VALID
+CHARS-TICK FROM-BLOCK BEFORE-MODIFF].
+When TOKEN is nil (dirty), SNAPSHOT is replaced by (MODE . GENERATION) so
+the obsolete frozen snapshot is released; BLOCKS holds nil or (PLISTS RUNS
+HOLES NAMES TOP-INFO); BEFORE-MODIFF is `buffer-modified-tick' before edit.")
 (defvar-local romacs-fontify--refused nil
   "Non-nil once the worker's Font Lock setup differed from this buffer's.")
 (defvar-local romacs-fontify--timer nil "The idle timer that snapshots this buffer again.")
@@ -172,92 +156,99 @@ session does.")
           (romacs-fontify--syntax (syntax-table)) (romacs-fontify--syntax font-lock-syntax-table)
           (bound-and-true-p elisp-fontify-semantically)))
 
+(defconst romacs-fontify--job-shippable
+  '(lambda (plist)
+     (let ((ok t)
+           (plain (lambda (v)
+                    (or (symbolp v) (numberp v)
+                        (and (stringp v) (null (text-properties-at 0 v))
+                             (null (next-property-change 0 v)))))))
+       (while (and ok plist)
+         (let ((value (nth 1 plist)) (n 0))
+           (if (consp value)
+               (while (and ok value)
+                 (if (and (consp value) (< n 32))
+                     (setq ok (funcall plain (car value)) value (cdr value) n (1+ n))
+                   (setq ok (funcall plain value) value nil)))
+             (setq ok (funcall plain value))))
+         (setq plist (nthcdr 2 plist)))
+       ok))
+  "Worker form: non-nil when PLIST holds only plain shippable property values.")
+
+(defconst romacs-fontify--job-scan
+  '(lambda (from to)
+     (let ((pos from))
+       (while (and pos (< pos to))
+         (setq pos (text-property-not-all pos to 'fontified t))
+         (when pos (jit-lock-function pos)))))
+  "Worker form: fontify unfontified chunks in FROM..TO via `jit-lock-function'.")
+
+(defconst romacs-fontify--job-top-info
+  '(lambda (end limit block)
+     (when (memq major-mode '(emacs-lisp-mode lisp-data-mode lisp-interaction-mode))
+       (let* ((ppss (syntax-ppss end)) (top (or (nth 8 ppss) (car (nth 9 ppss)))))
+         (when top
+           (cons top
+                 (and (null (nth 8 ppss))
+                      (save-excursion
+                        (let* ((bound (min limit (+ end block)))
+                               (target (- (car ppss) (length (nth 9 ppss))))
+                               (_ (syntax-propertize bound))
+                               (res (parse-partial-sexp end bound target nil ppss)))
+                          (and (null (nth 9 res)) (null (nth 8 res)) (point))))))))))
+  "Worker form: enclosing (TOP-START . TOP-END) crossing END in Lisp modes.")
+
+(defconst romacs-fontify--job-emit
+  '(lambda (token fingerprint limit block shippable top-info i)
+     (let ((beg (1+ (* i block))) (table (make-hash-table :test 'equal))
+           end pos plists runs holes)
+       (setq end (min limit (+ beg block)) pos beg)
+       (while (< pos end)
+         (let ((next (next-property-change pos nil end))
+               (props (text-properties-at pos)) kept)
+           (while props
+             (unless (eq (car props) 'fontified)
+               (push (car props) kept) (push (nth 1 props) kept))
+             (setq props (nthcdr 2 props)))
+           (setq kept (nreverse kept))
+           (when kept
+             (if (funcall shippable kept)
+                 (let ((index (gethash kept table)))
+                   (unless index
+                     (setq index (hash-table-count table))
+                     (puthash kept index table)
+                     (push kept plists))
+                   (push pos runs) (push next runs) (push index runs))
+               (push (cons pos next) holes)))
+           (setq pos next)))
+       (isolate-send 'parent (list 'romacs-fontify token fingerprint beg end
+                                   (vconcat (nreverse plists)) (vconcat (nreverse runs))
+                                   (nreverse holes) (funcall top-info end limit block)))))
+  "Worker form: collect and stream block I's text properties to parent.")
+
 (defconst romacs-fontify--job
   `(lambda (snapshot token block start &optional from-block)
      (with-snapshot-buffer snapshot
-       ;; Font Lock through jit-lock, as the session's redisplay runs it;
-       ;; a batch VM would refuse to turn it on.
        (let ((noninteractive nil)) (font-lock-mode 1))
        (unless jit-lock-mode (error "No jit-lock in %s" major-mode))
        (let* ((limit (point-max))
               (count (/ (+ (- limit 1) block -1) block))
               (base (min (max 0 (or from-block 0)) count))
               (fingerprint (funcall ,romacs-fontify--fingerprint))
-              (plain (lambda (value)
-                       (or (symbolp value) (numberp value)
-                           (and (stringp value) (null (text-properties-at 0 value))
-                                (null (next-property-change 0 value))))))
-              (shippable (lambda (plist)
-                           (let ((ok t))
-                             (while (and ok plist)
-                               (let ((value (nth 1 plist)) (n 0))
-                                 (if (consp value)
-                                     (while (and ok value)
-                                       (if (and (consp value) (< n 32))
-                                           (setq ok (funcall plain (car value)) value (cdr value) n (1+ n))
-                                         (setq ok (funcall plain value) value nil)))
-                                   (setq ok (funcall plain value))))
-                               (setq plist (nthcdr 2 plist)))
-                             ok)))
-              ;; Redisplay's walk: fontify the first unfontified chunk, again.
-              (scan (lambda (from to)
-                      (let ((pos from))
-                        (while (and pos (< pos to))
-                          (setq pos (text-property-not-all pos to 'fontified t))
-                          (when pos (jit-lock-function pos))))))
-              (emit (lambda (i)
-                      (let ((beg (1+ (* i block))) (table (make-hash-table :test 'equal))
-                            end pos plists runs holes)
-                        (setq end (min limit (+ beg block)) pos beg)
-                        (while (< pos end)
-                          (let ((next (next-property-change pos nil end))
-                                (props (text-properties-at pos)) kept)
-                            (while props
-                              (unless (eq (car props) 'fontified)
-                                (push (car props) kept) (push (nth 1 props) kept))
-                              (setq props (nthcdr 2 props)))
-                            (setq kept (nreverse kept))
-                            (when kept
-                              (if (funcall shippable kept)
-                                  (let ((index (gethash kept table)))
-                                    (unless index
-                                      (setq index (hash-table-count table))
-                                      (puthash kept index table)
-                                      (push kept plists))
-                                    (push pos runs) (push next runs) (push index runs))
-                                (push (cons pos next) holes)))
-                            (setq pos next)))
-                        (let ((top-info
-                               (when (memq major-mode '(emacs-lisp-mode lisp-data-mode lisp-interaction-mode))
-                                 (let* ((ppss (syntax-ppss end))
-                                        (top (or (nth 8 ppss) (car (nth 9 ppss)))))
-                                   (when top
-                                     (cons top
-                                           (and (null (nth 8 ppss))
-                                                (save-excursion
-                                                  (let* ((bound (min limit (+ end block)))
-                                                         (target (- (car ppss) (length (nth 9 ppss))))
-                                                         (_ (syntax-propertize bound))
-                                                         (res (parse-partial-sexp end bound target nil ppss)))
-                                                    (and (null (nth 9 res)) (null (nth 8 res)) (point)))))))))))
-                          (isolate-send 'parent (list 'romacs-fontify token fingerprint beg end
-                                                      (vconcat (nreverse plists)) (vconcat (nreverse runs))
-                                                      (nreverse holes) top-info))))))
-              ;; A block is final once the chunk after it is fontified: a
-              ;; chunk's fontification reaches back to its line's start.
+              (shippable ,romacs-fontify--job-shippable)
+              (top-info ,romacs-fontify--job-top-info)
+              (scan ,romacs-fontify--job-scan)
+              (emit ,romacs-fontify--job-emit)
               (finish (lambda (i)
                         (funcall scan (1+ (* i block)) (min limit (+ 1 (* (1+ i) block) jit-lock-chunk-size)))
-                        (funcall emit i))))
+                        (funcall emit token fingerprint limit block shippable top-info i))))
          (when (< base count)
-           (let* ((first (min (max base (/ (- start 1) block)) (1- count)))
-                  (i first))
+           (let* ((first (min (max base (/ (- start 1) block)) (1- count))) (i first))
              (while (< i count) (funcall finish i) (setq i (1+ i)))
              (setq i base)
              (while (< i first) (funcall finish i) (setq i (1+ i)))
-             ;; The block where the walk began saw the wrap last.
-             (when (> first base) (funcall emit first))
-             ;; What fontification found later unfontifies text it already
-             ;; fontified (cc-mode's new types): redisplay would come back to it.
+             (when (> first base)
+               (funcall emit token fingerprint limit block shippable top-info first))
              (let ((round 0) again)
                (while (and (< round 3)
                            (progn
@@ -363,7 +354,7 @@ has, never in a pause between keys."
                    (isolate-error nil))))
     (when future
       (puthash token buffer romacs-fontify--jobs)
-      (add-hook 'before-change-functions #'romacs-fontify--before-change nil t)
+      (add-hook 'before-change-functions #'romacs-fontify--before-change 90 t)
       (add-hook 'after-change-functions #'romacs-fontify--changed 90 t)
       (add-hook 'kill-buffer-hook #'romacs-fontify--drop nil t)
       (add-hook 'change-major-mode-hook #'romacs-fontify--drop nil t)
@@ -426,20 +417,13 @@ worker's."
   (setq romacs-fontify--refused t))
 
 (defun romacs-fontify--setup-current-p (state)
-  "Whether the current buffer's Font Lock setup is still the one STATE's
-fingerprint matched: the same objects and syntax, or ones with the same
-digest."
+  "Whether the current buffer's Font Lock setup still matches STATE."
   (or (let ((then (aref state 6)))
-        (and (eq (aref then 0) font-lock-keywords)
-             (eq (aref then 1) font-lock-keywords-case-fold-search)
-             (eq (aref then 2) font-lock-keywords-only)
-             (eq (aref then 3) font-lock-fontify-region-function)
-             (eq (aref then 4) font-lock-extend-region-functions)
-             (eq (aref then 5) font-lock-extra-managed-props)
-             (eq (aref then 6) syntax-propertize-function)
-             (eq (aref then 7) font-lock-syntactic-face-function)
-             (eq (aref then 8) jit-lock-chunk-size)
-             (eq (aref then 11) (bound-and-true-p elisp-fontify-semantically))
+        (and (eq (aref then 0) font-lock-keywords) (eq (aref then 1) font-lock-keywords-case-fold-search)
+             (eq (aref then 2) font-lock-keywords-only) (eq (aref then 3) font-lock-fontify-region-function)
+             (eq (aref then 4) font-lock-extend-region-functions) (eq (aref then 5) font-lock-extra-managed-props)
+             (eq (aref then 6) syntax-propertize-function) (eq (aref then 7) font-lock-syntactic-face-function)
+             (eq (aref then 8) jit-lock-chunk-size) (eq (aref then 11) (bound-and-true-p elisp-fontify-semantically))
              (romacs-fontify--syntax-same-p (aref then 9) (syntax-table))
              (romacs-fontify--syntax-same-p (aref then 10) font-lock-syntax-table)))
       (and (equal (romacs-fontify-fingerprint) (aref state 3))
@@ -469,15 +453,11 @@ digest."
       (let ((hole (car holes)))
         (when (and (<= (car hole) pos) (< pos (cdr hole))) (setq in-hole (car hole))))
       (setq holes (cdr holes)))
-    (if in-hole
-        (cons 'hole in-hole)
-      (let* ((plists (nth 0 block)) (runs (nth 1 block))
-             (low 0) (high (/ (length runs) 3)))
+    (if in-hole (cons 'hole in-hole)
+      (let* ((plists (nth 0 block)) (runs (nth 1 block)) (low 0) (high (/ (length runs) 3)))
         (while (< low high)
           (let ((mid (/ (+ low high) 2)))
-            (if (<= (aref runs (+ (* 3 mid) 1)) pos)
-                (setq low (1+ mid))
-              (setq high mid))))
+            (if (<= (aref runs (+ (* 3 mid) 1)) pos) (setq low (1+ mid)) (setq high mid))))
         (let ((i (* 3 low)))
           (when (and (< i (length runs)) (<= (aref runs i) pos))
             (list (aref runs i) (aref runs (1+ i)) (aref plists (aref runs (+ i 2))))))))))
@@ -567,15 +547,23 @@ crosses block VALID-1 into EDIT-POS; fall back to 0 past two step-backs."
            (setq fns (cdr fns)))
          ok)))
 
+(defun romacs-fontify--meta-current-p (ref)
+  "Non-nil if REF (a buffer snapshot or (MODE . GENERATION)) matches this buffer."
+  (if (buffer-snapshot-p ref)
+      (and (= (snapshot-begin ref) 1)
+           (eq major-mode (snapshot-mode ref))
+           (eql buffer-snapshot-generation (snapshot-generation ref)))
+    (and (consp ref)
+         (eq major-mode (car ref))
+         (eql buffer-snapshot-generation (cdr ref)))))
+
 (defun romacs-fontify--can-retain-p (state)
   "Non-nil if STATE holds finalized prefix blocks eligible for retention."
-  (let ((snapshot (aref state 1)))
-    (and (> (aref state 7) 0)
-         (romacs-fontify--incremental-mode-p)
-         (= (snapshot-begin snapshot) 1)
-         (eq major-mode (snapshot-mode snapshot))
-         (eql buffer-snapshot-generation (snapshot-generation snapshot))
-         (romacs-fontify--setup-current-p state))))
+  (and (> (aref state 7) 0)
+       (>= (buffer-size) romacs-fontify-isolate-size)
+       (romacs-fontify--incremental-mode-p)
+       (romacs-fontify--meta-current-p (aref state 1))
+       (romacs-fontify--setup-current-p state)))
 
 (defun romacs-fontify--clear-tail (blocks from)
   "Set entries of BLOCKS at indices >= FROM to nil."
@@ -588,9 +576,15 @@ crosses block VALID-1 into EDIT-POS; fall back to 0 past two step-backs."
     (while (and (< i n) (aref blocks i)) (setq i (1+ i)))
     i))
 
+(defun romacs-fontify--expected-tick (before-modiff beg end old-len)
+  "Expected `buffer-chars-modified-tick' after one edit from BEFORE-MODIFF."
+  (when (and (integerp before-modiff) (integerp beg) (integerp end) (integerp old-len)
+             (>= end beg) (>= old-len 0))
+    (let ((len (+ old-len (- end beg))))
+      (+ before-modiff (if (zerop len) 1 (1+ (logb len)))))))
+
 (defun romacs-fontify--invalidate-tail (state beg)
-  "Keep STATE's valid prefix before BEG, stop any active job, and schedule
-a refill."
+  "Keep STATE's valid prefix before BEG, release obsolete snapshot, and refill."
   (let* ((old-valid (aref state 7))
          (blocks (aref state 4))
          (new-valid (save-restriction
@@ -599,29 +593,34 @@ a refill."
                         (let* ((pos (romacs-fontify--backward-pos blocks old-valid beg))
                                (dirty (min old-valid (/ (1- pos) romacs-fontify--block))))
                           (romacs-fontify--clean-boundary blocks dirty pos))))))
-    (if (zerop new-valid)
+    (if (or (zerop new-valid) (< (buffer-size) romacs-fontify-isolate-size))
         (romacs-fontify--drop t)
       (romacs-fontify--stop-job state)
+      (let ((ref (aref state 1)))
+        (when (buffer-snapshot-p ref)
+          (aset state 1 (cons (snapshot-mode ref) (snapshot-generation ref)))))
       (aset state 7 new-valid)
       (aset state 8 (buffer-chars-modified-tick))
       (romacs-fontify--schedule-retry))))
 
 (defun romacs-fontify--before-change (&rest _)
-  "Verify no untracked text change occurred before this edit."
+  "Record `buffer-modified-tick' if no untracked change occurred, else drop."
   (let ((state romacs-fontify--state))
     (when state
       (if (= (buffer-chars-modified-tick) (aref state 8))
-          (aset state 10 t)
+          (aset state 10 (buffer-modified-tick))
         (romacs-fontify--drop t)))))
 
-(defun romacs-fontify--changed (&optional beg _end _old-len)
-  "After a change at BEG: retain safe prefix blocks or drop, and refill later."
+(defun romacs-fontify--changed (&optional beg end old-len)
+  "After a change at BEG..END (OLD-LEN): retain safe prefix or drop."
   (let ((state romacs-fontify--state))
     (when state
-      (let ((before-ok (aref state 10)))
+      (let ((before-modiff (aref state 10))
+            (tick (buffer-chars-modified-tick)))
         (aset state 10 nil)
-        (when (/= (buffer-chars-modified-tick) (aref state 8))
-          (if (and before-ok (integerp beg) (romacs-fontify--can-retain-p state))
+        (when (/= tick (aref state 8))
+          (if (and (eql tick (romacs-fontify--expected-tick before-modiff beg end old-len))
+                   (romacs-fontify--can-retain-p state))
               (romacs-fontify--invalidate-tail state beg)
             (romacs-fontify--drop t)))))))
 
@@ -688,24 +687,27 @@ it again where it already did."
             (with-silent-modifications (put-text-property beg end 'fontified nil))))
         (aset blocks index (list plists runs (thaw (nth 7 message)) names (thaw (nth 8 message))))))))
 
+(defun romacs-fontify--state-offset (state)
+  "Position offset of STATE's snapshot (0 when released or starting at 1)."
+  (let ((ref (aref state 1)))
+    (if (buffer-snapshot-p ref) (1- (snapshot-begin ref)) 0)))
+
 (defun romacs-fontify--state-current-p (state)
   "Whether STATE can serve cached blocks for the current buffer now."
   (if (aref state 0)
       (and (buffer-snapshot-current-p (aref state 1) (current-buffer))
            (or (romacs-fontify--setup-current-p state)
                (progn (romacs-fontify--refuse) nil)))
-    (let ((snapshot (aref state 1)))
-      (and (> (aref state 7) 0)
-           (cond ((not (and (= (buffer-chars-modified-tick) (aref state 8))
-                            (eq major-mode (snapshot-mode snapshot))
-                            (eql buffer-snapshot-generation (snapshot-generation snapshot))
-                            (= (snapshot-begin snapshot) 1)))
-                  (romacs-fontify--drop t) nil)
-                 ((not (romacs-fontify--setup-current-p state))
-                  (romacs-fontify--refuse) nil)
-                 ((not (romacs-fontify--incremental-mode-p))
-                  (romacs-fontify--drop t) nil)
-                 (t t))))))
+    (and (> (aref state 7) 0)
+         (cond ((not (and (>= (buffer-size) romacs-fontify-isolate-size)
+                          (= (buffer-chars-modified-tick) (aref state 8))
+                          (romacs-fontify--meta-current-p (aref state 1))))
+                (romacs-fontify--drop t) nil)
+               ((not (romacs-fontify--setup-current-p state))
+                (romacs-fontify--refuse) nil)
+               ((not (romacs-fontify--incremental-mode-p))
+                (romacs-fontify--drop t) nil)
+               (t t)))))
 
 (defun romacs-fontify--covering (beg end)
   "The blocks of results covering BEG..END in the current buffer, in order,
@@ -713,7 +715,7 @@ each (BLOCK-BEG PLISTS RUNS HOLES NAMES), or nil unless all of it is
 covered and current."
   (let ((state romacs-fontify--state))
     (when (and state (< beg end) (romacs-fontify--state-current-p state))
-      (let* ((offset (1- (snapshot-begin (aref state 1))))
+      (let* ((offset (romacs-fontify--state-offset state))
              (from (- beg offset)) (to (- end offset))
              (blocks (aref state 4))
              (limit-blocks (if (aref state 0) (length blocks) (aref state 7)))
@@ -733,7 +735,7 @@ covered and current."
 (defun romacs-fontify--apply (beg end blocks)
   "Put BLOCKS' properties on BEG..END: each block's properties replace the
 ones it names there."
-  (let ((offset (1- (snapshot-begin (aref romacs-fontify--state 1)))))
+  (let ((offset (romacs-fontify--state-offset romacs-fontify--state)))
     (with-silent-modifications
       (dolist (block blocks)
         (let* ((block-beg (car block))
