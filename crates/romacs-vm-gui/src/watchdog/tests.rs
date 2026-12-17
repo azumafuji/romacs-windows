@@ -238,13 +238,18 @@ fn the_last_take_records_a_stall_that_ended_since_the_last_look() {
 fn a_late_cooperative_answer_for_another_span_is_dropped() {
     let _guard = lock_tests();
     let g1 = romacs_vm::host::inspect_raise();
-    let mut stall = Stall { since: 1_000, asked: Some(g1), asked_in: Some("lisp"), ..Stall::default() };
+    let mut stall = Stall { since: 1_000, requests: 1, asked: Some(g1), asked_in: Some("lisp"), ..Stall::default() };
+    let report = |stall: &Stall| serde_json::from_str::<serde_json::Value>(&record(stall, 1_000, false, None)).unwrap();
+    assert_eq!(report(&stall)["sample_missing"], "no-answer-yet");
     romacs_vm::host::set_span(2_000);
     romacs_vm::host::inspect_publish(g1, r#"{"frames":[{"fn":"next-cmd"}]}"#.into());
     stall.collect();
     assert!(stall.samples.is_empty(), "reply from span 2000 must not blame span 1000");
     assert!(stall.asked.is_none());
 
+    assert_eq!(report(&stall)["sample_missing"], "other-span");
+    assert_eq!(report(&stall)["sample_answers"], 0);
+    stall.requests += 1;
     let g2 = romacs_vm::host::inspect_raise();
     stall.asked = Some(g2);
     stall.asked_in = Some("lisp");
@@ -254,6 +259,11 @@ fn a_late_cooperative_answer_for_another_span_is_dropped() {
     romacs_vm::host::set_span(0);
     assert_eq!(stall.samples, vec![vec!["own-cmd".to_owned()]]);
     assert_eq!(stall.sample_info[0]["in"], "lisp");
+    let line = report(&stall);
+    assert_eq!(line["span"], 1_000);
+    assert_eq!(line["sample_requests"], 2);
+    assert_eq!(line["sample_answers"], 1);
+    assert!(line.get("sample_missing").is_none());
 }
 
 /// A stall going on is said at 10 s, 30 s, then each minute.
@@ -394,4 +404,22 @@ fn cpu_last_advances_only_when_a_sample_is_committed() {
     stall.commit(vec!["fn".into()], serde_json::json!({"at_ms": 500, "in": "lisp"}), Some(Duration::from_millis(350)));
     assert_eq!(stall.cpu_last, Some(Duration::from_millis(350)));
     assert_eq!(stall.sample_info[0]["cpu_ms"], 250);
+}
+
+#[test]
+fn keep_samples_until_the_evaluator_queues_the_ended_span() {
+    let _guard = lock_tests();
+    let since = 123;
+    let mut stall = Some(Stall { since, samples: vec![vec!["work".into()]], ..Stall::default() });
+    let mut busy = busy::Watch::NONE;
+    SINCE.store(0, Ordering::Relaxed);
+    assert!(running(&mut stall, &mut busy, 0, span::read_at(456)).is_none());
+    ENDED.lock().unwrap().push_back(ended_at(since, 456, 0));
+    let mut ready = take_ended(&mut stall, || None);
+    assert!(stall.is_none());
+    assert_eq!(ready.pop().unwrap().watched.unwrap().samples[0], ["work"]);
+    let ended = ended_at(789, 900, 0);
+    let line: serde_json::Value = serde_json::from_str(&record(&Stall::default(), 111, false, Some(&ended))).unwrap();
+    assert_eq!(line["span"], 789);
+    assert_eq!(line["sample_missing"], "no-watch-tick");
 }

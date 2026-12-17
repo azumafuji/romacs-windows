@@ -21,7 +21,28 @@ use super::sys;
 static INSPECT_ENABLED: AtomicBool = AtomicBool::new(false);
 static INSPECT_REQUESTED: AtomicU64 = AtomicU64::new(0);
 static INSPECT_SERVED: AtomicU64 = AtomicU64::new(0);
-static INSPECT_SLOT: Mutex<Option<InspectSnapshot>> = Mutex::new(None);
+static INSPECT_SLOT: Mutex<Slot> = Mutex::new(Slot { snapshot: None, first: 0, last: 0 });
+
+/// The most recent uninterrupted run of watchdog request generations.
+/// A gap means a client or SIGUSR2 asked for a stored snapshot. The
+/// signal handler itself only increments `INSPECT_REQUESTED`.
+struct Slot {
+    snapshot: Option<InspectSnapshot>,
+    first: u64,
+    last: u64,
+}
+
+impl Slot {
+    fn watch(&mut self, generation: u64) {
+        if self.last == 0 || generation != self.last + 1 { self.first = generation; }
+        self.last = generation;
+    }
+
+    fn watchdog_only(&self, served: u64, generation: u64) -> bool {
+        served < generation && served + 1 >= self.first && generation <= self.last
+    }
+}
+
 static INSPECT_LISTENER: Mutex<Option<InspectListener>> = Mutex::new(None);
 /// How long a client waits for the evaluator's next safe point.
 const INSPECT_WAIT: Duration = Duration::from_secs(2);
@@ -137,7 +158,8 @@ thread_local! {
 static INSPECT_WATCHED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the calling thread is the watched evaluator thread (`blocking::evaluator_here`).
-pub(super) fn is_watched_evaluator() -> bool {
+// HOST(pure): compares an in-process evaluator token with the current thread's token
+pub(crate) fn is_watched_evaluator() -> bool {
     let target = INSPECT_TARGET.load(Ordering::Relaxed);
     INSPECT_WATCHED.load(Ordering::Relaxed) && target != 0 && INSPECT_HERE.with(Cell::get) == target
 }
@@ -196,7 +218,7 @@ pub fn inspect_enable(on: bool) {
 #[cfg(test)]
 #[must_use]
 pub fn inspect_answer() -> Option<String> {
-    inspect_lock(&INSPECT_SLOT).as_ref().map(|snapshot| snapshot.json.to_string())
+    inspect_lock(&INSPECT_SLOT).snapshot.as_ref().map(|snapshot| snapshot.json.to_string())
 }
 
 /// The stall watchdog watches the calling thread, the evaluator's: it
@@ -282,14 +304,17 @@ pub fn stall_sample_cpu() -> Option<Duration> {
 /// the target's evaluator to answer at its next safe point: its generation.
 // HOST(pure): raises a request between this process's threads: no host access
 pub fn inspect_raise() -> u64 {
-    INSPECT_REQUESTED.fetch_add(1, Ordering::SeqCst) + 1
+    let mut slot = inspect_lock(&INSPECT_SLOT);
+    let generation = INSPECT_REQUESTED.fetch_add(1, Ordering::SeqCst) + 1;
+    slot.watch(generation);
+    generation
 }
 
 /// The newest answer, once it answers GENERATION or a later request.
 // HOST(pure): reads the inspection state between this process's threads
 #[must_use]
 pub fn inspect_answer_since(generation: u64) -> Option<InspectAnswer> {
-    inspect_lock(&INSPECT_SLOT).as_ref().filter(|s| s.generation >= generation)
+    inspect_lock(&INSPECT_SLOT).snapshot.as_ref().filter(|s| s.generation >= generation)
         .map(|s| InspectAnswer { json: s.json.to_string(), span: s.span, at: s.at, cpu: s.cpu })
 }
 
@@ -344,15 +369,18 @@ pub fn inspect_generation() -> u64 {
     INSPECT_REQUESTED.load(Ordering::SeqCst)
 }
 
-/// Publish JSON as the answer to GENERATION, then queue it for the store.
+/// Publish JSON as the answer to GENERATION, storing explicit inspections only.
 // HOST(pure): in-process: hands a snapshot to this process's own inspect listener, which a client
 // reads off the mutator, as a debugger reads memory: an observation of the turn, never its effect
 pub fn inspect_publish(generation: u64, json: String) {
     let snapshot = InspectSnapshot {
         generation, at: Instant::now(), span: blocking::current_span(), cpu: stall_sample_cpu(), json: json.into(),
     };
-    *inspect_lock(&INSPECT_SLOT) = Some(snapshot.clone());
-    INSPECT_SERVED.store(generation, Ordering::SeqCst);
+    let mut slot = inspect_lock(&INSPECT_SLOT);
+    slot.snapshot = Some(snapshot.clone());
+    let previous = INSPECT_SERVED.swap(generation, Ordering::SeqCst);
+    if slot.watchdog_only(previous, generation) { return; }
+    drop(slot);
     if let Some(store) = inspect_lock(&INSPECT_LISTENER).as_ref().and_then(|listener| listener.store.as_ref()) {
         store.push(snapshot);
     }
@@ -360,9 +388,17 @@ pub fn inspect_publish(generation: u64, json: String) {
 
 fn inspect_reply(answered: bool) -> String {
     let status = if answered { r#""status":"ok""# } else { r#""status":"busy","detail":"no safe point""# };
-    match &*inspect_lock(&INSPECT_SLOT) {
-        Some(s) => format!(r#"{{"v":1,{status},"generation":{},"age_ms":{},"snapshot":{}}}"#, s.generation, s.at.elapsed().as_millis(), s.json),
-        None => format!(r#"{{"v":1,{status},"snapshot":null}}"#),
+    let current = if answered { String::new() } else {
+        let span = blocking::current_span();
+        let native = crate::stall_sample::current_native();
+        let state = stall_sample_state();
+        let call = blocking::blocking_now().filter(|call| call.span == span).map(|call| call.api);
+        let observation = serde_json::json!({"native": native, "scheduler": state, "host_call": call, "span": span});
+        if blocking::current_span() == span { format!(r#","observed":{observation}"#) } else { String::new() }
+    };
+    match &inspect_lock(&INSPECT_SLOT).snapshot {
+        Some(s) => format!(r#"{{"v":1,{status}{current},"generation":{},"age_ms":{},"snapshot":{}}}"#, s.generation, s.at.elapsed().as_millis(), s.json),
+        None => format!(r#"{{"v":1,{status}{current},"snapshot":null}}"#),
     }
 }
 
@@ -404,8 +440,11 @@ fn inspect_serve(mut stream: std::os::unix::net::UnixStream, stop: &AtomicBool) 
     let Some((line, length)) = inspect_line(&mut stream, Instant::now() + INSPECT_IO) else { return };
     if &line[..length] != b"inspect\n" { return; }
     let generation = INSPECT_REQUESTED.fetch_add(1, Ordering::SeqCst) + 1;
+    // A watched evaluator between spans is waiting for input. The
+    // inspector does not deliver input and cannot make it reach a poll.
     let deadline = Instant::now() + INSPECT_WAIT;
     while INSPECT_SERVED.load(Ordering::SeqCst) < generation && Instant::now() < deadline && !stop.load(Ordering::SeqCst) {
+        if INSPECT_WATCHED.load(Ordering::SeqCst) && blocking::current_span() == 0 { break; }
         std::thread::sleep(Duration::from_millis(2));
     }
     let mut reply = inspect_reply(INSPECT_SERVED.load(Ordering::SeqCst) >= generation);
@@ -534,6 +573,60 @@ pub fn inspect_stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_reply_separates_the_current_phase_from_the_last_snapshot() {
+        use crate::stall_sample::{Phase, current_native};
+        if !crate::alone_tests::in_child() { return; }
+        inspect_watch();
+        blocking::set_span(1);
+        let generation = inspect_raise();
+        inspect_publish(generation, r#"{"frames":[]}"#.into());
+        blocking::set_span(2);
+        for (phase, name) in [(Phase::Layout, "<layout>"), (Phase::Compile, "<compile>"), (Phase::LiveImage, "<live-image>")] {
+            let _guard = phase.enter();
+            let reply: serde_json::Value = serde_json::from_str(&inspect_reply(false)).unwrap();
+            assert_eq!(reply["status"], "busy");
+            assert_eq!(reply["observed"]["native"], name);
+            assert_eq!(reply["observed"]["span"], 2);
+            assert_eq!(reply["generation"], generation);
+            assert_eq!(reply["snapshot"]["frames"], serde_json::json!([]));
+        }
+        assert!(current_native().is_none());
+        let reply: serde_json::Value = serde_json::from_str(&inspect_reply(true)).unwrap();
+        assert!(reply.get("observed").is_none());
+    }
+
+    #[test]
+    fn only_a_contiguous_watchdog_batch_skips_the_store() {
+        use std::io::{Read, Write};
+        if !crate::alone_tests::in_child() { return; }
+        let store = Arc::<InspectStore>::default();
+        *inspect_lock(&INSPECT_LISTENER) = Some(InspectListener {
+            path: PathBuf::new(), identity: (0, 0), stop: Arc::default(), store: Some(store.clone()),
+        });
+        inspect_watch();
+        let first = inspect_raise();
+        let second = inspect_raise();
+        inspect_publish(second, "{}".into());
+        assert_eq!(inspect_answer_since(first).unwrap().json, "{}");
+        assert!(store.lock().pending.is_empty());
+
+        let (mut client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        client.write_all(b"inspect\n").unwrap();
+        inspect_serve(server, &AtomicBool::new(false));
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(reply["status"], "busy");
+        assert_eq!(reply["observed"]["span"], 0);
+
+        let mixed = inspect_raise();
+        inspect_publish(mixed, "{}".into());
+        assert_eq!(store.lock().pending.pop_front().unwrap().generation, mixed);
+        inspect_publish(inspect_raise(), "{}".into());
+        assert!(store.lock().pending.is_empty());
+    }
 
     /// A writer that never ends holds a stop for its bound, and no longer:
     /// not for ever, though a loaded machine wakes it late.

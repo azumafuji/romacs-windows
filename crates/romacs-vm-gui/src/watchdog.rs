@@ -57,6 +57,11 @@
 //! wheel events, keys without an ingress (including IME commits and busy
 //! C-g), redisplay without a key, and input discarded during startup do
 //! not count.
+//! `span` is the input epoch tick in ns, shared by ongoing and final
+//! records. `sample_requests` and `sample_answers` count cooperative
+//! requests and accepted replies. Direct observations need neither.
+//! `sample_missing` describes why a record has no observations.
+//!
 //! Each sample is the stack's functions, innermost first, a quarter second
 //! apart from the first second; once [`SAMPLES`] are kept, the last place
 //! holds the latest, taken each second. Its info, at the same index: AT ms into the
@@ -442,6 +447,9 @@ struct Stall {
     /// Evaluator CPU time at the last committed sample.
     cpu_last: Option<Duration>,
     buffer: Option<String>,
+    requests: u64,
+    answers: u64,
+    rejected: Option<&'static str>,
     asked: Option<u64>,
     last: Option<Instant>,
     /// How many times it was said while it went on ([`said_due`]).
@@ -482,8 +490,15 @@ impl Stall {
         let Some(answer) = romacs_vm::host::inspect_answer_since(generation) else { return; };
         self.asked = None;
         let label = self.asked_in.take().unwrap_or("polled");
-        if answer.span != self.since { return; }
-        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&answer.json) else { return; };
+        if answer.span != self.since {
+            self.rejected = Some("other-span");
+            return;
+        }
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&answer.json) else {
+            self.rejected = Some("invalid-answer");
+            return;
+        };
+        self.answers += 1;
         let (frames, buffer) = stack(&parsed);
         let at_ms = EPOCH.get().map_or(0, |epoch| tick(answer.at, *epoch).saturating_sub(self.since) / 1_000_000);
         self.commit(frames, serde_json::json!({"at_ms": at_ms, "in": label}), answer.cpu);
@@ -496,7 +511,10 @@ impl Stall {
         let since = self.since;
         let cpu = romacs_vm::host::stall_sample_cpu();
         let glance = busy::glance(ran / 1_000_000);
-        if SINCE.load(Ordering::Relaxed) != since { return; }
+        if SINCE.load(Ordering::Relaxed) != since {
+            self.rejected = Some("span-ended");
+            return;
+        }
         match glance {
             busy::Glance::Now(frames, info) => {
                 self.commit(frames, info, cpu);
@@ -504,6 +522,7 @@ impl Stall {
                 self.asked_in = None;
             }
             busy::Glance::Ask(label) => if self.asked.is_none() {
+                self.requests += 1;
                 self.asked = Some(romacs_vm::host::inspect_raise());
                 self.asked_in = Some(label);
             },
@@ -531,8 +550,15 @@ fn stack(snapshot: &serde_json::Value) -> (Vec<String>, Option<String>) {
 fn record(stall: &Stall, ns: u64, startup: bool, ended: Option<&Ended>) -> String {
     let mut line = serde_json::json!({
         "kind": "stall", "ms": Duration::from_nanos(ns).as_millis(), "during": if startup { "startup" } else { "session" },
+        "span": ended.map_or(stall.since, |e| e.since),
+        "sample_requests": stall.requests, "sample_answers": stall.answers,
         "buffer": stall.buffer, "samples": stall.samples, "sample_info": stall.sample_info,
     });
+    if stall.samples.is_empty() {
+        let missing = if stall.asked.is_some() { "no-answer-yet" }
+            else { stall.rejected.unwrap_or("no-watch-tick") };
+        line["sample_missing"] = missing.into();
+    }
     if stall.calls.iter().any(Option::is_some) {
         line["host_calls"] = stall.calls.iter().map(|call| call.map_or(serde_json::Value::Null, |(api, class, ms)| {
             serde_json::json!([api, class, ms])
@@ -576,7 +602,9 @@ fn look(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, flush: 
     // An answer asked during a span that has ended belongs to that span.
     if let Some(watched) = stall.as_mut() { watched.collect(); }
     for mut ended in take_ended(stall, || (!flush).then(now)) {
-        let done = ended.watched.take().unwrap_or_default();
+        let mut done = ended.watched.take().unwrap_or_default();
+        // A poll may have answered between the first collect and the enqueue.
+        done.collect();
         let line = record(&done, ended.end - ended.since, ended.since == startup, Some(&ended));
         crate::stderr::line(&format!("romacs-stall: {line}"));
         romacs_vm::host::note_stall(line);
@@ -588,6 +616,10 @@ fn look(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, flush: 
 /// going on, watched in STALL, or else the busy stretch BUSY watches.
 /// STARTUP is startup's span's start.
 fn running(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, span: span::Span) -> Option<String> {
+    // The evaluator can clear SINCE before it queues the ended span,
+    // or end it just after take_ended. Leave its samples for the next
+    // take_ended. Never give them to a new span.
+    if stall.as_ref().is_some_and(|s| s.since != span.since) { return None; }
     let (since, ran) = (span.since, span.ran());
     if since == 0 || ran < THRESHOLD.load(Ordering::Relaxed) {
         stall.take();
@@ -595,7 +627,6 @@ fn running(stall: &mut Option<Stall>, busy: &mut busy::Watch, startup: u64, span
     }
     // A stall is no window of a busy stretch: the next is judged afresh.
     *busy = busy::Watch::NONE;
-    if stall.as_ref().is_some_and(|s| s.since != since) { stall.take(); }
     let watched = stall.get_or_insert_with(|| Stall { since, ..Stall::default() });
     watch(watched, span, ran);
     let line = record(watched, ran, since == startup, None);

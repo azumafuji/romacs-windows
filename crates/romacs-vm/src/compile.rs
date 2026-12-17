@@ -80,6 +80,7 @@ impl Vm {
         if self.mutator.compile_depth == 0 {
             self.mutator.pending_specials.clear();
         }
+        let _phase = crate::stall_sample::Phase::Compile.enter();
         self.begin_compile();
         if std::mem::take(&mut self.mutator.seed_file_specials) {
             specials.union(&self.mutator.file_specials);

@@ -76,6 +76,7 @@ pub use fs::{directory_flags, filesystem_type};
 
 pub use notify::{inotify_add_watch, inotify_init, inotify_possible, inotify_read, inotify_rm_watch};
 
+pub(crate) use inspect::is_watched_evaluator;
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
     inspect_stop, inspect_watch, note_ongoing_stall, note_stall, on_stall_take, stall_sample_cpu, stall_sample_state, stall_sample_unwatch,

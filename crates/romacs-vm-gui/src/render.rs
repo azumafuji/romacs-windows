@@ -176,6 +176,7 @@ struct Scene {
 fn layout(engine: &mut romacs_layout::LayoutEngine, snapshot: &std::rc::Rc<FrameSnapshot>,
           presentation: u64, selected: Option<u64>) -> Result<Scene, String> {
     let cursor = selected.map(|id| (id, cursor_colour(snapshot)));
+    let _phase = romacs_vm::stall_sample::Phase::Layout.enter();
     let (root, mut ends) = engine.layout_frame(snapshot, presentation, cursor)?;
     let (children, child_ends) = engine.layout_children(snapshot, presentation, cursor)?;
     ends.extend(child_ends);

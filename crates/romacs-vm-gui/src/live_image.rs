@@ -51,6 +51,7 @@ pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, native: &Receiver<()>,
             vm.live_image_abandon(woke(&wake));
             return wake;
         }
+        let _phase = romacs_vm::stall_sample::Phase::LiveImage.enter();
         if vm.live_image_step(STEP) != Stepped::Copying {
             break;
         }
