@@ -1,7 +1,7 @@
 //! Cycle detection and polling for one `equal` walk. Only the standalone
 //! `equal` primitive can quit. A hash lookup or `member` must always finish.
 use crate::Value;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::FxHashSet;
 
 /// Steps of a spine or vector between two asks of a polled walk.
 pub(super) const WALK_CHUNK: usize = 4096;
@@ -16,7 +16,7 @@ pub(super) enum Mode {
 pub(super) struct Walk {
     pub(super) mode: Mode,
     /// The pairs met past GNU's depth limit, made when first needed.
-    seen: Option<HashMap<u64, Vec<u64>>>,
+    seen: Option<FxHashSet<(u64, u64)>>,
     /// Count across all spines and vectors, including many short ones.
     steps: usize,
 }
@@ -27,10 +27,7 @@ impl Walk {
     }
 
     pub(super) fn seen_pair(&mut self, a: Value, b: Value) -> bool {
-        let pairs = self.seen.get_or_insert_default().entry(a.0).or_default();
-        if pairs.contains(&b.0) { return true; }
-        pairs.push(b.0);
-        false
+        !self.seen.get_or_insert_default().insert((a.0, b.0))
     }
 
     #[inline]
