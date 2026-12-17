@@ -456,9 +456,9 @@ fn truncated_view(h: &mut Hosted, edit: &str) -> (Paint, usize, (String, Option<
     let id = snapshot.windows[0].snapshot.id;
     let (_, ends) = h.engine.borrow_mut().layout_frame(&Rc::new(snapshot), 2, None).unwrap();
     let place = ends.iter().find(|e| e.id == id).unwrap().point;
-    let positions = h.eval(r#"(list (window-start) (window-end) (window-end nil t) (window-hscroll)
+    let positions = h.eval(r"(list (window-start) (window-end) (window-end nil t) (window-hscroll)
         (point) (pos-visible-in-window-p (point) nil t) (cdr (posn-at-point (point)))
-        (nth 1 (posn-at-x-y 48 (+ (frame-char-height) 3))))"#);
+        (nth 1 (posn-at-x-y 48 (+ (frame-char-height) 3))))");
     (paint, bytes, (positions, place))
 }
 
@@ -497,8 +497,8 @@ fn truncated_publication_keeps_overflow_and_maps_real_newlines() {
 fn truncated_publication_falls_back_for_hidden_point_and_substitutions() {
     let (mut h, _) = counted(true);
     let (mut control, _) = counted(false);
-    let setup = r#"(progn (erase-buffer) (setq noninteractive nil truncate-lines t auto-hscroll-mode nil
-        nobreak-char-display t) (insert (make-string 48000 ?x)) (goto-char 1) (set-window-start nil 1))"#;
+    let setup = r"(progn (erase-buffer) (setq noninteractive nil truncate-lines t auto-hscroll-mode nil
+        nobreak-char-display t) (insert (make-string 48000 ?x)) (goto-char 1) (set-window-start nil 1))";
     for host in [&mut h, &mut control] { host.eval(setup); host.paint(); }
     for edit in ["(goto-char 9000)", "(goto-char (point-max))", "(progn (insert 10) (backward-char 1))",
                  "(progn (goto-char 2) (insert 160))",
