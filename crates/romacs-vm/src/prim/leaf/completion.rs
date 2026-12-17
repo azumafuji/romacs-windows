@@ -376,6 +376,10 @@ impl Leaf<'_> {
         Ok((query, fold))
     }
 
+    pub(crate) fn fzf_case_key(fold: Option<&CaseFold>) -> Option<(Value, bool)> {
+        fold.map(|case| (case.canon, case.native))
+    }
+
     /// Add STRING's characters to CORPUS, folded too when FOLD.
     pub(crate) fn fzf_decode(&mut self, corpus: &mut fzf::Corpus, fold: &mut Option<CaseFold>, string: Value)
         -> std::result::Result<(), Fault> {

@@ -378,3 +378,24 @@ fn a_stale_pass_stops() {
     assert!(rank(&query("co"), &c, None, &fresh).is_some());
     assert_eq!(checks.load(Ordering::Relaxed), items.len().div_ceil(CANCEL_STRIDE) + 1);
 }
+
+#[test]
+fn successive_queries_only_rescore_proven_survivors() {
+    let mut names = vec!["other"; CANCEL_STRIDE * 4];
+    names.extend(["config", "config", "CO", "core", "αcore"]);
+    let reference = corpus(&names, true);
+    let mut c = corpus(&names, true);
+    c.classify();
+    let mut search = Search::new(c);
+    for text in ["c", "co", "cor", "c", "co | o", "co", "Co", "co$", "!co", "core", ""] {
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let fresh = || { checks.fetch_add(1, Ordering::Relaxed); false };
+        let expected = rank(&query(text), &reference, None, &fresh).unwrap();
+        checks.store(0, Ordering::Relaxed);
+        if text == "cor" {
+            assert!(search.rank(query("config"), None, &|| true).is_none());
+        }
+        assert_eq!(search.rank(query(text), Some(1), &fresh).unwrap(), expected);
+        if text == "cor" { assert_eq!(checks.load(Ordering::Relaxed), 2); }
+    }
+}

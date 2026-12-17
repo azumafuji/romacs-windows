@@ -3,12 +3,12 @@
 //! current exactly while its kind's count stands (and no collection ran).
 
 /// The kinds of index that may watch an entry, a bit each.
-pub(crate) const KINDS: usize = 8;
+pub(crate) const KINDS: usize = 16;
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Watch {
     /// The kinds watching each entry, by index; as long as the last watched.
-    marks: Vec<u8>,
+    marks: Vec<u16>,
     /// The stores into watched entries so far, by kind.
     stores: [u64; KINDS],
 }
@@ -24,7 +24,7 @@ impl Watch {
         }
     }
     #[cold]
-    fn count(&mut self, kinds: u8) {
+    fn count(&mut self, kinds: u16) {
         for (kind, stores) in self.stores.iter_mut().enumerate() {
             if kinds & (1 << kind) != 0 {
                 *stores += 1;

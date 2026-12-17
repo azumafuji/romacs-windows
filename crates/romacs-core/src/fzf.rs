@@ -317,6 +317,7 @@ impl Word {
 pub struct Item<'a> {
     original: &'a [u32],
     folded: &'a [u32],
+    classes: Option<&'a [Class]>,
 }
 
 fn run(s: &mut Matrix, term: &Term, item: Item<'_>, classes: &[Class], with_pos: bool) -> Option<Found> {
@@ -336,13 +337,16 @@ fn run(s: &mut Matrix, term: &Term, item: Item<'_>, classes: &[Class], with_pos:
 /// positions to highlight; None when a set does not match.
 #[must_use]
 pub fn match_item(s: &mut Scratch, query: &Query, item: Item<'_>, with_pos: bool) -> Option<(i32, Vec<usize>)> {
-    s.classes.clear();
-    s.classes.extend(item.original.iter().map(|&c| class_of(c)));
+    let classes = item.classes.unwrap_or_else(|| {
+        s.classes.clear();
+        s.classes.extend(item.original.iter().map(|&c| class_of(c)));
+        &s.classes
+    });
     let (mut total, mut positions) = (0, vec![]);
     for set in &query.sets {
         let mut score = None;
         for term in set {
-            match run(&mut s.matrix, term, item, &s.classes, with_pos) {
+            match run(&mut s.matrix, term, item, classes, with_pos) {
                 Some(hit) if !term.inverse => {
                     score = Some(hit.score);
                     if with_pos {
@@ -363,15 +367,15 @@ pub fn match_item(s: &mut Scratch, query: &Query, item: Item<'_>, with_pos: bool
     Some((total, positions))
 }
 
-/// Candidates decoded for one pass: plain buffers that no Lisp value
-/// reaches, so scoring may run on other threads.  Character classes are
-/// computed there, per candidate.
+/// Decoded candidates: plain buffers that no Lisp value
+/// reaches, so scoring may run on other threads.  One-off passes compute classes there.
 #[derive(Default)]
 pub struct Corpus {
     pub original: Vec<u32>,
     /// Folded codes, parallel to ORIGINAL; empty when no term folds.
     pub folded: Vec<u32>,
     bounds: Vec<(usize, usize)>,
+    classes: Vec<Class>,
 }
 
 impl Corpus {
@@ -381,11 +385,18 @@ impl Corpus {
         self.bounds.push((start, self.original.len()));
     }
 
+    /// Keep character classes across queries. Call after appending each
+    /// candidate to spread this work over the caller's cancellation points.
+    pub fn classify(&mut self) {
+        self.classes.extend(self.original[self.classes.len()..].iter().map(|&c| class_of(c)));
+    }
+
     /// Reuse the buffers for a new pass.
     pub fn clear(&mut self) {
         self.original.clear();
         self.folded.clear();
         self.bounds.clear();
+        self.classes.clear();
     }
 
     /// Borrow a candidate by its input index.
@@ -397,7 +408,7 @@ impl Corpus {
     pub fn item(&self, i: usize) -> Item<'_> {
         let (a, b) = self.bounds[i];
         let folded = if self.folded.is_empty() { &self.original[a..b] } else { &self.folded[a..b] };
-        Item { original: &self.original[a..b], folded }
+        Item { original: &self.original[a..b], folded, classes: self.classes.get(a..b) }
     }
 }
 
@@ -413,9 +424,42 @@ fn rank_key(score: i32, item: Item<'_>, index: usize) -> (Reverse<u16>, u16, usi
 }
 
 /// How often a pass looks at its generation, in candidates.
-const CANCEL_STRIDE: usize = 256;
+pub const CANCEL_STRIDE: usize = 256;
 
-fn score_range(query: &Query, corpus: &Corpus, range: std::ops::Range<usize>, stale: &(dyn Fn() -> bool + Sync))
+/// The last completed ranking of one immutable corpus.
+pub struct Search {
+    corpus: Corpus,
+    last: Option<(Query, Vec<usize>)>,
+}
+
+impl Search {
+    #[must_use]
+    pub fn new(corpus: Corpus) -> Self {
+        Self { corpus, last: None }
+    }
+
+    /// A positive fuzzy term can only lose matches as characters are
+    /// appended. Rescore survivors using their original indexes for ties.
+    /// A stale pass does not replace the previous ranking.
+    pub fn rank(&mut self, query: Query, parallel: Option<usize>, stale: &(dyn Fn() -> bool + Sync))
+        -> Option<&[usize]> {
+        let subset = self.last.as_ref().and_then(|(previous, hits)| {
+            let old = fuzzy_term(previous)?;
+            let new = fuzzy_term(&query)?;
+            (old.sensitive == new.sensitive && new.text.starts_with(&old.text)).then_some(hits.as_slice())
+        });
+        let hits = rank_subset(&query, &self.corpus, subset, parallel, stale)?;
+        Some(&self.last.insert((query, hits)).1)
+    }
+}
+
+fn fuzzy_term(query: &Query) -> Option<&Term> {
+    let [set] = &query.sets[..] else { return None };
+    let [term] = &set[..] else { return None };
+    (term.kind == Kind::Fuzzy && !term.inverse).then_some(term)
+}
+
+fn score_range(query: &Query, corpus: &Corpus, subset: Option<&[usize]>, range: std::ops::Range<usize>, stale: &(dyn Fn() -> bool + Sync))
     -> Option<Vec<(usize, i32)>> {
     let mut s = Scratch::default();
     let mut out = vec![];
@@ -423,6 +467,7 @@ fn score_range(query: &Query, corpus: &Corpus, range: std::ops::Range<usize>, st
         if i % CANCEL_STRIDE == 0 && stale() {
             return None;
         }
+        let i = subset.map_or(i, |hits| hits[i]);
         if let Some((score, _)) = match_item(&mut s, query, corpus.item(i), false) {
             out.push((i, score));
         }
@@ -437,17 +482,22 @@ fn score_range(query: &Query, corpus: &Corpus, range: std::ops::Range<usize>, st
 #[must_use]
 pub fn rank(query: &Query, corpus: &Corpus, parallel: Option<usize>, stale: &(dyn Fn() -> bool + Sync))
     -> Option<Vec<usize>> {
-    let n = corpus.bounds.len();
+    rank_subset(query, corpus, None, parallel, stale)
+}
+
+fn rank_subset(query: &Query, corpus: &Corpus, subset: Option<&[usize]>, parallel: Option<usize>,
+               stale: &(dyn Fn() -> bool + Sync)) -> Option<Vec<usize>> {
+    let n = subset.map_or(corpus.bounds.len(), <[usize]>::len);
     let mut scored = if parallel.is_some_and(|at| n >= at.max(1)) {
         use rayon::prelude::*;
         let chunk = n.div_ceil(rayon::current_num_threads() * 4).max(CANCEL_STRIDE);
         let starts: Vec<usize> = (0..n).step_by(chunk).collect();
         let parts: Vec<Option<Vec<(usize, i32)>>> = starts.par_iter()
-            .map(|&a| score_range(query, corpus, a..(a + chunk).min(n), stale))
+            .map(|&a| score_range(query, corpus, subset, a..(a + chunk).min(n), stale))
             .collect();
         parts.into_iter().collect::<Option<Vec<_>>>()?.concat()
     } else {
-        score_range(query, corpus, 0..n, stale)?
+        score_range(query, corpus, subset, 0..n, stale)?
     };
     if query.sortable {
         scored.sort_unstable_by_key(|&(i, score)| rank_key(score, corpus.item(i), i));

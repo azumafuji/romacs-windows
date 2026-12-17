@@ -699,6 +699,7 @@ impl Vm {
     pub(crate) fn clear_collection_caches(&mut self) {
         // Buffers move (`Places`).
         self.forwarded.collection_epoch = self.forwarded.collection_epoch.wrapping_add(1);
+        self.forget_fzf();
         self.mutator.resolved_buffer = None;
         // Patterns kept for a table name it by a Value this may move.
         self.forget_table_bound_patterns();

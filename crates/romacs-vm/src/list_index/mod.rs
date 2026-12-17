@@ -11,6 +11,7 @@ use crate::{Result, Value, Vm, data::Conses, table::watch::Watch};
 
 pub(crate) mod custom;
 pub(crate) mod features;
+pub(crate) mod fzf;
 pub(crate) mod load_list;
 pub(crate) mod timers;
 
@@ -26,6 +27,7 @@ pub(crate) enum Kind {
     Themes,
     Syntax,
     SyntaxTable,
+    Fzf,
 }
 
 /// When an index of a kind was made current: the collections, and the
@@ -41,6 +43,8 @@ pub(crate) struct ListIndexes {
     timers: [Option<timers::TimerIndex>; 2],
     groups: custom::Indexes<custom::Group>,
     themes: custom::Indexes<custom::Theme>,
+    fzf: Option<fzf::Index>,
+    fzf_watches: Vec<Value>,
 }
 
 impl<'a> Conses<'a> {
