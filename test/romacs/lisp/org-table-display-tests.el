@@ -73,6 +73,69 @@
           "| b    | short                                                      | 22 |\n")
   "A table wider than a half-width window.")
 
+(ert-deftest org-table-display-scroll-inside-table-and-source ()
+  "A clipped table keeps its column layout and offscreen fences stay effective."
+  (org-table-display-tests--with
+      (concat "| widest | col |\n" (apply #'concat (make-list 160 "| X | Y |\n"))
+              "#+begin_src text\n" (make-string 120 ?\n) "| raw |\n#+end_src\n")
+    (let* ((w (selected-window))
+           (layout (lambda () (plist-get (overlay-get (romacs-org-table--overlay-at (point) w)
+                                                      'romacs-org-table-meta)
+                                         :widths)))
+           (first (funcall layout)))
+      (should first)
+      (forward-line 100)
+      (set-window-start w (point))
+      (run-window-scroll-functions w)
+      (should (equal first (funcall layout)))
+      (should (<= (length (org-table-display-tests--ovs w)) (+ 16 (window-body-height w))))
+      (search-forward "| raw")
+      (beginning-of-line)
+      (set-window-start w (point))
+      (run-window-scroll-functions w)
+      (should-not (org-table-display-tests--ovs w)))))
+
+(ert-deftest org-table-display-indexed-block-context ()
+  "Structural lookup returns character positions and defers on incomplete blocks."
+  (org-table-display-tests--with "λβ\n#+begin_src text\n| raw |\n#+end_src\n| real |\n"
+    (search-forward "| raw")
+    (should (= 4 (romacs-org--heading-nav 'block-start (line-beginning-position))))
+    (should (romacs-org-table--in-block-p (line-beginning-position)))
+    (search-forward "| real")
+    (should-not (romacs-org--heading-nav 'block-start (line-beginning-position)))
+    (forward-line -1)
+    (delete-region (point) (line-end-position))
+    (forward-line 1)
+    (should (eq 'fallback (romacs-org--heading-nav 'block-start (point))))
+    (should (romacs-org-table--in-block-p (point)))))
+
+(ert-deftest org-table-display-scroll-reuses-widths-and-index ()
+  "Repeated scrolls across a large table only visit the requested rows."
+  (dolist (n '(128 512))
+    (org-table-display-tests--with
+        (concat (make-string n ?\n) (apply #'concat (make-list n "| X | Y |\n")))
+      (forward-line n)
+      (set-window-start nil (point))
+      (run-window-scroll-functions (selected-window))
+      (let ((layout (car romacs-org-table--layouts))
+            (visits 0)
+            (render (symbol-function 'romacs-org-table--make-overlay)))
+        (should layout)
+        (cl-letf (((symbol-function 'romacs-org-table--prepare)
+                   (lambda (&rest _) (ert-fail "remeasured unchanged table")))
+                  ((symbol-function 'romacs-org-table--in-block-p)
+                   (lambda (&rest _) (ert-fail "rescanned unchanged table")))
+                  ((symbol-function 'romacs-org-table--make-overlay)
+                   (lambda (&rest args) (cl-incf visits) (apply render args))))
+          (forward-line (/ n 2))
+          (set-window-start nil (point))
+          (run-window-scroll-functions (selected-window))
+          (should (<= 1 visits (+ 16 (window-body-height))))
+          (should (eq layout (car romacs-org-table--layouts))))
+        (insert "x")
+        (romacs-org-table-refresh)
+        (should-not (memq layout romacs-org-table--layouts))))))
+
 ;;;; Per-window fitting
 
 (ert-deftest org-table-display-fits-each-window-to-its-width ()
@@ -118,9 +181,12 @@
   "A new split gets its own rows; a deleted window's rows go."
   (org-table-display-tests--with org-table-display-tests--wide
     (let* ((w1 (selected-window)) (kept (org-table-display-tests--ovs w1))
-           (w2 (split-window-below)))
-      (should-not (org-table-display-tests--ovs w2))
+           (w2 (split-window-below))
+           (shown (org-table-display-tests--ovs w2)))
+      ;; Splitting runs the scroll hook before the window-state hook.
+      (should shown)
       (romacs-org-table--windows-changed nil)
+      (should (org-table-display-tests--same shown (org-table-display-tests--ovs w2)))
       (should (org-table-display-tests--same kept (org-table-display-tests--ovs w1)))
       (should (= (length kept) (length (org-table-display-tests--ovs w2))))
       (delete-window w2)

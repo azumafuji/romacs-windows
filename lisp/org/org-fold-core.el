@@ -1047,6 +1047,62 @@ New overlays will be added to `org-fold-core--isearch-overlays'.")
 ;; folding state is stored in text property (folding property)
 ;; returned by `org-fold-core--property-symbol-get-create'.  The value of the
 ;; folding property is folding spec symbol.
+(defvar-local org-fold-core-change-hook nil
+  "Hook run after folding or unfolding a region, including silent changes.")
+
+(defun org-fold-core--flush-newline (pos)
+  "Flush the newline at fold boundary POS, if any."
+  (when (equal ?\n (char-after pos)) (font-lock-flush pos (1+ pos))))
+
+(defun org-fold-core--clear-region-overlays (from to spec)
+  "Remove SPEC folds in FROM..TO or open them temporarily during isearch."
+  (if org-fold-core--keep-overlays
+      (dolist (ov (overlays-in from to))
+        (let ((kind (overlay-get ov 'invisible)))
+          (when (and (or (not spec) (eq spec kind)) org-fold-core--isearch-active
+                     kind (org-fold-core-get-folding-spec-property kind :isearch-open))
+            (overlay-put ov 'org-invisible kind)
+            (overlay-put ov (org-fold-core--property-symbol-get-create kind) nil)
+            (overlay-put ov 'invisible nil)
+            (cl-pushnew ov org-fold-core--isearch-overlays))))
+    (when spec
+      (remove-overlays from to 'org-invisible spec)
+      (remove-overlays from to 'invisible spec))))
+
+(defun org-fold-core--hide-region (from to spec)
+  "Apply folding SPEC to FROM..TO using the configured storage."
+  (if (eq org-fold-core-style 'overlays)
+      ;; Front advance keeps text inserted before the fold on the visible line.
+      (let ((ov (make-overlay from to nil
+                              (org-fold-core-get-folding-spec-property spec :front-sticky)
+                              (org-fold-core-get-folding-spec-property spec :rear-sticky))))
+        (when org-fold-core--isearch-active (push ov org-fold-core--isearch-overlays))
+        (overlay-put ov 'evaporate t)
+        (overlay-put ov (org-fold-core--property-symbol-get-create spec) spec)
+        (overlay-put ov 'invisible spec)
+        (overlay-put ov 'priority (length (member spec (org-fold-core-folding-spec-list))))
+        (overlay-put ov 'isearch-open-invisible #'org-fold-core--isearch-show))
+    (put-text-property from to (org-fold-core--property-symbol-get-create spec) spec)
+    (put-text-property from to 'isearch-open-invisible #'org-fold-core--isearch-show)
+    (put-text-property from to 'isearch-open-invisible-temporary #'org-fold-core--isearch-show-temporary)
+    ;; Skip alias lookup during redisplay of highest-priority folds.
+    (when (and (memql 'grab-invisible org-fold-core--optimize-for-huge-buffers)
+               (eq spec (caar org-fold-core--specs)))
+      (put-text-property from to 'invisible spec))))
+
+(defun org-fold-core--clear-region-properties (from to spec)
+  "Remove SPEC folding properties in FROM..TO, preserving other folds."
+  (when (and (memql 'grab-invisible org-fold-core--optimize-for-huge-buffers)
+             (eq spec (caar org-fold-core--specs)))
+    (let ((pos from))
+      (while (< pos to)
+        (if (eq spec (get-text-property pos 'invisible))
+            (let ((next (org-fold-core-next-folding-state-change spec pos to)))
+              (remove-text-properties pos next '(invisible t))
+              (setq pos next))
+          (setq pos (next-single-char-property-change pos 'invisible nil to))))))
+  (remove-text-properties from to (list (org-fold-core--property-symbol-get-create spec) nil)))
+
 (defun org-fold-core-region (from to flag &optional spec-or-alias)
   "Hide or show lines from FROM to TO, according to FLAG.
 SPEC-OR-ALIAS is the folding spec or foldable element, as a symbol.
@@ -1061,85 +1117,28 @@ If SPEC-OR-ALIAS is omitted and FLAG is nil, unfold everything in the region."
        ;; past the ellipsis.  See bug#65896.  The face properties are
        ;; assigned via `org-activate-folds'.
        (when (or (not spec) (org-fold-core-get-folding-spec-property spec :font-lock))
-         (when (equal ?\n (char-after from))
-           (font-lock-flush from (1+ from)))
-         (when (equal ?\n (char-after to))
-           (font-lock-flush to (1+ to)))
+         (org-fold-core--flush-newline from)
+         (org-fold-core--flush-newline to)
          (dolist (region (org-fold-core-get-regions :from from :to to :specs spec))
-           (when (equal ?\n (char-after (cadr region)))
-             (font-lock-flush (cadr region) (1+ (cadr region))))
-           ;; Re-fontify beginning of the fold - we may
-           ;; unfold inside an existing fold, with FROM begin a newline
-           ;; after spliced fold.
-           (when (equal ?\n (char-after (car region)))
-             (font-lock-flush (car region) (1+ (car region))))))
+           ;; Unfolding can splice into either end of an existing fold.
+           (org-fold-core--flush-newline (cadr region))
+           (org-fold-core--flush-newline (car region))))
        (when (eq org-fold-core-style 'overlays)
-         (if org-fold-core--keep-overlays
-             (mapc
-              (lambda (ov)
-                (when (or (not spec)
-                          (eq spec (overlay-get ov 'invisible)))
-                  (when (and org-fold-core--isearch-active
-                             (overlay-get ov 'invisible)
-                             (org-fold-core-get-folding-spec-property
-                              (overlay-get ov 'invisible) :isearch-open))
-                    (when-let* ((spec (overlay-get ov 'invisible)))
-                      (overlay-put ov 'org-invisible spec)
-                      (overlay-put ov (org-fold-core--property-symbol-get-create spec) nil))
-                    (overlay-put ov 'invisible nil)
-                    (when org-fold-core--isearch-active
-                      (cl-pushnew ov org-fold-core--isearch-overlays)))))
-              (overlays-in from to))
-           (when spec
-             (remove-overlays from to 'org-invisible spec)
-             (remove-overlays from to 'invisible spec))))
-       (if flag
-	   (if (not spec)
-               (error "Calling `org-fold-core-region' with missing SPEC")
-             (if (eq org-fold-core-style 'overlays)
-                 ;; Use `front-advance' since text right before to the beginning of
-                 ;; the overlay belongs to the visible line than to the contents.
-                 (let ((o (make-overlay from to nil
-                                        (org-fold-core-get-folding-spec-property spec :front-sticky)
-                                        (org-fold-core-get-folding-spec-property spec :rear-sticky))))
-                   (when org-fold-core--isearch-active
-                     (push o org-fold-core--isearch-overlays))
-                   (overlay-put o 'evaporate t)
-                   (overlay-put o (org-fold-core--property-symbol-get-create spec) spec)
-                   (overlay-put o 'invisible spec)
-                   ;; Preserve priority.
-                   (overlay-put o 'priority (length (member spec (org-fold-core-folding-spec-list))))
-                   (overlay-put o 'isearch-open-invisible #'org-fold-core--isearch-show))
-	       (put-text-property from to (org-fold-core--property-symbol-get-create spec) spec)
-	       (put-text-property from to 'isearch-open-invisible #'org-fold-core--isearch-show)
-	       (put-text-property from to 'isearch-open-invisible-temporary #'org-fold-core--isearch-show-temporary)
-               (when (memql 'grab-invisible org-fold-core--optimize-for-huge-buffers)
-                 ;; If the SPEC has highest priority, assign it directly
-                 ;; to 'invisible property as well.  This is done to speed
-                 ;; up Emacs redisplay on huge (Mbs) folded regions where
-                 ;; we don't even want Emacs to spend time cycling over
-                 ;; `char-property-alias-alist'.
-                 (when (eq spec (caar org-fold-core--specs)) (put-text-property from to 'invisible spec)))))
-         (if (not spec)
-             (mapc (lambda (spec) (org-fold-core-region from to nil spec)) (org-fold-core-folding-spec-list))
-           (when (and (memql 'grab-invisible org-fold-core--optimize-for-huge-buffers)
-                      (eq org-fold-core-style 'text-properties))
-             (when (eq spec (caar org-fold-core--specs))
-               (let ((pos from))
-                 (while (< pos to)
-                   (if (eq spec (get-text-property pos 'invisible))
-                       (let ((next (org-fold-core-next-folding-state-change spec pos to)))
-                         (remove-text-properties pos next '(invisible t))
-                         (setq pos next))
-                     (setq pos (next-single-char-property-change pos 'invisible nil to)))))))
-           (when (eq org-fold-core-style 'text-properties)
-	     (remove-text-properties from to (list (org-fold-core--property-symbol-get-create spec) nil)))))
-       ;; Re-calculate trailing faces for all the folds revealed
-       ;; by unfolding or created by folding.
+         (org-fold-core--clear-region-overlays from to spec))
+       (cond
+        (flag
+         (unless spec (error "Calling `org-fold-core-region' with missing SPEC"))
+         (org-fold-core--hide-region from to spec))
+        ((not spec)
+         (dolist (kind (org-fold-core-folding-spec-list))
+           (org-fold-core-region from to nil kind)))
+        ((eq org-fold-core-style 'text-properties)
+         (org-fold-core--clear-region-properties from to spec)))
+       ;; Recalculate trailing faces on newly created and revealed folds.
        (when (or (not spec) (org-fold-core-get-folding-spec-property spec :font-lock))
          (dolist (region (org-fold-core-get-regions :from from :to to :specs spec))
-           (when (equal ?\n (char-after (cadr region)))
-             (font-lock-flush (cadr region) (1+ (cadr region))))))))))
+           (org-fold-core--flush-newline (cadr region)))))))
+  (run-hooks 'org-fold-core-change-hook))
 
 (cl-defmacro org-fold-core-regions (regions &key override clean-markers relative)
   "Fold every region in REGIONS list in current buffer.

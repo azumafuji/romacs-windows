@@ -554,6 +554,117 @@ back as Org's own rebuild makes it."
 
 ;;;; Headings, blocks and prose
 
+(ert-deftest org-display-scroll-bounds-chrome-and-tables ()
+  "Showing a hidden buffer, scrolling and hiding it again bound both overlay sets."
+  (let ((org-presentation t) (org-startup-folded 'nofold))
+    (with-temp-buffer
+      (dotimes (_ 256) (insert "* Heading\n| Cell |\n"))
+      (goto-char 1)
+      (org-mode)
+      (should-not (org-display-tests--chrome))
+      (should-not (org-display-tests--tables))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (romacs-org-table--windows-changed nil)
+        (let ((old (append (org-display-tests--chrome) (org-display-tests--tables))))
+          (should (org-display-tests--chrome))
+          (should (org-display-tests--tables))
+          (should (< (length old) (* 3 (+ 16 (window-body-height))))))
+        (goto-char (point-max))
+        (forward-line -18)
+        (set-window-start nil (point))
+        (run-window-scroll-functions (selected-window))
+        (should (org-display-tests--chrome))
+        (should (org-display-tests--tables))
+        (should (cl-every (lambda (ov) (> (overlay-start ov) (/ (point-max) 2)))
+                          (append (org-display-tests--chrome) (org-display-tests--tables)))))
+      (romacs-org-table--windows-changed nil)
+      (should-not (org-display-tests--chrome))
+      (should-not (org-display-tests--tables)))))
+
+(ert-deftest org-display-raw-table-deletion-exposes-next-section ()
+  "Leaving a shortened raw table exposes headings and tables at a fixed start."
+  (let ((org-presentation t) (org-startup-folded 'nofold))
+    (org-display-tests--shown
+      (dotimes (_ (+ (window-body-height) 24)) (insert "| old |\n"))
+      (insert "\n* Exposed\n| new |\n")
+      (goto-char 1)
+      (org-mode)
+      (should-not (org-display-tests--chrome))
+      (romacs-org-table-toggle-raw)
+      (delete-region 1 (save-excursion (search-forward "\n\n")
+                                       (forward-line -2) (point)))
+      (should romacs-org-table--editing)
+      (forward-line 1)
+      (romacs-org-table--post-command)
+      (should-not romacs-org-table--editing)
+      (should (= (window-start) 1))
+      (should (org-display-tests--chrome))
+      (search-forward "| new")
+      (should (romacs-org-table--overlay-at (point))))))
+
+(ert-deftest org-display-scroll-on-new-and-selected-windows ()
+  "The first scroll registers a new window, and nil names the selected one."
+  (let ((org-presentation t) (org-startup-folded 'nofold))
+    (with-temp-buffer
+      (insert "* First\n| first |\n" (make-string 128 ?\n) "* Last\n| last |\n")
+      (goto-char 1)
+      (org-mode)
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (run-window-scroll-functions (selected-window))
+        (should (org-display-tests--chrome))
+        (should (org-display-tests--tables))
+        (search-forward "* Last")
+        (set-window-start nil (line-beginning-position))
+        (run-window-scroll-functions)
+        (should (cl-some (lambda (ov) (= (overlay-start ov) (line-beginning-position)))
+                         (org-display-tests--chrome)))
+        (search-forward "| last")
+        (should (romacs-org-table--overlay-at (point)))))))
+
+(ert-deftest org-display-silent-unfold-without-scrolling ()
+  "Direct visibility changes refresh both views at the same window start."
+  (let ((org-presentation t) (org-startup-folded 'nofold))
+    (org-display-tests--shown
+      (insert "* Top\n")
+      (dotimes (_ 6) (insert "body\n"))
+      (let ((child (point)))
+        (insert "** Child\n| exposed |\n")
+        (dotimes (_ 128) (insert "body\n"))
+        (insert "* Next\n")
+        (goto-char 1)
+        (org-mode)
+        (org-cycle)
+        (let ((start (window-start)))
+          (should-not (org-display-tests--tables))
+          (org-fold-show-all)
+          (run-hook-with-args 'pre-redisplay-functions (selected-window))
+          (should (= (window-start) start))
+          (should (cl-some (lambda (ov) (= (overlay-start ov) child))
+                           (org-display-tests--chrome)))
+          (should (org-display-tests--tables))
+          (should-not (memq #'romacs-org-table--after-fold pre-redisplay-functions)))))))
+
+(ert-deftest org-display-long-fold-exposes-later-heading ()
+  "A large fold leaves its count and the next visible heading in the viewport."
+  (let ((org-presentation t) (org-startup-folded 'nofold))
+    (org-display-tests--shown
+      (insert "* Top\n")
+      (dotimes (_ 512) (insert "** Child\n"))
+      (let ((next (point)))
+        (insert "* Last\n| Row |\n")
+        (goto-char 1)
+        (org-mode)
+        (org-cycle)
+        (should (< (length (org-display-tests--chrome)) 30))
+        (should (cl-some (lambda (ov) (= (overlay-start ov) next))
+                         (org-display-tests--chrome)))
+        (should (cl-some (lambda (ov) (let ((str (overlay-get ov 'display)))
+                                        (and (stringp str) (string-match-p "512 lines" str))))
+                         (org-display-tests--chrome)))
+        (should (org-display-tests--tables))))))
+
 (ert-deftest org-display-reentering-org-removes-old-overlays ()
   "Re-entering Org must not leave the previous decoration behind."
   (let ((org-presentation t))
@@ -599,7 +710,7 @@ back as Org's own rebuild makes it."
 (ert-deftest org-display-narrowed-refresh-keeps-whole-document ()
   "Refresh and cycle in a subtree without losing the rest of the chrome."
   (let ((org-presentation t))
-    (with-temp-buffer
+    (org-display-tests--shown
       (buffer-enable-undo)
       (insert "#+title: Notes\n* First\n#+begin_quote\nA\n#+end_quote\n"
               (make-string 3000 ?x) "\n* Later\n#+begin_quote\nB\n#+end_quote\n")
@@ -623,7 +734,7 @@ back as Org's own rebuild makes it."
 (ert-deftest org-display-styles-headings-blocks-and-arrows ()
   "Show heading nodes and quotes, and replace arrows only in prose."
   (let ((org-presentation t))
-    (with-temp-buffer
+    (org-display-tests--shown
       (insert "* Lens\n"
               "+ *Accommodation*: contracts -> relaxes\n"
               "** Fibrous layer\n"

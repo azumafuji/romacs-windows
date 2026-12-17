@@ -578,6 +578,9 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
               (goto-char (if (and nxt (< nxt to-pos)) nxt to-pos)))))))
       found)))
 
+(defconst org-romacs-engine--map-max-batch 64
+  "Maximum headline AST nodes materialized per native map batch.")
+
 (defun org-romacs-engine--map-advance (hbeg next-pos)
   "Compute next search position after mapping headline at HBEG with NEXT-POS."
   (cond
@@ -586,44 +589,90 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
    ((> (point) next-pos) (point))
    (t (max next-pos (1+ hbeg)))))
 
+(defun org-romacs-engine--map-next-batch-size (batch-size skipped)
+  "Return next bounded batch size from BATCH-SIZE and SKIPPED."
+  (if skipped
+      1
+    (min (* batch-size 2) org-romacs-engine--map-max-batch)))
+
+(defun org-romacs-engine--map-visit-node (func el hbeg-mk next-mk)
+  "Visit headline EL with FUNC, returning `(RES NEXT-POS MUTATED CONTINUE)'."
+  (let ((hbeg (org-element-begin el))
+        (tic (buffer-chars-modified-tick))
+        (org-element-cache-map-continue-from nil)
+        res next-pos)
+    (goto-char hbeg)
+    (set-marker hbeg-mk hbeg)
+    (set-marker next-mk (min (point-max) (1+ (line-end-position))))
+    (setq res (save-match-data (funcall func el))
+          next-pos (marker-position next-mk))
+    (list res next-pos
+          (not (eq tic (buffer-chars-modified-tick)))
+          org-element-cache-map-continue-from)))
+
+(defun org-romacs-engine--map-run-batch (func nodes limit-count count result hbeg-mk next-mk)
+  "Run FUNC across NODES up to LIMIT-COUNT, returning batch outcome plist."
+  (let ((fetched 0) last-beg last-next skip-to restarted skipped done ran cur)
+    (while (and nodes (not done) (not restarted))
+      (let* ((el (pop nodes))
+             (hbeg (org-element-begin el)))
+        (setq fetched (1+ fetched) last-beg hbeg)
+        (if (and skip-to (< hbeg skip-to))
+            (setq skipped t)
+          (pcase-let ((`(,res ,next-pos ,mutated ,continue-from)
+                       (org-romacs-engine--map-visit-node func el hbeg-mk next-mk)))
+            (setq skip-to nil ran t last-next next-pos)
+            (when res
+              (push res result)
+              (setq count (1+ count))
+              (when (and limit-count (>= count limit-count)) (setq done t)))
+            (unless done
+              (let ((org-element-cache-map-continue-from continue-from))
+                (cond
+                 (mutated
+                  (setq cur (org-romacs-engine--map-advance (marker-position hbeg-mk) next-pos)
+                        restarted t))
+                 (continue-from (setq skip-to continue-from))
+                 ((> (point) next-pos) (setq skip-to (point))))))))))
+    (let ((after (max (1+ (or last-beg 0)) (or last-next 0))))
+      (when (and (not restarted) skip-to (> skip-to after))
+        (setq skipped t))
+      (unless (or restarted done (null last-beg))
+        (setq cur (max after (or skip-to 0)))))
+    (list :cur cur :count count :result result :fetched fetched
+          :restarted restarted :skipped skipped :done done :ran ran)))
+
 (defun org-romacs-engine--map-batch-loop (func start to-pos filter-re limit-count cfg)
-  "Run batched Rust headline cache-map from START to TO-POS marker."
-  (let ((cur start) (count 0) (next-mk (make-marker)) result done fallback ran)
+  "Run bounded batched Rust headline cache-map from START to TO-POS marker."
+  (let ((cur start) (batch-size 1) (count 0)
+        (hbeg-mk (make-marker)) (next-mk (make-marker))
+        result done fallback ran)
     (unwind-protect
         (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
           (let* ((to-val (min (point-max) (marker-position to-pos)))
-                 (nodes (romacs-org--headlines cur to-val filter-re nil 'nodes cfg))
-                 (skip-to nil)
-                 (restarted nil))
+                 (nodes (romacs-org--headlines cur to-val filter-re batch-size 'nodes cfg)))
             (cond
              ((eq nodes 'fallback) (setq fallback t done t))
              ((null nodes) (setq done t))
              (t
-              (while (and nodes (not done) (not restarted))
-                (let* ((el (pop nodes))
-                       (hbeg (org-element-begin el)))
-                  (unless (and skip-to (< hbeg skip-to))
-                    (let ((tic (buffer-chars-modified-tick))
-                          (org-element-cache-map-continue-from nil)
-                          res next-pos)
-                      (goto-char hbeg)
-                      (set-marker next-mk (min (point-max) (1+ (line-end-position))))
-                      (setq ran t res (save-match-data (funcall func el))
-                            next-pos (marker-position next-mk))
-                      (when res
-                        (push res result)
-                        (setq count (1+ count))
-                        (when (and limit-count (>= count limit-count)) (setq done t)))
-                      (unless done
-                        (cond
-                         ((not (eq tic (buffer-chars-modified-tick)))
-                          (setq cur (org-romacs-engine--map-advance hbeg next-pos)
-                                restarted t))
-                         (org-element-cache-map-continue-from
-                          (setq skip-to org-element-cache-map-continue-from))
-                         ((> (point) next-pos)
-                          (setq skip-to (point)))))))))
-              (unless restarted (setq done t))))))
+              (let ((step (org-romacs-engine--map-run-batch
+                           func nodes limit-count count result hbeg-mk next-mk)))
+                (setq count (plist-get step :count)
+                      result (plist-get step :result)
+                      ran (or ran (plist-get step :ran))
+                      done (plist-get step :done))
+                (cond
+                 (done nil)
+                 ((plist-get step :restarted)
+                  (setq cur (plist-get step :cur)
+                        batch-size 1))
+                 ((< (plist-get step :fetched) batch-size)
+                  (setq done t))
+                 (t
+                  (setq cur (plist-get step :cur)
+                        batch-size (org-romacs-engine--map-next-batch-size
+                                    batch-size (plist-get step :skipped))))))))))
+      (set-marker hbeg-mk nil)
       (set-marker next-mk nil))
     (org-romacs-engine--map-finish fallback ran result func cur to-pos filter-re filter-re limit-count count)))
 

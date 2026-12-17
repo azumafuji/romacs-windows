@@ -7,18 +7,28 @@ use std::ops::Range;
 use super::ast::{AncestorHeading, HeadlineSpec, collect_ancestors};
 use super::syms::OrgSyms;
 use super::{OrgPrimConfig, POLL_STRIDE, R, align_byte_ceil, read_byte_slice};
-use crate::buffer::bulk_runs::{ByteCharMapper, ChunkControl, for_each_text_chunk};
+use crate::buffer::bulk_runs::{ByteCharMapper, ChunkControl, ChunkVisitError, for_each_text_chunk};
 use crate::org::HeadingInfo;
 use crate::org::elements::parse_headline;
 use crate::prim::{Fault, Leaf};
 use crate::regexp::{StringMatcher, Translation};
 use crate::{HashMap, Value, data};
 
+#[derive(Clone, Copy)]
 struct RawHeading {
     idx: usize,
     beg: usize,
     level: u8,
     line_end: usize,
+    next_heading_beg: Option<usize>,
+}
+
+struct FilterState<'a> {
+    matcher: &'a mut StringMatcher,
+    limit: Option<usize>,
+    scratch: Vec<u8>,
+    scanned: usize,
+    kept: Vec<RawHeading>,
 }
 
 struct ResolvedHeading {
@@ -59,9 +69,8 @@ impl Leaf<'_> {
         let (beg_b, end_b, store_text, doc_len) = self.org_query_bounds(buffer, beg, end)?;
         let mut matcher = self.org_build_headline_matcher(filter_str)?;
         let filtered = matcher.is_some();
-        let raw = self.org_collect_headings(buffer, beg_b..end_b, doc_len)?;
-        let kept_idx = self.org_filter_headings(&store_text, &raw, matcher.as_mut(), limit)?;
-        let resolved = self.org_resolve_kept_headings(buffer, &raw, &kept_idx, doc_len, nodes_mode, filtered)?;
+        let kept = self.org_collect_kept_headings(buffer, &store_text, beg_b..end_b, doc_len, matcher.as_mut(), limit)?;
+        let resolved = self.org_resolve_kept_headings(buffer, &kept, doc_len, nodes_mode, filtered)?;
         if let Some(cfg_ref) = cfg.as_ref() {
             self.org_materialize_nodes_from(buffer, &store_text, doc_len, &resolved, filtered, cfg_ref)
         } else {
@@ -91,6 +100,11 @@ impl Leaf<'_> {
             })?;
             let mut mapper = ByteCharMapper::new(&store_text);
             return Value::integer(mapper.char_of_byte(end_b)).map_err(Fault::Error);
+        }
+        if op == self.intern("block-start") {
+            let start = self.org_synced(buffer, |index, body| Ok((index.block_start(byte_pos, body.len_bytes()), 0..0)))?;
+            let Some(start) = start else { return Ok(self.intern("fallback")) };
+            return opt_char_val(&mut ByteCharMapper::new(&store_text), (start < byte_pos).then_some(start));
         }
         if op == self.intern("section-range") {
             return self.org_nav_section_range(buffer, &store_text, byte_pos);
@@ -167,11 +181,38 @@ impl Leaf<'_> {
         Ok(Some(self.vm.plain_string_matcher(&[filter_str], key, trans)?))
     }
 
-    fn org_collect_headings(&mut self, buffer: Value, range: Range<usize>, doc_len: usize) -> R<Vec<RawHeading>> {
+    fn org_collect_kept_headings(
+        &mut self,
+        buffer: Value,
+        text: &romacs_store::Text,
+        range: Range<usize>,
+        doc_len: usize,
+        matcher: Option<&mut StringMatcher>,
+        limit: Option<usize>,
+    ) -> R<Vec<RawHeading>> {
+        if limit == Some(0) || range.start >= range.end {
+            self.org_synced(buffer, |_, _| Ok(((), 0..0)))?;
+            return Ok(Vec::new());
+        }
+        let Some(matcher) = matcher else {
+            return Ok(self.org_collect_heading_chunk(buffer, range, doc_len, limit)?.0);
+        };
+        self.org_collect_filtered_headings(buffer, text, range, doc_len, matcher, limit)
+    }
+
+    fn org_collect_heading_chunk(
+        &mut self,
+        buffer: Value,
+        range: Range<usize>,
+        doc_len: usize,
+        chunk_limit: Option<usize>,
+    ) -> R<(Vec<RawHeading>, bool)> {
         let stop = self.vm.native_stop();
         let mut quit_hit = false;
+        let mut truncated = false;
         let out = self.org_synced(buffer, |index, _| {
-            let mut items = Vec::new();
+            let cap = chunk_limit.map_or(0, |l| l.min(POLL_STRIDE));
+            let mut items: Vec<RawHeading> = Vec::with_capacity(cap);
             let mut seen = 0usize;
             index.headings_in_range(range.start, range.end, |h| {
                 seen += 1;
@@ -179,7 +220,20 @@ impl Leaf<'_> {
                     quit_hit = true;
                     return false;
                 }
-                items.push(RawHeading { idx: h.idx, beg: h.beg, level: h.level, line_end: h.line_end.min(doc_len) });
+                if let Some(prev) = items.last_mut() {
+                    prev.next_heading_beg = Some(h.beg);
+                }
+                items.push(RawHeading {
+                    idx: h.idx,
+                    beg: h.beg,
+                    level: h.level,
+                    line_end: h.line_end.min(doc_len),
+                    next_heading_beg: None,
+                });
+                if chunk_limit.is_some_and(|max| items.len() >= max) {
+                    truncated = true;
+                    return false;
+                }
                 true
             });
             Ok((items, 0..0))
@@ -187,51 +241,90 @@ impl Leaf<'_> {
         if quit_hit {
             self.vm.native_poll()?;
         }
-        Ok(out)
+        Ok((out, truncated))
     }
 
-    fn org_filter_headings(
+    fn org_collect_filtered_headings(
         &mut self,
+        buffer: Value,
         text: &romacs_store::Text,
-        raw: &[RawHeading],
-        mut matcher: Option<&mut StringMatcher>,
+        range: Range<usize>,
+        doc_len: usize,
+        matcher: &mut StringMatcher,
         limit: Option<usize>,
-    ) -> R<Vec<usize>> {
-        let cap = limit.map_or(raw.len(), |l| l.min(raw.len()));
-        let mut kept = Vec::with_capacity(if matcher.is_some() { cap.min(256) } else { cap });
-        let mut scratch = Vec::with_capacity(128);
-        for (idx, h) in raw.iter().enumerate() {
-            if idx != 0 && idx.is_multiple_of(POLL_STRIDE) {
-                self.vm.native_poll()?;
-            }
-            if let Some(m) = matcher.as_deref_mut() {
-                let hit = if let Ok(Some(slice)) = text.contiguous(h.beg..h.line_end) {
-                    self.vm.string_matcher_matches_bytes(m, slice.as_bytes())?
-                } else {
-                    scratch.clear();
-                    let _ = for_each_text_chunk(text, h.beg..h.line_end, None, |_, b| {
-                        scratch.extend_from_slice(b);
-                        ChunkControl::Continue
-                    });
-                    self.vm.string_matcher_matches_bytes(m, &scratch)?
-                };
-                if !hit {
-                    continue;
-                }
-            }
-            kept.push(idx);
-            if limit.is_some_and(|max| kept.len() >= max) {
+    ) -> R<Vec<RawHeading>> {
+        let mut state = FilterState {
+            matcher,
+            limit,
+            scratch: Vec::with_capacity(128),
+            scanned: 0,
+            kept: Vec::with_capacity(limit.map_or(0, |l| l.min(POLL_STRIDE))),
+        };
+        let mut cur_b = range.start;
+        let mut chunk_cap = limit.map_or(POLL_STRIDE, |l| l.clamp(1, POLL_STRIDE));
+        while cur_b < range.end && limit.is_none_or(|max| state.kept.len() < max) {
+            let want = limit.map_or(POLL_STRIDE, |max| chunk_cap.max(max - state.kept.len()).min(POLL_STRIDE));
+            let (chunk, truncated) = self.org_collect_heading_chunk(buffer, cur_b..range.end, doc_len, Some(want))?;
+            if chunk.is_empty() {
                 break;
             }
+            let last_line_end = chunk.last().map_or(range.end, |h| h.line_end.max(h.beg));
+            let hits = self.org_filter_chunk(text, &chunk, &mut state)?;
+            if !truncated {
+                break;
+            }
+            cur_b = last_line_end.saturating_add(1);
+            chunk_cap = next_chunk_cap(chunk_cap, chunk.len(), hits, limit.map(|max| max - state.kept.len()));
         }
-        Ok(kept)
+        Ok(state.kept)
+    }
+
+    fn org_filter_chunk(
+        &mut self,
+        text: &romacs_store::Text,
+        chunk: &[RawHeading],
+        state: &mut FilterState<'_>,
+    ) -> R<usize> {
+        let mut hits = 0usize;
+        for h in chunk {
+            if state.scanned != 0 && state.scanned.is_multiple_of(POLL_STRIDE) {
+                self.vm.native_poll()?;
+            }
+            state.scanned += 1;
+            if self.org_heading_matches(text, h, state.matcher, &mut state.scratch)? {
+                hits += 1;
+                state.kept.push(*h);
+                if state.limit.is_some_and(|max| state.kept.len() >= max) {
+                    break;
+                }
+            }
+        }
+        Ok(hits)
+    }
+
+    fn org_heading_matches(
+        &mut self,
+        text: &romacs_store::Text,
+        h: &RawHeading,
+        matcher: &mut StringMatcher,
+        scratch: &mut Vec<u8>,
+    ) -> R<bool> {
+        if let Ok(Some(slice)) = text.contiguous(h.beg..h.line_end) {
+            self.vm.string_matcher_matches_bytes(matcher, slice.as_bytes())
+        } else {
+            scratch.clear();
+            let _ = for_each_text_chunk(text, h.beg..h.line_end, None, |_, b| {
+                scratch.extend_from_slice(b);
+                ChunkControl::Continue
+            });
+            self.vm.string_matcher_matches_bytes(matcher, scratch)
+        }
     }
 
     fn org_resolve_kept_headings(
         &mut self,
         buffer: Value,
-        raw: &[RawHeading],
-        kept: &[usize],
+        kept: &[RawHeading],
         doc_len: usize,
         need_ancestors: bool,
         filtered: bool,
@@ -245,21 +338,21 @@ impl Leaf<'_> {
             let mut items = Vec::with_capacity(kept.len());
             let mut extra_ancestors: HashMap<usize, (AncestorHeading, Option<usize>)> = HashMap::default();
             let seed_ancestors = if need_ancestors && !filtered {
-                collect_ancestors(index, index.parent_heading(raw[kept[0]].idx), doc_len)
+                collect_ancestors(index, index.parent_heading(kept[0].idx), doc_len)
             } else {
                 Vec::new()
             };
-            for (i, &ri) in kept.iter().enumerate() {
+            for (i, h) in kept.iter().enumerate() {
                 if i != 0 && i.is_multiple_of(POLL_STRIDE) && stop.due() {
                     quit_hit = true;
                     break;
                 }
-                let h = &raw[ri];
                 let end = index.subtree_end(h.idx, doc_len);
-                let next_heading_beg = raw.get(ri + 1).map_or_else(
-                    || index.section_range_at(h.beg, doc_len).end,
-                    |n| n.beg,
-                );
+                let next_heading_beg = if need_ancestors {
+                    h.next_heading_beg.unwrap_or_else(|| index.section_range_at(h.beg, doc_len).end)
+                } else {
+                    doc_len
+                };
                 let parent_idx = if need_ancestors && filtered {
                     record_filtered_ancestors(index, h.idx, doc_len, &mut extra_ancestors)
                 } else {
@@ -455,8 +548,11 @@ impl Leaf<'_> {
             return Ok(None);
         };
         let after_line = (h.line_end + 1).min(doc_len);
-        let look_end = align_byte_ceil(text, after_line.saturating_add(256).min(h.end).min(doc_len));
-        let peek = read_byte_slice(text, after_line..look_end, None)?;
+        let subtree_end = h.end.min(doc_len);
+        let stop = self.vm.native_stop();
+        let Some(peek) = read_headline_peek(text, after_line, subtree_end, &stop)? else {
+            return Err(self.org_handle_interrupted());
+        };
         let spec = HeadlineSpec {
             hl: &hl, line: &line, peek: &peek, after_line,
             subtree_end: h.end, next_heading_beg: h.next_heading_beg, parent, parse_title_objects: false,
@@ -498,6 +594,17 @@ fn record_filtered_ancestors(
     Some(first_idx)
 }
 
+fn next_chunk_cap(prev_cap: usize, chunk_len: usize, hits: usize, remaining: Option<usize>) -> usize {
+    let Some(rem) = remaining else {
+        return POLL_STRIDE;
+    };
+    if hits == chunk_len {
+        rem.min(POLL_STRIDE)
+    } else {
+        prev_cap.saturating_mul(2).clamp(16, POLL_STRIDE)
+    }
+}
+
 fn decode_max_count(max_count: Value) -> R<Option<usize>> {
     if max_count == Value::NIL {
         return Ok(None);
@@ -511,4 +618,74 @@ fn opt_char_val(mapper: &mut ByteCharMapper<'_>, byte: Option<usize>) -> R<Value
         Some(b) => Value::integer(mapper.char_of_byte(b)).map_err(Fault::Error),
         None => Ok(Value::NIL),
     }
+}
+
+fn read_headline_peek(
+    text: &romacs_store::Text,
+    after_line: usize,
+    subtree_end: usize,
+    stop: &crate::quit::NativeStop,
+) -> R<Option<Vec<u8>>> {
+    let look_end = align_byte_ceil(text, after_line.saturating_add(256).min(subtree_end));
+    let mut peek = read_byte_slice(text, after_line..look_end, None)?;
+    if look_end >= subtree_end {
+        return Ok(Some(peek));
+    }
+    let first_non_ws = peek.iter().position(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+    let first_nl = memchr::memchr(b'\n', &peek);
+    if let Some(pos) = first_non_ws
+        && (first_nl.is_some() || (peek.len() - pos >= 12 && peek[pos] != b':'))
+    {
+        return Ok(Some(peek));
+    }
+    let mut non_ws = first_non_ws;
+    let mut saw_nl = first_nl.is_some();
+    match for_each_text_chunk(text, look_end..subtree_end, Some(stop), |_, bytes| {
+        if let Some((take, done)) = peek_chunk_step(&peek, bytes, &mut non_ws, &mut saw_nl) {
+            peek.extend_from_slice(&bytes[..take]);
+            if done {
+                return ChunkControl::Stop;
+            }
+        }
+        ChunkControl::Continue
+    }) {
+        Ok(_) => Ok(Some(peek)),
+        Err(ChunkVisitError::Quit) => Ok(None),
+        Err(ChunkVisitError::Range) => Err(Fault::Error("romacs-org: invalid byte range".into())),
+    }
+}
+
+fn peek_chunk_step(
+    peek: &[u8],
+    bytes: &[u8],
+    non_ws: &mut Option<usize>,
+    saw_nl: &mut bool,
+) -> Option<(usize, bool)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let base = peek.len();
+    let nl = memchr::memchr(b'\n', bytes);
+    if non_ws.is_none() {
+        if let Some(rel) = bytes.iter().position(|&b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
+            *non_ws = Some(base + rel);
+            if *saw_nl || nl.is_some_and(|n| n < rel) {
+                return Some((rel + 1, true));
+            }
+        } else {
+            if nl.is_some() {
+                *saw_nl = true;
+            }
+            return Some((bytes.len(), false));
+        }
+    }
+    let pos = (*non_ws)?;
+    let first_byte = if pos < base { peek[pos] } else { bytes[pos - base] };
+    if let Some(n) = nl {
+        return Some((n + 1, true));
+    }
+    if first_byte != b':' && base + bytes.len() - pos >= 12 {
+        return Some(((pos + 12).saturating_sub(base).min(bytes.len()), true));
+    }
+    Some((bytes.len(), false))
 }

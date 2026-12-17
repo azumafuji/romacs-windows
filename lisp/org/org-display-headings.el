@@ -16,6 +16,8 @@
 (require 'cl-lib)
 (require 'face-remap)
 (require 'org-macs)
+(require 'romacs-org-viewport)
+(declare-function romacs-org--heading-nav "org.rs" (op pos))
 (require 'romacs-ui)
 (require 'romacs-ui-faces)
 (require 'romacs-org-motion)
@@ -148,11 +150,19 @@ Nil keeps it breathing while the buffer has focus.")
 (defvar-local romacs-org-chrome--saved-ellipsis nil "List of the `buffer-display-table' to restore.")
 (defvar-local romacs-org-chrome--meta-remap nil "Face-remap cookie for `org-document-info-keyword'.")
 
+(defun romacs-org-chrome--indexed-p ()
+  "Whether indexed heading navigation is available."
+  (and (fboundp 'romacs-org--heading-nav)
+       (fboundp 'org-romacs-engine--active-p)
+       (org-romacs-engine--active-p)))
+
 (defun romacs-org-chrome--subtree-end (bol level)
   "Return end position of the Org subtree starting at BOL with LEVEL."
-  (save-excursion
-    (goto-char bol) (end-of-line)
-    (if (re-search-forward (format "^\\*\\{1,%d\\} " level) nil t) (match-beginning 0) (point-max))))
+  (let ((node (and (romacs-org-chrome--indexed-p) (romacs-org--heading-nav 'at-or-before bol))))
+    (if (and node (= (car node) bol)) (nth 1 node)
+      (save-excursion
+        (goto-char bol) (end-of-line)
+        (if (re-search-forward (format "^\\*\\{1,%d\\} " level) nil t) (match-beginning 0) (point-max))))))
 
 (defun romacs-org-chrome--hidden-line-count (heading-bol &optional level)
   "Count lines hidden under the folded heading at HEADING-BOL of LEVEL."
@@ -180,11 +190,21 @@ Otherwise tag alignment can count a whole keyword as one glyph."
 (defun romacs-org-chrome--l1-section ()
   "Return (BOL . END) of the level-1 section around point.
 BOL is nil before the first level-1 heading; END is the next one's start."
-  (save-excursion
-    (beginning-of-line)
-    (let ((bol (if (looking-at-p "\\* ") (point) (and (re-search-backward "^\\* " nil t) (point)))))
-      (end-of-line)
-      (cons bol (if (re-search-forward "^\\* " nil t) (match-beginning 0) (point-max))))))
+  (let* ((indexed (romacs-org-chrome--indexed-p))
+         (node (and indexed (romacs-org--heading-nav 'at-or-before (point)))))
+    (while (and node (> (nth 2 node) 1))
+      (setq node (romacs-org--heading-nav 'parent (car node))))
+    (cond
+     ((and node (<= (point-min) (car node)) (romacs-org-chrome--l1-at-p (car node)))
+      (cons (car node) (min (nth 1 node) (point-max))))
+     ((and indexed (not node) (not (romacs-org--heading-nav 'next (point))))
+      (cons nil (point-max)))
+     (t
+      (save-excursion
+        (beginning-of-line)
+        (let ((bol (if (looking-at-p "\\* ") (point) (and (re-search-backward "^\\* " nil t) (point)))))
+          (end-of-line)
+          (cons bol (if (re-search-forward "^\\* " nil t) (match-beginning 0) (point-max)))))))))
 
 (defun romacs-org-chrome--l1-at-p (pos)
   "Non-nil when a level-1 heading starts at POS."
@@ -258,16 +278,15 @@ BOL is nil before the first level-1 heading; END is the next one's start."
        (setq romacs-org-chrome--beacon-settled t) (romacs-org-motion-stop-beacon)
        (org-with-wide-buffer (romacs-org-chrome--refresh-heading-at pos pos))))))
 
-(defun romacs-org-chrome--style-heading (bol stars-end eol level active-bol &optional defer-tail)
-  "Apply marker overlay to a heading; return non-nil when folded.
-When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
+(defun romacs-org-chrome--style-heading (bol stars-end eol level active-bol)
+  "Style heading BOL through EOL at LEVEL, marking ACTIVE-BOL and folded tails."
   (let* ((folded (and (< eol (point-max)) (org-invisible-p eol)))
          (active (and (= level 1) active-bol (= bol active-bol)))
          (live-beacon (and active (not folded) (romacs-org-motion-active-p romacs-org-chrome-motion)
                            (not romacs-org-chrome--beacon-settled) (display-graphic-p))))
     (if live-beacon (romacs-org-chrome--apply-beacon-slot bol stars-end)
       (romacs-org-chrome--apply-heading-marker bol stars-end level folded active))
-    (when (and folded (not defer-tail) (> eol stars-end))
+    (when (and folded (> eol stars-end))
       (romacs-org-chrome--style-folded-tail eol level (romacs-org-chrome--hidden-line-count bol level)))
     folded))
 
@@ -275,13 +294,6 @@ When DEFER-TAIL is nil, also attach the folded line-count pill immediately."
   "Remove all heading overlays and stop any heading beacon."
   (romacs-org-motion-stop-beacon)
   (org-with-wide-buffer (remove-overlays (point-min) (point-max) 'romacs-org-chrome 'heading)))
-
-(defun romacs-org-chrome--pop-folded (stack level line)
-  "Pop folded headings in STACK closed by LEVEL at LINE and attach pills."
-  (while (and stack (or (null level) (>= (nth 1 (car stack)) level)))
-    (pcase-let ((`(,eol ,lvl ,start-line) (pop stack)))
-      (romacs-org-chrome--style-folded-tail eol lvl (max 0 (- line start-line 1)))))
-  stack)
 
 (defun romacs-org-chrome--refresh-heading-at (pos active-bol)
   "Rebuild chrome overlays for the single heading line at POS with ACTIVE-BOL."
@@ -325,36 +337,41 @@ Ask the native index when it can answer, else scan by regexp."
   (let ((native (romacs-org-chrome--native-headings beg end)))
     (if (listp native) native (romacs-org-chrome--scan-headings beg end))))
 
-(defun romacs-org-chrome--refresh-headings-in (beg end active-bol)
-  "Rebuild heading chrome overlays in BEG..END in one O(N) monotonic-stack pass."
-  (remove-overlays beg end 'romacs-org-chrome 'heading)
-  (save-excursion
-    (let ((last-pos beg) (line 0) (stack nil))
-      (pcase-dolist (`(,bol ,stars-end ,eol ,level) (romacs-org-chrome--headings-in beg end))
-        (setq line (+ line (count-lines last-pos bol)) last-pos bol
-              stack (romacs-org-chrome--pop-folded stack level line))
-        (when (and (romacs-org-chrome--style-heading bol stars-end eol level active-bol t) (> eol stars-end))
-          (push (list eol level line) stack)))
-      (when stack (romacs-org-chrome--pop-folded stack nil (+ line (count-lines last-pos end)))))))
-
 (defun romacs-org-chrome--sync-active-l1 (section prev &optional extra-pos)
   "Switch active level-1 chrome from PREV to SECTION's start (plus EXTRA-POS)."
   (let ((new-bol (car section)))
     (romacs-org-motion-stop-beacon) (setq romacs-org-chrome--beacon-settled nil)
     (romacs-org-chrome--cache-active-l1 section)
     (org-with-wide-buffer
-      (when (and prev (not (eql prev new-bol))) (romacs-org-chrome--refresh-heading-at prev new-bol))
+      (when (and prev (not (eql prev new-bol))
+                 (cl-some (lambda (ov) (eq (overlay-get ov 'romacs-org-chrome) 'heading))
+                          (overlays-at prev))) (romacs-org-chrome--refresh-heading-at prev new-bol))
       (when new-bol (romacs-org-chrome--refresh-heading-at new-bol new-bol))
       (when (and extra-pos (not (eql extra-pos prev)) (not (eql extra-pos new-bol)))
         (romacs-org-chrome--refresh-heading-at extra-pos new-bol)))))
 
+(defun romacs-org-chrome--decorate (windows active &optional from to)
+  "Style headings shown by WINDOWS, highlighting ACTIVE, optionally in FROM..TO."
+  (let ((seen (make-hash-table :test #'eql)))
+    (dolist (window windows)
+      (pcase-dolist (`(,beg . ,end) (romacs-org-viewport-ranges window))
+        (setq beg (max beg (or from beg)) end (min end (or to end)))
+        (when (< beg end)
+          (pcase-dolist (`(,bol ,stars-end ,eol ,level) (romacs-org-chrome--headings-in beg end))
+            (unless (gethash bol seen)
+              (puthash bol t seen)
+              (when from (remove-overlays bol eol 'romacs-org-chrome 'heading))
+              (romacs-org-chrome--style-heading bol stars-end eol level active))))))))
+
 (defun romacs-org-chrome-refresh-headings ()
-  "Rebuild architectural heading overlays and active section marker."
+  "Rebuild heading overlays in the views showing the current buffer."
   (romacs-org-chrome--clear-headings)
-  (when romacs-org-chrome-headings
-    (romacs-org-chrome--cache-active-l1 (romacs-org-chrome--l1-section))
-    (let ((active-bol (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1))))
-      (org-with-wide-buffer (romacs-org-chrome--refresh-headings-in (point-min) (point-max) active-bol)))))
+  (let ((windows (get-buffer-window-list nil nil t)))
+    (when (and windows romacs-org-chrome-headings)
+      (org-with-wide-buffer
+       (let ((section (romacs-org-chrome--l1-section)))
+         (romacs-org-chrome--cache-active-l1 section)
+         (romacs-org-chrome--decorate windows (car section)))))))
 
 ;;;; Study polish: dimmed emphasis markers, done-item dimming & pathway arrows
 
@@ -529,16 +546,16 @@ Dim emphasis markers and checked items and prettify prose arrows, once."
   "Refresh headings on `org-cycle-hook' and gently flash an unfolded heading."
   (when (and (org-display-headings--active-p) romacs-org-chrome-headings)
     (if (memq state '(folded children subtree))
-        (let ((active-bol (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1)))
+        (let ((active (and romacs-org-chrome--active-l1 (marker-position romacs-org-chrome--active-l1)))
               (bol (line-beginning-position)))
-          (when (eql bol active-bol)
+          (when (eql bol active)
             (setq romacs-org-chrome--beacon-settled nil) (romacs-org-motion-stop-beacon))
           (org-with-wide-buffer
-            (goto-char bol)
-            (when (looking-at "^\\(\\*+\\) ")
-              (if (eq state 'folded) (romacs-org-chrome--refresh-heading-at bol active-bol)
-                (romacs-org-chrome--refresh-headings-in
-                 bol (romacs-org-chrome--subtree-end bol (- (match-end 1) (match-beginning 1))) active-bol)))))
+           (goto-char bol)
+           (when (looking-at "^\\(\\*+\\) ")
+             (romacs-org-chrome--decorate
+              (get-buffer-window-list nil nil t) active bol
+              (romacs-org-chrome--subtree-end bol (- (match-end 1) (match-beginning 1)))))))
       (setq romacs-org-chrome--beacon-settled nil)
       (romacs-org-chrome-refresh-headings)))
   (when (and (org-display-headings--active-p) (memq state '(children subtree)))
@@ -657,6 +674,7 @@ Org may share one display table among buffers, so hide it in a private copy."
 (defconst romacs-org-chrome--hooks
   '((clone-indirect-buffer-hook org-display-headings--setup 90)
     (org-cycle-hook romacs-org-chrome--on-cycle 90)
+    (romacs-org-viewport-change-hook romacs-org-chrome-refresh-headings nil)
     (org-after-todo-state-change-hook romacs-org-chrome--on-todo-change nil)
     (org-checkbox-statistics-hook romacs-org-chrome--on-checkbox nil)
     (post-command-hook romacs-org-chrome--post-command nil)

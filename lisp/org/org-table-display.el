@@ -18,6 +18,9 @@
 
 (require 'cl-lib)
 (require 'face-remap)
+(require 'romacs-org-viewport)
+(declare-function romacs-org--heading-nav "org.rs" (op pos))
+(defvar org-fold-core-change-hook)
 (require 'org-table-display-render)
 (require 'romacs-ui-motion)
 
@@ -34,6 +37,15 @@
 
 (defvar-local romacs-org-table--owner nil
   "The buffer that set up this table state; an indirect clone copies its base's.")
+
+(defvar-local romacs-org-table--ranges nil
+  "Alist of rendered line ranges by window, with markers that follow edits.")
+
+(defvar-local romacs-org-table--layouts nil
+  "Prepared layouts intersecting at least one rendered window.")
+
+(defvar-local romacs-org-table--layout-tick nil
+  "Character modification tick of the cached layouts.")
 
 (defvar-local romacs-org-table--views nil
   "Alist (WINDOW . BODY-WIDTH) of the windows this buffer's tables are fitted to.")
@@ -81,10 +93,17 @@ Narrowing never hides that `|'."
 (defun romacs-org-table--in-block-p (pos)
   "Non-nil when POS lies inside a `#+begin_' block, where tables stay raw."
   (save-excursion
-    (goto-char pos)
-    (beginning-of-line)
-    (and (re-search-backward "^[ \t]*#\\+\\(begin\\|BEGIN\\|end\\|END\\)_" nil t)
-         (member (match-string 1) '("begin" "BEGIN")))))
+    (let ((start (if (and enable-multibyte-characters (fboundp 'romacs-org--heading-nav))
+                     (romacs-org--heading-nav 'block-start pos)
+                   'fallback))
+          (case-fold-search t))
+      (cond
+       ((null start) nil)
+       ((and (integerp start) (progn (goto-char start) (looking-at-p "^[ \t]*#\\+begin_"))) t)
+       ;; Incomplete syntax and nested fences inside drawers need lexical context.
+       (t (goto-char pos)
+          (and (re-search-backward "^[ \t]*#\\+\\(begin\\|end\\)_" nil t)
+               (equal (downcase (match-string 1)) "begin")))))))
 
 (defun romacs-org-table--collect-block (start)
   "Collect contiguous table lines starting at START.
@@ -103,22 +122,6 @@ Return plist (:beg BEG :end END :indent STR :lines ((BOL EOL PARSED) ...))."
           (setq end eol)
           (forward-line 1)))
       (list :beg start :end end :indent indent :lines (nreverse lines)))))
-
-(defun romacs-org-table--scan-blocks ()
-  "Scan current buffer for Org table blocks outside `#+begin_' blocks."
-  (save-excursion
-    (goto-char (point-min))
-    (let ((in-block nil) (blocks nil))
-      (while (not (eobp))
-        (cond
-         ((looking-at "^[ \t]*#\\+\\(?:begin\\|BEGIN\\)_") (setq in-block t))
-         ((looking-at "^[ \t]*#\\+\\(?:end\\|END\\)_") (setq in-block nil))
-         ((and (not in-block) (looking-at "^[ \t]*|"))
-          (let ((blk (romacs-org-table--collect-block (line-beginning-position))))
-            (push blk blocks)
-            (goto-char (plist-get blk :end)))))
-        (forward-line 1))
-      (nreverse blocks))))
 
 (defun romacs-org-table--header-cutoff (lines)
   "Index of the first interior hline in LINES (after header rows), or nil."
@@ -181,38 +184,75 @@ Return plist (:beg BEG :end END :indent STR :lines ((BOL EOL PARSED) ...))."
                              (append (mapcar #'romacs-org-table-format-cell row)
                                      (make-list (- ncols (length row)) "")))))))
 
-(defun romacs-org-table--prepare (block)
-  "The width-free layout of table BLOCK, a plist `romacs-org-table--place' fits."
-  (pcase-let* ((lines (plist-get block :lines))
-               (`(,ncols . ,rows) (romacs-org-table--format-rows lines))
-               (header-idx (romacs-org-table--header-cutoff lines)))
-    (list :indent (plist-get block :indent) :lines lines :rows rows :header-idx header-idx
-          :stats (romacs-org-table--column-stats rows ncols)
-          :right (romacs-org-table--numeric-columns
-                  (if header-idx (nthcdr (1+ header-idx) rows) rows) ncols))))
-
-(defun romacs-org-table--place (prep window)
-  "Create WINDOW's row overlays for prepared table PREP, fitted to its body."
-  (let* ((indent (plist-get prep :indent)) (stats (plist-get prep :stats))
-         (widths (romacs-org-table-solve-widths
-                  (car stats) (cdr stats) (- (window-body-width window) (string-width indent))))
-         (header-idx (plist-get prep :header-idx)) (right (plist-get prep :right))
-         (body-num 0))
-    (cl-loop for (bol eol) in (plist-get prep :lines) for (row . rest) on (plist-get prep :rows)
-             for idx from 0
+(defun romacs-org-table--index-rows (lines rows header-idx)
+  "Index formatted ROWS by line number with LINES positions and HEADER-IDX styling."
+  (let ((index (make-vector (length lines) nil)) (body-num 0))
+    (cl-loop for (bol eol) in lines for (row . rest) on rows for idx from 0
              for kind = (romacs-org-table--row-kind row idx header-idx body-num)
              for bottom = (and (not (eq kind 'header-ruled))
                                (or (null rest) (eq (car rest) 'hline)))
              do (when (memq kind '(nil alt)) (cl-incf body-num))
-             (romacs-org-table--make-overlay
-              window bol eol row widths kind (and (> idx 0) (eq row 'hline)) bottom indent right))))
+             (aset index idx (list bol eol row kind bottom)))
+    index))
 
-(defun romacs-org-table--render-block (block windows)
-  "Fit table BLOCK to each of WINDOWS unless it is open raw."
-  (unless (or (null windows)
-              (romacs-org-table--editing-contains-p (plist-get block :beg) (plist-get block :end)))
-    (let ((prep (romacs-org-table--prepare block)))
-      (dolist (window windows) (romacs-org-table--place prep window)))))
+(defun romacs-org-table--prepare (block)
+  "Compute the width-independent layout of BLOCK once for all showing windows."
+  (pcase-let* ((lines (plist-get block :lines))
+               (`(,ncols . ,rows) (romacs-org-table--format-rows lines))
+               (header-idx (romacs-org-table--header-cutoff lines)))
+    (list :beg (plist-get block :beg) :end (plist-get block :end)
+          :indent (plist-get block :indent)
+          :rows (romacs-org-table--index-rows lines rows header-idx)
+          :stats (romacs-org-table--column-stats rows ncols)
+          :right (romacs-org-table--numeric-columns
+                  (if header-idx (nthcdr (1+ header-idx) rows) rows) ncols))))
+
+(defun romacs-org-table--layout-at (pos)
+  "Reuse the table containing POS, or measure it if outside a source block."
+  (unless (eql romacs-org-table--layout-tick (buffer-chars-modified-tick))
+    (setq romacs-org-table--layouts nil romacs-org-table--layout-tick (buffer-chars-modified-tick)))
+  (or (cl-find-if (lambda (item) (<= (plist-get item :beg) pos (plist-get item :end)))
+                  romacs-org-table--layouts)
+      (unless (romacs-org-table--in-block-p pos)
+        (save-excursion
+          (goto-char pos)
+          (while (and (not (bobp)) (save-excursion (forward-line -1) (romacs-org-table--line-p)))
+            (forward-line -1))
+          (let ((layout (romacs-org-table--prepare (romacs-org-table--collect-block (point)))))
+            (push layout romacs-org-table--layouts)
+            layout)))))
+
+(defun romacs-org-table--keep-visible-layouts ()
+  "Release prepared rows when their last window scrolls away."
+  (setq romacs-org-table--layouts
+        (cl-remove-if-not
+         (lambda (layout)
+           (cl-loop for (_ . ranges) in romacs-org-table--ranges
+                    thereis (cl-loop for (beg . end) in ranges
+                                     thereis (and (< (plist-get layout :beg) end)
+                                                  (>= (plist-get layout :end) beg)))))
+         romacs-org-table--layouts)))
+
+(defun romacs-org-table--place (prep window)
+  "Create WINDOW's visible row overlays for prepared table PREP."
+  (let* ((indent (plist-get prep :indent)) (stats (plist-get prep :stats))
+         (widths (romacs-org-table-solve-widths
+                  (car stats) (cdr stats) (- (window-body-width window) (string-width indent))))
+         (start (plist-get prep :beg)) (rows (plist-get prep :rows))
+         (right (plist-get prep :right)))
+    (pcase-dolist (`(,beg . ,end) (alist-get window romacs-org-table--ranges))
+      (when (and (< start end) (<= beg (plist-get prep :end)))
+        (let ((idx (- (line-number-at-pos (max beg start)) (line-number-at-pos start))))
+          (while (and (< idx (length rows)) (< (car (aref rows idx)) end))
+            (pcase-let ((`(,bol ,eol ,row ,kind ,bottom) (aref rows idx)))
+              (romacs-org-table--make-overlay
+               window bol eol row widths kind (and (> idx 0) (eq row 'hline)) bottom indent right))
+            (cl-incf idx)))))))
+
+(defun romacs-org-table--render-block (layout windows)
+  "Fit LAYOUT to WINDOWS unless the table is currently open raw."
+  (unless (romacs-org-table--editing-contains-p (plist-get layout :beg) (plist-get layout :end))
+    (dolist (window windows) (romacs-org-table--place layout window))))
 
 (defun romacs-org-table--clear (&optional beg end windows)
   "Remove the table overlays over BEG..END, by default all, narrowed or not.
@@ -226,40 +266,86 @@ When WINDOWS is non-nil, remove only theirs."
     (setq romacs-org-table--active-row nil)))
 
 (defun romacs-org-table--render (windows)
-  "Fit every table in the buffer to each of WINDOWS and record their widths."
-  (save-restriction
-    (widen)
-    (let ((blocks (and windows (romacs-org-table--scan-blocks))))
-      (dolist (block blocks) (romacs-org-table--render-block block windows))))
-  (dolist (window windows)
-    (setf (alist-get window romacs-org-table--views) (window-body-width window))))
+  "Fit the tables intersecting each of WINDOWS to its body width."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (dolist (window windows)
+        (let ((ranges (romacs-org-viewport-ranges window)) last)
+          (setf (alist-get window romacs-org-table--ranges)
+                (cl-loop for (beg . end) in ranges collect (cons (copy-marker beg) (copy-marker end)))
+                (alist-get window romacs-org-table--views) (window-body-width window))
+          (pcase-dolist (`(,beg . ,end) ranges)
+            (goto-char beg)
+            (while (and (< (point) end) (re-search-forward "^[ \t]*|" end t))
+              (when-let* ((layout (romacs-org-table--layout-at (match-beginning 0))))
+                (unless (eq layout last)
+                  (romacs-org-table--render-block layout (list window))
+                  (setq last layout))
+                (goto-char (plist-get layout :end)))))))
+      (romacs-org-table--keep-visible-layouts))))
 
 (defun romacs-org-table-refresh ()
   "Rebuild the fitted Org table overlays of every window showing this buffer."
   (interactive)
   (when (bound-and-true-p org-display--active)
     (romacs-org-table--clear)
-    (setq romacs-org-table--views nil)
+    (setq romacs-org-table--ranges nil romacs-org-table--views nil)
     (romacs-org-table--render (romacs-org-table--windows))
     (romacs-org-table--update-active-row)))
 
-(defun romacs-org-table--sync ()
-  "Fit tables to windows newly showing this buffer or resized; drop the
-overlays of windows that died or show another buffer.  Others stay put."
+(defun romacs-org-table--same-view-p (view)
+  "Non-nil if VIEW still covers the rendered text at the same width."
+  (let* ((window (car view))
+         (old (alist-get window romacs-org-table--ranges))
+         (new (romacs-org-viewport-ranges window)))
+    (and (eql (cdr view) (window-body-width window))
+         (= (length old) (length new))
+         (cl-every (lambda (a b) (and (= (car a) (car b)) (= (cdr a) (cdr b)))) old new))))
+
+(defun romacs-org-table--sync (&optional edited)
+  "Fit changed views and discard views no longer showing this buffer.
+In unchanged views only refit tables intersecting EDITED, a (BEG . END) range."
   (when (bound-and-true-p org-display--active)
     (let* ((live (romacs-org-table--windows))
            (kept (cl-remove-if-not
-                  (lambda (view) (and (memq (car view) live)
-                                      (eql (cdr view) (window-body-width (car view)))))
+                  (lambda (view) (and (memq (car view) live) (romacs-org-table--same-view-p view)))
                   romacs-org-table--views))
            (fresh (cl-remove-if (lambda (w) (assq w kept)) live))
            (gone (cl-loop for (w . _) in romacs-org-table--views
                           unless (assq w kept) collect w)))
+      (when (and kept edited)
+        (romacs-org-table--refresh-range (car edited) (cdr edited) (mapcar #'car kept)))
       (when (or fresh gone)
         (romacs-org-table--clear nil nil (append gone fresh))
+        (dolist (w gone) (setq romacs-org-table--ranges (assq-delete-all w romacs-org-table--ranges)))
         (setq romacs-org-table--views kept)
         (romacs-org-table--render fresh)
-        (romacs-org-table--update-active-row)))))
+        (romacs-org-table--update-active-row)
+        (run-hooks 'romacs-org-viewport-change-hook)
+        t))))
+
+(defun romacs-org-table--scroll (window _start)
+  "Refresh newly exposed presentation ranges before painting."
+  (let ((window (or window (selected-window))))
+    (when (and (window-live-p window) (eq (window-buffer window) (current-buffer)))
+      (save-match-data (romacs-org-table--sync)))))
+
+(defun romacs-org-table--fold-changed ()
+  "Coalesce silent folding changes until the next paint."
+  (add-hook 'pre-redisplay-functions #'romacs-org-table--after-fold nil t))
+
+(defun romacs-org-table--after-fold (_window)
+  "Refresh folds even when no window moved and no cycle hook ran."
+  (remove-hook 'pre-redisplay-functions #'romacs-org-table--after-fold t)
+  (save-match-data
+    (unless (romacs-org-table--sync)
+      (run-hooks 'romacs-org-viewport-change-hook))))
+
+(defun romacs-org-table--scroll-cycle (_state)
+  "Recheck the exposed table ranges after folding."
+  (remove-hook 'pre-redisplay-functions #'romacs-org-table--after-fold t)
+  (romacs-org-table--sync))
 
 (defun romacs-org-table--windows-changed (_frame)
   "Fit every registered buffer's tables to the windows now showing it."
@@ -269,13 +355,8 @@ overlays of windows that died or show another buffer.  Others stay put."
   (unless romacs-org-table--buffers
     (remove-hook 'window-state-change-functions #'romacs-org-table--windows-changed)))
 
-(defun romacs-org-table--view-windows ()
-  "The live recorded windows still showing this buffer."
-  (cl-loop for (w . _) in romacs-org-table--views
-           when (and (window-live-p w) (eq (window-buffer w) (current-buffer))) collect w))
-
-(defun romacs-org-table--refresh-range (beg end)
-  "Re-render only the tables with a line in BEG..END; the rest keep their overlays.
+(defun romacs-org-table--refresh-range (beg end windows)
+  "Re-render the tables with a line in BEG..END in unchanged WINDOWS.
 A table the edit merged into a neighbour is re-rendered whole."
   (save-restriction
     (widen)
@@ -283,14 +364,13 @@ A table the edit merged into a neighbour is re-rendered whole."
       (save-excursion
         (goto-char beg)
         (beginning-of-line)
-        (let ((windows (romacs-org-table--view-windows)))
-          (while (and (<= (point) end) (not (eobp)))
-            (when-let* ((bounds (romacs-org-table--block-bounds-at (point))))
-              (romacs-org-table--clear (car bounds) (cdr bounds))
-              (romacs-org-table--render-block
-               (romacs-org-table--collect-block (car bounds)) windows)
-              (goto-char (cdr bounds)))
-            (forward-line 1)))))))
+        (while (and (<= (point) end) (not (eobp)))
+          (when-let* ((bounds (romacs-org-table--block-bounds-at (point))))
+            (romacs-org-table--clear (car bounds) (cdr bounds) windows)
+            (when-let* ((layout (romacs-org-table--layout-at (car bounds))))
+              (romacs-org-table--render-block layout windows))
+            (goto-char (cdr bounds)))
+          (forward-line 1))))))
 
 ;;;; Raw table text
 
@@ -481,7 +561,7 @@ rows in BEG..END."
           (romacs-org-table--clear-editing)
           (if (not (and flash-beg flash-end))
               (romacs-org-table-refresh)
-            (romacs-org-table--refresh-range flash-beg flash-end)
+            (romacs-org-table--sync (cons flash-beg flash-end))
             (romacs-org-table--crystallize-pulse flash-beg flash-end))))))
   (romacs-org-table--update-active-row))
 
@@ -560,7 +640,8 @@ and markers."
     (setq romacs-org-table--refresh-timer nil)
     (romacs-org-table--cancel-settle-timers)
     (romacs-org-table--clear-editing))
-  (setq romacs-org-table--views nil romacs-org-table--active-row nil)
+  (setq romacs-org-table--layouts nil romacs-org-table--layout-tick nil
+        romacs-org-table--ranges nil romacs-org-table--views nil romacs-org-table--active-row nil)
   (romacs-org-table--clear))
 
 (defun org-table-display--setup ()
@@ -571,6 +652,9 @@ an indirect clone sets itself up through `clone-indirect-buffer-hook'."
   (setq romacs-org-table--owner (current-buffer))
   (unless romacs-org-table--raw-remap
     (setq romacs-org-table--raw-remap (face-remap-add-relative 'org-table 'romacs-org-table-cell)))
+  (add-hook 'window-scroll-functions #'romacs-org-table--scroll nil t)
+  (add-hook 'org-fold-core-change-hook #'romacs-org-table--fold-changed nil t)
+  (add-hook 'org-cycle-hook #'romacs-org-table--scroll-cycle nil t)
   (add-hook 'pre-command-hook #'romacs-org-table--pre-command nil t)
   (add-hook 'post-command-hook #'romacs-org-table--post-command nil t)
   (add-hook 'after-change-functions #'romacs-org-table--schedule-refresh nil t)
@@ -582,6 +666,10 @@ an indirect clone sets itself up through `clone-indirect-buffer-hook'."
 (defun org-table-display--teardown ()
   "Remove every table overlay, hook, timer and remap of the current buffer.
 The buffer's text and undo list are untouched."
+  (remove-hook 'window-scroll-functions #'romacs-org-table--scroll t)
+  (remove-hook 'org-fold-core-change-hook #'romacs-org-table--fold-changed t)
+  (remove-hook 'pre-redisplay-functions #'romacs-org-table--after-fold t)
+  (remove-hook 'org-cycle-hook #'romacs-org-table--scroll-cycle t)
   (remove-hook 'pre-command-hook #'romacs-org-table--pre-command t)
   (remove-hook 'post-command-hook #'romacs-org-table--post-command t)
   (remove-hook 'after-change-functions #'romacs-org-table--schedule-refresh t)

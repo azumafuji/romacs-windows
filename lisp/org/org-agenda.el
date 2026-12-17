@@ -84,6 +84,7 @@
 (defvar org-habit-show-habits-only-for-today)
 (defvar org-habit-show-all-today)
 (defvar org-habit-scheduled-past-days)
+(defvar org-romacs-engine--read-only-cache-map)
 
 ;; Defined somewhere in this file, but used before definition.
 (defvar org-agenda-buffer-name "*Org Agenda*")
@@ -6196,7 +6197,19 @@ See also the user option `org-agenda-clock-consistency-checks'."
       ;; Nope, this gap is not OK
       nil)))
 
-(defun org-agenda-get-deadlines (&optional with-hour)
+(defun org-agenda--read-only-cache-map-p ()
+  "Return non-nil when agenda planning can use native read-only cache-map."
+  (and (null org-agenda-skip-function)
+       (null org-agenda-skip-function-global)
+       (equal org-deadline-string "DEADLINE:")
+       (equal org-scheduled-string "SCHEDULED:")
+       (equal org-closed-string "CLOSED:")
+       (equal org-comment-string "COMMENT")
+       (equal org-element-comment-string "COMMENT")
+       (equal org-element--headline-comment-re "COMMENT\\(?: \\|$\\)")
+       (equal org-outline-regexp-bol "^\\*+ ")))
+
+(defun org-agenda--get-deadlines (&optional with-hour)
   "Return the deadline information for agenda display.
 When WITH-HOUR is non-nil, only return deadlines with an hour
 specification like [h]h:mm."
@@ -6390,12 +6403,20 @@ specification like [h]h:mm."
      :narrow t)
     (nreverse deadline-items)))
 
+(defun org-agenda-get-deadlines (&optional with-hour)
+  "Return the deadline information for agenda display.
+When WITH-HOUR is non-nil, only return deadlines with an hour
+specification like [h]h:mm."
+  (let ((org-romacs-engine--read-only-cache-map
+         (org-agenda--read-only-cache-map-p)))
+    (org-agenda--get-deadlines with-hour)))
+
 (defun org-agenda-deadline-face (fraction)
   "Return the face to displaying a deadline item.
 FRACTION is what fraction of the head-warning time has passed."
   (assoc-default fraction org-agenda-deadline-faces #'<=))
 
-(defun org-agenda-get-scheduled (&optional deadlines with-hour)
+(defun org-agenda--get-scheduled (&optional deadlines with-hour)
   "Return the scheduled information for agenda display.
 Optional argument DEADLINES is a list of deadline items to be
 displayed in agenda view.  When WITH-HOUR is non-nil, only return
@@ -6648,6 +6669,15 @@ scheduled items with an hour specification like [h]h:mm."
      :fail-re regexp
      :narrow t)
     (nreverse scheduled-items)))
+
+(defun org-agenda-get-scheduled (&optional deadlines with-hour)
+  "Return the scheduled information for agenda display.
+Optional argument DEADLINES is a list of deadline items to be
+displayed in agenda view.  When WITH-HOUR is non-nil, only return
+scheduled items with an hour specification like [h]h:mm."
+  (let ((org-romacs-engine--read-only-cache-map
+         (org-agenda--read-only-cache-map-p)))
+    (org-agenda--get-scheduled deadlines with-hour)))
 
 (defun org-agenda-get-blocks ()
   "Return the date-range information for agenda display."

@@ -20,11 +20,13 @@
   "Run BODY in a presented Org buffer holding TEXT."
   (declare (indent 1))
   `(with-temp-buffer
-     (insert ,text)
-     (let ((org-presentation t)) (org-mode))
-     (should org-display--active)
-     (goto-char (point-min))
-     ,@body))
+     (save-window-excursion
+       (switch-to-buffer (current-buffer))
+       (insert ,text)
+       (let ((org-presentation t)) (org-mode))
+       (should org-display--active)
+       (goto-char (point-min))
+       ,@body)))
 
 (defun org-display-headings-tests--present (on)
   "Turn presentation ON or off in the current buffer as the option does."

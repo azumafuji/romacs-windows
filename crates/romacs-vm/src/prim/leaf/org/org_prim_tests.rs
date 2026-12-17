@@ -167,3 +167,21 @@ fn org_fontify_region_reports_presentation_records_on_request() {
                          (format "%S %S" plain shown))))"##;
     assert_eq!(eval_str(&mut vm, code).unwrap(), "t");
 }
+
+#[test]
+fn org_distant_edits_preserve_fontification_between_sections() {
+    let code = r#"(progn
+                    (set-buffer (get-buffer-create " *org-disjoint*"))
+                    (insert "* A\nabc\n* B\ndef\n* C\nghi\n")
+                    (romacs-org--headlines)
+                    (put-text-property 1 (point-max) 'fontified t)
+                    (goto-char 22)
+                    (insert "x")
+                    (goto-char 6)
+                    (delete-char 1)
+                    (romacs-org--headlines)
+                    (list (get-text-property 5 'fontified)
+                          (get-text-property 12 'fontified)
+                          (get-text-property 20 'fontified)))"#;
+    assert_eq!(eval_str(&mut Vm::new(), code).unwrap(), "(nil t nil)");
+}

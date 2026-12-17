@@ -21,6 +21,14 @@
 
 ;;;; romacs-org-chrome
 
+(defmacro perf-ui-tests--shown (&rest body)
+  "Run BODY in a visible buffer so heading overlays are present."
+  (declare (indent 0))
+  `(with-temp-buffer
+     (save-window-excursion
+       (switch-to-buffer (current-buffer))
+       ,@body)))
+
 (defun perf-ui-tests--heading-ov-at (pos)
   "Return the primary heading marker overlay starting at POS, or nil."
   (cl-find-if (lambda (ov) (and (eq (overlay-get ov 'romacs-org-chrome) 'heading)
@@ -41,7 +49,7 @@
 
 (ert-deftest perf-ui-org-chrome-l1-crossing-is-local ()
   "Crossing between L1 sections replaces only old and new L1 overlays."
-  (with-temp-buffer
+  (perf-ui-tests--shown
     (insert "* First\nbody 1\n* Second\nbody 2\n* Third\nbody 3\n")
     (goto-char (point-min))
     (org-mode)
@@ -66,7 +74,7 @@
 
 (ert-deftest perf-ui-org-chrome-local-fold-and-hidden-line-counts ()
   "Local org-cycle refreshes only the cycled subtree with exact hidden line counts."
-  (with-temp-buffer
+  (perf-ui-tests--shown
     (insert "* Alpha\nline a1\n** Alpha sub\nsub 1\nsub 2\n* Beta\nline b1\n* Gamma\nline g1")
     (org-mode)
     (setq-local org-presentation t)
@@ -184,7 +192,7 @@
 
 (ert-deftest perf-ui-org-chrome-insert-before-active-l1-and-keep-timer ()
   "Inserting a new L1 heading at active-l1's start deactivates the old heading; local commit keeps pending refresh timer."
-  (with-temp-buffer
+  (perf-ui-tests--shown
     (insert "* First\nbody\n* Second\n")
     (goto-char (point-min))
     (org-mode)
@@ -404,7 +412,7 @@
 
 (ert-deftest perf-ui-org-chrome-multiline-paste-schedules-refresh ()
   "Pasting multiple Org headings schedules deferred refresh instead of leaving middle headings unstyled."
-  (with-temp-buffer
+  (perf-ui-tests--shown
     (org-mode)
     (let ((romacs-org-chrome-motion nil))
       (setq-local org-presentation t)

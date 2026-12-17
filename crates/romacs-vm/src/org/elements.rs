@@ -269,34 +269,28 @@ pub(crate) fn parse_headline(line: &[u8], line_start: usize, cfg: &Config) -> Op
     let level = headline_level(line)?;
     let star_count = usize::from(level);
     let stars = line_start..line_start + star_count;
-    let mut cur = star_count;
-    while cur < line.len() && line[cur] == b' ' {
-        cur += 1;
-    }
+    let mut cur = star_count + skip_indent(&line[star_count..]);
     let todo = parse_headline_todo(line, cur, line_start, cfg);
     if let Some((ref r, _)) = todo {
         cur = r.end - line_start;
-        while cur < line.len() && line[cur] == b' ' {
-            cur += 1;
-        }
+        cur += skip_indent(&line[cur..]);
     }
     let priority = parse_headline_priority(line, cur, line_start);
     if let Some((ref r, _)) = priority {
         cur = r.end - line_start;
-        while cur < line.len() && line[cur] == b' ' {
+        if cur < line.len() && line[cur] == b' ' {
             cur += 1;
         }
     }
     let commented = parse_headline_comment(line, cur, line_start);
     if let Some(ref r) = commented {
         cur = r.end - line_start;
-        while cur < line.len() && line[cur] == b' ' {
-            cur += 1;
-        }
+        cur += skip_indent(&line[cur..]);
     }
     let (title_end_rel, tags, tag_ranges) = parse_headline_tags(line, cur, line_start);
     let title_end_rel = title_end_rel.max(cur);
-    let trimmed_end = trim_end_ws(&line[cur..title_end_rel]).len() + cur;
+    let title_start_rel = cur + skip_indent(&line[cur..title_end_rel]);
+    let trimmed_end = trim_end_ws(&line[title_start_rel..title_end_rel]).len() + title_start_rel;
     Some(HeadlineData {
         level,
         pre_blank: 0,
@@ -304,7 +298,7 @@ pub(crate) fn parse_headline(line: &[u8], line_start: usize, cfg: &Config) -> Op
         todo,
         priority,
         commented,
-        title: (line_start + cur)..(line_start + trimmed_end),
+        title: (line_start + title_start_rel)..(line_start + trimmed_end),
         tags,
         tag_ranges,
         line_end: line_start + line.len(),
@@ -316,7 +310,7 @@ fn parse_headline_todo(line: &[u8], cur: usize, base: usize, cfg: &Config) -> Op
     if rest.is_empty() {
         return None;
     }
-    let word_end = rest.iter().position(|&b| matches!(b, b' ' | b'\t')).unwrap_or(rest.len());
+    let word_end = rest.iter().position(|&b| b == b' ').unwrap_or(rest.len());
     let word = &rest[..word_end];
     if cfg.todo_keywords.iter().any(|k| k.as_bytes() == word) {
         return Some(((base + cur)..(base + cur + word_end), false));
@@ -329,21 +323,30 @@ fn parse_headline_todo(line: &[u8], cur: usize, base: usize, cfg: &Config) -> Op
 
 fn parse_headline_priority(line: &[u8], cur: usize, base: usize) -> Option<(Range<usize>, u8)> {
     let rest = &line[cur..];
-    if rest.len() >= 4
-        && rest[0] == b'['
-        && rest[1] == b'#'
-        && rest[2].is_ascii_alphabetic()
-        && rest[3] == b']'
-        && (rest.len() == 4 || matches!(rest[4], b' ' | b'\t'))
-    {
-        return Some(((base + cur)..(base + cur + 4), rest[2]));
+    if rest.len() < 4 || rest[0] != b'[' || rest[1] != b'#' {
+        return None;
+    }
+    if rest[3] == b']' {
+        let val = match rest[2] {
+            b'A'..=b'Z' => rest[2],
+            b'0'..=b'9' => rest[2] - b'0',
+            _ => return None,
+        };
+        return Some(((base + cur)..(base + cur + 4), val));
+    }
+    if rest.len() >= 5 && rest[4] == b']' {
+        let val = match (rest[2], rest[3]) {
+            (b'1'..=b'5', b'0'..=b'9') | (b'6', b'0'..=b'4') => (rest[2] - b'0') * 10 + (rest[3] - b'0'),
+            _ => return None,
+        };
+        return Some(((base + cur)..(base + cur + 5), val));
     }
     None
 }
 
 fn parse_headline_comment(line: &[u8], cur: usize, base: usize) -> Option<Range<usize>> {
     let rest = &line[cur..];
-    if rest.starts_with(b"COMMENT") && (rest.len() == 7 || matches!(rest[7], b' ' | b'\t')) {
+    if rest.starts_with(b"COMMENT") && (rest.len() == 7 || rest[7] == b' ') {
         return Some((base + cur)..(base + cur + 7));
     }
     None
@@ -362,8 +365,8 @@ fn parse_headline_tags(line: &[u8], title_start: usize, base: usize) -> (usize, 
         let b = trimmed[i];
         if b == b':' {
             colon_positions.push(i);
-            if i == title_start || matches!(trimmed[i - 1], b' ' | b'\t') {
-                if colon_positions.len() >= 2 && valid_tag_spans(trimmed, &colon_positions) {
+            if i > 0 && matches!(trimmed[i - 1], b' ' | b'\t') {
+                if i + 2 < end {
                     colon_positions.reverse();
                     let mut ranges = Vec::with_capacity(colon_positions.len() - 1);
                     for pair in colon_positions.windows(2) {
@@ -378,10 +381,6 @@ fn parse_headline_tags(line: &[u8], title_start: usize, base: usize) -> (usize, 
         }
     }
     (end, None, Vec::new())
-}
-
-fn valid_tag_spans(line: &[u8], rev_colons: &[usize]) -> bool {
-    rev_colons.windows(2).all(|w| w[0] > w[1] + 1 && line[w[1] + 1..w[0]].iter().all(|&b| is_tag_byte(b)))
 }
 
 #[inline]

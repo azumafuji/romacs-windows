@@ -152,12 +152,30 @@ pub(crate) struct SectionRange {
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Index {
     anchors: OffsetTree<Anchor, OrgSummary>,
-    dirty: Option<Range<usize>>,
-    /// Damaged byte range whose `'fontified` marks have not yet been cleared or rewritten.
-    pending_unfontify: Option<Range<usize>>,
+    dirty: Vec<Range<usize>>,
+    /// Damaged byte ranges whose `'fontified` marks have not yet been cleared or rewritten.
+    pending_unfontify: Vec<Range<usize>>,
     len: usize,
     built: bool,
     preamble_has_unclosed: bool,
+}
+
+/// Keep damage sorted and coalesce touching ranges. Bound per-edit shifts
+/// during large batches by bridging the smallest clean gap at capacity.
+fn add_damage(ranges: &mut Vec<Range<usize>>, mut range: Range<usize>) {
+    const LIMIT: usize = 64;
+    let lo = ranges.partition_point(|r| r.end < range.start);
+    let hi = ranges.partition_point(|r| r.start <= range.end);
+    if lo < hi {
+        range.start = range.start.min(ranges[lo].start);
+        range.end = range.end.max(ranges[hi - 1].end);
+        ranges.drain(lo..hi);
+    }
+    ranges.insert(lo, range);
+    if ranges.len() > LIMIT {
+        let i = (1..ranges.len()).min_by_key(|&i| ranges[i].start - ranges[i - 1].end).unwrap_or(1);
+        ranges[i - 1].end = ranges.remove(i).end;
+    }
 }
 
 impl Index {
@@ -182,72 +200,47 @@ impl Index {
     #[inline]
     pub(crate) fn heading_count(&self) -> u32 { self.anchors.summary().heading_count }
 
-    /// Record a damaged byte range that still requires unfontification or rewrite.
-    pub(crate) fn note_pending_unfontify(&mut self, range: Range<usize>) {
-        if range.start >= range.end {
-            return;
+    /// Keep planned writes pending until the corresponding chunk commits.
+    /// Drain all other damage for immediate invalidation.
+    pub(crate) fn drain_unfontify(&mut self, keep: Option<Range<usize>>) -> Vec<Range<usize>> {
+        let pending = std::mem::take(&mut self.pending_unfontify);
+        let Some(keep) = keep else { return pending };
+        let mut outside = Vec::new();
+        for d in pending {
+            let inside = d.start.max(keep.start)..d.end.min(keep.end);
+            if inside.is_empty() {
+                outside.push(d);
+                continue;
+            }
+            if d.start < inside.start {
+                outside.push(d.start..inside.start);
+            }
+            if inside.end < d.end {
+                outside.push(inside.end..d.end);
+            }
+            self.pending_unfontify.push(inside);
         }
-        self.pending_unfontify = Some(match self.pending_unfontify.take() {
-            Some(prev) => prev.start.min(range.start)..prev.end.max(range.end),
-            None => range,
-        });
+        outside
     }
 
-    /// Drain all pending unfontify damage (used by non-fontify queries).
-    pub(crate) fn take_pending_unfontify(&mut self) -> Option<Range<usize>> {
-        self.pending_unfontify.take()
-    }
-
-    /// Split pending unfontify damage around `keep`: retain the portion inside
-    /// `keep` until chunks commit, returning `(left_outside, right_outside)` to
-    /// unfontify immediately.
-    pub(crate) fn split_pending_unfontify_outside(
-        &mut self,
-        keep: Range<usize>,
-    ) -> (Option<Range<usize>>, Option<Range<usize>>) {
-        let Some(d) = self.pending_unfontify.take() else {
-            return (None, None);
-        };
-        let left_end = d.end.min(keep.start);
-        let right_start = d.start.max(keep.end);
-        let in_start = d.start.max(keep.start);
-        let in_end = d.end.min(keep.end);
-        self.pending_unfontify = (in_start < in_end).then_some(in_start..in_end);
-        let left = (d.start < left_end).then_some(d.start..left_end);
-        let right = (right_start < d.end).then_some(right_start..d.end);
-        (left, right)
-    }
-
-    /// Clear `done` from `pending_unfontify` after a fontify chunk actually wrote it.
+    /// Retire only damage covered by a committed fontification chunk.
     pub(crate) fn clear_pending_unfontify_range(&mut self, done: Range<usize>) {
-        let Some(d) = self.pending_unfontify.take() else {
-            return;
-        };
-        if done.end <= d.start || done.start >= d.end {
-            self.pending_unfontify = Some(d);
-        } else if done.start <= d.start && done.end >= d.end {
-            self.pending_unfontify = None;
-        } else if done.start <= d.start {
-            self.pending_unfontify = (done.end < d.end).then_some(done.end..d.end);
-        } else if done.end >= d.end {
-            self.pending_unfontify = (d.start < done.start).then_some(d.start..done.start);
-        } else {
-            self.pending_unfontify = Some(d);
+        if !self.pending_unfontify.is_empty() {
+            self.pending_unfontify = self.drain_unfontify(Some(done));
         }
     }
 
     /// Mark an interrupted sync: drop partial anchor state while preserving any
     /// prior or newly invalidated fontification damage across the next rebuild.
     pub(crate) fn mark_sync_interrupted(&mut self, was_built: bool, len_bytes: usize) {
-        let prev_pending = self.pending_unfontify.take();
         self.anchors = OffsetTree::default();
-        self.dirty = None;
+        self.dirty.clear();
         self.len = 0;
         self.built = false;
         self.preamble_has_unclosed = false;
-        self.pending_unfontify = prev_pending;
         if was_built && len_bytes > 0 {
-            self.note_pending_unfontify(0..len_bytes);
+            self.pending_unfontify.clear();
+            self.pending_unfontify.push(0..len_bytes);
         }
     }
 
@@ -263,10 +256,10 @@ impl Index {
                 p
             }
         };
-        if let Some(pu) = self.pending_unfontify.take() {
-            let (ps, pe) = (shift(pu.start), shift(pu.end));
-            self.pending_unfontify = (ps < pe).then_some(ps..pe);
-        }
+        self.pending_unfontify.retain_mut(|d| {
+            *d = shift(d.start)..shift(d.end);
+            d.start < d.end
+        });
         if !self.built {
             return;
         }
@@ -278,10 +271,11 @@ impl Index {
             self.expand_damage_for_merged_unclosed(start, end, &shift, &mut dmg_end);
         }
         self.anchors.edit_remove_and_shift(start, end, inserted);
-        self.dirty = Some(match self.dirty.take() {
-            Some(d) => shift(d.start).min(dmg_start)..shift(d.end).max(dmg_end),
-            None => dmg_start..dmg_end,
-        });
+        for d in &mut self.dirty {
+            *d = shift(d.start)..shift(d.end);
+        }
+        // A deletion still needs a scan at the empty seam.
+        add_damage(&mut self.dirty, dmg_start..dmg_end);
         self.len = self.len + inserted - (end - start);
     }
 
@@ -325,17 +319,38 @@ impl Index {
 
     /// Synchronize the index with a document of `len_bytes` read via streaming chunks.
     ///
-    /// Incremental syncs are strictly bounded by the enclosing headline section
-    /// (typically 1 line, or at most one section if it holds an unclosed block).
+    /// Repair in document order so each scan sees the preceding parser state.
+    /// A scan can reach later edits, e.g. when an opener loses its closer.
     pub(crate) fn sync(
         &mut self,
         len_bytes: usize,
         for_each_chunk: &mut ChunkReader<'_>,
-    ) -> Option<Range<usize>> {
+    ) {
         if !self.built || self.len != len_bytes {
-            return Some(self.rebuild(len_bytes, for_each_chunk));
+            let was_built = self.built;
+            let damage = self.rebuild(len_bytes, for_each_chunk);
+            if was_built && !damage.is_empty() {
+                add_damage(&mut self.pending_unfontify, damage);
+            }
+            return;
         }
-        let dirty = self.dirty.take()?;
+        let mut dirty = std::mem::take(&mut self.dirty);
+        let mut scanned_to = 0;
+        for range in dirty.drain(..) {
+            // At the boundary the scanner only peeked at the next line.
+            if range.end < scanned_to {
+                continue;
+            }
+            let damage = self.repair(len_bytes, range, for_each_chunk);
+            scanned_to = damage.end;
+            if !damage.is_empty() {
+                add_damage(&mut self.pending_unfontify, damage);
+            }
+        }
+        self.dirty = dirty;
+    }
+
+    fn repair(&mut self, len_bytes: usize, dirty: Range<usize>, for_each_chunk: &mut ChunkReader<'_>) -> Range<usize> {
         let clamped_start = dirty.start.min(len_bytes);
         let clamped_end = dirty.end.min(len_bytes);
         let (scan_from, replace_lo, mut full_section) =
@@ -353,15 +368,15 @@ impl Index {
             full_section = true;
         }
         let after_idx = self.anchors.partition_point_le(clamped_end);
-        Some(self.sync_local(len_bytes, scan_from, replace_lo, clamped_end, after_idx, full_section, for_each_chunk))
+        self.sync_local(len_bytes, scan_from, replace_lo, clamped_end, after_idx, full_section, for_each_chunk)
     }
 
     /// Convenience wrapper over [`Self::sync`] for a contiguous byte slice.
     #[cfg(test)]
-    pub(crate) fn sync_slice(&mut self, bytes: &[u8]) -> Option<Range<usize>> {
+    pub(crate) fn sync_slice(&mut self, bytes: &[u8]) {
         self.sync(bytes.len(), &mut |range, visit| {
             let _ = visit(&bytes[range]);
-        })
+        });
     }
 
     fn enclosing_unclosed_section(&self, dirty_start: usize) -> Option<(usize, usize)> {
@@ -493,7 +508,7 @@ impl Index {
         self.anchors = OffsetTree::from_sorted(scanner.into_anchors());
         self.len = len_bytes;
         self.built = true;
-        self.dirty = None;
+        self.dirty.clear();
         0..len_bytes
     }
 
@@ -580,6 +595,12 @@ impl Index {
         SectionRange { heading, beg, end: end.min(doc_len) }
     }
 
+    /// Return the opening line of the enclosing structural span, or the
+    /// position itself outside a span. Unclosed sections need a lexical scan.
+    pub(crate) fn block_start(&self, pos: usize, doc_len: usize) -> Option<usize> {
+        self.enclosing_unclosed_section(pos).is_none().then(|| self.fontify_window(pos, pos, doc_len).start)
+    }
+
     /// Expand `[beg, end)` to enclosing block/drawer/headline boundaries for
     /// accurate fontification or local element parsing, in O(log N).
     pub(crate) fn fontify_window(&self, beg: usize, end: usize, doc_len: usize) -> Range<usize> {
@@ -661,5 +682,43 @@ fn heading_info(idx: usize, beg: usize, anchor: Anchor) -> Option<HeadingInfo> {
             Some(HeadingInfo { idx, beg, level, line_end: beg.saturating_add(line_end_rel as usize) })
         }
         AnchorKind::BlockOpen { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::Index;
+
+    #[test]
+    fn closing_a_block_and_deleting_a_distant_heading_repair_independently() {
+        for count in [32, 512, 4096] {
+            let start = "* Top\n#+begin_src rust\ntext\n";
+            let middle = "* Heading\nbody\n".repeat(count);
+            let mut doc = format!("{start}{middle}* Tail\nlast\n");
+            let mut index = Index::default();
+            index.sync_slice(doc.as_bytes());
+            let tail = start.len() + middle.len();
+            doc.remove(tail);
+            index.edit(tail, tail + 1, 0);
+            let closer = "#+end_src\n";
+            doc.insert_str(start.len(), closer);
+            index.edit(start.len(), start.len(), closer.len());
+            index.sync_slice(doc.as_bytes());
+            let mut fresh = Index::default();
+            fresh.sync_slice(doc.as_bytes());
+            assert_eq!(index.anchors_vec(), fresh.anchors_vec());
+            let damage = index.drain_unfontify(None);
+            assert!(matches!(damage.as_slice(), [a, b]
+                if a.start == 0 && a.end < 100 && b.start >= doc.len() - 100
+                && b.contains(&(tail + closer.len()))), "{damage:?}");
+        }
+    }
+
+    #[test]
+    fn disjoint_damage_survives_partial_fontification() {
+        let mut index = Index { pending_unfontify: vec![1..8, 14..21, 28..35], ..Index::default() };
+        assert_eq!(index.drain_unfontify(Some(3..30)), [1..3, 30..35]);
+        index.clear_pending_unfontify_range(5..18);
+        assert_eq!(index.drain_unfontify(None), [3..5, 18..21, 28..30]);
     }
 }

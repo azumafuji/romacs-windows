@@ -41,6 +41,8 @@ fn org_headlines(
 //   `at-or-before'  -> (BEG END LEVEL LINE-END) of enclosing headline or nil
 //   `parent'        -> (BEG END LEVEL LINE-END) of parent headline or nil
 //   `subtree-end'   -> 1-based char position of enclosing subtree end
+//   `block-start'   -> opening line of an enclosing structural span before POS,
+//                     nil outside or on its start, fallback in an unclosed section
 //   `section-range' -> (HEADING-BEG-OR-NIL SEC-BEG SEC-END)
 //   `next'          -> 1-based char position of next headline strictly after POS or nil
 //   `prev'          -> 1-based char position of previous headline strictly before POS or nil.

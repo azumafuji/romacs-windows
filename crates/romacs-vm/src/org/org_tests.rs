@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::offset_tree::OffsetTree;
 
@@ -242,45 +242,43 @@ fn index_chunk_split_invariance_and_gnu_headline_ends_blocks() {
     assert_eq!(seen, vec![1, 2]);
 }
 
+fn random_org_edit(text: &mut String, index: &mut Index, next: &mut impl FnMut(usize) -> usize) {
+    let snippets = [
+        "\n", "x", "* New H1\n", "** New H2\n",
+        "#+begin_src elisp\n", "#+end_src\n", "#+begin_quote\n", "#+end_quote\n",
+        ":PROPERTIES:\n", ":LOGBOOK:\n", ":END:\n",
+        "\\begin{align}\n", "\\end{align}\n", "[fn:9] note\n", "plain line\n",
+    ];
+    let len = text.len();
+    let start = next(len + 1);
+    let (end, insert) = if next(3) == 0 && start < len {
+        ((start + 1 + next(32)).min(len), "")
+    } else if next(4) == 0 && start < len {
+        ((start + 1 + next(12)).min(len), snippets[next(snippets.len())])
+    } else {
+        (start, snippets[next(snippets.len())])
+    };
+    text.replace_range(start..end, insert);
+    index.edit(start, end, insert.len());
+    // Occasionally batch two edits before syncing.
+    if next(5) == 0 {
+        let len2 = text.len();
+        let s2 = next(len2 + 1);
+        let ins2 = snippets[next(snippets.len())];
+        text.replace_range(s2..s2, ins2);
+        index.edit(s2, s2, ins2.len());
+    }
+}
+
 #[test]
 fn index_incremental_edit_and_sync_fuzz_matches_full_rebuild() {
     let mut text = String::from(concat!(
-        "* Top\n",
-        "Intro text.\n\n",
-        "** Child A\n",
-        ":PROPERTIES:\n",
-        ":KEY: val\n",
-        ":END:\n",
-        "#+begin_src rust\n",
-        "* fake inside src\n",
-        "fn main() {}\n",
-        "#+end_src\n\n",
-        "** Child B\n",
-        "#+begin_quote\n",
-        "A quote.\n",
-        "#+end_quote\n",
-        "* Bottom\n",
-        "Tail paragraph.\n",
+        "* Top\nIntro text.\n\n** Child A\n",
+        ":PROPERTIES:\n:KEY: val\n:END:\n",
+        "#+begin_src rust\n* fake inside src\nfn main() {}\n#+end_src\n\n",
+        "** Child B\n#+begin_quote\nA quote.\n#+end_quote\n",
+        "* Bottom\nTail paragraph.\n",
     ));
-
-    let snippets = [
-        "\n",
-        "x",
-        "* New H1\n",
-        "** New H2\n",
-        "#+begin_src elisp\n",
-        "#+end_src\n",
-        "#+begin_quote\n",
-        "#+end_quote\n",
-        ":PROPERTIES:\n",
-        ":LOGBOOK:\n",
-        ":END:\n",
-        "\\begin{align}\n",
-        "\\end{align}\n",
-        "[fn:9] note\n",
-        "plain line\n",
-    ];
-
     let mut index = Index::default();
     index.sync_slice(text.as_bytes());
 
@@ -293,26 +291,8 @@ fn index_incremental_edit_and_sync_fuzz_matches_full_rebuild() {
     };
 
     for step in 0..2000 {
-        let len = text.len();
-        let start = next(len + 1);
-        let (end, insert) = if next(3) == 0 && start < len {
-            ((start + 1 + next(32)).min(len), "")
-        } else if next(4) == 0 && start < len {
-            ((start + 1 + next(12)).min(len), snippets[next(snippets.len())])
-        } else {
-            (start, snippets[next(snippets.len())])
-        };
-        text.replace_range(start..end, insert);
-        index.edit(start, end, insert.len());
-        // Occasionally batch two edits before syncing.
-        if next(5) == 0 {
-            let len2 = text.len();
-            let s2 = next(len2 + 1);
-            let ins2 = snippets[next(snippets.len())];
-            text.replace_range(s2..s2, ins2);
-            index.edit(s2, s2, ins2.len());
-        }
-        let _ = index.sync_slice(text.as_bytes());
+        random_org_edit(&mut text, &mut index, &mut next);
+        index.sync_slice(text.as_bytes());
         index.assert_invariants();
 
         let mut fresh = Index::default();
@@ -642,8 +622,9 @@ fn unclosed_block_at_eof_keeps_edits_in_other_sections_strictly_local() {
     let edit_at = doc.find("Body paragraph 0").unwrap();
     doc.replace_range(edit_at..edit_at + 4, "BODY");
     idx.edit(edit_at, edit_at + 4, 4);
-    let dmg = idx.sync_slice(doc.as_bytes()).unwrap();
-    assert!(dmg.end < 256, "expected strictly local damage despite unclosed EOF block, got {dmg:?}");
+    idx.sync_slice(doc.as_bytes());
+    let dmg = idx.drain_unfontify(None);
+    assert!(matches!(dmg.as_slice(), [r] if r.end < 256), "expected strictly local damage despite unclosed EOF block, got {dmg:?}");
 
     let mut fresh = Index::default();
     fresh.sync_slice(doc.as_bytes());
@@ -653,8 +634,9 @@ fn unclosed_block_at_eof_keeps_edits_in_other_sections_strictly_local() {
     let end = doc.len();
     doc.push_str("#+end_src\n");
     idx.edit(end, end, 10);
-    let dmg2 = idx.sync_slice(doc.as_bytes()).unwrap();
-    assert!(dmg2.start > doc.len() / 2, "expected tail-section damage, got {dmg2:?}");
+    idx.sync_slice(doc.as_bytes());
+    let dmg2 = idx.drain_unfontify(None);
+    assert!(matches!(dmg2.as_slice(), [r] if r.start > doc.len() / 2), "expected tail-section damage, got {dmg2:?}");
     let mut fresh2 = Index::default();
     fresh2.sync_slice(doc.as_bytes());
     assert_eq!(idx.anchors_vec(), fresh2.anchors_vec());
@@ -748,7 +730,7 @@ fn real_org_news_and_100x_scaling_benchmark() {
     let ins = b"\n* Inserted Heading\n#+begin_src rust\nfn f() {}\n#+end_src\n";
     edited.splice(insert_at..insert_at, ins.iter().copied());
     idx1.edit(insert_at, insert_at, ins.len());
-    let _ = idx1.sync_slice(&edited);
+    idx1.sync_slice(&edited);
     let mut fresh_edited = Index::default();
     fresh_edited.sync_slice(&edited);
     assert_eq!(idx1.anchors_vec(), fresh_edited.anchors_vec());
@@ -764,21 +746,7 @@ fn real_org_news_and_100x_scaling_benchmark() {
     bench_10x_and_100x_org_news(&corpus, &cfg);
 }
 
-fn bench_10x_and_100x_org_news(org_news: &[u8], cfg: &Config) {
-    let mut ten_x = Vec::with_capacity(org_news.len() * 10);
-    for _ in 0..10 {
-        ten_x.extend_from_slice(org_news);
-    }
-    let mut idx10 = Index::default();
-    let timer_10x = Instant::now();
-    idx10.sync_slice(&ten_x);
-    let dur_10x = timer_10x.elapsed();
-    assert_eq!(idx10.heading_count(), 12_820);
-
-    let mut hundred_x = Vec::with_capacity(org_news.len() * 100);
-    for _ in 0..100 {
-        hundred_x.extend_from_slice(org_news);
-    }
+fn stream_org_news(hundred_x: &[u8]) -> (Index, Duration) {
     let mut idx100 = Index::default();
     let timer_stream = Instant::now();
     idx100.sync(hundred_x.len(), &mut |range, visit| {
@@ -793,17 +761,10 @@ fn bench_10x_and_100x_org_news(org_news: &[u8], cfg: &Config) {
     });
     let dur_stream_100x = timer_stream.elapsed();
     assert_eq!(idx100.heading_count(), 128_200);
+    (idx100, dur_stream_100x)
+}
 
-    let edit_pos = 120;
-    hundred_x[edit_pos] = b'X';
-    let timer_edit = Instant::now();
-    idx100.edit(edit_pos, edit_pos + 1, 1);
-    let dmg = idx100.sync(hundred_x.len(), &mut |range, visit| {
-        let _ = visit(&hundred_x[range]);
-    });
-    let dur_edit_100x = timer_edit.elapsed();
-    assert!(dmg.as_ref().is_some_and(|r| r.end < 4096), "expected tiny local damage, got {dmg:?}");
-
+fn query_org_news(idx100: &Index, hundred_x: &[u8], cfg: &Config) -> (Duration, Duration) {
     let bottom = hundred_x.len() - 500;
     let timer_query = Instant::now();
     let mut q_acc = 0usize;
@@ -824,7 +785,29 @@ fn bench_10x_and_100x_org_news(org_news: &[u8], cfg: &Config) {
     let dur_elem_bottom = timer_parse.elapsed();
     assert!(bottom_elem.is_some());
     let _ = bottom_obj;
+    (dur_query_1000x, dur_elem_bottom)
+}
 
+fn bench_10x_and_100x_org_news(org_news: &[u8], cfg: &Config) {
+    let ten_x = org_news.repeat(10);
+    let mut idx10 = Index::default();
+    let timer_10x = Instant::now();
+    idx10.sync_slice(&ten_x);
+    let dur_10x = timer_10x.elapsed();
+    assert_eq!(idx10.heading_count(), 12_820);
+
+    let mut hundred_x = org_news.repeat(100);
+    let (mut idx100, dur_stream_100x) = stream_org_news(&hundred_x);
+    let edit_pos = 120;
+    hundred_x[edit_pos] = b'X';
+    let timer_edit = Instant::now();
+    idx100.edit(edit_pos, edit_pos + 1, 1);
+    idx100.sync_slice(&hundred_x);
+    let dur_edit_100x = timer_edit.elapsed();
+    let dmg = idx100.drain_unfontify(None);
+    assert!(matches!(dmg.as_slice(), [r] if r.end < 4096), "expected tiny local damage, got {dmg:?}");
+
+    let (dur_query_1000x, dur_elem_bottom) = query_org_news(&idx100, &hundred_x, cfg);
     let vp_start = hundred_x.len() - 4096;
     let vp_end = hundred_x.len();
     let timer_vp = Instant::now();
@@ -929,24 +912,39 @@ fn org_deeply_nested_special_blocks_iterative_and_fast() {
 fn org_index_pending_unfontify_survives_interrupted_sync_and_edits() {
     let mut idx = Index::default();
     let doc = b"* H\n*bold*\n";
-    let _ = idx.sync_slice(doc);
+    idx.sync_slice(doc);
     assert!(idx.built());
     idx.mark_sync_interrupted(true, doc.len());
     assert!(!idx.built());
     // Inserting 17 bytes at byte 0 shifts old stale bytes 0..11 to 17..28.
     idx.edit(0, 0, 17);
-    let (l, r) = idx.split_pending_unfontify_outside(19..24);
-    assert_eq!(l, Some(17..19));
-    assert_eq!(r, Some(24..(doc.len() + 17)));
+    assert_eq!(idx.drain_unfontify(Some(19..24)), [17..19, 24..(doc.len() + 17)]);
     // Partial chunk commit clears 19..21, leaves 21..24 pending.
     idx.clear_pending_unfontify_range(19..21);
-    assert_eq!(idx.take_pending_unfontify(), Some(21..24));
-    assert_eq!(idx.take_pending_unfontify(), None);
+    assert!(matches!(idx.drain_unfontify(None).as_slice(), [r] if *r == (21..24)));
+    assert!(idx.drain_unfontify(None).is_empty());
 }
 
 #[test]
-fn org_r2_inline_src_call_linear_next_heading_log_n_and_link_restrictions() {
-    use std::fmt::Write as _;
+fn next_heading_skips_intervening_source_blocks() {
+    // ORG-04b: next_heading_after skips 10,000 intervening src blocks in O(log N).
+    let mut doc = String::from("* First\n");
+    doc.push_str(&"#+begin_src txt\nx\n#+end_src\n".repeat(10_000));
+    let second_beg = doc.len();
+    doc.push_str("* Second\n");
+    let mut idx = Index::default();
+    idx.sync_slice(doc.as_bytes());
+    let t0 = Instant::now();
+    for _ in 0..1000 {
+        let next = idx.next_heading_after(0).expect("second heading");
+        assert_eq!(next.beg, second_beg);
+    }
+    assert!(t0.elapsed().as_millis() < 200, "next_heading_after not O(log N): {:?}", t0.elapsed());
+    assert!(idx.next_heading_after(second_beg).is_none());
+}
+
+#[test]
+fn org_r2_inline_src_call_linear_and_link_restrictions() {
     let cfg = Config::default();
 
     // ORG-04a: "src_!" / "call_!" with or without trailing unclosed delimiters stay O(N).
@@ -972,23 +970,6 @@ fn org_r2_inline_src_call_linear_next_heading_log_n_and_link_restrictions() {
     });
     assert_eq!(res, Err(super::OrgInterrupted), "chunked find_subslice_cached must observe mid-scan quit");
     assert_eq!(polls, 3);
-
-    // ORG-04b: next_heading_after skips 10,000 intervening src blocks in O(log N).
-    let mut doc = String::from("* First\n");
-    for _ in 0..10_000 {
-        let _ = writeln!(doc, "#+begin_src txt\nx\n#+end_src");
-    }
-    let second_beg = doc.len();
-    doc.push_str("* Second\n");
-    let mut idx = Index::default();
-    let _ = idx.sync_slice(doc.as_bytes());
-    let t0 = Instant::now();
-    for _ in 0..1000 {
-        let next = idx.next_heading_after(0).expect("second heading");
-        assert_eq!(next.beg, second_beg);
-    }
-    assert!(t0.elapsed().as_millis() < 200, "next_heading_after not O(log N): {:?}", t0.elapsed());
-    assert!(idx.next_heading_after(second_beg).is_none());
 
     // ORG-05: in_link excludes nested links, radio targets, and line breaks.
     let mut poll = super::OrgPoll::new(None);

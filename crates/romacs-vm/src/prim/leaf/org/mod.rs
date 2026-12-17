@@ -26,7 +26,6 @@ use crate::org::{self, FaceKind, FontifyOptions};
 use crate::store_val::store_key;
 
 pub(super) type R<T> = std::result::Result<T, Fault>;
-type SyncSplit<T> = (T, Option<Range<usize>>, Option<Range<usize>>);
 
 /// Stride between `native_poll()` checks in node/run allocation loops.
 pub(super) const POLL_STRIDE: usize = 256;
@@ -78,14 +77,7 @@ impl Leaf<'_> {
         buffer: Value,
         f: impl FnOnce(&org::Index, &crate::text::TextBody) -> R<(T, Range<usize>)>,
     ) -> R<T> {
-        let (res, left, right) = self.org_sync_inner(buffer, false, f)?;
-        if let Some(r) = left {
-            self.org_unfontify(buffer, r)?;
-        }
-        if let Some(r) = right {
-            self.org_unfontify(buffer, r)?;
-        }
-        Ok(res)
+        self.org_sync_inner(buffer, false, f)
     }
 
     /// Sync `TextBody.org` for fontification planning: unfontify damage outside
@@ -96,14 +88,7 @@ impl Leaf<'_> {
         buffer: Value,
         f: impl FnOnce(&org::Index, &crate::text::TextBody) -> R<(T, Range<usize>)>,
     ) -> R<T> {
-        let (res, left, right) = self.org_sync_inner(buffer, true, f)?;
-        if let Some(r) = left {
-            self.org_unfontify(buffer, r)?;
-        }
-        if let Some(r) = right {
-            self.org_unfontify(buffer, r)?;
-        }
-        Ok(res)
+        self.org_sync_inner(buffer, true, f)
     }
 
     fn org_sync_inner<T>(
@@ -111,9 +96,9 @@ impl Leaf<'_> {
         buffer: Value,
         retain_written: bool,
         f: impl FnOnce(&org::Index, &crate::text::TextBody) -> R<(T, Range<usize>)>,
-    ) -> R<SyncSplit<T>> {
+    ) -> R<T> {
         let stop = self.vm.native_stop();
-        let (result, left, right) = {
+        let (result, damage) = {
             let Some(data::Object::Buffer(body)) = self.vm.object_if(buffer) else {
                 return Err(Fault::Error("romacs-org: multibyte buffer required".into()));
             };
@@ -122,7 +107,7 @@ impl Leaf<'_> {
             let len_bytes = body.len_bytes();
             let text = body.store_text();
             let mut quit_hit = false;
-            let changed = index.sync(len_bytes, &mut |range, visit| {
+            index.sync(len_bytes, &mut |range, visit| {
                 if quit_hit || range.start >= range.end {
                     return;
                 }
@@ -146,18 +131,13 @@ impl Leaf<'_> {
                 self.vm.native_poll()?;
                 return Err(Fault::Error("romacs-org: interrupted during index sync".into()));
             }
-            if was_built && let Some(d) = changed {
-                index.note_pending_unfontify(d);
-            }
             let (res, written) = f(&index, body)?;
-            let (l, r) = if retain_written {
-                index.split_pending_unfontify_outside(written)
-            } else {
-                (index.take_pending_unfontify(), None)
-            };
-            (res, l, r)
+            (res, index.drain_unfontify(retain_written.then_some(written)))
         };
-        Ok((result, left, right))
+        for range in damage {
+            self.org_unfontify(buffer, range)?;
+        }
+        Ok(result)
     }
 
     /// Drop JIT Lock's `'fontified` mark over a byte range outside the window

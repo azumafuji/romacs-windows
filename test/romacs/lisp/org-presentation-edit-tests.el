@@ -11,13 +11,15 @@
 (defmacro org-presentation-edit-tests--with (text &rest body)
   (declare (indent 1))
   `(with-temp-buffer
-     (insert ,text)
-     (org-mode)
-     (goto-char 1)
-     (setq-local org-presentation t)
-     (org-display-refresh)
-     (font-lock-ensure)
-     ,@body))
+     (save-window-excursion
+       (switch-to-buffer (current-buffer))
+       (insert ,text)
+       (org-mode)
+       (goto-char 1)
+       (setq-local org-presentation t)
+       (org-display-refresh)
+       (font-lock-ensure)
+       ,@body)))
 
 (ert-deftest org-presentation-edit-file-properties ()
   (let ((org-startup-folded 'nofold)

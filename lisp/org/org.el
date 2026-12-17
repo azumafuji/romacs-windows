@@ -12731,7 +12731,10 @@ This function may modify the match data."
 
 (defun org-get-buffer-tags ()
   "Get a table of all tags used in the buffer, for completion."
-  (let ((hashed (make-hash-table :test #'equal)))
+  (let ((hashed (make-hash-table :test #'equal))
+        (org-romacs-engine--read-only-cache-map
+         (and (equal org-comment-string "COMMENT")
+              (equal org-outline-regexp-bol "^\\*+ "))))
     (org-element-cache-map
      (lambda (el)
        (dolist (tag (org-element-property :tags el))
@@ -21426,27 +21429,70 @@ point before the first headline or at point-min."
 	(setq l (funcall outline-level))
 	(< l level)))))
 
+(declare-function romacs-org--heading-nav "org.rs" (op pos))
+
+(defun org--nav-index-eligible-p ()
+  "Return non-nil when the native Org index matches `org-outline-regexp-bol'."
+  (and (fboundp 'org-romacs-engine--active-p)
+       (fboundp 'romacs-org--heading-nav)
+       (org-romacs-engine--active-p)
+       (equal org-outline-regexp-bol "^\\*+ ")))
+
+(defun org--nav-next-heading-at-or-above (cur pmax)
+  "Return indexed heading tuple at CUR's subtree end within PMAX, or nil."
+  (let ((next-pos (nth 1 cur)))
+    (when (< next-pos pmax)
+      (let ((nxt (romacs-org--heading-nav 'at-or-before next-pos)))
+        (when (and nxt
+                   (= (car nxt) next-pos)
+                   (<= (+ next-pos (nth 2 nxt) 1) pmax))
+          nxt)))))
+
+(defun org--goto-sibling-search (previous pos level)
+  "Search for next or PREVIOUS sibling at LEVEL, restoring POS if none."
+  (let ((fun (if previous #'re-search-backward #'re-search-forward))
+        (re org-outline-regexp-bol)
+        l)
+    (catch 'exit
+      (or previous (forward-char 1))
+      (while (funcall fun re nil t)
+        (setq l (funcall outline-level))
+        (when (< l level) (goto-char pos) (throw 'exit nil))
+        (when (= l level) (goto-char (match-beginning 0)) (throw 'exit t)))
+      (goto-char pos)
+      nil)))
+
+(defun org--goto-next-sibling-indexed (cur-beg level pos)
+  "Move to next sibling from CUR-BEG at LEVEL via native index.
+Return t when found, nil after restoring POS when absent, or `fallback'."
+  (let ((cur (romacs-org--heading-nav 'at-or-before cur-beg)))
+    (if (not (and level cur (= (car cur) cur-beg) (= (nth 2 cur) level) (< level 255)))
+        'fallback
+      (let ((nxt (org--nav-next-heading-at-or-above cur (point-max))))
+        (if (and nxt (= (nth 2 nxt) level))
+            (progn (goto-char (car nxt)) t)
+          (goto-char pos)
+          nil)))))
+
 (defun org-goto-sibling (&optional previous)
   "Goto the next sibling heading, even if it is invisible.
 When PREVIOUS is set, go to the previous sibling instead.  Returns t
 when a sibling was found.  When none is found, return nil and don't
 move point."
-  (let ((fun (if previous 're-search-backward 're-search-forward))
-	(pos (point))
-	(re org-outline-regexp-bol)
-	level l)
+  (let ((pos (point)))
     (when (ignore-errors (org-back-to-heading t))
-      (when (org-element-type-p (org-element-at-point) 'inlinetask)
-        (org-up-heading-safe))
-      (setq level (funcall outline-level))
-      (catch 'exit
-	(or previous (forward-char 1))
-	(while (funcall fun re nil t)
-	  (setq l (funcall outline-level))
-	  (when (< l level) (goto-char pos) (throw 'exit nil))
-	  (when (= l level) (goto-char (match-beginning 0)) (throw 'exit t)))
-	(goto-char pos)
-	nil))))
+      (if (and (not previous)
+               (org--nav-index-eligible-p)
+               (eq outline-level #'org-outline-level))
+          (let* ((cur-beg (point))
+                 (level (funcall outline-level))
+                 (res (org--goto-next-sibling-indexed cur-beg level pos)))
+            (if (not (eq res 'fallback))
+                res
+              (org--goto-sibling-search previous pos level)))
+        (when (org-element-type-p (org-element-at-point) 'inlinetask)
+          (org-up-heading-safe))
+        (org--goto-sibling-search previous pos (funcall outline-level))))))
 
 (defun org-goto-first-child (&optional element)
   "Goto the first child, even if it is invisible.
@@ -21468,16 +21514,49 @@ return nil."
               (progn (goto-char (match-beginning 0)) t)
             (goto-char pos) nil))))))
 
+(defun org--get-next-sibling-indexed ()
+  "Move to next same-level heading via native index.
+Return new point when found, nil after moving to superior heading or
+`point-max' when absent, or `fallback'."
+  (let ((cur (romacs-org--heading-nav 'at-or-before (point)))
+        (pmax (point-max)))
+    (cond
+     ((null cur)
+      (goto-char pmax)
+      nil)
+     ((>= (nth 2 cur) 255)
+      'fallback)
+     (t
+      (let ((nxt (org--nav-next-heading-at-or-above cur pmax)))
+        (cond
+         ((null nxt)
+          (goto-char pmax)
+          nil)
+         ((= (nth 2 nxt) (nth 2 cur))
+          (goto-char (car nxt))
+          (point))
+         (t
+          (goto-char (car nxt))
+          nil)))))))
+
 (defun org-get-next-sibling ()
   "Move to next heading of the same level, and return point.
 If there is no such heading, return nil.
 This is like outline-next-sibling, but invisible headings are ok."
-  (let ((level (funcall outline-level)))
-    (outline-next-heading)
-    (while (and (not (eobp)) (> (funcall outline-level) level))
-      (outline-next-heading))
-    (unless (or (eobp) (< (funcall outline-level) level))
-      (point))))
+  (let ((res (if (and (org--nav-index-eligible-p)
+                      (equal outline-regexp "\\*+ ")
+                      (null outline-search-function)
+                      (eq outline-level #'org-outline-level))
+                 (org--get-next-sibling-indexed)
+               'fallback)))
+    (if (not (eq res 'fallback))
+        res
+      (let ((level (funcall outline-level)))
+        (outline-next-heading)
+        (while (and (not (eobp)) (> (funcall outline-level) level))
+          (outline-next-heading))
+        (unless (or (eobp) (< (funcall outline-level) level))
+          (point))))))
 
 (defun org-get-previous-sibling ()
   "Move to previous heading of the same level, and return point.
@@ -21565,6 +21644,43 @@ properties, clocking lines, logbook drawers, and blank lines."
       (setq line-pos (1- line-pos)))
     is-invisible))
 
+(defun org--forward-heading-same-level-indexed (cur-beg level count invisible-ok)
+  "Find COUNT-th forward same-level heading from CUR-BEG at LEVEL via index.
+Respect narrowing and INVISIBLE-OK.  Return target position, or nil."
+  (let ((cur (romacs-org--heading-nav 'at-or-before cur-beg)))
+    (when (and level cur (= (car cur) cur-beg) (= (nth 2 cur) level) (< level 255))
+      (let ((pmax (point-max))
+            (result cur-beg))
+        (while (and (> count 0) cur)
+          (let ((nxt (org--nav-next-heading-at-or-above cur pmax)))
+            (if (and nxt (= (nth 2 nxt) level))
+                (progn
+                  (when (or invisible-ok
+                            (progn
+                              (goto-char (car nxt))
+                              (not (org--line-fully-invisible-p))))
+                    (cl-decf count)
+                    (setq result (car nxt)))
+                  (setq cur nxt))
+              (setq cur nil))))
+        result))))
+
+(defun org--forward-heading-same-level-search (backward? level count invisible-ok)
+  "Search for COUNT-th same-level heading at LEVEL, respecting INVISIBLE-OK."
+  (unless backward? (end-of-line))
+  (let ((f (if backward? #'re-search-backward #'re-search-forward))
+        (result (point)))
+    (while (and (> count 0)
+                (funcall f org-outline-regexp-bol nil 'move))
+      (let ((l (- (match-end 0) (match-beginning 0) 1)))
+        (cond ((< l level) (setq count 0))
+              ((and (= l level)
+                    (or invisible-ok
+                        (not (org--line-fully-invisible-p))))
+               (cl-decf count)
+               (when (= l level) (setq result (point)))))))
+    (goto-char result)))
+
 (defun org-forward-heading-same-level (arg &optional invisible-ok)
   "Move forward to the ARG'th subheading at same level as this one.
 Stop at the first and last subheadings of a superior heading.
@@ -21575,28 +21691,17 @@ non-nil it will also look at invisible ones."
     (if (org-before-first-heading-p)
 	(if backward? (goto-char (point-min)) (outline-next-heading))
       (org-back-to-heading invisible-ok)
-      (unless backward? (end-of-line))	;do not match current headline
-      (let ((level (org-current-level))
-	    (f (if backward? #'re-search-backward #'re-search-forward))
-	    (count (if arg (abs arg) 1))
-	    (result (point)))
-	(while (and (> count 0)
-		    (funcall f org-outline-regexp-bol nil 'move))
-	  (let ((l (- (match-end 0) (match-beginning 0) 1)))
-	    (cond ((< l level) (setq count 0))
-		  ((and (= l level)
-			(or invisible-ok
-			    ;; FIXME: See commit a700fadd72 and the
-			    ;; related discussion on why using
-			    ;; `org--line-fully-invisible-p' is needed
-			    ;; here, which is to serve the needs of an
-			    ;; external package.  If the change is
-			    ;; wrong regarding Org itself, it should
-			    ;; be removed.
-			    (not (org--line-fully-invisible-p))))
-		   (cl-decf count)
-		   (when (= l level) (setq result (point)))))))
-	(goto-char result))
+      (let* ((cur-beg (point))
+             (level (org-current-level))
+             (count (if arg (abs arg) 1))
+             (indexed (and (not backward?)
+                           (org--nav-index-eligible-p)
+                           (org--forward-heading-same-level-indexed
+                            cur-beg level count invisible-ok))))
+        (if indexed
+            (goto-char indexed)
+          (org--forward-heading-same-level-search
+           backward? level count invisible-ok)))
       (forward-line 0))))
 
 (defun org-backward-heading-same-level (arg &optional invisible-ok)
