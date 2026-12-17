@@ -1,50 +1,32 @@
 # Romacs
 
-**An experiment in unconstrained personal computing.**
+**An Emacs Lisp machine for people who refuse to make their buffers smaller.**
 
 [Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#benchmarks) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
-We want a computing environment where everything is live, everything is
-programmable, and everything is yours to change.
-
-We speak Emacs Lisp and inherited the hacker spirit of Emacs. GNU Emacs
-compatibility is welcome, but it does not dictate our direction.
-
-We want Mozart Hardstyle in a buffer. We want Elden Ring with `C-g` as dodge roll.
-
-And we want it **obscenely fast**.
-
-We want to push the limits of modern hardware, question every millisecond of
-latency, and see just how much performance we can squeeze out of a fully
-programmable environment. There is no such thing as fast enough.
-
-> The pursuit of excellence does not need justification.
->
-> — [Mitchell Hashimoto](https://x.com/mitchellh/status/2074225453217505494)
-
-**Romacs is our attempt.**
+While Emacs Lisp [counts to 1,200,000,000](crates/romacs-vm-gui/tests/responsive_input.rs),
+hit `C-x C-f`, edit another file and save it.
 
 ## Benchmarks
 
 ### Romacs vs other Emacsen
 
-| Task                                | Workload                                             | Romacs (1×) |       GNU Emacs 31.1 |       Neomacs 0.0.22 |
-| ----------------------------------- | ---------------------------------------------------- | ----------: | -------------------: | -------------------: |
-| Skip a folded section               | 48 jumps, 250,000 highlighted lines per fold         |  **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
-| Build a JavaScript outline          | 10 symbols from a server reply, 19 MB minified file  |  **396 µs** |  2.65 s · **6,698×** | 4.43 s · **11,171×** |
-| Jump between links                  | 64 jumps, 100,000 highlighted log lines              |  **457 µs** |  2.68 s · **5,861×** |  4.11 s · **8,980×** |
-| Find an Org paragraph after editing | 3 edits, 180,000 paragraphs, no headings, warm cache |  **957 µs** |  8.03 s · **8,384×** |  8.06 s · **8,419×** |
-| Check the cursor column             | 64 bookmarks, 16 MiB JSON lines, under load          |  **148 µs** |  1.44 s · **9,774×** | 9.59 s · **65,002×** |
+| Task | Romacs | GNU Emacs 31.1 | Neomacs 0.0.22 |
+| --- | ---: | ---: | ---: |
+| 48 jumps over folds of 250,000 highlighted lines | **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
+| Build a 10-symbol outline for 19 MB of minified JS | **396 µs** | 2.65 s · **6,698×** | 4.43 s · **11,171×** |
+| 64 link jumps across 100,000 highlighted log lines | **457 µs** | 2.68 s · **5,861×** | 4.11 s · **8,980×** |
+| 3 edits and lookups in 180,000 Org paragraphs | **957 µs** | 8.03 s · **8,384×** | 8.06 s · **8,419×** |
+| 64 column reads on 16 MiB JSON lines under load | **148 µs** | 1.44 s · **9,774×** | 9.59 s · **65,002×** |
 
-[Full benchmarks](doc/benchmarks.md)
+One batch run per editor, excluding setup and redisplay. The language
+server had already replied. Org had a warm cache and no headings.
+
+[How we measured, and where we lost (for now)](doc/benchmarks.md)
 
 ## Install
-
-**Windows users** — [@fatfingererr](https://github.com/fatfingererr) is working
-on a [native Windows port of Romacs](https://github.com/fatfingererr/romacs-windows).
-It's an independent downstream fork, currently in developer preview. Go check it out!
 
 You'll need Linux (x86_64 or aarch64), glibc 2.39 or newer, a Vulkan driver,
 and a Wayland or X11 session.
@@ -54,6 +36,10 @@ curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
 ```
 
 Run `romacs` to start. If your shell can't find it, run `~/.local/bin/romacs`.
+
+**Windows users** — [@fatfingererr](https://github.com/fatfingererr) is working
+on a [native Windows port of Romacs](https://github.com/fatfingererr/romacs-windows).
+It's an independent downstream fork, currently in developer preview. Go check it out!
 
 <details>
 <summary>Installation details and uninstall instructions</summary>

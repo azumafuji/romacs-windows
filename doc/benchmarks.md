@@ -44,7 +44,7 @@ across all those changes to `face`. Strip the faces and GNU wins the same
 
 Save this standalone reproduction as `fold.el`. It times the same 48 moves
 and checks every landing. The original driver also checked the text and
-properties after timing.
+properties after timing. Change `n` to try a different number of lines per fold.
 
 ```elisp
 ;;; fold.el --- Run with -Q --batch -l fold.el -*- lexical-binding: t; -*-
@@ -54,7 +54,9 @@ properties after timing.
   (setq-local truncate-lines t)
   (let* ((n 250000) (styled (not (getenv "PLAIN")))
          (line "14:00:00 INFO worker-01 handled job\n")
-         (width (length line)))
+         (width (length line))
+         (stride (+ (length "* Stage 01\n") (* n width)))
+         (expected (list (1+ stride) (1+ (* 2 stride)))))
     (dolist (heading '("* Stage 01\n" "* Stage 02\n"))
       (insert heading)
       (let ((beg (1- (point))) (p (point)) (s line) (left n) chunks)
@@ -68,21 +70,21 @@ properties after timing.
             (put-text-property p (+ p width) 'face (if (zerop (% i 2)) 'bold 'italic))
             (setq p (+ p width))))
         (put-text-property beg (1- (point)) 'invisible t)))
-    (insert "* Summary\n"))
-  (goto-char (point-min))
-  (garbage-collect)
-  (let ((k 0) (step 0) points elapsed (start (current-time)))
+    (insert "* Summary\n")
     (goto-char (point-min))
-    (while (< k 48)
-      (when (= step 2) (goto-char (point-min)) (setq step 0))
-      (next-line 1)
-      (push (point) points)
-      (setq k (1+ k) step (1+ step)))
-    (setq points (nreverse points) elapsed (float-time (time-subtract (current-time) start)))
-    (unless (equal points (apply #'append (make-list 24 '(9000012 18000023))))
-      (error "Wrong positions %S" points))
-    (princ (format "%.6f ms, 24 pairs of %d and %d\n"
-                   (* elapsed 1000) (car points) (cadr points)))))
+    (garbage-collect)
+    (let ((k 0) (step 0) points elapsed (start (current-time)))
+      (goto-char (point-min))
+      (while (< k 48)
+        (when (= step 2) (goto-char (point-min)) (setq step 0))
+        (next-line 1)
+        (push (point) points)
+        (setq k (1+ k) step (1+ step)))
+      (setq points (nreverse points) elapsed (float-time (time-subtract (current-time) start)))
+      (unless (equal points (apply #'append (make-list 24 expected)))
+        (error "Wrong positions %S" points))
+      (princ (format "%.6f ms, 24 pairs of %d and %d\n"
+                     (* elapsed 1000) (car points) (cadr points))))))
 ```
 
 With the three binaries on your path, run each command once as shown,
