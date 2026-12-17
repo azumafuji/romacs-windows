@@ -260,6 +260,8 @@ pub(in crate::engine) fn run_search_backward(
                 spawn_and_merge(&vm, scratch, lists, d, overflow_span != usize::MAX);
             }
             steps += 1;
+            #[cfg(test)]
+            super::BACKWARD_STEPS.with(|n| n.set(n.get() + 1));
             if steps.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() {
                 return SearchOutcome::Quit;
             }

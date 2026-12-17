@@ -10,8 +10,8 @@ mod starts;
 use crate::engine::dfa::filter::{self, ColdSearchHeat, DfaLease, DfaMode};
 use crate::engine::linear;
 use crate::engine::matcher::fail::{
-    MATCHER_OVERFLOWED, MatchScratch, clear_matcher_overflow, fail_stack_overflow_free_span,
-    fail_stack_push_sites, matcher_interrupt, matcher_overflow_pending,
+    MATCHER_OVERFLOWED, MatchScratch, clear_matcher_overflow, fail_stack_overflow_free_span_for,
+    matcher_interrupt, matcher_overflow_pending,
 };
 use crate::engine::matcher::route::{force_backtrack, force_linear_search};
 use crate::engine::matcher::step::Subject;
@@ -237,7 +237,7 @@ fn linear_search_rest(
 ) -> HorizonSearch {
     let pattern = subject.pattern;
     scratch.work_budget = u64::MAX;
-    let free_span = fail_stack_overflow_free_span(fail_stack_push_sites(&pattern.buffer));
+    let free_span = fail_stack_overflow_free_span_for(&pattern.buffer);
     let skip = (pattern.can_skip() && pattern.translate.is_none()).then_some(&pattern.fastmap);
     loop {
         let span = if scratch.parity_abandoned {
@@ -267,11 +267,13 @@ fn linear_search_rest(
                 if matcher_overflow_pending() || candidate == last {
                     break;
                 }
-                from = if forward {
-                    candidate + 1
-                } else {
-                    candidate - 1
-                };
+                if !forward {
+                    // A backward pass starts at LAST. Repeating it for each
+                    // overflow check rescans the prefix. Resume descending
+                    // candidates with the switch budget disabled above.
+                    return scan_candidates(subject, scratch, candidate - 1, last, false, first_anchor(pattern));
+                }
+                from = candidate + 1;
             }
         }
     }
@@ -478,6 +480,18 @@ fn search_range(
     if linear && force_linear_search() {
         return linear_search_rest(scratch, subject, start, last, forward);
     }
+    scan_candidates(subject, scratch, start, last, forward, anchor)
+}
+
+fn scan_candidates(
+    subject: Subject<'_>,
+    scratch: &mut MatchScratch,
+    start: usize,
+    last: usize,
+    forward: bool,
+    anchor: StartAnchor,
+) -> HorizonSearch {
+    let pattern = subject.pattern;
     let mut search = Search {
         subject,
         filter: Filter::new(subject, scratch.horizon),
@@ -626,7 +640,7 @@ impl Search<'_, '_> {
             }
             Some(Stop::Interrupted(pos)) if matcher_interrupt() & MATCHER_OVERFLOWED == 0 => {
                 clear_matcher_overflow();
-                if pos == self.last {
+                if pos == self.last || crate::host::quit_pending() {
                     return HorizonSearch::NotFound;
                 }
                 let next = if forward { pos + 1 } else { pos - 1 };

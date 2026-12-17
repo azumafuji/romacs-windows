@@ -354,6 +354,99 @@ fn a_failing_scan_does_linear_anchored_work() {
     );
 }
 
+/// A failing scan that bypasses the existence DFA (`reads_lookup`) and scans
+/// forward in a keep-string loop (`\\w[a-z]+!` over `a`s) hands the rest of
+/// the search to the linear matcher once its forward work exceeds the budget,
+/// preserving captures.
+#[test]
+fn a_backtracker_failing_scan_switches_to_linear_search() {
+    let n = 20_000usize;
+    let compiled = compile("\\w[a-z]+!");
+    let all_a = "a".repeat(n);
+    let before = matcher_entry_count();
+    let (found, overflow) = search_from(&compiled, all_a.as_bytes(), 0, 0);
+    let entries = matcher_entry_count() - before;
+    assert_eq!(found, None);
+    assert!(!overflow);
+    assert!(entries < 64, "forward scan ran {entries} candidates");
+
+    let with_cap = compile("\\w\\([a-z]+\\)!");
+    let text = format!("{all_a} aa!");
+    let before = matcher_entry_count();
+    let (found, overflow) = search_from(&with_cap, text.as_bytes(), 0, 0);
+    let entries = matcher_entry_count() - before;
+    assert!(!overflow);
+    assert_eq!(
+        found,
+        Some((
+            n + 1,
+            vec![
+                register_position(n + 1),
+                register_position(n + 4),
+                register_position(n + 2),
+                register_position(n + 3),
+            ]
+        ))
+    );
+    assert!(entries < 64, "capture scan ran {entries} candidates");
+}
+
+/// Backward scans and spans past the single-site overflow bound (133,332) also
+/// stay linear for an acyclic keep-string loop such as `\\w[a-z]+!`.
+#[test]
+fn a_backtracker_failing_scan_handles_backward_and_long_runs() {
+    let compiled = compile("\\w[a-z]+!");
+    let bwd = format!("aa! {}", "a".repeat(20_000));
+    let bytes = bwd.as_bytes();
+    let before = matcher_entry_count();
+    let found = re_search(
+        &compiled,
+        bytes,
+        bytes.len(),
+        -bytes.len().cast_signed(),
+        &DefaultSyntaxLookup,
+        bytes.len(),
+    );
+    let entries = matcher_entry_count() - before;
+    assert_eq!(found.map(|(at, regs)| (at, regs.end[0])), Some((0, 3)));
+    assert!(entries < 2_000, "backward scan ran {entries} candidates");
+
+    let long = "a".repeat(150_000);
+    let before = matcher_entry_count();
+    let (found, overflow) = search_from(&compiled, long.as_bytes(), 0, 0);
+    let entries = matcher_entry_count() - before;
+    assert_eq!(found, None);
+    assert!(!overflow);
+    assert!(entries < 64, "long keep-string scan ran {entries} candidates");
+}
+
+/// A pending quit around the backtracker-to-linear switch aborts the search
+/// rather than handing off to the linear matcher, and ineligible patterns keep
+/// GNU's backtracker-only path.
+#[test]
+fn backtracker_switch_preserves_quit_and_ineligibility() {
+    thread_local! {
+        static PROBES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let compiled = compile("\\w[a-z]+!");
+    let text = format!("{} aa!", "a".repeat(20_000));
+    PROBES.with(|count| count.set(0));
+    let previous = crate::host::set_quit_probe(Some(|| {
+        PROBES.with(|count| {
+            let next = count.get() + 1;
+            count.set(next);
+            next > 50
+        })
+    }));
+    let (found, overflow) = search_from(&compiled, text.as_bytes(), 0, 0);
+    let _ = crate::host::set_quit_probe(previous);
+    assert_eq!(found, None, "quit must abort before matching after the run");
+    assert!(!overflow);
+
+    let backref = compile("\\w\\([a-z]+\\)\\1!");
+    assert!(!backref.linear.eligible());
+}
+
 /// Monnier's `(a*)*`: on a failing candidate the backtracker tries every way
 /// to split the run between iterations (exponential).  The budgeted
 /// backtracker must give such a candidate to the linear matcher.
@@ -474,4 +567,19 @@ fn the_epsilon_cycle_walk_agrees_with_the_per_op_search() {
         compared > 4000 && cyclic > 100,
         "{compared} compared, {cyclic} cyclic"
     );
+}
+
+#[test]
+fn backward_overflow_checks_do_not_rescan_the_lower_prefix() {
+    let pattern = compile("\\w[0-9]*:[a-z]+!\\(xy\\)*");
+    let record = format!("{}:{} ", "1".repeat(64), "a".repeat(60_000));
+    let text = record.repeat(3);
+    let len = text.len();
+    linear::BACKWARD_STEPS.with(|n| n.set(0));
+    let found = re_search(
+        &pattern, text.as_bytes(), len, -len.cast_signed(), &DefaultSyntaxLookup, len,
+    );
+    assert!(found.is_none());
+    let steps = linear::BACKWARD_STEPS.with(std::cell::Cell::get);
+    assert!((1..=len + 1).contains(&steps), "{steps} backward steps for {len} bytes");
 }

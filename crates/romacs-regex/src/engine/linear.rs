@@ -50,6 +50,10 @@
 
 #[path = "linear_backward.rs"]
 mod backward;
+#[cfg(test)]
+thread_local! {
+    pub(super) static BACKWARD_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 pub(super) use backward::run_search_backward;
 
 use crate::engine::matcher::step::{Subject, re_text_char};

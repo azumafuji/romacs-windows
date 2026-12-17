@@ -4,8 +4,8 @@
 
 use super::fail::{
     FAIL_STACK_ENTRY_LIMIT, FailFrame, FailUndo, FailureInput, FailureOrigin, FailureResume,
-    MatchScratch, PARITY_POP_BUDGET, check_infinite_loop, get_counter, set_counter,
-    set_matcher_overflow,
+    MatchScratch, PARITY_POP_BUDGET, check_infinite_loop, get_counter, note_search_work,
+    set_counter, set_matcher_overflow,
 };
 use super::route::set_pike_fallback;
 use super::step::Subject;
@@ -33,6 +33,7 @@ struct Backtracker<'a, 's, const SEALED: bool> {
     code: &'a [u8],
     pc: usize,
     d: usize,
+    segment_start: usize,
     best: Option<usize>,
     touched_horizon: bool,
     budget: Budget,
@@ -117,6 +118,7 @@ impl<'a, 's, const SEALED: bool> Backtracker<'a, 's, SEALED> {
             code: &subject.pattern.buffer,
             pc: 0,
             d: pos,
+            segment_start: pos,
             best: None,
             touched_horizon: false,
             budget,
@@ -300,7 +302,11 @@ impl<'a, 's, const SEALED: bool> Backtracker<'a, 's, SEALED> {
     #[inline]
     fn retry(&mut self) -> Option<bool> {
         self.touch(self.d);
-        self.scratch.work += 1;
+        let forward = self.d.saturating_sub(self.segment_start) as u64;
+        self.scratch.work = self
+            .scratch
+            .work
+            .saturating_add(forward.saturating_add(1));
         if self.retries_left == 0 {
             match self.budget {
                 Budget::Pike => set_pike_fallback(),
@@ -312,10 +318,14 @@ impl<'a, 's, const SEALED: bool> Backtracker<'a, 's, SEALED> {
         if let Some((pc, d)) = self.scratch.backtrack(self.d) {
             self.pc = pc;
             self.d = d;
+            self.segment_start = d;
             return Some(true);
         }
         let Some(end) = self.best else {
             self.scratch.hit_horizon = self.touched_horizon;
+            if !self.touched_horizon {
+                note_search_work(self.scratch);
+            }
             return None;
         };
         self.d = end;

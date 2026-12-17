@@ -5,7 +5,7 @@
 //! `PUSH_NUMBER`, `CHECK_INFINITE_LOOP` and `emacs_re_max_failures` in
 //! regex-emacs.c.
 
-use crate::engine::opcode::{RegexOp, extract_number_u16, opcode_len};
+use crate::engine::opcode::{RegexOp, extract_number_u16, jump_target, opcode_len};
 use smallvec::SmallVec;
 
 /// Plain `Vec`: the register arrays live in the reusable `MatchScratch`, so
@@ -243,6 +243,14 @@ pub(crate) fn set_counter(counters: &mut CounterTable, pos: usize, val: u16) {
     }
 }
 
+fn is_fail_stack_push(op: RegexOp) -> bool {
+    op.is_split()
+        || matches!(
+            op,
+            RegexOp::StartMemory | RegexOp::SucceedN | RegexOp::JumpN | RegexOp::SetNumberAt
+        )
+}
+
 /// Opcodes that push onto the backtracker's fail stack when they run: every
 /// failure-point opcode (a fused literal or charset loop pushes the frames of
 /// its own `on_failure_jump`) and `start_memory`'s register save.  Interval
@@ -254,18 +262,7 @@ pub(crate) fn fail_stack_push_sites(bytecode: &[u8]) -> usize {
         let Some(op) = RegexOp::from_byte(bytecode[pc]) else {
             return usize::MAX;
         };
-        if matches!(
-            op,
-            RegexOp::OnFailureJump
-                | RegexOp::OnFailureKeepStringJump
-                | RegexOp::OnFailureJumpLoop
-                | RegexOp::OnFailureJumpNastyloop
-                | RegexOp::OnFailureJumpSmart
-                | RegexOp::StartMemory
-                | RegexOp::SucceedN
-                | RegexOp::JumpN
-                | RegexOp::SetNumberAt
-        ) {
+        if is_fail_stack_push(op) {
             sites += 1;
         }
         let Some(len) = opcode_len(bytecode, pc) else {
@@ -306,6 +303,31 @@ pub fn fail_stack_overflow_free_span(push_sites: usize) -> usize {
         Some(per) => (FAIL_STACK_ENTRY_LIMIT - 1) / per,
         None => 0,
     }
+}
+
+/// A push can repeat on a path only if a backward edge crosses it.
+/// The latest push before each jump suffices to detect such an edge.
+/// In a top-level keep-string loop the jump lands *after* its push.
+pub(crate) fn fail_stack_overflow_free_span_for(bytecode: &[u8]) -> usize {
+    let mut last_push = None;
+    let mut sites = 0;
+    let mut pc = 0;
+    while pc < bytecode.len() {
+        let Some(op) = RegexOp::from_byte(bytecode[pc]) else { return 0 };
+        let Some(len) = opcode_len(bytecode, pc) else { return 0 };
+        if pc + len > bytecode.len() { return 0; }
+        if is_fail_stack_push(op) {
+            last_push = Some(pc);
+            sites += 1;
+        }
+        if (op == RegexOp::Jump || op.branches())
+            && last_push.is_some_and(|at| jump_target(bytecode, pc) <= at)
+        {
+            return fail_stack_overflow_free_span(fail_stack_push_sites(bytecode));
+        }
+        pc += len;
+    }
+    if sites < FAIL_STACK_ENTRY_LIMIT { usize::MAX } else { 0 }
 }
 
 /// GNU `CHECK_INFINITE_LOOP` (regex-emacs.c:1049-1069): walk down the
