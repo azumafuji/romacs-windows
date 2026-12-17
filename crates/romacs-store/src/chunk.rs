@@ -508,10 +508,11 @@ impl Chunk {
 
     pub(crate) fn byte_after_newline(&self, k: usize) -> usize {
         let bytes = self.raw_slice();
-        let newline = if k + 1 == self.newlines {
-            memchr::memrchr(b'\n', bytes)
+        let mut positions = memchr::memchr_iter(b'\n', bytes);
+        let newline = if k < self.newlines / 2 {
+            positions.nth(k)
         } else {
-            memchr::memchr_iter(b'\n', bytes).nth(k)
+            positions.nth_back(self.newlines - 1 - k)
         };
         newline.map_or(self.gnu_len(), |raw| self.gnu_offset(raw) + 1)
     }
@@ -672,6 +673,13 @@ impl Item for Chunk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newline_selection_counts_from_either_end_in_gnu_bytes() {
+        let bytes = b"\x80\n\nx\n\xff\nz\n";
+        let chunk = Chunk::new_raw(Arc::new(bytes.to_vec()), 0, bytes.len(), true);
+        assert_eq!([0, 1, 2, 3, 4].map(|k| chunk.byte_after_newline(k)), [3, 4, 6, 9, 11]);
+    }
 
     #[test]
     fn split_inside_raw_multibyte_chunk_at_gnu_positions() {

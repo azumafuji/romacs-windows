@@ -12,6 +12,8 @@ pub(crate) mod owner;
 pub(crate) mod query_memo;
 pub(crate) mod view;
 mod query;
+#[cfg(test)]
+mod linecol_tests;
 
 use crate::text::{FrozenText, TextBody};
 use crate::Value;
@@ -393,55 +395,42 @@ pub(crate) fn linecol_by_change(text: &TextBody, pos: Linecol, (start, old_end, 
     if moved.bytepos == target { moved } else { linecol_of_pos(text, target, moved) }
 }
 
-/// `treesit_count_lines`: from START toward LIMIT (1-based bytes, whole
-/// text), at most one newline in COUNT's direction; the newlines counted
-/// and where it stopped: after the newline going forward, on it going
-/// backward, else at LIMIT.
-fn count_lines(text: &TextBody, start: i64, limit: i64, forward: bool) -> (i64, i64) {
-    // The empty cache has no byte to scan from.
-    if start <= 0 { return (0, limit); }
-    let (from, to) = input::offsets((start, limit));
-    let found = if forward {
-        text.newline_after(from, to).map(|n| crate::coordinates::text_count(n) + 2)
-    } else {
-        text.newline_before(from, to).map(|n| crate::coordinates::text_count(n) + 1)
-    };
-    found.map_or((0, limit), |at| (1, at))
-}
-
-/// `treesit_linecol_of_pos`: the linecol of TARGET (1-based byte), scanned
+/// `treesit_linecol_of_pos`: the linecol of TARGET (1-based byte), computed
 /// from CACHE, which must be valid.
 pub(crate) fn linecol_of_pos(text: &TextBody, target: i64, cache: Linecol) -> Linecol {
     if target == cache.bytepos {
         return cache;
     }
-    let (mut at, mut previous, mut delta) = (cache.bytepos, 0, 0);
+    if cache.bytepos <= 0 {
+        return Linecol {
+            line: cache.line,
+            col: cache.col + (target - cache.bytepos),
+            bytepos: target,
+        };
+    }
+    let store = text.store_text();
+    let (from, to) = input::offsets((cache.bytepos, target));
+    let (from_line, to_line) = (store.line_of_byte(from), store.line_of_byte(to));
     if cache.bytepos < target {
-        while at < target {
-            let (counted, stop) = count_lines(text, at, target, true);
-            at = stop;
-            if counted > 0 {
-                previous = at;
-            }
-            delta += counted;
-        }
-        let col = if delta > 0 { target - previous } else { target - cache.bytepos + cache.col };
-        return Linecol { line: cache.line + delta, col, bytepos: target };
-    }
-    while at > target {
-        let (counted, stop) = count_lines(text, at, target, false);
-        at = stop;
-        delta -= counted;
-    }
-    let col = if delta == 0 {
-        cache.col - (cache.bytepos - target)
+        let delta = crate::coordinates::text_count(to_line - from_line);
+        let col = if delta > 0 {
+            target - (crate::coordinates::text_count(store.byte_of_line(to_line)) + 1)
+        } else {
+            target - cache.bytepos + cache.col
+        };
+        Linecol { line: cache.line + delta, col, bytepos: target }
     } else {
-        // GNU's expression, precedence included: `target_bytepos -
-        // (byte_pos_2 + counted == 1 ? 1 : 0)`.
-        let (counted, stop) = count_lines(text, at, 1, false);
-        target - i64::from(stop + counted == 1)
-    };
-    Linecol { line: cache.line + delta, col, bytepos: target }
+        let delta = -crate::coordinates::text_count(from_line - to_line);
+        let col = if delta == 0 {
+            cache.col - (cache.bytepos - target)
+        } else {
+            // GNU's expression, precedence included: `target_bytepos -
+            // (byte_pos_2 + counted == 1 ? 1 : 0)`. `stop + counted == 1`
+            // holds iff no newline precedes TARGET.
+            target - i64::from(to_line == 0)
+        };
+        Linecol { line: cache.line + delta, col, bytepos: target }
+    }
 }
 
 /// The Lisp treesit objects, one heap variant (`data::Object::Treesit`).
