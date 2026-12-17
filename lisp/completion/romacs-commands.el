@@ -23,6 +23,8 @@
 
 (declare-function romacs-command-symbols "prims/completion.rs" ())
 (declare-function romacs-command-epoch "prims/completion.rs" ())
+(declare-function romacs-completion-register-snapshot-function
+                  "romacs-completion-candidates" (table fn))
 
 (defvar romacs-commands-modal-predicates
   '(command-completion-default-include-p command-completion-using-modes-p)
@@ -113,31 +115,59 @@ not in `romacs-commands-modal-predicates' is asked about every command."
       (setq kept (setq romacs-commands--kept (romacs-commands--list pred buffer))))
     kept))
 
+(defun romacs-commands--names (kept string)
+  "Candidate name list from KEPT for STRING, prepending STRING if obsolete."
+  (let ((typed (intern-soft string)))
+    (if (and typed (memq typed (nth 4 kept)))
+        (cons string (nth 3 kept))
+      (nth 3 kept))))
+
+(defun romacs-commands--snapshot (pred buffer)
+  "M-x's read-only backing command-name list for PRED in BUFFER."
+  (list (romacs-commands--names (romacs-commands--candidates pred buffer) "")))
+
+(defun romacs-commands--snapshot-resolver (pred buffer)
+  "Return a snapshot resolver for PRED in BUFFER."
+  (lambda (table-pred)
+    (when (eq table-pred pred)
+      (romacs-commands--snapshot pred buffer))))
+
+(defun romacs-commands--register-snapshot (table pred buffer)
+  "Register TABLE's snapshot resolver for PRED in BUFFER when available.
+Return TABLE."
+  (when (and (functionp pred)
+             (or (fboundp 'romacs-completion-register-snapshot-function)
+                 (require 'romacs-completion-candidates nil t))
+             (fboundp 'romacs-completion-register-snapshot-function))
+    (romacs-completion-register-snapshot-function
+     table (romacs-commands--snapshot-resolver pred buffer)))
+  table)
+
 (defun romacs-commands--table (pred buffer)
   "M-x's completion table, given PRED, M-x's predicate in BUFFER.
 Its own PRED's answers are kept (`romacs-commands--candidates'); any
 other predicate gets simple.el's table over the obarray."
-  (lambda (string table-pred action)
-    (cond
-     ((and suggest-key-bindings (eq action 'metadata))
-      '(metadata
-        (affixation-function . read-extended-command--affixation)
-        (category . command)))
-     ((and (eq table-pred pred) (memq action '(nil t)))
-      (let* ((kept (romacs-commands--candidates pred buffer))
-             (typed (intern-soft string)))
-        (complete-with-action
-         action (if (and typed (memq typed (nth 4 kept))) (cons string (nth 3 kept)) (nth 3 kept))
-         string nil)))
-     (t
-      (complete-with-action
-       action obarray string
-       (if (and table-pred (memq action '(nil t)))
-           (lambda (sym)
-             (and (funcall table-pred sym)
-                  (or (equal string (symbol-name sym))
-                      (not (romacs-commands--obsolete-p sym)))))
-         table-pred))))))
+  (romacs-commands--register-snapshot
+   (lambda (string table-pred action)
+     (cond
+      ((and suggest-key-bindings (eq action 'metadata))
+       '(metadata
+         (affixation-function . read-extended-command--affixation)
+         (category . command)))
+      ((and (eq table-pred pred) (memq action '(nil t)))
+       (complete-with-action
+        action (romacs-commands--names (romacs-commands--candidates pred buffer) string)
+        string nil))
+      (t
+       (complete-with-action
+        action obarray string
+        (if (and table-pred (memq action '(nil t)))
+            (lambda (sym)
+              (and (funcall table-pred sym)
+                   (or (equal string (symbol-name sym))
+                       (not (romacs-commands--obsolete-p sym)))))
+          table-pred)))))
+   pred buffer))
 
 (defun read-extended-command-1 (prompt initial-input)
   "Read a command's name for M-x, as simple.el's does: PROMPT (\"M-x \"

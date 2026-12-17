@@ -56,10 +56,17 @@ these are the CANDIDATES themselves."
 
 (defvar romacs-completion--snapshots
   (make-hash-table :test #'eq :weakness 'key)
-  "Completion table closures mapped weakly to their backing list.
-Entries are added by `romacs-completion-register-snapshot' only for
-wrappers that delegate to that list unchanged when PREFIX is \"\",
-PRED is nil and `completion-regexp-list' is nil.")
+  "Completion table closures mapped weakly to a backing list or resolver.
+Static list entries are added by `romacs-completion-register-snapshot'
+for wrappers that delegate to that list unchanged when PREFIX is \"\",
+PRED is nil and `completion-regexp-list' is nil.  Resolver entries are
+added by `romacs-completion-register-snapshot-function' as
+[TAG FN LAST-PRED LAST-LIST], where FN accepts PRED and returns (LIST)
+for the exact read-only backing list or nil to fall back.")
+
+(defvar romacs-completion--resolver-tag
+  (make-symbol "romacs-completion-snapshot-resolver")
+  "Private tag distinguishing snapshot resolvers from static lists.")
 
 (defun romacs-completion-register-snapshot (table list)
   "Register TABLE as a wrapper over backing LIST for native styles.
@@ -68,21 +75,60 @@ Records non-function cons LISTs weakly by TABLE identity.  Return TABLE."
     (puthash table list romacs-completion--snapshots))
   table)
 
-(defun romacs-completion--snapshot-list (prefix table pred)
-  "TABLE's read-only backing string list for PREFIX and PRED, or nil.
-Applies when `completion-regexp-list' is nil, PRED is nil, PREFIX is \"\",
-and TABLE is registered in `romacs-completion--snapshots' with a list
-whose head is a string."
+(defun romacs-completion-register-snapshot-function (table fn)
+  "Register FN as TABLE's read-only snapshot resolver for native styles.
+FN is called with PRED when PREFIX is \"\" and `completion-regexp-list'
+is nil.  It must return (LIST) when LIST is TABLE's exact read-only
+backing string list for PRED, or nil to fall back to `all-completions'.
+FN must not retain a strong reference to TABLE.  Return TABLE."
+  (when (and (functionp table) (functionp fn))
+    (puthash table (vector romacs-completion--resolver-tag fn nil nil)
+             romacs-completion--snapshots))
+  table)
+
+(defun romacs-completion--resolve-snapshot (entry pred)
+  "Resolve snapshot resolver vector ENTRY for PRED, recording provenance."
+  (let ((resolved (funcall (aref entry 1) pred)))
+    (if (and (consp resolved) (null (cdr resolved)))
+        (let ((list (car resolved)))
+          (if (or (null list) (stringp (car-safe list)))
+              (progn
+                (aset entry 2 pred)
+                (aset entry 3 list)
+                resolved)
+            (aset entry 2 nil)
+            (aset entry 3 nil)
+            (list (all-completions "" list nil))))
+      (aset entry 2 nil)
+      (aset entry 3 nil)
+      nil)))
+
+(defun romacs-completion--snapshot-candidates (prefix table pred)
+  "TABLE's read-only snapshot candidates (LIST) for PREFIX and PRED, or nil.
+Applies when `completion-regexp-list' is nil, PREFIX is \"\", and TABLE
+is registered in `romacs-completion--snapshots': static lists apply only
+when PRED is nil and start with a string; resolvers are called with PRED
+and may return (nil) or a backing list."
   (when (and (null completion-regexp-list)
-             (null pred)
              (equal prefix "")
              (functionp table))
-    (let ((list (gethash table romacs-completion--snapshots)))
-      (and (stringp (car-safe list)) list))))
+    (let ((entry (gethash table romacs-completion--snapshots)))
+      (cond
+       ((and (vectorp entry) (eq (aref entry 0) romacs-completion--resolver-tag))
+        (romacs-completion--resolve-snapshot entry pred))
+       ((and (null pred) (stringp (car-safe entry)))
+        (list entry))))))
 
 (defun romacs-completion-snapshot-p (prefix table pred candidates)
   "Non-nil when CANDIDATES is TABLE's raw snapshot list for PREFIX and PRED."
-  (and candidates (eq candidates (romacs-completion--snapshot-list prefix table pred))))
+  (when (and candidates
+             (null completion-regexp-list)
+             (equal prefix "")
+             (functionp table))
+    (let ((entry (gethash table romacs-completion--snapshots)))
+      (if (and (vectorp entry) (eq (aref entry 0) romacs-completion--resolver-tag))
+          (and (eq pred (aref entry 2)) (eq candidates (aref entry 3)))
+        (and (null pred) (eq candidates entry) (stringp (car-safe entry)))))))
 
 (defun romacs-completion-candidates (prefix table pred)
   "TABLE's candidates for PREFIX and PRED, or t where TABLE must filter them.
@@ -110,12 +156,11 @@ A file name table's entries match by name (`romacs-completion--file-names')."
 (defun romacs-completion-list (prefix table pred)
   "TABLE's read-only candidates for PREFIX and PRED, as (CANDIDATES . NAMES).
 As `romacs-completion-candidates', reusing a registered snapshot table's
-backing list directly when PREFIX is \"\", PRED is nil and
-`completion-regexp-list' is nil, and listing with PRED where TABLE must
-filter them, NAMES as `romacs-completion-names'.  Callers must not mutate
-CANDIDATES or NAMES."
-  (or (when-let* ((snapshot (romacs-completion--snapshot-list prefix table pred)))
-        (list snapshot))
+backing list directly when PREFIX is \"\", `completion-regexp-list' is
+nil and the registration applies to PRED, and listing with PRED where
+TABLE must filter them, NAMES as `romacs-completion-names'.  Callers
+must not mutate CANDIDATES or NAMES."
+  (or (romacs-completion--snapshot-candidates prefix table pred)
       (let ((candidates (romacs-completion-candidates prefix table pred)))
         (if (consp candidates) candidates
           (let ((all (let ((completion-regexp-list nil)) (all-completions prefix table pred))))

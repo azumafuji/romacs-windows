@@ -79,7 +79,8 @@ QUERY is as `romacs-fzf--query' gives it, CASE as `romacs-fzf--case'."
       (wrong-type-argument
        (unless (romacs-completion-snapshot-p prefix table pred (car candidates))
          (signal (car err) (cdr err)))
-       (let ((all (let ((completion-regexp-list nil)) (all-completions prefix table pred))))
+       (let ((all (let ((completion-regexp-list nil))
+                    (all-completions "" (car candidates) nil))))
          (romacs--fzf-filter all query case romacs-fzf-parallel-threshold
                              (romacs-completion-names all table)))))))
 
