@@ -98,7 +98,7 @@ const DEPTH: usize = 64;
 impl Frame {
     /// Keep the cursor local until a binding or nested map stops the scan.
     /// Save its cons so a filter can replace the cdr before we advance.
-    fn scan(&mut self, vm: &Vm, event: Value, keymap: Value, limit: usize) -> Result<Scan> {
+    fn scan(&mut self, vm: &mut Vm, event: Value, keymap: Value, limit: usize) -> Result<Scan> {
         let (mut tail, mut steps) = (self.tail, self.steps);
         let symbol = event.tag_is(7);
         let stop = loop {
@@ -111,6 +111,12 @@ impl Frame {
                     if key == event || key == keymap || key == Value::TRUE { break; }
                     tail = next;
                     steps += 1;
+                    // Keep short maps and early matches allocation-free.
+                    if steps == 32 && self.steps == 0 && steps < limit {
+                        let (rest, skipped) = vm.skip_keymap_pairs(tail, event, keymap, limit - steps);
+                        tail = rest;
+                        steps += skipped;
+                    }
                 }
             }
             if steps > limit { return Err("circular keymap".into()); }

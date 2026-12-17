@@ -12,6 +12,7 @@ use crate::{Result, Value, Vm, data::Conses, table::watch::Watch};
 pub(crate) mod custom;
 pub(crate) mod features;
 pub(crate) mod fzf;
+pub(crate) mod keymap;
 pub(crate) mod load_history;
 pub(crate) mod load_list;
 pub(crate) mod timers;
@@ -33,6 +34,7 @@ pub(crate) enum Kind {
     Syntax,
     SyntaxTable,
     Fzf,
+    Keymap,
 }
 
 /// When an index of a kind was made current: the collections, and the
@@ -53,6 +55,7 @@ pub(crate) struct ListIndexes {
     themes: custom::Indexes<custom::Theme>,
     fzf: Option<fzf::Index>,
     fzf_watches: Vec<Value>,
+    keymap: keymap::KeymapIndexes,
 }
 
 impl<'a> Conses<'a> {
