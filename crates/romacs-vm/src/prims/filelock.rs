@@ -162,10 +162,8 @@ fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
 }
 fn supersession(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let name = cx.file_name_path(saved[0])?;
-    let state = match cx.visit_with_truename(&name) {
-        Some(buffer) => Some(cx.fileio_modtime(buffer)?.0),
-        None => None,
-    };
+    let buffer = cx.visit_with_truename(&name)?;
+    let state = if buffer == Value::NIL { None } else { Some(cx.fileio_modtime(buffer)?.0) };
     let threatened = state.is_some_and(|state| match state {
         VisitedModtime::Unknown => false,
         VisitedModtime::Missing => host::metadata(&name).is_ok(),

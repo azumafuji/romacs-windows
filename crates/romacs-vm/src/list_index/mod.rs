@@ -25,6 +25,7 @@ pub(crate) enum Kind {
     LoadList,
     Groups,
     Themes,
+    Visit,
     TimerPass,
     IdleTimerPass,
     Syntax,
@@ -39,6 +40,8 @@ pub(crate) struct Stamp([u64; 3]);
 
 #[derive(Default)]
 pub(crate) struct ListIndexes {
+    /// Buffer list nodes survive collection, so only writes invalidate these keys.
+    pub(crate) visits: Option<Box<crate::forwarded::Visits>>,
     features: Option<features::FeatureIndex>,
     load_list: Option<load_list::LoadList>,
     /// `timer-list`'s and `timer-idle-list`'s.
@@ -75,7 +78,7 @@ impl Vm {
 
     /// Only private conses and objects can change. Frozen entries are
     /// outside the tables, as are some entries a collection discarded.
-    fn change_watches(&mut self, kind: Kind, values: impl IntoIterator<Item = Value>,
+    pub(crate) fn change_watches(&mut self, kind: Kind, values: impl IntoIterator<Item = Value>,
                       change: fn(&mut Watch, usize, usize)) {
         for value in values {
             if let Some(i) = value.index_if(3).filter(|&i| i < self.conses.len()) {

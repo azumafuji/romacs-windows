@@ -167,11 +167,16 @@ textprop.c Fprevious_char_property_change."
   "Return the buffer with buffer-local VARIABLE `equal' to VALUE.
 If there is no such live buffer, return nil.
 See also `find-buffer-visiting'."
-  (catch 'romacs--find-buffer
-    (dolist (buffer (buffer-list))
-      (when (equal value (buffer-local-value variable buffer))
-        (throw 'romacs--find-buffer buffer)))
-    nil))
+  (let ((found (if (eq variable 'buffer-file-number)
+                   (romacs--file-number-buffer variable value)
+                 t)))
+    (if (eq found t)
+        (catch 'romacs--find-buffer
+          (dolist (buffer (buffer-list))
+            (when (equal value (buffer-local-value variable buffer))
+              (throw 'romacs--find-buffer buffer)))
+          nil)
+      found)))
 
 ;; eval.c's `buffer-local-toplevel-value' and its setter.
 

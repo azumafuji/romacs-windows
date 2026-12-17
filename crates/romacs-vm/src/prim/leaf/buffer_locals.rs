@@ -53,7 +53,7 @@ impl Leaf<'_> {
             if let Fwd::Buffer(i) = fwd { self.vm.objects.clear_forwarded_local(buffer.object_index().map_err(Fault::Error)?, i); }
         } else {
             let index = buffer.object_index().map_err(Fault::Error)?;
-            self.vm.objects.remove_local(index, slot);
+            self.vm.remove_local(index, slot);
         }
         Ok(())
     }
@@ -129,7 +129,10 @@ impl Leaf<'_> {
                 self.clear_local_slot(slot, buffer)?;
             }
         }
-        if !keep_permanent && kill_permanent == self.intern("reset") { self.vm.objects.reset_forwarded_visit(index); }
+        if !keep_permanent && kill_permanent == self.intern("reset") {
+            self.vm.objects.reset_forwarded_visit(index);
+            self.vm.visit_changed(index);
+        }
         let case_tables = self.standard_case_roots()?;
         match self.vm.objects.entry_mut(index) {
             Object::Buffer(b) => { b.local_keymap = Value::NIL; b.syntax_table = Value::NIL; b.category_table = Value::NIL; b.case_tables = case_tables; }

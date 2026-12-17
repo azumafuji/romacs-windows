@@ -3,6 +3,7 @@
 use super::{Fault, Leaf, Next, Step, Value};
 use super::fileio::find_file_name_handler;
 use crate::prim::leaf::Kind;
+use crate::forwarded::VisitKey;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -25,9 +26,15 @@ fn file_buffer_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next
         });
     }
     let path = cx.file_name_bytes(expanded)?;
-    Ok(Step::Done(cx.file_visits().into_iter().find(|(_, name, _, _)| *name == path)
-        .map_or(Value::NIL, |(buffer, _, _, _)| buffer)))
+    cx.file_buffer(&VisitKey::Name(path)).map(Step::Done)
 }
+
+// A buffer or nil on an indexed lookup. Return t to retain find-buffer's
+// Lisp loop for general values, defaults, void locals and advised readers.
+defsubr! { name = "romacs--file-number-buffer", gnu = "buffer.c:541", effect = Reads,
+fn file_number_buffer(cx, variable: Value, value: Value) {
+    cx.file_number_buffer(variable, value)
+}}
 
 fn as_path(bytes: &[u8]) -> &Path {
     Path::new(std::ffi::OsStr::from_bytes(bytes))
@@ -51,10 +58,8 @@ fn find_buffer_visiting(cx, filename: Value) -> Next {
     let path = cx.file_name_path(expanded)?;
     let bytes = path.as_os_str().as_bytes();
     if selected(cx, expanded, "get-file-buffer")? { return lisp(cx); }
-    let visits = cx.file_visits();
-    if let Some((buffer, _, _, _)) = visits.iter().find(|(_, name, _, _)| *name == bytes) {
-        return Ok(Step::Done(*buffer));
-    }
+    let buffer = cx.file_buffer(&VisitKey::Name(bytes.to_vec()))?;
+    if buffer != Value::NIL { return Ok(Step::Done(buffer)); }
     if selected(cx, expanded, "file-truename")? { return lisp(cx); }
     // GNU files.el checks the saved truename before the inode fallback.
     let truename = crate::host::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -62,20 +67,22 @@ fn find_buffer_visiting(cx, filename: Value) -> Next {
     for operation in ["file-truename", "abbreviate-file-name", "file-attributes"] {
         if selected(cx, true_value, operation)? { return lisp(cx); }
     }
-    if let Some((buffer, _, _, _)) = visits.iter().find(|(_, name, _, saved)| {
-        saved.as_deref().map(as_path) == Some(truename.as_path())
-            && crate::host::canonicalize(as_path(name)).as_deref().unwrap_or_else(|_| as_path(name)) == truename
-    }) {
-        return Ok(Step::Done(*buffer));
-    }
-    let identity = crate::forwarded::file_identity(&path);
-    for (buffer, name, visited, saved) in visits {
-        if identity.is_some() && visited == identity {
-            let candidate = cx.file_name_value(&name);
-            let saved = cx.file_name_value(saved.as_deref().unwrap_or(&name));
-            if selected(cx, candidate, "file-exists-p")? || selected(cx, saved, "file-attributes")? { return lisp(cx); }
-            if crate::forwarded::file_identity(as_path(&name)) == identity { return Ok(Step::Done(buffer)); }
+    for buffer in cx.visit_candidates(&VisitKey::Saved(truename.clone()))? {
+        cx.quittable(Leaf::native_poll)?;
+        let Some(name) = cx.visit_name(buffer) else { continue };
+        if crate::host::canonicalize(as_path(&name)).as_deref().unwrap_or_else(|_| as_path(&name)) == truename {
+            return Ok(Step::Done(buffer));
         }
+    }
+    let Some(identity) = crate::forwarded::file_identity(&path) else { return Ok(Step::Done(Value::NIL)) };
+    for buffer in cx.visit_candidates(&VisitKey::Identity(identity))? {
+        cx.quittable(Leaf::native_poll)?;
+        let Some(name) = cx.visit_name(buffer) else { continue };
+        let candidate = cx.file_name_value(&name);
+        let saved = cx.visit_truename(buffer);
+        let saved = cx.file_name_value(saved.as_deref().unwrap_or(&name));
+        if selected(cx, candidate, "file-exists-p")? || selected(cx, saved, "file-attributes")? { return lisp(cx); }
+        if crate::forwarded::file_identity(as_path(&name)) == Some(identity) { return Ok(Step::Done(buffer)); }
     }
     Ok(Step::Done(Value::NIL))
 }}

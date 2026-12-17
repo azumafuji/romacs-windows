@@ -28,6 +28,9 @@ impl Watch {
         if let Some(&kinds) = self.marks.get(i)
             && kinds != 0
         {
+            // Visits rearm a shared value when they next read it. A detached
+            // name or number can only invalidate their index once.
+            self.marks[i] &= !(1 << (crate::list_index::Kind::Visit as usize));
             self.count(kinds, i);
         }
     }
@@ -76,18 +79,19 @@ impl Watch {
     pub(crate) fn timer_write(&self, idle: bool) -> (usize, u64) {
         self.timer_writes[usize::from(idle)]
     }
-    /// Syntax properties outlive a collection. All other indexes rebuild.
+    /// Syntax properties and file visits outlive a collection. All other indexes rebuild.
     /// Pack marks in place, before the table prepends the padding slots.
     pub(super) fn compact(&mut self, map: &super::Relocation) {
         self.compactions += 1;
-        let syntax = (1 << (crate::list_index::Kind::Syntax as usize))
+        let persistent = (1 << (crate::list_index::Kind::Visit as usize))
+            | (1 << (crate::list_index::Kind::Syntax as usize))
             | (1 << (crate::list_index::Kind::SyntaxTable as usize));
         let mut len = 0;
         for old in 0..self.marks.len() {
             let Some(destination) = map.destination(old) else { continue };
             // Removing holes never moves an entry ahead of the read cursor.
             let dense = destination - map.padding;
-            let kept = self.marks[old] & syntax;
+            let kept = self.marks[old] & persistent;
             self.marks[dense] = kept;
             if kept != 0 { len = dense + 1; }
         }

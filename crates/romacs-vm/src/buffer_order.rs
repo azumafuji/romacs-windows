@@ -19,11 +19,16 @@ pub(crate) struct BufferOrder {
     free: Vec<u32>,
     head: Option<u32>,
     tail: Option<u32>,
+    // The visit index itself is cold after image restore. An image which
+    // has never held a visit can still start indexing at the first write.
+    pub(crate) has_visits: bool,
 }
 
 #[derive(Clone, Copy, Debug, romacs_snapshot::Snapshot)]
 struct Node {
     buffer: Value,
+    // Creation, record and bury only ever add to the two ends.
+    rank: i64,
     prev: Option<u32>,
     next: Option<u32>,
 }
@@ -55,9 +60,14 @@ impl BufferOrderWalk {
 }
 
 impl BufferOrder {
+    pub(crate) fn entry(&self, node: u32) -> (i64, Value) {
+        let n = &self.nodes[node as usize];
+        (n.rank, n.buffer)
+    }
+
     /// BUFFER joins at the back; its node.
     pub(crate) fn push_back(&mut self, buffer: Value) -> crate::Result<u32> {
-        let node = Node { buffer, prev: self.tail, next: None };
+        let node = Node { buffer, rank: 0, prev: self.tail, next: None };
         let at = if let Some(at) = self.free.pop() {
             self.nodes[at as usize] = node;
             at
@@ -70,13 +80,13 @@ impl BufferOrder {
         Ok(at)
     }
     /// NODE leaves the order and its place is freed.
-    pub(crate) fn release(&mut self, node: u32) {
+    fn release(&mut self, node: u32) {
         self.unlink(node);
         self.nodes[node as usize].buffer = Value::NIL;
         self.free.push(node);
     }
     /// NODE moves to the front (`record_buffer`).
-    pub(crate) fn move_to_front(&mut self, node: u32) {
+    fn move_to_front(&mut self, node: u32) {
         if self.head == Some(node) { return; }
         self.unlink(node);
         let n = &mut self.nodes[node as usize];
@@ -85,10 +95,11 @@ impl BufferOrder {
             Some(head) => self.nodes[head as usize].prev = Some(node),
             None => self.tail = Some(node),
         }
+        self.nodes[node as usize].rank = self.head.map_or(0, |h| self.nodes[h as usize].rank - 1);
         self.head = Some(node);
     }
     /// NODE moves to the back (`Fbury_buffer_internal`).
-    pub(crate) fn move_to_back(&mut self, node: u32) {
+    fn move_to_back(&mut self, node: u32) {
         if self.tail == Some(node) { return; }
         self.unlink(node);
         let n = &mut self.nodes[node as usize];
@@ -128,6 +139,7 @@ impl BufferOrder {
             Some(tail) => self.nodes[tail as usize].next = Some(at),
             None => self.head = Some(at),
         }
+        self.nodes[at as usize].rank = self.tail.map_or(0, |t| self.nodes[t as usize].rank + 1);
         self.tail = Some(at);
     }
     fn unlink(&mut self, at: u32) {
@@ -136,6 +148,25 @@ impl BufferOrder {
         match next { Some(n) => self.nodes[n as usize].prev = prev, None => self.tail = prev }
         let n = &mut self.nodes[at as usize];
         (n.prev, n.next) = (None, None);
+    }
+}
+
+impl crate::Vm {
+    pub(crate) fn lead_order_node(&mut self, node: u32) {
+        if self.buffer_order.head == Some(node) { return; }
+        self.buffer_order.move_to_front(node);
+        self.reorder_visit(node);
+    }
+
+    pub(crate) fn bury_order_node(&mut self, node: u32) {
+        if self.buffer_order.tail == Some(node) { return; }
+        self.buffer_order.move_to_back(node);
+        self.reorder_visit(node);
+    }
+
+    pub(crate) fn release_order_node(&mut self, node: u32) {
+        if let Some(visits) = &mut self.list_indexes.visits { visits.remove(node); }
+        self.buffer_order.release(node);
     }
 }
 

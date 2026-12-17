@@ -225,6 +225,7 @@ impl Vm {
         per_buffer.clear_local(crate::forwarded::UNDO_LIST_PLACE);
         // Its base's labeled restrictions are its base's (editfns.c keys them by buffer).
         per_buffer.set_labeled_restrictions(Value::NIL);
+        self.visit_changed(arena(buffer)?);
         let mark = per_buffer.editor_mark();
         let Object::Buffer(to) = self.objects.entry_mut(arena(buffer)?) else { return Err("buffer required".into()) };
         to.per_buffer = per_buffer;

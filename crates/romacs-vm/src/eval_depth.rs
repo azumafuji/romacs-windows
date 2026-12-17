@@ -75,7 +75,7 @@ impl Vm {
     }
     fn set_eval_limit(&mut self, limit: i64) {
         match self.eval_limit_local() {
-            Some(local) => self.objects.set_local(local, self.forwarded.eval_limit_symbol, Value::expect_fixnum(limit)),
+            Some(local) => self.set_local(local, self.forwarded.eval_limit_symbol, Value::expect_fixnum(limit)),
             None => self.forwarded.set_integer(MAX_DEPTH, limit),
         }
     }

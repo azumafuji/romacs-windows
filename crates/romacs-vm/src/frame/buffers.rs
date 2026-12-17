@@ -28,7 +28,7 @@ impl Vm {
     /// and in the selected frame's list.
     pub(crate) fn record_buffer_model(&mut self, buffer: Value) -> Result<()> {
         let Some(node) = self.order_node(buffer) else { return Ok(()) };
-        self.buffer_order.move_to_front(node);
+        self.lead_order_node(node);
         self.record_frame_buffer(buffer)
     }
     /// `Fbury_buffer_internal`: BUFFER, when in the buffer list, moves to its
@@ -36,13 +36,13 @@ impl Vm {
     /// buffer is in no list and stays out (GNU's own crashes).
     pub(crate) fn bury_buffer_model(&mut self, buffer: Value) -> Result<()> {
         let Some(node) = self.order_node(buffer) else { return Ok(()) };
-        self.buffer_order.move_to_back(node);
+        self.bury_order_node(node);
         self.bury_frame_buffer(buffer)
     }
     /// BUFFER leaves the buffer list and every frame's lists (its kill).
     pub(crate) fn unlist_buffer(&mut self, buffer: Value) -> Result<()> {
         if let Ok(state) = self.buffer_state_mut(buffer) && let Some(node) = state.order_node.take() {
-            self.buffer_order.release(node);
+            self.release_order_node(node);
         }
         self.discard_frame_buffer(buffer)
     }

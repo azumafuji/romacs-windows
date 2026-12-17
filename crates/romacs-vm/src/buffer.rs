@@ -239,7 +239,7 @@ impl Vm {
     pub(crate) fn lead_buffer_order(&mut self, lead: &[Value]) {
         let mut seen = std::collections::HashSet::new();
         let leaders: Vec<u32> = lead.iter().filter(|b| seen.insert(b.0)).filter_map(|&b| self.order_node(b)).collect();
-        for &node in leaders.iter().rev() { self.buffer_order.move_to_front(node); }
+        for &node in leaders.iter().rev() { self.lead_order_node(node); }
     }
     pub(crate) fn order_node(&self, buffer: Value) -> Option<u32> {
         self.buffer_state_if(buffer)?.order_node

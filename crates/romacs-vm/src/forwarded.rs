@@ -19,6 +19,8 @@ mod initialize;
 mod per_buffer;
 mod specials;
 mod storage;
+mod visits;
+pub(crate) use visits::{Key as VisitKey, Visits};
 
 use super::{Let, Result, Value, VariableRedirect, Vm, data};
 use builtins::Predicate;
@@ -33,8 +35,6 @@ use crate::numbers::bignum_ops::NumRef;
 use crate::prim::Fault;
 use crate::table::Table;
 use crate::world::Access;
-
-pub(crate) type FileVisit = (Value, Vec<u8>, Option<(u64, u64)>, Option<Vec<u8>>);
 
 /// GNU `Lisp_Fwd` kinds (lisp.h). The payload indexes the matching vector
 /// of [`Forwarded`], or for `Stream` the input stream's cells.
@@ -309,23 +309,6 @@ impl Vm {
     fn current_buffer_object(&mut self) -> std::result::Result<usize, Fault> {
         self.buffer_index().map_err(Fault::Error)
     }
-    /// Snapshot live visits without changing current-buffer or dynamic bindings.
-    /// Callers are leaf primitives: no collection occurs while Values are held.
-    /// Each visit's `buffer-file-name` as host bytes (`ENCODE_FILE`), its
-    /// identity and its saved truename.
-    pub(crate) fn file_visits(&self) -> Vec<FileVisit> {
-        // In the buffer list's order, as get-file-buffer walks Vbuffer_alist.
-        let mut buffers = self.buffer_order();
-        let current = self.buffer_cell();
-        if !buffers.contains(&current) { buffers.push(current); }
-        buffers.into_iter().filter_map(|buffer| {
-            let index = buffer.object_index_if()?;
-            let locals = self.objects.per_buffer(index)?;
-            let name = self.file_name_bytes(locals.get(per_buffer::FILE_NAME)?)?;
-            Some((buffer, name, locals.file_identity, locals.truename.clone()))
-        }).collect()
-    }
-
     /// Whether BUFFER has a `buffer-file-name' or `buffer-file-truename' of
     /// its own: its kill then asks to save and unlocks the file.
     pub(crate) fn buffer_names_a_file(&self, buffer: Value) -> bool {
@@ -338,32 +321,22 @@ impl Vm {
         self.file_name_bytes(locals.get(per_buffer::FILE_NAME)?)?;
         locals.truename.clone()
     }
-    /// The visit whose saved truename is TRUENAME, compared in place:
-    /// filelock.c `get_truename_buffer`. The current buffer is tried first,
-    /// as a lock is nearly always its own visit's, so locking N buffers
-    /// does not walk the buffer list N times; only when two buffers visit
-    /// one truename can the answer differ from GNU's first in list order.
-    pub(crate) fn visit_with_truename(&self, truename: &std::path::Path) -> Option<Value> {
-        use std::os::unix::ffi::OsStrExt;
-        let visits = |buffer: &Value| {
-            let Some(locals) = buffer.object_index_if().and_then(|n| self.objects.per_buffer(n)) else { return false };
-            locals.truename.as_deref().is_some_and(|saved| std::path::Path::new(std::ffi::OsStr::from_bytes(saved)) == truename)
-                && locals.get(per_buffer::FILE_NAME).and_then(|name| self.file_name_bytes(name)).is_some()
-        };
-        let current = self.buffer_cell();
-        if visits(&current) { return Some(current); }
-        self.buffer_order().into_iter().find(visits)
+    fn store_buffer_slot(&mut self, buffer: usize, i: u16, value: Value) {
+        self.objects.per_buffer_mut(buffer).expect("live buffer").set(i, value);
+        if matches!(i, per_buffer::FILE_NAME | per_buffer::FILE_TRUENAME) {
+            self.visit_changed(buffer);
+        }
     }
 
     /// GNU `bset_<field> (b, VALUE)` for buffer INDEX: its own slot of the
     /// per-buffer variable NAME, or its Lisp local of NAME when it has one.
     pub(crate) fn set_per_buffer_of(&mut self, index: usize, name: &str, value: Value) {
         if let Some(Fwd::Buffer(i)) = Forwarded::lookup(name) {
-            if let Some(locals) = self.objects.per_buffer_mut(index) { locals.set(i, value); }
+            if self.objects.per_buffer(index).is_some() { self.store_buffer_slot(index, i, value); }
         } else if let Some(&slot) = self.names.get(name)
             && let Some(local) = self.objects.local_entry(index, slot)
         {
-            self.objects.set_local(local, slot, value);
+            self.set_local(local, slot, value);
         }
     }
     /// GNU `bset_<field> (current_buffer, VALUE)`: write the current buffer's
@@ -384,7 +357,7 @@ impl Vm {
             locals.file_identity = identity;
             locals.truename = truename;
         }
-        self.objects.per_buffer_mut(buffer).expect("live buffer").set(i, value);
+        self.store_buffer_slot(buffer, i, value);
         Ok(())
     }
     /// Native storage, including the default of a localized Boolean.
@@ -473,7 +446,7 @@ impl Vm {
                 // keeps only flagged (local) values.
                 let buffer = self.objects.per_buffer_owner(buffer, i);
                 if self.objects.per_buffer_local_p(buffer, i) {
-                    self.objects.per_buffer_mut(buffer).expect("live buffer").set(i, value);
+                    self.store_buffer_slot(buffer, i, value);
                 }
             }
             Fwd::Stream(i) => self.store_stream(crate::command_loop::Store::Cell(i, value)),
@@ -630,7 +603,7 @@ impl Vm {
             Fwd::Buffer(i) if let_default => self.forwarded.defaults[i as usize] = old,
             Fwd::Buffer(i) => {
                 let owner = self.objects.per_buffer_owner(local.expect("live owner"), i);
-                self.objects.per_buffer_mut(owner).expect("live buffer").set(i, old);
+                self.store_buffer_slot(owner, i, old);
             }
         }
         Ok(())

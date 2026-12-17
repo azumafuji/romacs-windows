@@ -32,7 +32,7 @@ pub(super) const RESET_PLACES: [u16; 3] = [
 ];
 
 pub(super) const FILE_NAME: u16 = buffer_place("buffer-file-name");
-const FILE_TRUENAME: u16 = buffer_place("buffer-file-truename");
+pub(super) const FILE_TRUENAME: u16 = buffer_place("buffer-file-truename");
 
 /// The directory a buffer inherits and the file names retained on kill.
 pub(crate) const LIFECYCLE_PLACES: [u16; 3] = [
@@ -106,26 +106,6 @@ impl Table<Object> {
         self.per_buffer(local.buffer).map_or(Value::UNBOUND, |b| b.locals.value_at(local.at))
     }
 
-    /// Only take the entry for writing after lookup established that
-    /// a binding will change. Even a mutable borrow dirties the buffer.
-    pub(crate) fn insert_local(&mut self, buffer: usize, slot: usize, at: usize, value: Value) {
-        if let Some(fields) = self.per_buffer_mut(buffer) {
-            fields.locals.insert_at(at, Value::reference(slot + 1, 7), value);
-        }
-    }
-    pub(crate) fn set_local(&mut self, local: LocalEntry, slot: usize, value: Value) {
-        if let Some(fields) = self.per_buffer_mut(local.buffer) {
-            fields.locals.set_at(local.at, Value::reference(slot + 1, 7), value);
-        }
-    }
-    pub(crate) fn remove_local(&mut self, buffer: usize, slot: usize) {
-        if let Some(Ok(at)) = self.local_at(buffer, slot)
-            && let Some(fields) = self.per_buffer_mut(buffer)
-        {
-            fields.locals.remove_at(at, Value::reference(slot + 1, 7));
-        }
-    }
-
     pub(crate) fn per_buffer_local_p(&self, buffer: usize, i: u16) -> bool {
         PerBuffer::always_local(i) || self.per_buffer(buffer).and_then(|p| p.get(i)).is_some()
     }
@@ -159,6 +139,31 @@ impl Table<Object> {
     /// it or following an indirect buffer to its base (`Vm::undo_round`).
     pub(crate) fn own_undo_list(&self, buffer: usize) -> Value {
         self.per_buffer(buffer).and_then(|locals| locals.get(UNDO_LIST_PLACE)).unwrap_or(Value::NIL)
+    }
+}
+
+impl crate::Vm {
+    /// Only take the entry for writing after lookup established that
+    /// a binding will change. Even a mutable borrow dirties the buffer.
+    pub(crate) fn insert_local(&mut self, buffer: usize, slot: usize, at: usize, value: Value) {
+        self.local_changed(buffer, slot);
+        if let Some(fields) = self.objects.per_buffer_mut(buffer) {
+            fields.locals.insert_at(at, Value::reference(slot + 1, 7), value);
+        }
+    }
+    pub(crate) fn set_local(&mut self, local: LocalEntry, slot: usize, value: Value) {
+        self.local_changed(local.buffer, slot);
+        if let Some(fields) = self.objects.per_buffer_mut(local.buffer) {
+            fields.locals.set_at(local.at, Value::reference(slot + 1, 7), value);
+        }
+    }
+    pub(crate) fn remove_local(&mut self, buffer: usize, slot: usize) {
+        self.local_changed(buffer, slot);
+        if let Some(Ok(at)) = self.objects.local_at(buffer, slot)
+            && let Some(fields) = self.objects.per_buffer_mut(buffer)
+        {
+            fields.locals.remove_at(at, Value::reference(slot + 1, 7));
+        }
     }
 }
 

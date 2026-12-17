@@ -110,7 +110,7 @@ impl Vm {
                 _ => value,
             };
             match target {
-                Some(local) => self.objects.set_local(local, base, value),
+                Some(local) => self.set_local(local, base, value),
                 None => self.set_var(base, value),
             }
             return Ok(());

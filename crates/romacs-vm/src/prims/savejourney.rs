@@ -4,6 +4,7 @@ use super::{Fault, Leaf, Next, Out, Step, Value};
 defsubr! { name = "get-truename-buffer", gnu = "buffer.c:524", effect = Global,
 fn get_truename_buffer(cx, filename: Value) {
     let field = cx.intern("buffer-file-truename");
+    if let Some(found) = cx.indexed_truename(field, filename)? { return Ok(found); }
     let mut buffers = cx.lifecycle_list();
     while let Some((buffer, rest)) = cx.pair(buffers) {
         buffers = rest;

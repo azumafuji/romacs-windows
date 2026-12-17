@@ -102,6 +102,7 @@ fn buffer_order_survives_a_world_image() {
     fn prepare(vm: &mut romacs_vm::Vm) -> Result<u32, String> {
         let buffer = vm.eval_source(r#"(progn
             (dolist (n '("bo-w1" "bo-w2" "bo-w3" "bo-w4")) (get-buffer-create n))
+            (with-current-buffer "bo-w1" (setq buffer-file-name "/bo-w1"))
             (bury-buffer-internal (get-buffer "bo-w1"))
             (get-buffer "bo-w3"))"#)?;
         let freed = buffer.buffer_order_node().expect("live buffer has an order node");
@@ -136,7 +137,11 @@ fn buffer_order_survives_a_world_image() {
         let first = if world { r#"(get-buffer "*Messages*")"# } else { r#"(get-buffer-create "bo-w5")"# };
         let born = vm.eval_source(first).unwrap();
         assert_eq!(born.buffer_order_node(), Some(freed), "birth uses the slot the builder released");
-        vm.eval_source(r#"(get-buffer-create "bo-w5")"#).unwrap();
+        // A write before the first lookup must preserve pre-image visits.
+        let visits = r#"(progn
+            (with-current-buffer (get-buffer-create "bo-w5") (setq buffer-file-name "/bo-w5"))
+            (list (buffer-name (get-file-buffer "/bo-w1")) (buffer-name (get-file-buffer "/bo-w5"))))"#;
+        assert_eq!(vm.eval_source(visits).unwrap().display().unwrap(), r#"("bo-w1" "bo-w5")"#);
         // The VM's own symbols, a name slot among them, stay in no obarray
         // through the image, and no Lisp name reaches them (romacs#359).
         let hidden = r##"(let ((n 0))

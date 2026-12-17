@@ -286,7 +286,7 @@ impl Vm {
         });
         if shadowed { return Ok(Binding::Default); }
         let value = if let Some(fwd) = self.localized_forwarded(slot) { self.forwarded_value(fwd)? } else { self.var(slot) };
-        self.objects.insert_local(buffer, slot, at, value);
+        self.insert_local(buffer, slot, at, value);
         Ok(Binding::Local(LocalEntry { buffer, at }))
     }
     /// NAME's value in BUFFER, nil for a void variable.
@@ -503,11 +503,11 @@ impl Vm {
                 return self.set_forwarded(base, fwd, value, forwarded::SetFlag::Set).map_err(forwarded::fault_text);
             };
             let value = Self::localized_value(fwd, value).map_err(forwarded::fault_text)?;
-            self.objects.set_local(local, base, value);
+            self.set_local(local, base, value);
             return Ok(());
         }
         match self.binding(base, true)? {
-            Binding::Local(local) => self.objects.set_local(local, base, value),
+            Binding::Local(local) => self.set_local(local, base, value),
             Binding::Default => self.set_var(base, value),
         }
         Ok(())
@@ -611,7 +611,7 @@ impl Vm {
             None => value,
         };
         match local {
-            Binding::Local(local) => self.objects.set_local(local, base, value),
+            Binding::Local(local) => self.set_local(local, base, value),
             Binding::Default => self.set_var(base, value),
         }
         Ok(())
@@ -634,7 +634,7 @@ impl Vm {
         }
         let index = self.buffer_index()?;
         if let Some(Err(at)) = self.objects.local_at(index, slot) {
-            self.objects.insert_local(index, slot, at, value);
+            self.insert_local(index, slot, at, value);
         }
         Ok(())
     }

@@ -94,9 +94,6 @@ fn move_empty_markers(
 
 /// A marker taken out with its buffer's text: its id, its character offset, its bias.
 type TakenMarker = (romacs_store::AnchorId, usize, romacs_store::Bias);
-/// A visit: its buffer, `buffer-file-name` as host bytes, its identity and its saved truename.
-type FileVisit = (Value, Vec<u8>, Option<(u64, u64)>, Option<Vec<u8>>);
-
 /// The markers of the buffer OBJECT, each at its character offset.
 fn taken_markers(object: &data::Object) -> crate::Result<Vec<TakenMarker>> {
     let text = crate::text_access::TextRef::of(object)?;
@@ -171,14 +168,45 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    pub fn file_visits(&self) -> Vec<FileVisit> {
-        self.vm.file_visits()
+    pub(crate) fn file_buffer(&mut self, key: &crate::forwarded::VisitKey) -> crate::prim::Out {
+        self.quittable(|cx| cx.vm.file_buffer(key))
     }
+
+    pub(crate) fn visit_candidates(&mut self, key: &crate::forwarded::VisitKey) -> std::result::Result<Vec<Value>, Fault> {
+        self.quittable(|cx| cx.vm.visit_candidates(key))
+    }
+
+    pub(crate) fn visit_name(&self, buffer: Value) -> Option<Vec<u8>> {
+        self.vm.visit_name(buffer)
+    }
+
     pub fn visit_truename(&self, buffer: Value) -> Option<Vec<u8>> {
         self.vm.visit_truename(buffer)
     }
-    pub fn visit_with_truename(&self, truename: &std::path::Path) -> Option<Value> {
-        self.vm.visit_with_truename(truename)
+
+    pub(crate) fn visit_with_truename(&mut self, truename: &std::path::Path) -> crate::prim::Out {
+        use std::os::unix::ffi::OsStrExt;
+        // File locking tries the current buffer before the ordered list.
+        let current = self.vm.buffer_cell();
+        if self.visit_truename(current).is_some_and(|s| std::path::Path::new(std::ffi::OsStr::from_bytes(&s)) == truename) {
+            return Ok(current);
+        }
+        self.file_buffer(&crate::forwarded::VisitKey::Saved(truename.to_owned()))
+    }
+
+    pub(crate) fn indexed_truename(&mut self, field: Value, filename: Value) -> std::result::Result<Option<Value>, Fault> {
+        if !self.vm.truename_indexed(self.symbol_slot(field)?) { return Ok(None); }
+        if !self.quittable(|cx| cx.vm.has_truenames())? { return Ok(Some(Value::NIL)); }
+        let key = self.with_text(filename, |text| crate::forwarded::VisitKey::Truename(text.bytes.to_vec(), text.chars))?;
+        self.file_buffer(&key).map(Some)
+    }
+
+    pub(crate) fn file_number_buffer(&mut self, variable: Value, value: Value) -> crate::prim::Out {
+        for name in ["buffer-list", "buffer-local-value", "equal"] {
+            let symbol = self.intern(name);
+            if Some(self.symbol_function(symbol)?) != crate::prim::subr_named(name) { return Ok(Value::TRUE); }
+        }
+        self.quittable(|cx| cx.vm.file_number_buffer(variable, value))
     }
 
     /// FILE's writes forced to disk.
