@@ -6,6 +6,9 @@ mod channel;
 mod platform;
 mod pty;
 mod reaper;
+mod watch;
+
+pub use watch::ProcessWatch;
 
 pub(crate) use channel::{Channel, StreamDecodeState, Wake, Writer};
 pub(crate) use platform::{signal_bound, signal_name, signal_number};
@@ -433,50 +436,6 @@ fn send_or_write(fd: BorrowedFd<'_>, buf: &[u8]) -> rustix::io::Result<usize> {
         // HOST(escape, via process_flush): a process or network send
         Err(rustix::io::Errno::NOTSOCK) => rustix::io::write(fd, buf),
         sent => sent,
-    }
-}
-
-/// A thread waiting, for a host's blocking wait, until one of a set of
-/// process descriptors (`Vm::process_wait_fds`) is ready, which it reports
-/// once through READY; dropping it ends the wait.  The descriptors must
-/// stay open meanwhile, as they do while the VM runs no Lisp.
-pub struct ProcessWatch {
-    cancel: std::os::unix::net::UnixStream,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl ProcessWatch {
-    /// Call READY once a watched descriptor is ready.
-    /// # Errors
-    /// Returns the OS error if the cancel socket pair or polling thread cannot be created.
-    pub fn start(mut fds: Vec<(RawFd, i16)>, ready: impl FnOnce() + Send + 'static) -> io::Result<Self> {
-        // HOST(std::net, pure): in-process: ProcessWatch's cancel pair, a socket pair private to this process
-        // that stops its own poll thread; it reaches no host fact
-        let (cancel, stop) = std::os::unix::net::UnixStream::pair()?;
-        // HOST(pure): starts a thread of this process, no outside resource (rule 5)
-        let thread = std::thread::Builder::new().name("process-watch".into()).spawn(move || {
-            use std::os::fd::AsRawFd;
-            fds.push((stop.as_raw_fd(), libc::POLLIN));
-            loop {
-                let Ok(revents) = poll(&fds, None) else { return };
-                let (watched, stopped) = revents.split_at(revents.len() - 1);
-                if stopped[0] != 0 { return; }
-                if watched.iter().any(|&r| r != 0) {
-                    ready();
-                    return;
-                }
-            }
-        })?;
-        Ok(Self { cancel, thread: Some(thread) })
-    }
-}
-
-impl Drop for ProcessWatch {
-    fn drop(&mut self) {
-        use std::io::Write;
-        // HOST(pure): in-process: wakes ProcessWatch's poll thread through its private pair, which no outside party sees
-        let _ = (&self.cancel).write_all(&[0]);
-        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
     }
 }
 
