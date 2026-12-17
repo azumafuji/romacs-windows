@@ -482,12 +482,17 @@ fn internal_timer_start_idle(cx) {
 /// Clear the triggered flag of each timer of `timer-idle-list`.
 fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
     let mut list = cx.known_value(Known::TimerIdleList)?.unwrap_or(Value::NIL);
+    if list == Value::NIL { return Ok(()); }
+    if let Some(triggered) = cx.vm_mut().idle_rearm(list) {
+        for timer in triggered { timer_set(cx, timer, checked_fixnum(0)?, Value::NIL)?; }
+        return Ok(());
+    }
     let indexed = cx.vm_mut().indexed_first(true, list).is_some();
     let mut changed = false;
     let first_slot = checked_fixnum(0)?;
     while let Some((timer, rest)) = cx.pair(list) {
         // timer.el's `timerp': a vector of 10.
-        if cx.vector_slots(timer).is_some_and(|fields| fields.len() == 10 && fields[0] != Value::NIL) {
+        if cx.vector_slots(timer).is_some_and(crate::list_index::timers::is_triggered) {
             cx.vector_set(timer, first_slot, Value::NIL)?;
             changed = true;
         }

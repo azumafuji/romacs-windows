@@ -8,7 +8,7 @@
 use super::{Kind, Stamp, Watch};
 use crate::data::Object;
 use crate::{Value, Vm};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod order;
 
@@ -26,6 +26,11 @@ pub(crate) fn timer_picos(fields: &[Value]) -> Option<i128> {
     seconds.checked_mul(1_000_000)?.checked_add(field(3)?)?.checked_mul(1_000_000)?.checked_add(field(8)?)
 }
 
+/// Whether FIELDS is a triggered ten-slot timer (`rearm_idle_timers`).
+pub(crate) fn is_triggered(fields: &[Value]) -> bool {
+    fields.len() == 10 && fields[0] != Value::NIL
+}
+
 /// A live ten-slot timer, rounded down as `keyboard.c`'s `decode_timer`.
 pub(crate) fn deadline(fields: &[Value]) -> Option<i64> {
     if fields.len() != 10 || fields[0] != Value::NIL { return None; }
@@ -41,6 +46,8 @@ pub(crate) struct TimerIndex {
     /// Finish watching a new activation after timer.el sets its flags,
     /// at the next insertion or before a pass can take this queue.
     pending: Option<Value>,
+    /// Triggered ten-slot timers, a subset of the watched timer keys.
+    triggered: HashSet<u64>,
     /// Each cell's key in `order`, and the cell before it (nil for the head).
     cells: HashMap<u64, ((i128, i64), Value)>,
     /// Each timer's cell: also the exact set of watched (timer, cell) pairs.
@@ -56,7 +63,7 @@ impl TimerIndex {
     fn build(vm: &mut Vm, idle: bool, head: Value, stamp: Stamp, timers: &[(Value, Value, i128)]) -> Option<Self> {
         let mut index = Self {
             head, stamp, compactions: vm.pass_compactions(), order: Value::NIL,
-            pending: None, cells: HashMap::new(), timers: HashMap::new(),
+            pending: None, triggered: HashSet::new(), cells: HashMap::new(), timers: HashMap::new(),
         };
         let (mut previous, mut latest) = (Value::NIL, i128::MIN);
         let mut entries = Vec::with_capacity(timers.len());
@@ -65,11 +72,20 @@ impl TimerIndex {
             let key = (time, i64::try_from(place).ok()?);
             entries.push(timer);
             index.cells.insert(cell.0, (key, previous));
+            if vm.timer_triggered(timer) { index.triggered.insert(timer.0); }
             (previous, latest) = (cell, time);
         }
         for &timer in &entries { vm.watch_pass_timer(timer, idle); }
         index.order = vm.timer_tree(&entries, 0);
         Some(index)
+    }
+
+    // HashSet iteration visits spare capacity. Release it geometrically
+    // so the next sparse rearm is proportional to the remaining triggers.
+    fn untrigger(&mut self, timer: Value) {
+        if self.triggered.remove(&timer.0) && self.triggered.len() < self.triggered.capacity() / 4 {
+            self.triggered.shrink_to_fit();
+        }
     }
 
     fn watches(&self) -> impl Iterator<Item = Value> + '_ {
@@ -84,6 +100,7 @@ impl TimerIndex {
         self.cells.insert(cell.0, ((time, place), previous));
         if let Some(after) = self.cells.get_mut(&next.0) { after.1 = cell; }
         self.timers.insert(timer.0, cell);
+        if vm.timer_triggered(timer) { self.triggered.insert(timer.0); }
         (self.head, self.stamp) = (head, stamp);
         true
     }
@@ -92,6 +109,7 @@ impl TimerIndex {
         let (key, previous) = self.cells.remove(&cell.0)?;
         self.order = vm.timer_change(self.order, key, None);
         self.timers.remove(&timer.0);
+        self.untrigger(timer);
         if self.pending == Some(timer) { self.pending = None; }
         if let Some(after) = self.cells.get_mut(&next.0) { after.1 = previous; }
         (self.head, self.stamp) = (head, stamp);
@@ -135,6 +153,10 @@ impl Vm {
     fn timer_time(&self, timer: Value) -> Option<i128> {
         let Object::Vector(fields) = self.object_if(timer)? else { return None };
         timer_picos(fields)
+    }
+
+    fn timer_triggered(&self, timer: Value) -> bool {
+        matches!(self.object_if(timer), Some(Object::Vector(fields)) if is_triggered(fields))
     }
 
     /// Only private conses can be relinked by the caller.
@@ -216,7 +238,12 @@ impl Vm {
         for (slot, valid) in current.into_iter().enumerate() {
             if !valid { continue; }
             let Some(mut index) = self.list_indexes.timers[slot].take() else { continue };
-            if let Some(timer) = changed && let Some(cell) = index.timers.get(&timer.0) {
+            if let Some(timer) = changed && let Some(&cell) = index.timers.get(&timer.0) {
+                if self.timer_triggered(timer) {
+                    index.triggered.insert(timer.0);
+                } else {
+                    index.untrigger(timer);
+                }
                 let key = index.cells[&cell.0].0;
                 index.order = self.timer_change(index.order, key, Some(timer));
             }
@@ -231,9 +258,19 @@ impl Vm {
         let stamp = self.list_stamp(Kind::IdleTimers);
         if let Some(mut index) = self.list_indexes.timers[1].take() {
             index.order = self.refresh_all(index.order, true);
+            index.triggered = HashSet::new();
             index.stamp = stamp;
             self.list_indexes.timers[1] = Some(index);
         }
+    }
+
+    /// Return the sparse set to rearm, or fall back to one linear pass
+    /// when copying one AVL path per trigger would cost more.
+    pub(crate) fn idle_rearm(&mut self, list: Value) -> Option<Vec<Value>> {
+        let index = self.timer_index(true, list)?;
+        let n = index.timers.len().max(1);
+        if index.triggered.len() > n / (n.ilog2() as usize + 1) { return None; }
+        Some(index.triggered.iter().copied().map(Value).collect())
     }
 
     fn pass_kind(idle: bool) -> Kind {
@@ -370,5 +407,36 @@ mod tests {
         let stamp_before = vm.list_stamp(Kind::Timers);
         vm.eval_source("(aset test-dup-timer 2 99)").unwrap();
         assert_eq!(vm.list_stamp(Kind::Timers), stamp_before);
+    }
+
+    #[test]
+    fn idle_rearm_follows_flag_changes_and_raw_writes() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude_raw()?;
+        vm.eval_source_raw("(defvar timer-idle-list nil)
+            (setq a (vector nil 0 1 0 nil 'ignore nil 'idle 0 nil)
+                  b (vector nil 0 2 0 nil 'ignore nil 'idle 0 nil)
+                  old (vector t 0 3 0 nil 'ignore nil 'idle 0)
+                  timer-idle-list (list a b old))
+            (internal-timer-start-idle)
+            (romacs--timer-aset a 0 t)
+            (romacs--timer-aset a 0 t)")?;
+        let head = vm.eval_source_raw("timer-idle-list")?;
+        let a = vm.eval_source_raw("a")?;
+        assert_eq!(vm.idle_rearm(head), Some(vec![a]));
+        let result = vm.eval_source_raw("(internal-timer-start-idle)
+            (let ((first (aref a 0)))
+              (aset b 0 t)
+              (internal-timer-start-idle)
+              (list first (aref b 0) (aref old 0)))")?;
+        assert_eq!(vm.display(result)?, "(nil nil t)");
+        // Raw writes invalidate the queue with both ten-slot timers triggered.
+        vm.eval_source_raw("(aset a 0 t) (aset b 0 t)")?;
+        assert_eq!(vm.idle_rearm(head), None);
+        let result = vm.eval_source_raw("(internal-timer-start-idle)
+            (list (aref a 0) (aref b 0) (aref old 0)))")?;
+        assert_eq!(vm.display(result)?, "(nil nil t)");
+        assert_eq!(vm.idle_rearm(head), Some(Vec::new()));
+        Ok(())
     }
 }
