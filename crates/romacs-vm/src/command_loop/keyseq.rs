@@ -292,7 +292,7 @@ fn event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<Next> 
         }
         if !m.leaf(depth, |vm, depth| {
             let key = vm.reads.sequence(depth).key;
-            mouse::area(&Leaf::new(vm), key).is_some_and(|area| vm.reads.sequence(depth).prefix_click(area))
+            mouse::area(&mut Leaf::new(vm), key).is_some_and(|area| vm.reads.sequence(depth).prefix_click(area))
         }) { return lookup(m, gc, depth, start); }
     }
 }

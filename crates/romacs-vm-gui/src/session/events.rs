@@ -156,8 +156,8 @@ impl CommandLoop<'_> {
         }
         // A click on the tab bar runs its binding there and then; a
         // window's press, a pane header's among them, ends in its release.
-        let held = host.borrow().pressed && native::releases(&event);
-        let click = if live && !held { tab_bar_click(host.borrow().roots.shown(root, &self.previous), &event) } else { None };
+        let held = host.borrow().pressed;
+        let click = if live && !(held && native::releases(&event)) { tab_bar_click(host.borrow().roots.shown(root, &self.previous), &event) } else { None };
         if let Some(click) = click {
             if let Err(error) = vm.select_root(root).and_then(|()| vm.eval_source(&click)) { echo::show(vm, &error)?; }
             self.view.presentation.changed();
@@ -179,6 +179,7 @@ impl CommandLoop<'_> {
         // The Lisp command loop reads the key itself, from the host keyboard's queue.
         let (raw, key) = command_input(event, live, &host.borrow().roots.shown(root, &self.previous).frame.snapshot, held);
         let Some(key) = key else { return Ok(None) };
+        if raw.as_ref().is_some_and(native::motion) && vm.variable_non_nil("track-mouse") != Some(true) { return Ok(None); }
         if let Some(raw) = raw { queue(host).push_front(tracked(raw, delivery)); }
         let dispatch = prefix.map_or(Dispatch::Start(Some(key)), Dispatch::Suffix);
         self.command(vm, dispatch, ingress, command_start)

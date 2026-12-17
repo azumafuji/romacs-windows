@@ -54,7 +54,9 @@ pub enum PointerTarget {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScrollDelta {
     Lines { x: f32, y: f32 },
-    Pixels { x: f32, y: f32 },
+    /// Logical pixels and the whole wheel steps crossed by this sample,
+    /// including the gesture's previous fractional displacement.
+    Pixels { x: f32, y: f32, lines: [f32; 2] },
 }
 
 /// Pointer action interpreted at one [`PointerPosition`].

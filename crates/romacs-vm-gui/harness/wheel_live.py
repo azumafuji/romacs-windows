@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real Wayland pointer clicks and wheel detents against the GNU fixture."""
+"""Real Wayland pointer clicks, wheel detents and touchpad scrolling against the GNU fixture."""
 
 import argparse
 import json
@@ -58,6 +58,28 @@ def fence(engine, pointer):
     parity_live.wait(lambda: engine.ask("wheel-live-fenced"), 5, "native keyboard fence")
 
 
+def finger_scroll(engine):
+    """Small Wayland finger deltas must add up to visible downward scrolling."""
+    engine.ask("(wheel-fixture-setup 'single)")
+    engine.ask("(setq wheel-live-fenced nil)")
+    pointer = Pointer(engine.env)
+    pointer.sock.settimeout(5)
+    try:
+        put_pointer(engine, pointer)
+        for _ in range(10):
+            pointer.send(5, 5, struct.pack("<I", 1))  # axis_source: finger
+            pointer.send(5, 3, struct.pack("<IIi", int(time.time() * 1000) & 0xffffffff, 0, 12 * 256))
+            pointer.send(5, 4)  # frame
+            time.sleep(.015)
+        pointer.send(5, 5, struct.pack("<I", 1))
+        pointer.send(5, 6, struct.pack("<II", int(time.time() * 1000) & 0xffffffff, 0))  # axis_stop
+        pointer.send(5, 4)
+        fence(engine, pointer)
+        assert engine.ask("(> (window-start wheel-fixture-target) 1)"), "finger scroll left the first line visible"
+    finally:
+        pointer.sock.close()
+
+
 def chat_wheel(engine):
     # The chat has no GNU counterpart: one notch scrolls one screen line,
     # as it does in the fixture's plain buffer.
@@ -101,6 +123,7 @@ def run(engine):
         case = f"{layout}/{action}"
         actual = engine.ask("(prin1-to-string (wheel-fixture-result))")
         results[case] = {"gnu": expected[case], "romacs": actual}
+    finger_scroll(engine)
     results["chat/wheel-down"] = chat_wheel(engine)
     return results
 

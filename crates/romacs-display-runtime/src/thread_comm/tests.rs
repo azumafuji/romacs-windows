@@ -287,7 +287,7 @@ fn input_event_pixel_scroll_uses_a_distinct_delta_variant() {
         0.0,
         0,
         PointerAction::Scroll {
-            delta: ScrollDelta::Pixels { x: 10.5, y: -25.3 },
+            delta: ScrollDelta::Pixels { x: 10.5, y: -25.3, lines: [0.0, -1.0] },
             modifiers: 0,
         },
     );
@@ -295,7 +295,7 @@ fn input_event_pixel_scroll_uses_a_distinct_delta_variant() {
         InputEvent::PositionedPointer(PositionedPointerInput {
             action: PointerAction::Scroll { delta, .. },
             ..
-        }) => assert_eq!(delta, ScrollDelta::Pixels { x: 10.5, y: -25.3 }),
+        }) => assert_eq!(delta, ScrollDelta::Pixels { x: 10.5, y: -25.3, lines: [0.0, -1.0] }),
         _ => panic!("Wrong variant"),
     }
 }

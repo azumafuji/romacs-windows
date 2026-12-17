@@ -127,6 +127,7 @@ pub fn ends_idle(event: &InputEvent, painted: Option<&romacs_layout_input::Frame
         &InputEvent::Key { ref key, modifiers, pressed: true, emacs_frame_id } => crate::native::translate(
             InputEvent::Key { key: *key, modifiers, pressed: true, emacs_frame_id },
         ).is_some(),
+        event if crate::native::motion(event) => false,
         event => crate::native::on_window(event, painted) && crate::native::translate(event.clone()).is_some(),
     }
 }
