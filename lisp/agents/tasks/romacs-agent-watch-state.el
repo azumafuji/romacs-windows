@@ -24,6 +24,9 @@
            (label (concat "waiting: " job)))
       (propertize label 'help-echo (concat label " · " unit)))))
 
+(defvar romacs-agent-watch--schedules (make-hash-table :test #'equal)
+  "Task id to its in-memory prompt schedule, independent of saved watches.")
+
 (defvar romacs-agent-watch--watches (make-hash-table :test #'equal)
   "A task's id to its watches, oldest first, each a plist: (:unit UNIT
 :output FILE :invocation ID), (:file FILE :section HEADING :seen KEYS
@@ -51,7 +54,8 @@ stopped or settled (`romacs-agent-settled-p')."
 
 (defun romacs-agent-watch-active-p (session)
   "Whether SESSION has a watch, including a recurring checkpoint."
-  (and (gethash (romacs-agent-id session) romacs-agent-watch--watches)
+  (and (or (gethash (romacs-agent-id session) romacs-agent-watch--watches)
+           (gethash (romacs-agent-id session) romacs-agent-watch--schedules))
        (not (romacs-agent-watch--stopped-p session))))
 
 (defun romacs-agent-watch-waits (session)

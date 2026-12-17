@@ -110,6 +110,19 @@ its lines their meaning, in Lisp.
     - =_dev_check=, =_dev_guide=, =_companion_*=;
     - =gnosis_*=.
 
+** Scheduled prompts
+Call =romacs_task_schedule= from the dedicated chat with
+={"action":"create","everySeconds":1800,"prompt":"Review the next optimization."}=.
+Supply =taskId= to target a direct child. One schedule keeps that chat awake
+until cancellation, stop, settlement, a change of parent or restart. The first
+attempt comes after one period. Repeating the same create keeps its deadline.
+
+Use =status= for the next Unix timestamp, send count and last outcome, =list=
+for your chat and its direct children, and =cancel= to remove a schedule.
+=runNow= tries once and starts a fresh period. Busy turns, approvals, queued
+messages, active workers and closed delivery gates skip the attempt. No missed
+prompts accumulate. Use =romacs_task_watch= for persistent watches.
+
 ** What follows from it
 - *One client.*  A second editor is refused, or steals the session and
   breaks the first editor's tools.
