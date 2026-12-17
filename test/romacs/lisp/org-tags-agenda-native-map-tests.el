@@ -259,7 +259,9 @@
 
 (ert-deftest org-agenda-native-map-deadlines-and-scheduled-parity ()
   "Verify deadline and scheduled planning parity and zero Elisp cache growth."
-  (let ((today '(12 17 2026)))
+  (cl-letf* ((today '(12 17 2026))
+             ((symbol-function 'org-today)
+              (lambda () (calendar-absolute-from-gregorian today))))
     (org-tags-agenda-test--check-agenda
      (concat "#+TODO: NEXT(n) WAIT(w) | DONE(d)\n"
              "* NEXT A :work:\nDEADLINE: <2026-12-17 Thu>\n"
@@ -362,7 +364,9 @@
 
 (ert-deftest org-agenda-native-map-diary-habits-inheritance-and-options ()
   "Verify diary sexps, habits, inherited properties/tags, and agenda skip options."
-  (let ((today '(12 17 2026)))
+  (cl-letf* ((today '(12 17 2026))
+             ((symbol-function 'org-today)
+              (lambda () (calendar-absolute-from-gregorian today))))
     (org-tags-agenda-test--check-agenda
      "* Diary\nDEADLINE: <%%(diary-date 12 17 2026)>\n* Normal\nDEADLINE: <2026-12-17 Thu>\n"
      today #'org-agenda-get-deadlines 2 t)
