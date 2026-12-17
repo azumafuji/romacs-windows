@@ -178,7 +178,7 @@ fn continuous_x11_scroll_reaches_pixel_delivery_at_fractional_and_whole_units() 
             .expect("XI2 motion must reach the pixel command path");
         let crate::thread_comm::InputEvent::Tracked { event, .. } = event else { panic!("a wheel event carries its arrival: {event:?}") };
         assert!(
-            matches!(*event, crate::thread_comm::InputEvent::PositionedPointer(crate::thread_comm::PositionedPointerInput { action: crate::thread_comm::PointerAction::Scroll { delta: crate::thread_comm::ScrollDelta::Pixels {x:0.0, y}, .. }, .. }) if Px(y) == Px(-pixels))
+            matches!(*event, crate::thread_comm::InputEvent::PositionedPointer(crate::thread_comm::PositionedPointerInput { action: crate::thread_comm::PointerAction::Scroll { delta: crate::thread_comm::ScrollDelta::Pixels {x:0.0, y, ..}, .. }, .. }) if Px(y) == Px(-pixels))
         );
     }
 }

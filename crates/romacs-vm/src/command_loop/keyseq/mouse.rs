@@ -13,9 +13,11 @@ pub(super) fn position(cx: &mut Leaf<'_>, first: Value, second: Value) -> Value 
     if cx.symbol_property(head, kind).is_ok_and(|kind| kind == click) { start } else { Value::NIL }
 }
 
-/// A mode line, header line or margin becomes a fake prefix.
-pub(super) fn area(cx: &Leaf<'_>, key: Value) -> Option<Value> {
-    let (_, rest) = cx.pair(key)?;
+/// A click on a mode line, header line or margin gets a fake prefix.
+/// A drag map reads bare mouse-movement even as it crosses those areas.
+pub(super) fn area(cx: &mut Leaf<'_>, key: Value) -> Option<Value> {
+    let (head, rest) = cx.pair(key)?;
+    if head == cx.known_symbol(Known::MouseMovement) { return None; }
     let (position, _) = cx.pair(rest)?;
     let (_, rest) = cx.pair(position)?;
     let (area, _) = cx.pair(rest)?;

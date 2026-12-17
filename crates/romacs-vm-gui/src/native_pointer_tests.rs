@@ -72,6 +72,17 @@ fn pointer_wheel_retains_line_count() {
 }
 
 #[test]
+fn pointer_finger_steps_follow_the_same_binding_as_wheel_detents() {
+    let finger = PointerAction::Scroll {
+        delta: ScrollDelta::Pixels { x: 0.0, y: -90.0, lines: [0.0, -2.0] },
+        modifiers: SHIFT,
+    };
+    let expected = translate(at(72.0, 33.0, wheel(-2.0, SHIFT)));
+    assert!(expected.is_some());
+    assert_eq!(translate(at(72.0, 33.0, finger)), expected);
+}
+
+#[test]
 fn pointer_mouse_press_and_release_are_distinct() {
     let down = translate(at(72.0, 33.0, button(1, true)));
     let up = translate(at(72.0, 33.0, button(1, false)));
@@ -88,12 +99,11 @@ fn pointer_mouse_press_and_release_are_distinct() {
 #[test]
 fn pointer_unsupported_actions_are_ignored() {
     for action in [
-        PointerAction::Move { modifiers: 0 },
         button(2, true),
         button(3, false),
         wheel(0.0, 0),
         PointerAction::Scroll {
-            delta: ScrollDelta::Pixels { x: 0.0, y: -12.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: -12.0, lines: [0.0; 2] },
             modifiers: 0,
         },
     ] {
@@ -284,6 +294,25 @@ fn pointer_default_mouse_and_wheel_bindings_match_gnu() {
             &expected["single/three-lines"],
         );
         differences.assert_match();
+    });
+}
+
+#[test]
+fn pointer_drag_updates_region_before_release() {
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        send(vm, "plain", &[button(1, true)]);
+        let region = "(and (region-active-p) (list (region-beginning) (region-end)))";
+        let motion = PointerAction::Move { modifiers: 0 };
+        send(vm, "past-eol", &[motion]);
+        assert_eq!(printed(vm, region), "(4 7)");
+        send(vm, "fringe", &[motion]);
+        assert_ne!(printed(vm, "track-mouse"), "nil");
+        send(vm, "wide", &[motion]);
+        assert_eq!(printed(vm, region), "(4 12)");
+        send(vm, "wide", &[button(1, false)]);
+        assert_eq!(printed(vm, region), "(4 12)");
+        assert_eq!(printed(vm, "track-mouse"), "nil");
     });
 }
 

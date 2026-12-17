@@ -2,6 +2,7 @@
 
 use romacs_display_protocol::px;
 use super::RenderApp;
+use super::scroll_input::WHEEL_PIXELS_PER_LINE;
 use super::frame_windows::GuiFrameWindowState;
 use super::surface_pointer::LispHit;
 use surface_hit::PointerAt;
@@ -15,9 +16,6 @@ use romacs_renderer_wgpu::model::store::ModelDrag;
 use winit::dpi::PhysicalPosition;
 use winit::event::{DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::window::WindowId;
-
-/// The pixels of a touchpad's scroll that count as one wheel line or notch.
-const WHEEL_PIXELS_PER_LINE: f64 = 50.0;
 
 /// Zoom notches, possibly fractional, in one wheel event over a model:
 /// line deltas count as notches; pixel deltas (touchpads) count one notch

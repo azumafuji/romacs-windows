@@ -300,6 +300,8 @@ wheel counts its turns in the same time as clicks."
       (when (and (memq (nth 1 position) '(tab-line mode-line header-line)) (not (string-prefix-p "wheel-" text)))
         (setcar (nthcdr 4 position) (condition-case nil (romacs--band-string-at position) (error nil))))
       (cond
+       ((eq base 'mouse-movement)
+        (and track-mouse (list base position)))
        ((string-prefix-p "down-" text)
         (let ((count (romacs--pointer-count base x y time))
               (button (substring text 5)))

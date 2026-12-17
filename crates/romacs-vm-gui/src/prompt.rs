@@ -273,7 +273,7 @@ fn note(shared: &mut Shared, event: &HostEvent) {
         HostEvent::Key(CommandEvent::Pointer(ref event)) | HostEvent::NativeKey(CommandEvent::Pointer(ref event), _) => match event.action {
             PointerAction::Press(_) => shared.pressed = true,
             PointerAction::Release(_) => shared.pressed = false,
-            PointerAction::Wheel { .. } => {}
+            PointerAction::Move | PointerAction::Wheel { .. } => {}
         },
         HostEvent::WindowFailed | HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Background
         | HostEvent::Process | HostEvent::Timeout | HostEvent::Focus(_)

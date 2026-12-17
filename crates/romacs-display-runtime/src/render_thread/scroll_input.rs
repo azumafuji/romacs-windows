@@ -4,6 +4,9 @@
 use crate::thread_comm::ScrollDelta;
 use winit::event::{DeviceId, MouseScrollDelta, TouchPhase};
 
+/// The pixels of a touchpad's scroll that count as one wheel line or notch.
+pub(super) const WHEEL_PIXELS_PER_LINE: f64 = 50.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ScrollTarget {
     pub frame: u64,
@@ -24,6 +27,7 @@ enum Units {
 pub(super) struct ScrollInput {
     context: Option<(ScrollTarget, Units)>,
     remainder: [f64; 2],
+    wheel_pixels: [f64; 2],
 }
 
 /// DELTA's units and amounts, pixels in logical ones at SCALE.
@@ -41,8 +45,7 @@ fn units_of(delta: MouseScrollDelta, scale: f64) -> Option<(Units, f64, f64)> {
 
 impl ScrollInput {
     pub(super) fn reset(&mut self) {
-        self.context = None;
-        self.remainder = [0.0; 2];
+        *self = Self::default();
     }
 
     pub(super) fn convert(
@@ -91,18 +94,28 @@ impl ScrollInput {
             };
             self.remainder[axis] = sum - output[axis];
         }
+        let result = self.delivery(units, output);
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.reset();
         }
+        result
+    }
+
+    fn delivery(&mut self, units: Units, output: [f64; 2]) -> Option<ScrollDelta> {
         let [x, y] = output.map(romacs_display_protocol::px::narrow);
         if x == 0.0 && y == 0.0 {
             return None;
         }
-        Some(if units == Units::Lines {
-            ScrollDelta::Lines { x, y }
-        } else {
-            ScrollDelta::Pixels { x, y }
-        })
+        if units == Units::Lines {
+            return Some(ScrollDelta::Lines { x, y });
+        }
+        let lines = std::array::from_fn(|axis| {
+            let pixels = self.wheel_pixels[axis] + output[axis];
+            let steps = (pixels / WHEEL_PIXELS_PER_LINE).trunc();
+            self.wheel_pixels[axis] = pixels - steps * WHEEL_PIXELS_PER_LINE;
+            romacs_display_protocol::px::narrow(steps)
+        });
+        Some(ScrollDelta::Pixels { x, y, lines })
     }
 }
 

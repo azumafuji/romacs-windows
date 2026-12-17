@@ -77,20 +77,22 @@ pub fn translate_pointer(event: &InputEvent, painted: Option<&romacs_layout_inpu
     pointer(input, outside)
 }
 
-/// A wheel notch or a left-button edge on a top-level frame as its event: the
-/// reader makes its position (`romacs--pointer-event`). A pixel-precise
-/// scroll, a pointer's motion, another button and a child frame's pointer
-/// make none yet.
+/// A wheel step or left-button edge or motion on a top-level frame.
+/// The reader makes its position (`romacs--pointer-event`).
 fn pointer(input: &PositionedPointerInput, outside: bool) -> Option<CommandEvent> {
     let position = input.position;
     // A release on a child frame still ends its press, outside every window.
     if outside && !matches!(input.action, PointerAction::Button { button: 1, pressed: false, .. }) { return None; }
     let (x, y) = if outside { (-1, -1) } else { (px::whole(position.x.trunc()), px::whole(position.y.trunc())) };
     let (modifiers, action) = match input.action {
+        PointerAction::Move { .. } => (0, Action::Move),
         PointerAction::Button { button: button @ 1, pressed: true, modifiers } => (modifiers, Action::Press(button)),
         PointerAction::Button { button: button @ 1, pressed: false, modifiers } => (modifiers, Action::Release(button)),
-        PointerAction::Scroll { delta: ScrollDelta::Lines { x, y }, modifiers } => (modifiers, wheel(x, y)?),
-        _ => return None,
+        PointerAction::Scroll { delta, modifiers } => {
+            let (ScrollDelta::Lines { x, y } | ScrollDelta::Pixels { lines: [x, y], .. }) = delta;
+            (modifiers, wheel(x, y)?)
+        }
+        PointerAction::Button { .. } => return None,
     };
     Some(CommandEvent::Pointer(PointerEvent {
         x, y, modifiers: prefix(modifiers), action,
@@ -120,11 +122,18 @@ pub fn on_window(event: &InputEvent, painted: Option<&romacs_layout_input::Frame
     input.position.target_frame_id != 0 && input.position.target_frame_id == frame.id && !tab_bar
 }
 
-/// Whether EVENT is a pointer's a read takes: one on the windows, and a
-/// button's release only of a press a read took (PRESSED), wherever it comes.
+/// Whether EVENT moves the pointer without a button edge or wheel turn.
+#[must_use]
+pub fn motion(event: &InputEvent) -> bool {
+    matches!(unwrap_ref(event), InputEvent::PositionedPointer(PositionedPointerInput {
+        action: PointerAction::Move { .. }, ..
+    }))
+}
+
+/// A read takes motion only during a press it took, and its release anywhere.
 #[must_use]
 pub fn reaches_reader(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>, pressed: bool) -> bool {
-    if releases(event) { pressed } else { on_window(event, painted) }
+    if releases(event) { pressed } else { (pressed || !motion(event)) && on_window(event, painted) }
 }
 /// Whether EVENT is the left button's release.
 #[must_use]
@@ -366,6 +375,9 @@ mod tests {
     #[test]
     fn pointer_routing_uses_frame_id_and_excludes_child_overlays() {
         let frame2 = snapshot(2, Some(24));
+        let motion = tracked(pointer_event(2, 40.0, 50.0, PointerAction::Move { modifiers: 0 }));
+        assert!(!reaches_reader(&motion, Some(&frame2), false));
+        assert!(reaches_reader(&motion, Some(&frame2), true));
         let press = |fid, y| pointer_event(fid, 40.0, y, PointerAction::Button { button: 1, pressed: true, modifiers: 0 });
         let release = |fid, y| pointer_event(fid, 40.0, y, PointerAction::Button { button: 1, pressed: false, modifiers: 0 });
         let wheel = |fid| pointer_event(fid, 40.0, 50.0, PointerAction::Scroll { delta: ScrollDelta::Lines { x: 0.0, y: -1.0 }, modifiers: 0 });

@@ -167,6 +167,7 @@ known! {
     Remap = "remap",
     EventKind = "event-kind",
     MouseClick = "mouse-click",
+    MouseMovement = "mouse-movement",
     SwitchFrame = "switch-frame",
     SelectWindow = "select-window",
     Message = "message",

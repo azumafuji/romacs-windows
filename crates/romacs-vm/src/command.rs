@@ -30,9 +30,10 @@ pub struct PointerEvent {
     pub modifiers: String,
     pub action: PointerAction,
 }
-/// A button's edge, or a wheel turned LINES lines.
+/// A button's edge, tracked motion, or a wheel turned LINES lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerAction {
+    Move,
     Press(u32),
     Release(u32),
     Wheel { direction: &'static str, lines: u32 },
@@ -42,6 +43,7 @@ impl PointerAction {
     #[must_use]
     pub fn base(self) -> String {
         match self {
+            Self::Move => "mouse-movement".into(),
             Self::Press(button) => format!("down-mouse-{button}"),
             Self::Release(button) => format!("mouse-{button}"),
             Self::Wheel { direction, .. } => format!("wheel-{direction}"),
