@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install Romacs for the current user on x86_64 or aarch64 Linux.
 #
-#   curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
+#   curl -fsSL https://romacs.org/install.sh | bash
 #
 # Arguments, after `bash -s --' when piped:
 #

@@ -33,7 +33,7 @@ You'll need Linux (x86_64 or aarch64), glibc 2.39 or newer, a Vulkan driver,
 and a Wayland or X11 session.
 
 ```sh
-curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
+curl -fsSL https://romacs.org/install.sh | bash
 ```
 
 Run `romacs` to start. If your shell can't find it, run `~/.local/bin/romacs`.
@@ -62,7 +62,7 @@ To remove Romacs while keeping
 your init file and data, run
 
 ```sh
-curl -fsSL https://thanosapollo.org/romacs/install.sh | bash -s -- --uninstall
+curl -fsSL https://romacs.org/install.sh | bash -s -- --uninstall
 ```
 
 </details>
