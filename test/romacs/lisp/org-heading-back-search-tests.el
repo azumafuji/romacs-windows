@@ -273,7 +273,7 @@ Return `(BFH-REC BTH-VIS BTH-INV BTH-PM)'."
    '(nil) '(:err user-error 8)))
 
 (ert-deftest org-heading-back-search-custom-syntax-and-fallbacks ()
-  "Custom outline regexps, odd levels, deep >=255 stars, cache, and non-Org buffers match GNU."
+  "Check custom outline regexps and odd levels."
   (org-hbs-tests--assert-parity
    "*** H3\nbody\n"
    (lambda ()
@@ -297,7 +297,9 @@ Return `(BFH-REC BTH-VIS BTH-INV BTH-PM)'."
      (search-forward "*** H3")
      (put-text-property (line-beginning-position) (line-end-position) 'invisible t)
      (search-forward "body"))
-   '(nil) '(:ok 6 6))
+   '(nil) '(:ok 6 6)))
+
+(ert-deftest org-heading-back-search-deep-levels ()
   (let* ((s255 (make-string 255 ?*))
          (s256 (make-string 256 ?*))
          (s257 (make-string 257 ?*))
@@ -323,7 +325,9 @@ Return `(BFH-REC BTH-VIS BTH-INV BTH-PM)'."
     (org-hbs-tests--assert-parity
      (format "%s P\n" s256)
      (lambda () (narrow-to-region 1 257) (goto-char 1))
-     '(t) '(:ok 1 1)))
+     '(t) '(:ok 1 1))))
+
+(ert-deftest org-heading-back-search-cached-headings ()
   (org-hbs-tests--assert-parity
    "* H1\n"
    (lambda ()
@@ -342,7 +346,9 @@ Return `(BFH-REC BTH-VIS BTH-INV BTH-PM)'."
    (lambda ()
      (setq-local org-list-allow-alphabetical t)
      (search-forward "body"))
-   '(nil) '(:ok 1 1))
+   '(nil) '(:ok 1 1)))
+
+(ert-deftest org-heading-back-search-tab-headings ()
   (org-hbs-tests--assert-parity
    "*\tHeading\nbody\n"
    (lambda ()
@@ -368,6 +374,16 @@ Return `(BFH-REC BTH-VIS BTH-INV BTH-PM)'."
     (fundamental-mode)
     (goto-char (point-max))
     (should-not (org-before-first-heading-p))))
+
+(ert-deftest org-heading-back-search-flexible-spaces ()
+  (dolist (native '(nil t))
+    (should (equal (org-hbs-tests--run-bfh
+                    "*\tHeading\nbody\n"
+                    (lambda ()
+                      (setq-local search-spaces-regexp "[ \t]+")
+                      (goto-char (point-max)))
+                    native)
+                   '(nil t (1 3))))))
 
 (ert-deftest org-heading-back-search-non-modifying-commands ()
   "`org-before-first-heading-p' matches GNU for `org-element--cache-non-modifying-commands'."

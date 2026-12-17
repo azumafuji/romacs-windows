@@ -21453,6 +21453,7 @@ point before the first headline or at point-min."
   (and (fboundp 'org-romacs-engine--active-p)
        (fboundp 'romacs-org--heading-nav)
        (org-romacs-engine--active-p)
+       (not (stringp search-spaces-regexp))
        (equal org-outline-regexp-bol "^\\*+ ")))
 
 (defun org--nav-next-heading-at-or-above (cur pmax)

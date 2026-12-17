@@ -292,7 +292,7 @@ successive keys, and as simple.el's table over the obarray lists them."
            (should-not (romacs-commands-tests--complete 'fzf "mx-test-dyn" table2 pred2))
            (should (= (- calls once) once))))))))
 
-(ert-deftest romacs-commands-snapshot-handles-empty-obsolete-mutation-and-errors ()
+(ert-deftest romacs-commands-snapshot-empty-obsolete ()
   (romacs-commands-tests--with
    (defun mx-test-mut-a () (interactive))
    (let* ((buffer (current-buffer))
@@ -336,7 +336,14 @@ successive keys, and as simple.el's table over the obarray lists them."
            (fmakunbound empty)
            (setplist empty nil)
            (unintern "" obarray))
-         (setq romacs-commands--kept nil)))
+         (setq romacs-commands--kept nil))))))
+
+(ert-deftest romacs-commands-snapshot-mutation-and-errors ()
+  (romacs-commands-tests--with
+   (defun mx-test-mut-a () (interactive))
+   (let* ((buffer (current-buffer))
+          (pred (romacs-commands--predicate buffer))
+          (table (romacs-commands--table pred buffer)))
      ;; In-place mutation of the backing list falls back safely.
      (let ((backing (car (romacs-completion-list "" table pred))))
        (should (eq backing (nth 3 romacs-commands--kept)))
