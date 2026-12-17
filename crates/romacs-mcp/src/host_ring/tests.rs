@@ -601,3 +601,5 @@ fn claude_resumed_session_keeps_initial_init_in_handshake_and_tracks_later_unsol
     assert_eq!(after_seqs, vec![4097, 4098, 4099]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+mod delta;

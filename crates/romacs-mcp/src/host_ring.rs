@@ -15,8 +15,12 @@
 
 mod classify;
 mod log;
+mod snapshot;
 #[cfg(test)]
 mod tests;
+
+pub use snapshot::SnapshotQuery;
+use snapshot::{TurnAnchors, insert_slice, push_entry};
 
 use classify::{
     Handshake, answer_id, ask_id, handshake_model, handshake_out, is_agy_prompt_reply, is_claude_task_event,
@@ -75,11 +79,19 @@ struct RingTurn {
     end_uuid: Option<String>,
     finished: bool,
     records: Vec<RingEntry>,
+    anchors: TurnAnchors,
 }
 
 impl RingTurn {
     fn new(start_uuid: Option<String>, start_log_offset: Option<u64>) -> Self {
-        Self { start_uuid, start_log_offset, end_uuid: None, finished: false, records: Vec::new() }
+        Self {
+            start_uuid,
+            start_log_offset,
+            end_uuid: None,
+            finished: false,
+            records: Vec::new(),
+            anchors: TurnAnchors::default(),
+        }
     }
 }
 
@@ -142,13 +154,12 @@ impl StatusTracker {
         clear && self.plan_offer.take().is_some()
     }
 
-    fn apply_in(&mut self, seq: u64, payload: &Json) -> bool {
+    fn apply_in(&mut self, seq: u64, payload: &Json) -> (bool, Option<RingEntry>) {
         let request = payload.get("romacsRequest").and_then(Json::as_u64).unwrap_or(0);
         let mut dirty = request > self.last_request;
         self.last_request = self.last_request.max(request);
-        if let Some(id) = answer_id(payload) {
-            dirty |= self.resolve_ask(&id);
-        }
+        let resolved_ask = answer_id(payload).and_then(|id| self.resolve_ask(&id));
+        dirty |= resolved_ask.is_some();
         if payload.get("method").and_then(Json::as_str) == Some("session/prompt") {
             let id = payload.get("id").and_then(Json::as_str).map(ToOwned::to_owned);
             if let Some(old) = self.active_prompt.take()
@@ -165,7 +176,7 @@ impl StatusTracker {
             self.begin_turn(seq);
             dirty = true;
         }
-        dirty
+        (dirty, resolved_ask)
     }
 
     fn consume_agy_prompt_reply(&mut self, payload: &Json) -> bool {
@@ -195,7 +206,7 @@ impl StatusTracker {
         method: Option<&str>,
         payload: &Json,
         handshake: Handshake,
-    ) -> bool {
+    ) -> (bool, Option<RingEntry>) {
         let seq = rec.seq;
         let mut dirty = false;
         if is_codex_plan_offer(method, payload) {
@@ -208,16 +219,15 @@ impl StatusTracker {
             self.begin_turn(seq);
             dirty = true;
         }
-        if let Some(id) = resolved_ask_id(method, payload) {
-            dirty |= self.resolve_ask(&id);
-        }
+        let resolved_ask = resolved_ask_id(method, payload).and_then(|id| self.resolve_ask(&id));
+        dirty |= resolved_ask.is_some();
         if let Some(id) = ask_id(kind, payload) {
             self.asks.insert(id, rec.into());
             self.state = HostState::Ask;
             dirty = true;
         }
         dirty |= self.apply_out_handshake(seq, payload, handshake);
-        dirty
+        (dirty, resolved_ask)
     }
 
     fn apply_out_handshake(&mut self, seq: u64, payload: &Json, handshake: Handshake) -> bool {
@@ -288,14 +298,12 @@ impl StatusTracker {
         self.state = if self.asks.is_empty() { HostState::Idle } else { HostState::Ask };
     }
 
-    fn resolve_ask(&mut self, id: &str) -> bool {
-        if self.asks.remove(id).is_none() {
-            return false;
-        }
+    fn resolve_ask(&mut self, id: &str) -> Option<RingEntry> {
+        let removed = self.asks.remove(id)?;
         if self.asks.is_empty() && self.state == HostState::Ask {
             self.state = if self.in_turn { HostState::Running } else { HostState::Idle };
         }
-        true
+        Some(removed)
     }
 
     fn json(&self, updated: f64) -> Json {
@@ -443,30 +451,9 @@ impl RingStore {
     /// `META.logEnd` is always an exact byte offset in `META.logPath` (never
     /// `null`/EOF): strictly before the oldest held turn, or the host's last
     /// verified complete newline offset when no turns are held.
+    #[cfg(test)]
     pub fn chat_snapshot(&mut self) -> (Vec<String>, Json) {
-        self.refresh_log();
-        let (log_end, boundary_uuid) = self.snapshot_boundary();
-        let mut merged = BTreeMap::new();
-        if self.status.state == HostState::Unstarted {
-            Self::insert_entries(&mut merged, &self.handshake, 0);
-        }
-        for turn in &self.turns {
-            Self::insert_entries(&mut merged, &turn.records, 0);
-        }
-        for entry in self.status.asks.values() {
-            merged.entry(entry.seq).or_insert(&entry.text);
-        }
-        let meta = json!({
-            "ring": true,
-            "state": self.status.state.as_str(),
-            "seq": self.status.seq,
-            "turnSeq": self.active_turn_seq(),
-            "logEnd": log_end,
-            "logPath": self.log_path.as_deref().and_then(Path::to_str),
-            "boundaryUuid": boundary_uuid,
-            "doneSeq": self.status.done_seq,
-        });
-        (merged.into_values().map(str::to_owned).collect(), meta)
+        self.chat_snapshot_query(SnapshotQuery::Full { upto: None })
     }
 
     fn insert_entries<'a>(
@@ -484,19 +471,19 @@ impl RingStore {
     pub fn replay(&mut self, from: u64, each: impl FnMut(&str) -> bool) -> bool {
         self.refresh_log();
         let mut merged = BTreeMap::new();
-        Self::insert_entries(&mut merged, &self.handshake, from);
+        insert_slice(&mut merged, &self.handshake, from, None);
         let mut turns = self.last_finished.iter().chain(&self.turns);
         if from == 0 {
             // Cold attach needs just the most recent completed turn and the active turn.
             if let Some(done) = turns.rfind(|t| t.finished) {
-                Self::insert_entries(&mut merged, &done.records, 0);
+                insert_slice(&mut merged, &done.records, 0, None);
             }
             if let Some(active) = self.active_turn() {
-                Self::insert_entries(&mut merged, &active.records, 0);
+                insert_slice(&mut merged, &active.records, 0, None);
             }
         } else {
             for turn in turns {
-                Self::insert_entries(&mut merged, &turn.records, from);
+                insert_slice(&mut merged, &turn.records, from, None);
             }
         }
         let retained = self.status.asks.values()
@@ -537,14 +524,33 @@ impl RingStore {
 
     fn apply_in(&mut self, rec: &RingRecord<'_>) -> bool {
         let mut dirty = false;
+        let mut resolved_ask = None;
+        let mut user_input = false;
+        let mut steer_id = None;
         if let Some(payload) = parse_field(rec.text, "in") {
-            dirty = self.status.apply_in(rec.seq, &payload);
+            let (d, ask) = self.status.apply_in(rec.seq, &payload);
+            dirty = d;
+            resolved_ask = ask;
+            let is_steer = payload.get("method").and_then(Json::as_str) == Some("turn/steer");
+            if is_steer {
+                steer_id = payload.get("id").and_then(Json::as_str).map(ToOwned::to_owned);
+            }
+            user_input = is_input_turn_start(&payload) || is_steer;
             if self.active_turn().is_none() && self.status.in_turn {
                 let uuid = payload.get("uuid").and_then(Json::as_str).map(ToOwned::to_owned);
                 self.begin_turn_ring(uuid);
             }
         }
-        if self.active_turn().is_some() {
+        if let Some(active) = self.active_turn_mut() {
+            if user_input {
+                active.anchors.note_input(rec.seq);
+            }
+            if let Some(id) = steer_id {
+                active.anchors.note_steer_request(id, rec.seq);
+            }
+            if let Some(ask) = resolved_ask {
+                active.anchors.note_resolved_ask(rec.seq, ask);
+            }
             self.push_turn(rec);
         } else {
             self.push_handshake(rec);
@@ -572,11 +578,11 @@ impl RingStore {
         let method = payload.get("method").and_then(Json::as_str);
         let end = is_turn_end(kind, method, payload, !idle);
         let handshake = handshake_out(kind, method, payload, idle, self.status.saw_init);
-        let dirty = if self.status.consume_agy_prompt_reply(payload) {
-            false
+        let (dirty, resolved_ask) = if self.status.consume_agy_prompt_reply(payload) {
+            (false, None)
         } else if end {
             self.status.finish_turn(rec.seq, payload);
-            true
+            (true, None)
         } else {
             self.status.apply_out(rec, kind, method, payload, handshake)
         };
@@ -588,7 +594,12 @@ impl RingStore {
             }
             self.finish_turn_ring(rec, method, payload);
         } else {
-            self.track_turn(kind, method, payload);
+            self.track_turn(rec.seq, kind, method, payload);
+            if let Some(ask) = resolved_ask
+                && let Some(active) = self.active_turn_mut()
+            {
+                active.anchors.note_resolved_ask(rec.seq, ask);
+            }
             let startup = matches!(handshake, Handshake::FirstInit | Handshake::Reply)
                 || (idle && (is_handshake_error(payload) || rpc_id_prefix(payload, "initialize:")));
             self.retain_output(rec, kind, payload, startup);
@@ -614,7 +625,7 @@ impl RingStore {
         }
     }
 
-    fn track_turn(&mut self, kind: Option<&str>, method: Option<&str>, payload: &Json) {
+    fn track_turn(&mut self, seq: u64, kind: Option<&str>, method: Option<&str>, payload: &Json) {
         let codex_start = (method == Some("turn/started"))
             .then(|| payload.pointer("/params/turn/id").and_then(Json::as_str))
             .flatten()
@@ -626,16 +637,35 @@ impl RingStore {
         } else if self.status.in_turn {
             self.begin_turn_ring(codex_start);
         }
+        let Some(active) = self.active_turn_mut() else { return };
+        if method == Some("turn/started") {
+            active.anchors.note_turn_start(seq);
+        } else if method == Some("item/completed") {
+            if let Some(id) = payload.pointer("/params/item/id").and_then(Json::as_str) {
+                active.anchors.note_item_end(id, seq);
+            }
+            if payload.pointer("/params/item/type").and_then(Json::as_str) == Some("agentMessage") {
+                active.anchors.note_completed_agent_message(seq);
+            }
+        } else if rpc_id_prefix(payload, "turn/steer:")
+            && let Some(id) = payload.get("id").and_then(Json::as_str)
+        {
+            active.anchors.note_steer_reply(id, seq);
+        }
         if matches!(kind, Some("assistant" | "user"))
             && let Some(uuid) = payload.get("uuid").and_then(Json::as_str)
-            && let Some(active) = self.active_turn_mut()
         {
             active.end_uuid = Some(uuid.to_owned());
         } else if kind == Some("stream_event")
             && payload.pointer("/event/type").and_then(Json::as_str) == Some("message_start")
-            && let Some(active) = self.active_turn_mut()
         {
             active.end_uuid = None;
+            active.anchors.note_message_start(seq);
+        }
+        if (kind == Some("assistant") && payload.get("error").is_some_and(|v| !v.is_null()))
+            || (kind == Some("system") && payload.get("status").and_then(Json::as_str) == Some("compacting"))
+        {
+            active.anchors.note_sticky(seq);
         }
     }
 
@@ -651,7 +681,9 @@ impl RingStore {
         self.refresh_log();
         let start_log_offset = self.log_path.is_some().then_some(self.verified_log_offset);
         let mut turn = RingTurn::new(start_uuid, start_log_offset);
-        turn.records.extend(self.pending_tasks.drain(..));
+        for pending in self.pending_tasks.drain(..) {
+            push_entry(&mut turn.records, pending);
+        }
         self.turns.push_back(turn);
     }
 
@@ -662,7 +694,8 @@ impl RingStore {
             {
                 active.end_uuid = Some(format!("codex:done:{tid}"));
             }
-            active.records.push(rec.into());
+            active.anchors.note_turn_end(rec.seq);
+            push_entry(&mut active.records, rec.into());
             active.finished = true;
         }
         self.refresh_log();
@@ -670,13 +703,26 @@ impl RingStore {
 
     fn push_handshake(&mut self, rec: &RingRecord<'_>) {
         if self.handshake.len() < HANDSHAKE_CAP {
-            self.handshake.push(rec.into());
+            push_entry(&mut self.handshake, rec.into());
         }
     }
 
     fn push_turn(&mut self, rec: &RingRecord<'_>) {
         if let Some(active) = self.active_turn_mut() {
-            active.records.push(rec.into());
+            active.anchors.note_stream_delta_if_first(rec.seq, rec.text);
+            if rec.text.contains("\"item/started\"")
+                && let Some(out) = parse_field(rec.text, "out")
+                && let Some(id) = out.pointer("/params/item/id").and_then(Json::as_str)
+            {
+                active.anchors.note_item_start(id.to_owned(), rec.seq);
+            } else if rec.text.contains("\"item/reasoning/summaryTextDelta\"")
+                && let Some(out) = parse_field(rec.text, "out")
+                && let Some(id) = out.pointer("/params/itemId").and_then(Json::as_str)
+                && out.pointer("/params/delta").and_then(Json::as_str).is_some_and(|s| !s.is_empty())
+            {
+                active.anchors.note_reasoning_delta(id.to_owned(), rec.seq);
+            }
+            push_entry(&mut active.records, rec.into());
         }
     }
 }

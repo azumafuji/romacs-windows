@@ -31,7 +31,7 @@
 (declare-function romacs-agent--clear-message "romacs-agent-journal" (session))
 (declare-function romacs-agent-replay-record "romacs-agent-state" (copy record))
 (declare-function romacs-agent--value "romacs-agent-record" (value))
-(declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session))
+(declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session &optional query))
 (declare-function romacs-agent--live-host-p "romacs-agent-relay" (session))
 (declare-function romacs-agent--ring-host-p "romacs-agent-journal" (session))
 (declare-function romacs-agent-ask-open "romacs-agent-ask" (session id questions &optional place respond))
@@ -54,8 +54,6 @@ line above them brings earlier ones."
 gives it), or nil when they begin at the session's start; `transcript'
 when the harness transcript drawn above them has more above it
 \=(`romacs-agent-log--transcript').")
-(defvar-local romacs-agent-log--romacs-index nil
-  "In-memory `romacs.jsonl' index `(REQUESTS . ANSWERS)' for paged chats.")
 (defvar-local romacs-agent-log--earlier-segments nil
   "Earlier segment-plan runs above the active transcript handle.")
 
@@ -239,8 +237,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
 
 (defun romacs-agent-log--close-transcript ()
   "Let go of the harness transcript handle and chat-wide paging lists."
-  (setq romacs-agent-log--romacs-index nil
-        romacs-agent-log--earlier-segments nil)
+  (setq romacs-agent-log--earlier-segments nil)
   (romacs-agent-log--close-handle))
 
 (defun romacs-agent-log--at<= (a b)
@@ -303,9 +300,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
       (let* ((harness (plist-get run :harness))
              (opened (condition-case nil (romacs-agent-history-open-run run) (error nil)))
              (raw (car opened)) (handle (cdr opened))
-             (events (if romacs-agent-log--romacs-index
-                         (romacs-agent-history-enrich-page raw romacs-agent-log--romacs-index)
-                       raw)))
+             (events (romacs-agent-history-enrich-session-page session raw)))
         (when handle (romacs-agent-log--keep-transcript handle harness))
         (romacs-agent-log--draw-above
          session (and (or handle rest) 'transcript)
@@ -349,9 +344,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
      (t
       (pcase-let* ((`(,handle . ,harness) romacs-agent-log--transcript)
                    (`(,raw-events . ,more) (romacs-agent-history-page harness handle nil t))
-                   (events (if romacs-agent-log--romacs-index
-                               (romacs-agent-history-enrich-page raw-events romacs-agent-log--romacs-index)
-                             raw-events))
+                   (events (romacs-agent-history-enrich-session-page session raw-events))
                    (first-at (romacs-agent-log--first-at))
                    (late nil) (above nil)
                    (inline-missing (and (not more) romacs-agent-log--earlier-segments
@@ -374,9 +367,7 @@ end of, to draw above as asked (`romacs-agent-log-earlier')."
              (dolist (seg inline-missing) (romacs-agent-log--draw-missing-segment seg))
              (dolist (event (nreverse above)) (romacs-agent-log-draw session event)))))
         (unless more
-          (romacs-agent-log--close-handle)
-          (unless romacs-agent-log--earlier-segments
-            (setq romacs-agent-log--romacs-index nil))))))))
+          (romacs-agent-log--close-handle)))))))
 
 (defun romacs-agent-log--draw-opened-logs (session harness opened &optional more-before)
   "Draw tail page OPENED `(EVENTS . HANDLE)' of HARNESS logs for SESSION,
@@ -388,10 +379,8 @@ above even when HANDLE is nil.  Releases HANDLE on non-local exit."
         (progn
           (when handle
             (let ((inhibit-quit t)) (romacs-agent-log--keep-transcript handle harness)))
-          (let* ((index (romacs-agent-history-romacs-index session))
-                 (events (romacs-agent-history-enrich-page raw-events index))
+          (let* ((events (romacs-agent-history-enrich-session-page session raw-events))
                  (has-more (or handle more-before)))
-            (when has-more (setq romacs-agent-log--romacs-index index))
             (setq romacs-agent-log--from (and has-more 'transcript))
             (when has-more
               (romacs-agent-log--writing

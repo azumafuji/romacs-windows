@@ -407,13 +407,30 @@ prompt a cold summary may not hold."
                                             :null-object :null :false-object :false)))
                   ((hash-table-p obj)))
         (push obj parsed)))
-    (let* ((ordered (nreverse parsed))
-           (meta (car (last ordered))))
+    (let ((meta (car parsed)))
       (when (and (hash-table-p meta) (eq (gethash "ring" meta) t))
-        (list :meta meta :records (butlast ordered))))))
+        (list :meta meta :records (nreverse (cdr parsed)))))))
 
-(defun romacs-agent--fetch-ring (session)
+(defun romacs-agent--ring-request (query)
+  "Encode ring snapshot QUERY plist as a newline-terminated JSON line.
+QUERY is nil (full snapshot), `(:meta-only t)', `(:upto U)', or
+`(:after A :upto U)'."
+  (let ((req (romacs-mcp--object "ring" t))
+        (after (plist-get query :after))
+        (upto (plist-get query :upto)))
+    (cond
+     ((plist-get query :meta-only)
+      (puthash "metaOnly" t req))
+     ((and (integerp after) (>= after 0) (integerp upto) (>= upto 0))
+      (puthash "after" after req)
+      (puthash "upto" upto req))
+     ((and (integerp upto) (>= upto 0))
+      (puthash "upto" upto req)))
+    (concat (json-serialize req) "\n")))
+
+(defun romacs-agent--fetch-ring (session &optional query)
   "Request a read-only ring snapshot from SESSION's live ring host socket.
+Optional QUERY bounds the snapshot (`romacs-agent--ring-request').
 Sends nothing unless SESSION's `host.json' declares `\"ring\": true'.
 Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
   (let ((socket (romacs-agent-host-socket session)))
@@ -427,7 +444,7 @@ Return `(:meta HASH :records LIST)' for a ring host, or nil otherwise."
                         :sentinel (lambda (_p _ev) (setq done t)))))
             (unwind-protect
                 (progn
-                  (process-send-string proc "{\"ring\":true}\n")
+                  (process-send-string proc (romacs-agent--ring-request query))
                   (let ((deadline (+ (float-time) 2.0)))
                     (while (and (not done) (process-live-p proc) (< (float-time) deadline))
                       (accept-process-output proc 0.05 nil 1)))

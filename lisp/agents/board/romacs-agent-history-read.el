@@ -42,6 +42,7 @@ more than SCAN bytes of it read (`romacs--harness-log-fill')."
 (declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
 (declare-function romacs--agent-transcript-describe "crates/romacs-vm/src/prims/agent_log.rs" (path size harness))
 (declare-function romacs--agent-transcripts-scan "crates/romacs-vm/src/prims/agent_log.rs" (places limit cache))
+(declare-function romacs--agent-romacs-lookup "crates/romacs-vm/src/prims/agent_log.rs" (path uuids limit))
 
 (defconst romacs-agent-history--heads '(131072 524288 1048576)
   "The heads read, in turn, until one names its transcript: Codex writes
@@ -352,42 +353,60 @@ when SESSION has recorded segments but no readable transcript."
 (defconst romacs-agent-history-page-answers-limit 20
   "Maximum approval answer notes from `romacs.jsonl' shown on one page.")
 
-(defun romacs-agent-history-romacs-index (session)
+(defun romacs-agent-history-page-uuids (events)
+  "Distinct turn UUIDs in EVENTS that `romacs-agent-history-enrich-page' looks up."
+  (let ((seen (make-hash-table :test #'equal)) (uuids nil))
+    (dolist (event events)
+      (when (memq (plist-get event :type) '(input arrival))
+        (let ((uuid (plist-get event :uuid)))
+          (when (and (stringp uuid) (not (gethash uuid seen)))
+            (puthash uuid t seen)
+            (push uuid uuids)))))
+    (nreverse uuids)))
+
+(defun romacs-agent-history--decode-request (value)
+  "Decode a `romacs--agent-romacs-lookup' request VALUE."
+  (if (and (consp value) (eq (car value) 'json))
+      (ignore-errors
+        (json-parse-string (cdr value) :object-type 'hash-table :null-object :null :false-object :false))
+    value))
+
+(defun romacs-agent-history--decode-answers (lines)
+  "Decode raw `romacs.jsonl' answer JSON LINES into attributed events."
+  (delq nil
+        (mapcar (lambda (line)
+                  (when-let* ((rec (ignore-errors
+                                     (json-parse-string line :object-type 'hash-table
+                                                        :null-object :null :false-object :false)))
+                              ((hash-table-p rec)))
+                    (romacs-agent--record-answer rec)))
+                lines)))
+
+(defun romacs-agent-history-romacs-index (session &optional uuids)
   "Read SESSION's `romacs.jsonl' into `(REQUESTS . ANSWERS)', or nil.
+When UUIDS is non-nil, look up only those turn UUIDs via the incremental
+native index (`romacs--agent-romacs-lookup').
 REQUESTS maps turn uuid to `romacsRequest'; ANSWERS maps turn uuid to
 `(TOTAL . LIST)' holding at most `romacs-agent-history-page-answers-limit'
 decoded `attributed' events."
-  (let ((file (and (romacs-agent-dir session)
-                   (expand-file-name "romacs.jsonl" (romacs-agent-dir session)))))
-    (when (and file (file-readable-p file)
-               (> (or (file-attribute-size (file-attributes file)) 0) 0))
-      (let ((requests (make-hash-table :test #'equal))
-            (answers (make-hash-table :test #'equal)))
-        (with-temp-buffer
-          (insert-file-contents file)
-          (goto-char (point-min))
-          (while (not (eobp))
-            (let ((rec (ignore-errors
-                         (json-parse-string (buffer-substring-no-properties (point) (line-end-position))
-                                            :object-type 'hash-table :null-object :null :false-object :false))))
-              (when (hash-table-p rec)
-                (pcase (gethash "type" rec)
-                  ("sent"
-                   (let ((uuid (romacs-agent--value (gethash "uuid" rec)))
-                         (req (romacs-agent--value (gethash "request" rec))))
-                     (when (and (stringp uuid) req) (puthash uuid req requests))))
-                  ("answer"
-                   (when-let* ((uuid (romacs-agent--value (gethash "turnUuid" rec)))
-                               ((stringp uuid)))
-                     (let* ((cell (or (gethash uuid answers) (cons 0 nil)))
-                            (count (car cell)))
-                       (setcar cell (1+ count))
-                       (when (< count romacs-agent-history-page-answers-limit)
-                         (setcdr cell (cons (romacs-agent--record-answer rec) (cdr cell))))
-                       (puthash uuid cell answers)))))))
-            (forward-line 1)))
-        (maphash (lambda (k cell) (puthash k (cons (car cell) (nreverse (cdr cell))) answers)) answers)
-        (cons requests answers)))))
+  (when-let* ((dir (romacs-agent-dir session))
+              (file (expand-file-name "romacs.jsonl" dir))
+              (found (romacs--agent-romacs-lookup file uuids romacs-agent-history-page-answers-limit)))
+    (let ((requests (make-hash-table :test #'equal))
+          (answers (make-hash-table :test #'equal)))
+      (pcase-dolist (`(,uuid . ,val) (plist-get found :requests))
+        (when-let* ((decoded (romacs-agent-history--decode-request val)))
+          (puthash uuid decoded requests)))
+      (pcase-dolist (`(,uuid ,total . ,lines) (plist-get found :answers))
+        (puthash uuid (cons total (romacs-agent-history--decode-answers lines)) answers))
+      (cons requests answers))))
+
+(defun romacs-agent-history-enrich-session-page (session events)
+  "Enrich harness-log page EVENTS for SESSION from `romacs.jsonl'.
+Looks up only the turn UUIDs present on EVENTS."
+  (let* ((uuids (romacs-agent-history-page-uuids events))
+         (index (and uuids (romacs-agent-history-romacs-index session uuids))))
+    (romacs-agent-history-enrich-page events index)))
 
 (defun romacs-agent-history--flush-answers (pending omitted result)
   "Push PENDING answer events and an optional OMITTED notice onto RESULT."

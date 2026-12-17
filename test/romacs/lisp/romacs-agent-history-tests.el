@@ -1517,3 +1517,48 @@ harness, else nil."
             ;; Each round ended: one turn end after each opener.
             (should (= (cl-count 'done types) 2))))
       (delete-file file))))
+
+(ert-deftest romacs-agent-history-romacs-lookup-bounds-bytes-per-page ()
+  ;; Native incremental romacs.jsonl lookup bounds cold tail reads to one chunk,
+  ;; reads zero bytes on warm hits and repeated absent UUIDs, and reads only
+  ;; newly appended bytes after growth.
+  (skip-unless (fboundp 'romacs--agent-romacs-lookup))
+  (let* ((dir (make-temp-file "romacs-rlog-bounds-" t))
+         (rlog (expand-file-name "romacs.jsonl" dir))
+         (session (romacs-agent--make :id "rlog-bounds" :dir dir :harness 'claude :provider "claude" :cwd dir)))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'utf-8-unix)
+                (lines nil))
+            (dotimes (i 2000)
+              (let ((n (1+ i)))
+                (push (format "{\"type\":\"sent\",\"request\":%d,\"uuid\":\"u%d\"}\n" n n) lines)
+                (push (format "{\"type\":\"answer\",\"turnUuid\":\"u%d\",\"request\":\"p%d\",\"by\":\"user\",\"decision\":\"deny\",\"scope\":\"once\",\"reason\":\"deny %d\"}\n"
+                              n n n)
+                      lines)))
+            (write-region (apply #'concat (nreverse lines)) nil rlog nil 'silent))
+          (let* ((size (file-attribute-size (file-attributes rlog)))
+                 (cold (romacs--agent-romacs-lookup rlog '("u1999" "u2000") 20))
+                 (warm (romacs--agent-romacs-lookup rlog '("u1999" "u2000") 20)))
+            (should (> size 262144))
+            (should (<= (plist-get cold :scanned) 65536))
+            (should (= (plist-get warm :scanned) 0))
+            (should (equal (cdr (assoc "u2000" (plist-get warm :requests))) 2000))
+            ;; Page enrichment attaches exact request and answer without full-file Elisp parse.
+            (let* ((raw (list (list :type 'input :uuid "u2000" :text "hi")
+                              (list :type 'done)))
+                   (enriched (romacs-agent-history-enrich-session-page session raw)))
+              (should (equal (plist-get (car enriched) :request) 2000))
+              (should (cl-some (lambda (e) (equal (plist-get e :reason) "deny 2000")) enriched)))
+            ;; Absent UUID scans once to byte 0, then zero bytes on repeat.
+            (let ((miss1 (romacs--agent-romacs-lookup rlog '("missing-1") 20))
+                  (miss2 (romacs--agent-romacs-lookup rlog '("missing-2") 20)))
+              (should (> (plist-get miss1 :scanned) 0))
+              (should (= (plist-get miss2 :scanned) 0)))
+            ;; Append reads only the newly added line.
+            (let ((coding-system-for-write 'utf-8-unix))
+              (write-region "{\"type\":\"sent\",\"request\":2001,\"uuid\":\"u2001\"}\n" nil rlog t 'silent))
+            (let ((appended (romacs--agent-romacs-lookup rlog '("u2001") 20)))
+              (should (< (plist-get appended :scanned) 256))
+              (should (equal (cdr (assoc "u2001" (plist-get appended :requests))) 2001)))))
+      (delete-directory dir t))))

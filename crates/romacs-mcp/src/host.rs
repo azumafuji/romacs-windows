@@ -281,9 +281,9 @@ impl Store {
         }
     }
 
-    fn chat_snapshot(&mut self) -> Option<(Vec<String>, Json)> {
+    fn chat_snapshot(&mut self, query: host_ring::SnapshotQuery) -> Option<(Vec<String>, Json)> {
         match self {
-            Store::Ring(ring) => Some(ring.chat_snapshot()),
+            Store::Ring(ring) => Some(ring.chat_snapshot_query(query)),
             Store::Journal { .. } => None,
         }
     }
@@ -465,11 +465,11 @@ impl Shared {
     }
 }
 
-/// Answer a read-only `{"ring":true}` request with the current turn's ring
-/// records and metadata without disturbing the active server attachment.
-fn serve_ring(shared: &Mutex<Shared>, mut stream: UnixStream) {
+/// Answer a read-only `{"ring":true}` request with the requested ring
+/// snapshot or sequence delta without disturbing the active server attachment.
+fn serve_ring(shared: &Mutex<Shared>, mut stream: UnixStream, request: &Json) {
     if stream.set_write_timeout(Some(ATTACHED_WRITE)).is_err() { return; }
-    let snapshot = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.chat_snapshot();
+    let snapshot = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.chat_snapshot(host_ring::SnapshotQuery::from_json(request));
     match snapshot {
         Some((lines, meta)) => {
             for line in &lines {
@@ -489,7 +489,7 @@ fn serve(shared: &Mutex<Shared>, stream: UnixStream, harness: bool) {
     let Some(Ok(first)) = lines.next() else { return };
     let Ok(first_json) = serde_json::from_str::<Json>(&first) else { return };
     if first_json.get("ring").and_then(Json::as_bool) == Some(true) {
-        serve_ring(shared, stream);
+        serve_ring(shared, stream, &first_json);
         return;
     }
     let Some(id) = attach(shared, stream, &first_json, harness) else { return };
@@ -1434,7 +1434,7 @@ mod tests {
         // Read-only ring snapshot does not steal attachment 1.
         let (ring_srv, ring_cli) = UnixStream::pair().unwrap();
         ring_cli.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-        serve_ring(&shared, ring_srv);
+        serve_ring(&shared, ring_srv, &json!({"ring": true}));
         let snap: Vec<Json> = BufReader::new(ring_cli).lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
         assert_eq!(snap.len(), 3);
         assert_eq!(snap[2]["ring"], true);

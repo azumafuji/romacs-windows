@@ -5,6 +5,7 @@
 //! them.
 use super::{Fault, Leaf, Out, Value};
 use crate::prim::{Next, Step};
+use crate::agent_log::romacs_index::{LookupResult, RequestVal, RomacsIndexCache};
 use crate::agent_log::rows::{self, SessionRow, SincePlace};
 use crate::agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
 use crate::agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
@@ -27,6 +28,8 @@ pub(crate) struct AgentLogs {
     /// The scans turns' waits park on, given up with the VM.
     // CELL(Plain)
     scans: crate::worker_jobs::JobTickets<Scanned>,
+    /// Per-VM bounded incremental index cache for session `romacs.jsonl` files.
+    romacs_indices: RomacsIndexCache,
 }
 
 /// A rows scan's answer, as its worker leaves it.
@@ -549,6 +552,61 @@ impl Leaf<'_> {
             out.push(self.encode_scanned_transcript(item)?);
         }
         Ok(self.vm.list_value(&out))
+    }
+
+    /// Incrementally look up `UUIDS` (nil for all) in session `romacs.jsonl` at `PATH`.
+    pub(crate) fn agent_romacs_lookup(&mut self, path: Value, uuids: Value, limit: i64) -> Out {
+        gated()?;
+        let path = self.file_name_path(path)?;
+        let limit = usize::try_from(limit.max(0)).unwrap_or(0);
+        let ids = if uuids == Value::NIL {
+            None
+        } else {
+            let mut out = Vec::new();
+            for item in self.list_elements(uuids)? {
+                out.push(self.string_text(item)?);
+            }
+            Some(out)
+        };
+        let mut cache = std::mem::take(&mut self.vm.agent_logs.romacs_indices);
+        let found = cache.lookup(&path, ids.as_deref(), limit, || self.native_poll());
+        self.vm.agent_logs.romacs_indices = cache;
+        match found? {
+            Some(result) => self.encode_romacs_lookup(result),
+            None => Ok(Value::NIL),
+        }
+    }
+
+    fn encode_romacs_lookup(&mut self, result: LookupResult) -> Out {
+        let mut reqs = Vec::with_capacity(result.requests.len());
+        for (uuid, val) in result.requests {
+            let key = self.string(&uuid);
+            let encoded = match val {
+                RequestVal::Int(n) => Value::integer(n).map_err(Fault::Error)?,
+                RequestVal::Str(s) => self.string(&s),
+                RequestVal::Json(raw) => {
+                    let tag = self.intern("json");
+                    let text = self.string(&raw);
+                    self.cons(tag, text)
+                }
+            };
+            reqs.push(self.cons(key, encoded));
+        }
+        let mut answers = Vec::with_capacity(result.answers.len());
+        for (uuid, bucket) in result.answers {
+            let key = self.string(&uuid);
+            let total = number(bucket.total as u64)?;
+            let lines: Vec<Value> = bucket.lines.iter().map(|l| self.string(l)).collect();
+            let list = self.vm.list_value(&lines);
+            let tail = self.cons(total, list);
+            answers.push(self.cons(key, tail));
+        }
+        let fields = [
+            (":requests", self.vm.list_value(&reqs)),
+            (":answers", self.vm.list_value(&answers)),
+            (":scanned", number(result.scanned)?),
+        ];
+        Ok(self.plist(&fields))
     }
 }
 

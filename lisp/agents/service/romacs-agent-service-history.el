@@ -23,7 +23,7 @@
 (require 'romacs-agent-kept)
 (require 'romacs-agent-store)
 
-(declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session))
+(declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session &optional query))
 (declare-function romacs-agent--live-host-p "romacs-agent-relay" (session))
 (declare-function romacs-agent--ring-host-p "romacs-agent-journal" (session))
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
@@ -334,7 +334,7 @@ Returns (:harness H :start S :files ((PATH . LEN) ...)) or nil."
                  (hole (plist-get page :hole))
                  (first-pos (if items (+ run-start (romacs-agent-service-history--item-offset files (car items))) run-start))
                  (raw (funcall (romacs-agent-history--get harness :page-events) items hole below))
-                 (events (romacs-agent-history-enrich-page raw (romacs-agent-history-romacs-index session)))
+                 (events (romacs-agent-history-enrich-session-page session raw))
                  (next-end (cond ((and hole (> first-pos 0)) first-pos)
                                  ((> run-start 0) run-start)))
                  (from-seq (and next-end (- next-end romacs-agent-service--transcript-zero)))
@@ -381,50 +381,69 @@ Stops at UPTO or `romacs-agent-service--history-bytes'."
           (when (<= seq upto) (romacs-agent-replay-record scratch record)))))
     (nreverse units)))
 
-(defun romacs-agent-service-history--ring-first-seq (records)
-  "Smallest integer seq in ring RECORDS, or nil."
-  (cl-loop for record in records
-           when (hash-table-p record)
-           for seq = (gethash "seq" record)
-           when (integerp seq) minimize seq))
+(defun romacs-agent-service-history--ring-first-seq (records &optional meta)
+  "Smallest integer seq in ring META (`firstSeq') or RECORDS, or nil."
+  (or (and (hash-table-p meta)
+           (let ((first (gethash "firstSeq" meta)))
+             (and (integerp first) first)))
+      (cl-loop for record in records
+               when (hash-table-p record)
+               for seq = (gethash "seq" record)
+               when (integerp seq) minimize seq)))
+
+(defun romacs-agent-service-history--transcript-delta (rpc ops session upto after epoch)
+  "Serve bounded delta `(AFTER, UPTO]' for ring-host or transcript SESSION."
+  (cond
+   ((>= after upto)
+    (romacs-agent-service-history--reply rpc ops session upto epoch nil nil nil))
+   ((or (< after 0) (> (- upto after) romacs-agent-service--catch-up))
+    (romacs-agent-service-history--reply rpc ops session upto epoch nil t nil))
+   (t
+    (let* ((epoch-fn (plist-get ops :epoch))
+           (live (and (romacs-agent--live-host-p session) (romacs-agent--ring-host-p session)))
+           (snap (and live (romacs-agent--fetch-ring session (list :after after :upto upto))))
+           (records (plist-get snap :records))
+           (first (romacs-agent-service-history--ring-first-seq records (plist-get snap :meta))))
+      (if (and first (<= first (1+ after)))
+          (let ((units (romacs-agent-service-history--ring-units ops session records after upto)))
+            (romacs-agent-service-history--reply
+             rpc ops session upto epoch units
+             (not (equal (funcall epoch-fn session) epoch)) nil))
+        (romacs-agent-service-history--reply rpc ops session upto epoch nil t nil))))))
+
+(defun romacs-agent-service-history--transcript-page (rpc ops session upto epoch)
+  "Serve an initial or earlier transcript page through UPTO for SESSION."
+  (let* ((epoch-fn (plist-get ops :epoch))
+         (earlier (< upto 0))
+         (live (and (romacs-agent--live-host-p session) (romacs-agent--ring-host-p session)))
+         (query (if earlier (list :meta-only t) (list :upto upto)))
+         (snap (and live (romacs-agent--fetch-ring session query)))
+         (meta (plist-get snap :meta))
+         (records (and (not earlier) (plist-get snap :records)))
+         (plan (if snap
+                   (romacs-agent-service-history--bound-plan
+                    (romacs-agent-history-segment-plan session t)
+                    (romacs-agent--value (gethash "logPath" meta))
+                    (romacs-agent--value (gethash "logEnd" meta)))
+                 (romacs-agent-history-segment-plan session)))
+         (runs (romacs-agent-service-history--indexed-runs plan))
+         (end-byte (and earlier (+ upto romacs-agent-service--transcript-zero 1)))
+         (max-seq (if earlier upto -1))
+         (page (if runs (romacs-agent-service-history--read-transcript ops session runs end-byte earlier max-seq)
+                 (list :units nil :from nil)))
+         (ring (and records
+                    (romacs-agent-service-history--ring-units ops session records -1 upto)))
+         (units (append (plist-get page :units) ring)))
+    (romacs-agent-service-history--reply
+     rpc ops session upto epoch units
+     (not (equal (funcall epoch-fn session) epoch))
+     (plist-get page :from))))
 
 (defun romacs-agent-service-history--transcript (rpc ops session upto after epoch)
   "Serve history for ring-host or native-transcript SESSION."
-  (let* ((epoch-fn (plist-get ops :epoch))
-         (live (and (romacs-agent--live-host-p session) (romacs-agent--ring-host-p session)))
-         (snap (and live (romacs-agent--fetch-ring session)))
-         (records (plist-get snap :records)))
-    (if after
-        (let ((first (romacs-agent-service-history--ring-first-seq records)))
-          (cond
-           ((>= after upto)
-            (romacs-agent-service-history--reply rpc ops session upto epoch nil nil nil))
-           ((and first (<= first (1+ after)))
-            (let ((units (romacs-agent-service-history--ring-units ops session records after upto)))
-              (romacs-agent-service-history--reply
-               rpc ops session upto epoch units
-               (not (equal (funcall epoch-fn session) epoch)) nil)))
-           (t (romacs-agent-service-history--reply rpc ops session upto epoch nil t nil))))
-      (let* ((meta (plist-get snap :meta))
-             (plan (if snap
-                       (romacs-agent-service-history--bound-plan
-                        (romacs-agent-history-segment-plan session t)
-                        (romacs-agent--value (gethash "logPath" meta))
-                        (romacs-agent--value (gethash "logEnd" meta)))
-                     (romacs-agent-history-segment-plan session)))
-             (runs (romacs-agent-service-history--indexed-runs plan))
-             (earlier (< upto 0))
-             (end-byte (and earlier (+ upto romacs-agent-service--transcript-zero 1)))
-             (max-seq (if earlier upto -1))
-             (page (if runs (romacs-agent-service-history--read-transcript ops session runs end-byte earlier max-seq)
-                     (list :units nil :from nil)))
-             (ring (and (not earlier) records
-                        (romacs-agent-service-history--ring-units ops session records -1 upto)))
-             (units (append (plist-get page :units) ring)))
-        (romacs-agent-service-history--reply
-         rpc ops session upto epoch units
-         (not (equal (funcall epoch-fn session) epoch))
-         (plist-get page :from))))))
+  (if after
+      (romacs-agent-service-history--transcript-delta rpc ops session upto after epoch)
+    (romacs-agent-service-history--transcript-page rpc ops session upto epoch)))
 
 ;;; Public entry point
 
@@ -435,6 +454,8 @@ Returns either a JSON-RPC reply hash-table or an async responder function."
          (dir (romacs-agent-dir session))
          (journal (and dir (expand-file-name "journal.jsonl" dir))))
     (cond
+     ((and after (>= after upto))
+      (romacs-agent-service-history--reply rpc ops session upto epoch nil nil nil))
      ((romacs-agent-events-p session)
       (romacs-agent-service-history--sqlite rpc ops session upto after turns records epoch))
      ((and (romacs-agent--live-host-p session) (romacs-agent--ring-host-p session))
