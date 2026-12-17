@@ -226,7 +226,10 @@ Each entry holds an undo list cell, the old composer start and the delta.")
        (gethash (romacs-agent-log-call-id block) romacs-agent-log--subagents)))
 
 (defvar-local romacs-agent-log--subagent-msgs nil
-  "Map from open subagent call to (CHUNKS TOTAL EMITTED SPANS DIRTY HAS-LINK).")
+  "Map from open subagent call to its message's
+\(CHUNKS TOTAL EMITTED SPANS DIRTY HAS-LINK OWED TAG): OWED, the blank
+lines held after its text, nil before its first; TAG, its run's
+`romacs-agent-log-prose'.")
 
 (defvar romacs-agent-log--subagent-sync-function nil
   "Function called with (BEG END) to sync dirty subagent links in BEG..END.")
@@ -563,10 +566,12 @@ end before TEXT."
   "How many columns a subagent's line DEPTH deep is indented by."
   (if (zerop depth) 0 (+ (* 2 (1- depth)) (string-width (romacs-agent-glyph 'subagent)) 1)))
 
-(defun romacs-agent-log--indent (text depth)
-  "TEXT with every line indented for a subagent DEPTH deep."
+(defun romacs-agent-log--indent (text depth &optional decor)
+  "TEXT with every line indented for a subagent DEPTH deep, its bars
+`romacs-agent-decor' when DECOR: left out of what is copied or read."
   (if (zerop depth) text
-    (let ((bar (propertize (concat (make-string (* 2 (1- depth)) ?\s) (romacs-agent-glyph 'subagent) " ") 'face 'romacs-agent-log-rule)))
+    (let ((bar (apply #'propertize (concat (make-string (* 2 (1- depth)) ?\s) (romacs-agent-glyph 'subagent) " ")
+                      'face 'romacs-agent-log-rule (and decor '(romacs-agent-decor t)))))
       ;; The bar opens what its line does.
       (replace-regexp-in-string "^\\(.\\)"
                                 (lambda (match)

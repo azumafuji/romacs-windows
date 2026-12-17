@@ -164,7 +164,7 @@ coordinate AT when given."
   (unless romacs-agent-log--subagent-msgs
     (setq romacs-agent-log--subagent-msgs (make-hash-table :test #'eq)))
   (or (gethash block romacs-agent-log--subagent-msgs)
-      (puthash block (list nil 0 0 nil nil nil) romacs-agent-log--subagent-msgs)))
+      (puthash block (list nil 0 0 nil nil nil nil (list 'prose)) romacs-agent-log--subagent-msgs)))
 
 (defun romacs-agent-log--subagent-record (state text raw-base insert-pos rendered depth)
   "Record (RAW-BEG RAW-END BUF-BEG BUF-END) spans for RENDERED from TEXT."
@@ -292,20 +292,38 @@ parent call."
             (add-text-properties tail after-body tail-props))
           (setf (romacs-agent-log-call-thinking-folded block) t))))))
 
+(defun romacs-agent-log--prose (state text)
+  "TEXT, whole lines of a subagent's message, as put under its call: the
+blank lines before it, those STATE holds and its own, kept as written,
+none at the message's start; its blank lines at the end held in STATE.
+Nil when TEXT has no words."
+  (pcase-let ((`(,lead ,body ,trail) (romacs-agent-log--stream-split (concat text "\n")))
+              (owed (nth 6 state)))
+    (if (string-empty-p body)
+        (progn (when owed (setf (nth 6 state) (+ owed lead))) nil)
+      (setf (nth 6 state) (1- trail))
+      (concat (make-string (if owed (+ owed lead) 0) ?\n) body "\n"))))
+
 (defun romacs-agent-log--under (block kind text depth &optional state raw-base)
-  "Put TEXT, whole lines of KIND, under BLOCK, DEPTH deep."
-  (unless (string-blank-p text)
-    (let ((insert-pos (marker-position (romacs-agent-log-call-under block)))
-          (rendered (romacs-agent-log--indent
-                     (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
-                                         'face (and (eq kind 'thinking) 'romacs-agent-log-thinking))
-                             "\n")
-                     depth)))
-      (if (eq kind 'thinking)
-          (romacs-agent-log--put-subagent-thinking block rendered)
-        (romacs-agent-log--put rendered block)
-        (when (and state raw-base)
-          (romacs-agent-log--subagent-record state text raw-base insert-pos rendered depth))))))
+  "Put TEXT, whole lines of KIND, under BLOCK, DEPTH deep.  A message's
+text, its STATE given, keeps its Markdown as written behind bars that are
+decoration, its run tagged `romacs-agent-log-prose' by message."
+  (if (eq kind 'thinking)
+      (unless (string-blank-p text)
+        (romacs-agent-log--put-subagent-thinking
+         block (romacs-agent-log--indent
+                (concat (propertize (replace-regexp-in-string "\n\n\n+" "\n\n" (string-trim text "\n+" "[ \t\n]+"))
+                                    'face 'romacs-agent-log-thinking)
+                        "\n")
+                depth)))
+    (let ((state (or state (list nil 0 0 nil nil nil nil (list 'prose)))))
+      (when-let* ((prose (romacs-agent-log--prose state text)))
+        (let ((insert-pos (marker-position (romacs-agent-log-call-under block)))
+              (rendered (romacs-agent-log--indent prose depth t)))
+          (put-text-property 0 (length rendered) 'romacs-agent-log-prose (nth 7 state) rendered)
+          (romacs-agent-log--put rendered block)
+          (when raw-base
+            (romacs-agent-log--subagent-record state text raw-base insert-pos rendered depth)))))))
 
 (defun romacs-agent-log--flush (block)
   "Put what BLOCK holds of a subagent's text under it."

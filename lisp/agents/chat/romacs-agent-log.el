@@ -584,12 +584,39 @@ When MODE is one of those symbols, set it directly."
 (setq romacs-agent-log--open-command 'romacs-agent-log-open)
 (add-hook 'romacs-markdown-follow-link-functions #'romacs-agent-log--follow-conversation)
 
+(defun romacs-agent-log--prose-code-at (pos)
+  "The fenced code block holding POS in a subagent's message, read as
+Markdown without its bars, its positions the transcript's, or nil."
+  (let* ((tag (get-text-property pos 'romacs-agent-log-prose))
+         (beg (if (and (> pos (point-min)) (eq tag (get-text-property (1- pos) 'romacs-agent-log-prose)))
+                  (previous-single-property-change pos 'romacs-agent-log-prose nil (point-min))
+                pos))
+         (end (next-single-property-change pos 'romacs-agent-log-prose nil romacs-agent-log--end))
+         (pos (if (get-text-property pos 'romacs-agent-decor)
+                  (next-single-property-change pos 'romacs-agent-decor nil end)
+                pos)))
+    (pcase-let ((`(,text . ,pieces) (romacs-agent-log-links--mapped-source beg end)))
+      (when-let* ((at (romacs-agent-log-links--buf-to-clean pos pieces))
+                  (code (with-temp-buffer
+                          (insert text)
+                          (romacs-markdown-code-at (1+ at) (point-min) (point-max)))))
+        (cl-flet ((from (p) (romacs-agent-log-links--clean-to-buf (1- p) pieces))
+                  (to (p) (romacs-agent-log-links--clean-to-buf (1- p) pieces t)))
+          (let ((body (from (car (plist-get code :body)))))
+            (append (list :start (from (plist-get code :start)) :end (to (plist-get code :end))
+                          :body (cons body (max body (to (cdr (plist-get code :body)))))
+                          :lines (mapcar (pcase-lambda (`(,b . ,e)) (cons (from b) (to e)))
+                                         (plist-get code :lines)))
+                    code)))))))
+
 (defun romacs-agent-log--code-at (pos)
   "The fenced code block of the entry at POS that holds POS, as
 `romacs-markdown-code-at' gives it, or nil."
   (when (< pos romacs-agent-log--end)
-    (pcase-let ((`(,start . ,end) (romacs-agent-log--entry-at pos)))
-      (romacs-markdown-code-at pos start end))))
+    (if (get-text-property pos 'romacs-agent-log-prose)
+        (romacs-agent-log--prose-code-at pos)
+      (pcase-let ((`(,start . ,end) (romacs-agent-log--entry-at pos)))
+        (romacs-markdown-code-at pos start end)))))
 
 (defun romacs-agent-log-copy ()
   "Copy the code of the code block at point, without its fences; else

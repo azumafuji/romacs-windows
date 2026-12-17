@@ -59,9 +59,10 @@ where each piece is (CLEAN-BEG CLEAN-END BUF-BEG BUF-END)."
             (push (list clean-pos (+ clean-pos len) at next) pieces))
           (setq clean-pos (+ clean-pos len) at next)))
        (t
-        (let* ((next-d (or (text-property-not-all at end 'romacs-agent-decor nil) end))
-               (next-t (or (text-property-not-all at end 'romacs-agent-log-table nil) end))
-               (next (min next-d next-t))
+        ;; Stop at the next prefix.  Searching for tables to END on
+        ;; every decorated line rescans the rest of the reply.
+        (let* ((limit (next-single-property-change at 'romacs-agent-decor nil end))
+               (next (next-single-property-change at 'romacs-agent-log-table nil limit))
                (chunk (buffer-substring-no-properties at next))
                (len (length chunk)))
           (push chunk parts)

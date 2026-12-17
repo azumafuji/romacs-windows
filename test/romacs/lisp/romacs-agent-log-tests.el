@@ -669,13 +669,65 @@ IDS, `started' and `ended', units of SEQ starting and ending `t9'."
     (draw :type 'tool :state 'started :id "r" :name "Read" :parent "a")
     (draw :type 'tool :state 'completed :id "a" :output "done")
     (let ((text (romacs-agent-log-tests--transcript)))
-      (should (string-match-p "│ hello world\n│ next\n│   ◧ " text))
+      (should (string-match-p "│ hello world\n│ next \n│   ◧ " text))
       ;; Ended well: its row says its report's first line.
       (should (string-match-p "⑂ d · done\n" text)))
     ;; A background subagent's later word goes under its call still.
     (draw :type 'task :id "a" :state 'completed :summary "counted")
     (draw :type 'delta :text "root text")
     (should (string-match-p "│ · completed\n[^│]*root text" (romacs-agent-log-tests--transcript)))))
+
+(defun romacs-agent-log-tests--cut (text sizes)
+  "TEXT in pieces of SIZES, taken in turn."
+  (let ((at 0) (k 0) pieces)
+    (while (< at (length text))
+      (let ((to (min (length text) (+ at (nth (% k (length sizes)) sizes)))))
+        (push (substring text at to) pieces)
+        (setq at to k (1+ k))))
+    (nreverse pieces)))
+
+(defun romacs-agent-log-tests--subagent-copy (reply sizes depth needle)
+  "REPLY streamed in pieces of SIZES under a subagent DEPTH deep: the
+transcript, then what copying at NEEDLE puts on the kill ring."
+  (romacs-agent-log-tests--with
+    (draw :type 'tool :state 'started :id "a" :name "Agent" :input (romacs-agent-log-tests--input "description" "d"))
+    (when (= depth 2)
+      (draw :type 'tool :state 'started :id "b" :name "Agent" :parent "a"
+            :input (romacs-agent-log-tests--input "description" "inner")))
+    (let ((parent (if (= depth 2) "b" "a")))
+      (dolist (piece (romacs-agent-log-tests--cut reply sizes))
+        (draw :type 'delta :text piece :parent parent))
+      (draw :type 'message-end :parent parent))
+    (when (= depth 2) (draw :type 'tool :state 'completed :id "b" :parent "a" :output "ok"))
+    (draw :type 'tool :state 'completed :id "a" :output "done")
+    (goto-char (point-min))
+    (search-forward needle)
+    (goto-char (match-beginning 0))
+    (let ((kill-ring nil))
+      (romacs-agent-log-copy)
+      (list (romacs-agent-log-tests--transcript) (car kill-ring)))))
+
+(ert-deftest romacs-agent-log-subagent-code-copies-as-written ()
+  "A subagent's fenced code copies without its bars or call, blank lines
+kept, the same however its text streamed in."
+  (pcase-dolist (`(,reply ,needle ,code)
+                 '(("Report:\n\n```sh\nmake check\n```\nDone.\n" "make check" "make check\n")
+                   ("Report:\n\n````md\nText\n```sh\nmake\n```\nmore\n````\nDone.\n" "make\n" "Text\n```sh\nmake\n```\nmore\n")
+                   ("R:\n\n```py\na\n\n\nb\n```\n" "b\n" "a\n\n\nb\n")
+                   ("R:\n```py\nx = 1  \n\ty\t\n```\n" "y" "x = 1  \n\ty\t\n")))
+    (dolist (depth '(1 2))
+      (let ((whole (romacs-agent-log-tests--subagent-copy reply '(100000) depth needle)))
+        (should (equal (cadr whole) code))
+        (dolist (sizes '((1) (3 7)))
+          (should (equal (romacs-agent-log-tests--subagent-copy reply sizes depth needle) whole)))))))
+
+(ert-deftest romacs-agent-log-subagent-text-keeps-bars-and-blank-lines ()
+  "A subagent's text shows its bars and blank lines; its bars are
+decoration, left out of the entry's copy; none trails its message."
+  (pcase-let ((`(,text ,copy) (romacs-agent-log-tests--subagent-copy
+                               "\n\nR:\n\n```py\na\n\n\nb\n```\n\n\n" '(1) 1 "R:")))
+    (should (string-suffix-p "⑂ d · done\n│ R:\n\n│ ```py\n│ a\n\n\n│ b\n│ ```\n" text))
+    (should (equal copy "⑂ d · done\nR:\n\n```py\na\n\n\nb\n```"))))
 
 (ert-deftest romacs-agent-log-rule-is-drawn-by-each-window-showing-the-chat ()
   (romacs-agent-log-tests--with
