@@ -1,6 +1,9 @@
 //! Terminal session bindings, O(1) registry, single-buffer alternate screen
 //! switching, and incremental delta publication.
 
+mod poll;
+
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::coordinates::ByteOffset;
@@ -73,6 +76,7 @@ impl PendingEvents {
 pub(crate) struct TerminalBinding {
     pub(crate) buffer: Value,
     pub(crate) session: u64,
+    pub(super) order: u64,
     pub(crate) revision: Option<u64>,
     pub(crate) text_revision: Option<u64>,
     pub(crate) dormant: Option<DormantScreen>,
@@ -105,6 +109,7 @@ impl TerminalBinding {
         Self {
             buffer,
             session,
+            order: 0,
             revision: None,
             text_revision: None,
             dormant: None,
@@ -249,6 +254,10 @@ impl TerminalBinding {
 pub(crate) struct TerminalRegistry {
     pub(crate) bindings: Vec<TerminalBinding>,
     by_session: HashMap<u64, usize>,
+    // Registration order survives swap_remove. Session IDs need not be monotonic.
+    next_order: u64,
+    ready: BTreeSet<(u64, u64)>,
+    events: BTreeSet<(u64, u64)>,
     pub(crate) passthrough: Option<PassthroughConfig>,
 }
 
@@ -257,11 +266,10 @@ impl TerminalRegistry {
         self.bindings.is_empty()
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.bindings.len()
-    }
-
-    pub(crate) fn push(&mut self, binding: TerminalBinding) {
+    pub(crate) fn push(&mut self, mut binding: TerminalBinding) {
+        binding.order = self.next_order;
+        self.next_order += 1;
+        self.ready.insert((binding.order, binding.session));
         let index = self.bindings.len();
         self.by_session.insert(binding.session, index);
         self.bindings.push(binding);
@@ -276,16 +284,15 @@ impl TerminalRegistry {
     }
 
     pub(crate) fn remove_at(&mut self, index: usize) -> TerminalBinding {
-        let removed = self.bindings.remove(index);
-        self.by_session.clear();
-        for (i, binding) in self.bindings.iter().enumerate() {
-            self.by_session.insert(binding.session, i);
+        let removed = self.bindings.swap_remove(index);
+        self.by_session.remove(&removed.session);
+        if let Some(moved) = self.bindings.get(index) {
+            self.by_session.insert(moved.session, index);
         }
+        let key = (removed.order, removed.session);
+        self.ready.remove(&key);
+        self.events.remove(&key);
         removed
-    }
-
-    pub(crate) fn has_pending_events(&self) -> bool {
-        self.bindings.iter().any(TerminalBinding::has_events)
     }
 
     /// Resolve a marker's logical user buffer when its backing buffer is a
@@ -411,55 +418,6 @@ impl Vm {
             return Err("Invalid terminal geometry".into());
         }
         self.ui.with_terminal(|host| host.resize(session, columns, rows))?
-    }
-
-    /// Whether idle/background service work is needed, including hidden terminals.
-    pub fn has_terminals(&self) -> bool {
-        !self.terminal_bindings.is_empty()
-    }
-
-    /// Whether any terminal has undrained metadata events (title, cwd, bell, clipboard).
-    pub fn has_terminal_events(&self) -> bool {
-        self.terminal_bindings.has_pending_events()
-    }
-
-    /// Apply publications to their buffers; return whether a displayed buffer changed.
-    ///
-    /// # Errors
-    /// Returns an error if applying a publication to its buffer fails.
-    pub fn poll_terminal_output(&mut self) -> Result<bool, String> {
-        let Ok(ready) = self.ui.with_terminal(super::TerminalHost::changed_sessions) else {
-            return Ok(false);
-        };
-        if self.terminal_bindings.is_empty() {
-            return Ok(false);
-        }
-        self.ensure_windows()?;
-        let mut changed = false;
-        let mut index = 0;
-        while index < self.terminal_bindings.len() {
-            let binding = &self.terminal_bindings.bindings[index];
-            let (buffer, session) = (binding.buffer, binding.session);
-            if !self.live_buffer_value(buffer) {
-                self.close_terminal_binding(session)?;
-                changed |= self.buffer_text_is_displayed(buffer)?;
-                continue;
-            }
-            if binding.revision.is_none() || ready.contains(&session) {
-                let update = self.ui.with_terminal(|host| host.publication(session))??;
-                if self.apply_terminal_output(index, update)? {
-                    changed |= self.buffer_text_is_displayed(buffer)?;
-                }
-            }
-            if self.terminal_bindings.bindings[index].was_running
-                && !self.terminal_input_state(session).is_ok_and(|state| state.running)
-            {
-                self.terminal_bindings.bindings[index].note_exit();
-                changed |= self.buffer_text_is_displayed(buffer)?;
-            }
-            index += 1;
-        }
-        Ok(changed)
     }
 
     pub(crate) fn close_terminal_binding(&mut self, session: u64) -> Result<(), String> {

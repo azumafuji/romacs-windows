@@ -71,10 +71,11 @@ impl TerminalHost for Host {
     fn publication(&mut self, _: u64) -> Result<TerminalPublication, String> {
         let mut state = self.0.borrow_mut();
         state.publication_reads += 1;
-        if let Some(batch) = state.batch.take() {
-            return Ok(TerminalPublication::Delta(Box::new(batch)));
+        let batch = state.batch.take().unwrap_or_else(|| state.screen.to_batch());
+        if !state.screen.input.running && state.published.last().is_some_and(|&(rev, ok)| ok && rev >= batch.revision) {
+            return Ok(TerminalPublication::Disconnected);
         }
-        Ok(TerminalPublication::Delta(Box::new(state.screen.to_batch())))
+        Ok(TerminalPublication::Delta(Box::new(batch)))
     }
     fn published(&mut self, _: u64, revision: u64, applied: bool) -> Result<(), String> {
         self.0.borrow_mut().published.push((revision, applied));
@@ -1281,8 +1282,8 @@ fn silent_exit_and_hidden_ranges_are_exposed_to_lisp() {
     assert_eq!(hidden, "((7 . 13))", "SGR_8_HIDDEN_SPANS_REACH_TERM_STATE");
     let _ = vm.eval_source("(romacs--term-drain-events)").unwrap();
     assert!(!vm.has_terminal_events());
-    // Silent process exit with no grid delta still emits `:exited t' once.
-    state.borrow_mut().screen.input.running = false;
+    // Like Service::mark_gone, notify the owner without publishing a grid delta.
+    { let mut s = state.borrow_mut(); (s.screen.input.running, s.pending) = (false, true); }
     vm.poll_terminal_output().unwrap();
     assert!(vm.has_terminal_events(), "SILENT_EXIT_QUEUES_TERMINAL_EVENT");
     let drained = eval(&mut vm, "(romacs--term-drain-events)");

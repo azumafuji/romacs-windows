@@ -405,6 +405,9 @@ impl Vm {
         let index = value.object_index()?;
         self.replace_killed_buffer(value)?;
         self.detach_buffer_referrers(value, index)?;
+        if let Some(session) = self.buffer_state(value)?.terminal {
+            self.terminal_bindings.schedule(session);
+        }
         // GNU kill-buffer resets ordinary locals but retains the visited filename.
         // Reuse the native per-buffer storage without retaining other locals:
         // the buffer's own Lisp locals go with it, and no other's are touched.

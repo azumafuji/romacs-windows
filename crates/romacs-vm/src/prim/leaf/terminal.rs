@@ -280,10 +280,7 @@ impl Leaf<'_> {
 
     pub(crate) fn terminal_drain_events(&mut self) -> Value {
         let mut drained = Vec::new();
-        for binding in &mut self.vm.terminal_bindings.bindings {
-            if !binding.has_events() {
-                continue;
-            }
+        while let Some(binding) = self.vm.terminal_bindings.next_event() {
             let ev = std::mem::take(&mut binding.events);
             drained.push((
                 binding.buffer,

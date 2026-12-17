@@ -109,6 +109,7 @@ pub trait TerminalHost {
     fn input_state(&mut self, session: u64) -> Result<TerminalInputState, String>;
 
     /// Drain session identities whose native state changed since the last pass.
+    /// Include first output, attachment failures and exits even without a grid delta.
     fn changed_sessions(&mut self) -> Vec<u64>;
 
     /// Read SESSION's next publication, if any.

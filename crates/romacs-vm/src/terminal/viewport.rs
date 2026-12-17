@@ -1,5 +1,7 @@
 //! Terminal window geometry reconciliation, follower tracking, and saved views.
 
+use std::collections::BTreeMap;
+
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
 use crate::{Value, Vm};
@@ -31,15 +33,20 @@ impl Vm {
         self.terminal_windows_for(primary, indirect)
     }
 
-    fn terminal_windows_for(&self, primary: Value, indirect: &[Value]) -> crate::Result<Vec<Value>> {
+    fn terminal_frame_leaves(&self) -> crate::Result<Vec<Value>> {
         let mut windows = Vec::new();
-        for frame in self.frames() {
+        for frame in self.frame_list() {
             if let Ok(frame) = self.frame(frame)
                 && frame.live
             {
                 self.window_leaves(frame.root, &mut windows)?;
             }
         }
+        Ok(windows)
+    }
+
+    fn terminal_windows_for(&self, primary: Value, indirect: &[Value]) -> crate::Result<Vec<Value>> {
+        let mut windows = self.terminal_frame_leaves()?;
         windows.retain(|&w| {
             self.window(w)
                 .is_ok_and(|win| win.buffer == primary || indirect.contains(&win.buffer))
@@ -177,6 +184,23 @@ impl Vm {
         Ok(())
     }
 
+    /// Keep window-tree order within each terminal, and creation order across terminals.
+    fn shown_terminals(&self, leaves: Vec<Value>) -> crate::Result<BTreeMap<(u64, usize), Vec<Value>>> {
+        let mut shown = BTreeMap::new();
+        for window in leaves {
+            let buffer = self.window(window)?.buffer;
+            if let Some(session) = self.buffer_state_if(buffer).and_then(|state| state.terminal)
+                && let Some(index) = self.terminal_bindings.index_of_session(session)
+            {
+                let binding = &self.terminal_bindings.bindings[index];
+                if binding.buffer == buffer {
+                    shown.entry((binding.order, index)).or_insert_with(Vec::new).push(window);
+                }
+            }
+        }
+        Ok(shown)
+    }
+
     /// Reconcile every visible terminal's PTY size against its controlling window's
     /// stable body and keep following viewports pinned to the cursor row.
     pub(crate) fn reconcile_terminal_geometry(&mut self) -> Result<(), String> {
@@ -185,14 +209,8 @@ impl Vm {
         }
         let leaves = self.leaf_windows()?;
         let selected = self.selected_window_value()?;
-        for index in 0..self.terminal_bindings.len() {
+        for ((_, index), showing) in self.shown_terminals(leaves)? {
             let buffer = self.terminal_bindings.bindings[index].buffer;
-            let mut showing = Vec::new();
-            for &w in &leaves {
-                if self.window(w)?.buffer == buffer {
-                    showing.push(w);
-                }
-            }
             let Some(control) = self.controlling_window(buffer, &showing)? else { continue };
             if let Some((columns, rows)) = self.stable_window_body(control)? {
                 let b = &self.terminal_bindings.bindings[index];
@@ -258,7 +276,7 @@ impl Vm {
             return Ok(());
         }
         let selected = self.selected_window_value()?;
-        for index in 0..self.terminal_bindings.len() {
+        for ((_, index), showing) in self.shown_terminals(self.terminal_frame_leaves()?)? {
             let b = &self.terminal_bindings.bindings[index];
             if b.revision.is_none() || b.alternate {
                 continue;
@@ -270,7 +288,7 @@ impl Vm {
                 }
                 _ => continue,
             };
-            for w in self.terminal_windows(buffer)? {
+            for w in showing {
                 if self.terminal_bindings.bindings[index].away.contains(&w) {
                     continue;
                 }
