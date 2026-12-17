@@ -1462,15 +1462,7 @@ the kill ring, the \\[delete-matching-lines] command is faster."
 	     (isearch-no-upper-case-p regexp t)
 	   case-fold-search)))
     (save-excursion
-      (while (and (< (point) rend)
-		  (re-search-forward regexp rend t))
-        (unless (zerop count)
-          (setq last-command 'kill-region))
-	(kill-region (save-excursion (goto-char (match-beginning 0))
-                                     (forward-line 0)
-                                     (point))
-                     (progn (forward-line 1) (point)))
-        (setq count (1+ count))))
+      (setq count (replace--kill-lines-run regexp rend)))
     (set-marker rend nil)
     (when interactive (message (ngettext "Killed %d matching line"
 					 "Killed %d matching lines"
@@ -1522,21 +1514,268 @@ interactively, also print the number."
 	     (isearch-no-upper-case-p regexp t)
 	   case-fold-search)))
     (save-excursion
-      (while (and (< (point) rend)
-		  (re-search-forward regexp rend t))
-	(unless (zerop count)
-          (setq last-command 'kill-region))
-	(copy-region-as-kill (save-excursion (goto-char (match-beginning 0))
-                                             (forward-line 0)
-                                             (point))
-                             (progn (forward-line 1) (point)))
-        (setq count (1+ count))))
+      (setq count (replace--copy-lines-run regexp rend)))
     (set-marker rend nil)
     (when interactive (message (ngettext "Copied %d matching line"
 					 "Copied %d matching lines"
 					 count)
 			       count))
     count))
+
+(defun replace--unwritten-p (symbol)
+  "Return non-nil if SYMBOL is unchanged since world restore."
+  (and (fboundp 'romacs--written-p)
+       (not (romacs--written-p symbol))))
+
+(defun replace--ordinary-cut-function-p ()
+  "Return non-nil if `interprogram-cut-function' is a known safe built-in."
+  (or (null interprogram-cut-function)
+      (and (eq interprogram-cut-function 'romacs-clipboard-select-text)
+           (replace--unwritten-p 'romacs-clipboard-select-text)
+           (replace--unwritten-p 'romacs--clipboard-set)
+           (or (not (fboundp 'get-variable-watchers))
+               (null (get-variable-watchers 'romacs-clipboard-last-text))))
+      (and noninteractive
+           (null window-system)
+           (eq interprogram-cut-function #'gui-select-text)
+           (null (bound-and-true-p next-selection-coding-system))
+           (replace--unwritten-p 'gui-select-text)
+           (replace--unwritten-p 'gui-set-selection)
+           (replace--unwritten-p 'gui-backend-set-selection)
+           (replace--unwritten-p 'gui--set-last-clipboard-selection)
+           (replace--unwritten-p 'gui--set-last-primary-selection)
+           (or (not (fboundp 'get-variable-watchers))
+               (not (or (get-variable-watchers 'saved-region-selection)
+                        (get-variable-watchers 'gui--last-selected-text-clipboard)
+                        (get-variable-watchers 'gui--last-selected-text-primary)
+                        (get-variable-watchers 'gui-last-cut-in-clipboard)
+                        (get-variable-watchers 'gui-last-cut-in-primary)))))))
+
+(defun replace--plain-substring-filter-p ()
+  "Return non-nil if `filter-buffer-substring' is the unmodified default."
+  (and (eq filter-buffer-substring-function #'buffer-substring--filter)
+       (null (and (boundp 'filter-buffer-substring-functions)
+                  (symbol-value 'filter-buffer-substring-functions)))
+       (replace--unwritten-p 'filter-buffer-substring)
+       (replace--unwritten-p 'buffer-substring--filter)))
+
+(defun replace--batch-kill-p (copy-p)
+  "Return non-nil if bulk matching-line copy/kill may batch kill-ring updates.
+COPY-P is non-nil for `copy-matching-lines', nil for `kill-matching-lines'."
+  (and (null kill-transform-function)
+       (null kill-append-merge-undo)
+       (null save-interprogram-paste-before-kill)
+       (or copy-p inhibit-modification-hooks
+           (and (null before-change-functions) (null after-change-functions)))
+       (replace--plain-substring-filter-p)
+       (replace--unwritten-p 'copy-region-as-kill)
+       (or copy-p (replace--unwritten-p 'kill-region))
+       (replace--unwritten-p 'kill-new)
+       (replace--unwritten-p 'kill-append)
+       (or (not (fboundp 'menu-bar-update-yank-menu))
+           (replace--unwritten-p 'menu-bar-update-yank-menu))
+       (replace--ordinary-cut-function-p)
+       (or (not (fboundp 'get-variable-watchers))
+           (not (or (get-variable-watchers 'kill-ring)
+                    (get-variable-watchers 'kill-ring-yank-pointer)
+                    (get-variable-watchers 'last-command)
+                    (get-variable-watchers 'this-command)
+                    (get-variable-watchers 'deactivate-mark))))))
+
+(defun replace--replay-killed-pieces (pieces appending)
+  "Commit PIECES one by one via `kill-new' and `kill-append'.
+APPENDING non-nil means the first piece appends to the latest kill."
+  (let ((first (not appending)))
+    (dolist (piece pieces)
+      (if first
+          (progn (kill-new piece) (setq first nil))
+        (kill-append piece nil)))))
+
+(defun replace--commit-killed-pieces (pieces appending)
+  "Commit non-empty list PIECES to the kill ring in one pass when safe.
+APPENDING non-nil means the first piece appends to the latest kill."
+  (if (null (cdr pieces))
+      (if appending
+          (kill-append (car pieces) nil)
+        (kill-new (car pieces)))
+    (let ((cur (and appending (car kill-ring))))
+      (if (and cur (> (length cur) 0)
+               (get-text-property 0 'yank-handler cur))
+          (replace--replay-killed-pieces pieces t)
+        (let ((combined (mapconcat #'identity pieces "")))
+          (cond
+           ((and (or (not appending) (null cur) (zerop (length cur)))
+                 (> (length combined) 0)
+                 (get-text-property 0 'yank-handler combined))
+            (replace--replay-killed-pieces pieces appending))
+           (appending
+            (kill-append combined nil))
+           ((and kill-do-not-save-duplicates kill-ring
+                 (equal-including-properties (car pieces) (car kill-ring)))
+            (kill-new combined t))
+           ((and kill-do-not-save-duplicates kill-ring
+                 (equal-including-properties combined (car kill-ring)))
+            (let ((kill-do-not-save-duplicates nil))
+              (kill-new combined)))
+           (t
+            (kill-new combined))))))))
+
+(defun replace--finish-killed-pieces (pieces appending set-this-cmd set-deact)
+  "Commit reversed PIECES and update `this-command' and `deactivate-mark'."
+  (when pieces
+    (replace--commit-killed-pieces (nreverse pieces) appending))
+  (when set-this-cmd (setq this-command 'kill-region))
+  (when set-deact (setq deactivate-mark t)))
+
+(defun replace--matching-lines-loop (regexp rend delete-p &optional count)
+  "Run the unbatched matching-line loop for REGEXP from point to REND.
+DELETE-P non-nil runs `kill-region'; nil runs `copy-region-as-kill'.
+Optional COUNT is the number of matches already processed."
+  (let ((count (or count 0))
+        (fn (if delete-p #'kill-region #'copy-region-as-kill)))
+    (while (and (< (point) rend)
+                (re-search-forward regexp rend t))
+      (unless (zerop count)
+        (setq last-command 'kill-region))
+      (funcall fn
+               (save-excursion (goto-char (match-beginning 0))
+                               (forward-line 0)
+                               (point))
+               (progn (forward-line 1) (point)))
+      (setq count (1+ count)))
+    count))
+
+(defun replace--copy-lines-run (regexp rend)
+  "Copy lines matching REGEXP from point to REND; return the count."
+  (if (not (replace--batch-kill-p t))
+      (replace--matching-lines-loop regexp rend nil)
+    (let ((count 0)
+          (appending (eq last-command 'kill-region))
+          pieces)
+      (unwind-protect
+          (while (and (< (point) rend) (re-search-forward regexp rend t))
+            (unless (zerop count)
+              (setq last-command 'kill-region))
+            (let ((beg (save-excursion
+                         (goto-char (match-beginning 0))
+                         (forward-line 0)
+                         (point))))
+              (forward-line 1)
+              (push (buffer-substring beg (point)) pieces))
+            (setq count (1+ count)))
+        (replace--finish-killed-pieces pieces appending nil (> count 0)))
+      count)))
+
+(defun replace--extract-and-aim-spans (spans pieces)
+  "Push substrings for SPANS from index 1 onto PIECES, aiming points at starts."
+  (let ((i 3)
+        (len (length spans))
+        (gone 0))
+    (while (< i len)
+      (let* ((start (aref spans i))
+             (end (aref spans (1+ i)))
+             (orig-start (+ start gone))
+             (orig-end (+ end gone)))
+        (push (buffer-substring orig-start orig-end) pieces)
+        (aset spans (+ i 2) start)
+        (setq gone (+ gone (- end start))
+              i (+ i 3))))
+    pieces))
+
+(defun replace--kill-lines-rest (plan piece0 appending)
+  "Kill PLAN's spans after the first under one change notice.
+PIECE0 is the already-deleted first span's text; APPENDING says whether
+it appends to the latest kill.  Return the total count, or nil when a
+hook changed the buffer, cover or batch eligibility so Lisp must continue."
+  (let* ((spans (aref plan 0))
+         (cover (romacs--line-events-check spans 1 nil))
+         (pieces (list piece0))
+         (outcome nil)
+         (done nil))
+    (when (consp cover)
+      (let ((state (list (buffer-chars-modified-tick) (point-min) (point-max))))
+        (unwind-protect
+            (progn
+              (condition-case err
+                  (combine-change-calls (car cover) (cdr cover)
+                    (if (not (and (buffer-modified-p)
+                                  (replace--batch-kill-p nil)
+                                  (equal state (list (buffer-chars-modified-tick)
+                                                     (point-min) (point-max)))
+                                  (equal cover (romacs--line-events-check spans 1 nil))))
+                        (setq outcome 'changed)
+                      (setq pieces (replace--extract-and-aim-spans spans pieces)
+                            outcome 'applied)
+                      (replace--delete-line-spans spans)
+                      (replace--set-line-match (aref plan 3))))
+                (error (unless (and (eq outcome 'changed)
+                                    (equal (cdr err)
+                                           '("Modifications outside the announced region")))
+                         (signal (car err) (cdr err)))))
+              (setq done t))
+          (unless done
+            (let ((inhibit-quit t))
+              (when (eq outcome 'applied)
+                (setq last-command 'kill-region))
+              (replace--finish-killed-pieces
+               (if (eq outcome 'applied) pieces (list piece0))
+               appending t t)))))
+      (when (eq outcome 'applied)
+        (when (aref plan 4) (replace--set-line-match (aref plan 3)))
+        (setq last-command 'kill-region)
+        (replace--finish-killed-pieces pieces appending t t)
+        (aref plan 1)))))
+
+(defun replace--kill-lines-native (plan regexp rend)
+  "Apply PLAN for `kill-matching-lines', falling back on hook changes.
+Return the total count of killed matching lines."
+  (let ((spans (aref plan 0))
+        (count (aref plan 1)))
+    (if (zerop count)
+        (progn (replace--set-line-match (aref plan 3))
+               0)
+      (let* ((appending (eq last-command 'kill-region))
+             (beg (aref spans 0))
+             (end (aref spans 1))
+             (length (- end beg))
+             (piece0 nil)
+             (done-count nil))
+        (replace--set-line-match (aref plan 2))
+        (let* ((inhibit-quit t)
+               (state (list (+ (buffer-modified-tick) 1 (logb length))
+                            (point-min) (- (point-max) length)
+                            beg)))
+          (goto-char end)
+          (setq piece0 (save-excursion
+                         (goto-char beg)
+                         (delete-and-extract-region beg end)))
+          (when (and (buffer-modified-p)
+                     (replace--batch-kill-p nil)
+                     (equal state (list (buffer-chars-modified-tick)
+                                        (point-min) (point-max) (point))))
+            (if (= (length spans) 3)
+                (progn
+                  (when (aref plan 4) (replace--set-line-match (aref plan 3)))
+                  (replace--finish-killed-pieces (list piece0) appending t t)
+                  (setq done-count 1))
+              (setq done-count (replace--kill-lines-rest plan piece0 appending)))))
+        (or done-count
+            (progn
+              (replace--finish-killed-pieces (list piece0) appending t t)
+              (replace--matching-lines-loop regexp rend t 1)))))))
+
+(defun replace--kill-lines-run (regexp rend)
+  "Kill lines matching REGEXP from point to REND; return the count."
+  (if (not (replace--batch-kill-p nil))
+      (replace--matching-lines-loop regexp rend t)
+    (let* ((plan (replace--line-plan regexp 'flush (point) nil rend))
+           (spans (and plan (aref plan 0))))
+      (if (and plan
+               (= (* (aref plan 1) 3) (length spans))
+               (or (zerop (aref plan 1))
+                   (consp (romacs--line-events-check spans 0 nil))))
+          (replace--kill-lines-native plan regexp rend)
+        (replace--matching-lines-loop regexp rend t)))))
 
 (defun replace--flush-lines-loop (regexp rend count)
   "Run `flush-lines'' loop for REGEXP from point to REND.

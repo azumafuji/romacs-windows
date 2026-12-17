@@ -1,0 +1,5 @@
+## Observable by a package
+
+| # | mechanism | GNU | romacs | why |
+|---|---|---|---|---|
+| VM2-MATCHING-LINES1 | Kill-ring updates in `copy-matching-lines` and `kill-matching-lines` | Each matching span updates the kill ring and can write the growing result to the clipboard. Each deletion has its own change notifications and undo entries. | With the standard substring filter and eligible clipboard and kill functions, Romacs accumulates pieces and publishes the joined result once. Active before-change or after-change hooks require per-match deletion. The native deletion plan treats the first deletion separately and groups the rest under `combine-change-calls`, with the notification and selective undo behavior of VM2-LINE-PLANS1. Custom clipboard functions, substring filters or kill transformations select the per-match path. | Repeatedly copying the growing prefix takes quadratic work. See `test/romacs/lisp/replace-matching-lines-tests.el`. | <!-- symbols: kill-matching-lines, copy-matching-lines, replace--batch-kill-p, replace--kill-lines-rest -->
