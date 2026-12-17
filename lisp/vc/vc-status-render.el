@@ -172,7 +172,7 @@
 ;;;; Header line (persistent, zero key hints)
 
 (defun vc-status-render-tree-summary-data (data)
-  "Compute working-tree summary counts of DATA as (:count :conflicts :added :deleted).
+  "Return counts for DATA as (:count :conflicts :added :deleted).
 Return nil when DATA is nil."
   (when data
     (let* ((files (plist-get data :files))
