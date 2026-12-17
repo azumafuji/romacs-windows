@@ -474,6 +474,12 @@ A session that takes its own after the chain's sets it to them
 Preloaded so batch invocations avoid compiling the top-level wrapper form
 on every process start."
   (catch 'top-level
+    ;; The host moves startup switches ahead of the actions, as sort_args does.
+    (while (member (car args) '("--no-site-file" "-no-site-file"
+                                "--no-x-resources" "-no-x-resources"))
+      (if (member (pop args) '("--no-site-file" "-no-site-file"))
+          (setq site-run-file nil)
+        (setq inhibit-x-resources t)))
     (setq command-line-args (cons (expand-file-name invocation-name invocation-directory) (copy-sequence args))
           command-line-default-directory default-directory)
     (if quick

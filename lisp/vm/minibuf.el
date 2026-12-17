@@ -90,18 +90,18 @@ Romacs's `global-map' and `esc-map' before subr.el can define them."
 
 (defun romacs--minibuf-enter-check ()
   "What read_minibuf (minibuf.c:573) does before its first binding: bind
-the stand-in keys (`romacs--minibuf-bind-keys'), refuse a recursive read
-unless `enable-recursive-minibuffers', and signal end of file where there
-is no input to read."
+the stand-in keys (`romacs--minibuf-bind-keys') and refuse a recursive read
+unless `enable-recursive-minibuffers'.  Non-nil when the read takes a line
+of batch input instead of running the minibuffer."
   (romacs--minibuf-bind-keys)
   (when (and (> romacs--minibuf-level 0) (not enable-recursive-minibuffers))
     (if (eq (selected-window) (minibuffer-window))
         (signal 'user-error '("Command attempted to use minibuffer while in minibuffer"))
       (throw 'exit "Command attempted to use minibuffer while in minibuffer")))
   ;; Outside a keyboard macro, batch GNU reads stdin (minibuf.c:653).
-  ;; Without a host keyboard, report the same error as GNU at EOF.
-  (unless (or executing-kbd-macro (romacs--host-input-p))
-    (signal 'end-of-file '("Error reading from stdin"))))
+  ;; Without a host keyboard, so does Romacs: the VM's batch input, or end
+  ;; of file where none is attached (`romacs--batch-read-line').
+  (not (or executing-kbd-macro (romacs--host-input-p))))
 
 (defun romacs--minibuf-shown-p (window)
   "Whether WINDOW is live on a frame shown with all its ancestors."
@@ -250,8 +250,14 @@ File completion uses `lambda' for this read and nil for a nested read."
 
 (defun romacs--read-minibuf (prompt keymap initial pos histvar default inherit)
   "minibuf.c read_minibuf (minibuf.c:573) after its argument checks.
-INHERIT is INHERIT-INPUT-METHOD."
-  (romacs--minibuf-enter-check)
+INHERIT is INHERIT-INPUT-METHOD.  A batch read takes a line of input
+with no minibuffer and no history (read_minibuf_noninteractive)."
+  (if (romacs--minibuf-enter-check)
+      (romacs--batch-read-line prompt)
+    (romacs--minibuf-edit prompt keymap initial pos histvar default inherit)))
+
+(defun romacs--minibuf-edit (prompt keymap initial pos histvar default inherit)
+  "The minibuffer's recursive edit for `romacs--read-minibuf'."
   ;; This whole file is compiled as one form, before its defvars run.
   (let* ((outer-prefix current-prefix-arg)
          (outer-default minibuffer-default)

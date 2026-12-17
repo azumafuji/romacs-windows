@@ -30,7 +30,7 @@ fn debugger_line_after(name: &str, setup: &str, body: &str) -> String {
     let mut child = Command::new(installed::romacs())
         .args(["-Q", "--batch", "-l"]).arg(dir.join("busy.el")).current_dir(&dir)
         .env("HOME", &dir).env("MARK", &dir)
-        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let start = Instant::now();
     while !dir.join("busy").exists() {
         assert!(start.elapsed() < Duration::from_mins(1), "{name}: the session never began");
@@ -52,6 +52,11 @@ fn debugger_line_after(name: &str, setup: &str, body: &str) -> String {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(status.success(), "{name}: {status}: {out}");
     out.trim().to_owned()
+}
+
+#[test]
+fn sigusr2_interrupts_a_silent_input_pipe() {
+    assert_eq!(debugger_line("stdin", r#"(read-string "ready ")"#), "ready DEBUGGER (error (quit))");
 }
 
 #[test]

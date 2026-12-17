@@ -29,14 +29,16 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// `--batch ROMACS_LISP_DIRECTORY [--init-file FILE]` runs the forms on stdin
-/// over Romacs's own Lisp; any other `--batch` command line is GNU's
-/// ([`run_emacs`]). QUICK is a `-Q` before `--batch`, STORE a
-/// `--world-store` before it.
-pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
-    let own = matches!(args.as_slice(), [dir] | [dir, _, _] if std::path::Path::new(dir).is_dir())
-        && (args.len() == 1 || args[1] == "--init-file");
-    if !own { return run_emacs(args, quick, store); }
+/// Whether ARGS, all of a command line after `--batch` with nothing before
+/// it, ask for Romacs's own batch session: `ROMACS_LISP_DIRECTORY
+/// [--init-file FILE]`.
+pub fn own(args: &[String]) -> bool {
+    matches!(args, [dir] | [dir, _, _] if std::path::Path::new(dir).is_dir())
+        && (args.len() == 1 || args[1] == "--init-file")
+}
+
+/// Run stdin forms over Romacs's own Lisp with the arguments matched by [`own`].
+pub fn run_forms(args: &[String]) -> Result<(), String> {
     let init = args.get(2).map(PathBuf::from);
     let root = PathBuf::from(&args[0]).canonicalize().map_err(|error| error.to_string())?;
     let mut source = String::new();
@@ -86,13 +88,15 @@ pub(super) fn attach_cells(vm: &mut Vm) {
 /// depth 0 (keyboard.c `command_loop`) under its own catch, as GNU's batch
 /// does: a throw out of that loop ends the session normally. The VM up to
 /// the chain's end is the batch world's ([`boot`]).
-fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
+pub fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
     let store = batch_store(store, |name| std::env::var_os(name));
-    let (quick, args) = command_line_options(args, quick);
     configure_compiled_lisp(store.as_deref(), false, None);
     super::spawn_evaluator(move || -> Result<(), String> {
         let mut vm = boot(store, false)?;
         attach_cells(&mut vm);
+        // The minibuffer reads piped stdin as GNU's batch does; a terminal
+        // stays unread, so a launch with nothing piped in never waits on it.
+        vm.set_batch_input(romacs_vm::BatchInput::stdin());
         // Pages for agents and tests, headless; the helper starts at the
         // first page. The session ends by `exit', which drops nothing, so
         // its hook ends the helper.
@@ -569,23 +573,6 @@ fn build(world: &World, dir: &Path) -> Result<usize, String> {
         let events = serde_json::json!({"lisp_errors": super::startup::noted_lisp_errors(&mut vm)?});
         Ok((vm, (), events))
     })
-}
-
-/// The leading options startup.el `command-line' consumes before
-/// `command-line-1' (startup.el:1375-1440), as far as a batch session
-/// heeds them: whether one was -Q, and the rest.
-fn command_line_options(args: Vec<String>, mut quick: bool) -> (bool, Vec<String>) {
-    let mut rest = args.into_iter().peekable();
-    while let Some(arg) = rest.peek() {
-        match arg.as_str() {
-            "-Q" | "-quick" | "--quick" => quick = true,
-            "-q" | "-no-init-file" | "--no-init-file" | "-no-site-file" | "--no-site-file"
-            | "-no-x-resources" | "--no-x-resources" => {}
-            _ => break,
-        }
-        rest.next();
-    }
-    (quick, rest.collect())
 }
 
 #[cfg(test)]

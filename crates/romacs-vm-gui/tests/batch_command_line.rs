@@ -77,7 +77,40 @@ fn cases(lib: &Path) -> Vec<Case> {
         case(&["-Q", "--batch", "--eval", "(let ((print-escape-nonascii t)) (prin1 \"\\303\") (princ \"\\303\"))"], false),
         // An error in a loaded file reports and exits 255.
         case(&["-Q", "--batch", "-l", &bad], true),
+        // Actions before --batch run first, in order, as GNU's sort_args
+        // keeps them; -Q on either side still applies.
+        case(&["--eval", "(princ \"a\")", "--batch", "-Q", "--eval", "(princ \"b\")"], false),
+        case(&["--eval", "(kill-emacs 3)", "-Q", "--batch"], false),
+        case(&["-Q", "-L", &lib, "-l", "t-batch", "--batch", "-f", "t-batch", "one"], false),
+        case(&["--eval", "(princ \"a\")", "--batch", "--eval", "(princ (list init-file-user site-run-file))", "-Q"], false),
+        case(&["-batch", "--eval", "(princ site-run-file)", "-batch", "--no-site-file"], false),
+        case(&["-batch", "--eval", "(princ site-run-file)", "--batch", "--no-site-file"], true),
+        case(&["--no-x-resources", "--batch", "--eval", "(princ inhibit-x-resources)"], false),
+        case(&["--batch", "--title", "-Q", "--eval", "(princ 42)"], false),
+        case(&["--batch", "--title", "--version", "--eval", "(princ 42)"], false),
+        // A missing operand anywhere fails with status 1 before anything runs.
+        case(&["--eval", "(princ 1)", "--batch", "-L"], false),
+        case(&["--batch", "--eval"], false),
     ]
+}
+
+/// Exercise the real stdin attachment, including a second line already
+/// buffered by the first prompt. Closing stdin discards the third answer.
+#[test]
+fn prompts_across_batch_share_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui"))
+        .current_dir(dir.path()).env("HOME", dir.path()).env("XDG_CACHE_HOME", dir.path())
+        .args(["-Q", "--eval", r#"(princ (read-string "Name? "))"#,
+               "--batch", "--eval", "(princ (read))", "--eval", "(file--close-stream 'stdin)",
+               "--eval", r#"(princ (condition-case nil (read-string "") (end-of-file 'eof)))"#])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"Ada\n(1 2)\nunused\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"Name? AdaLisp expression: (1 2)eof");
 }
 
 /// BINARY with ARGS in DIR, its HOME; a Romacs session from a world (DIR's

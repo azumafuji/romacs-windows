@@ -1,0 +1,1 @@
+Batch Lisp receives ordered init switches and reads piped lines through romacs--batch-read-line.

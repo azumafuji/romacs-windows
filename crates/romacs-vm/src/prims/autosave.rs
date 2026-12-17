@@ -169,6 +169,8 @@ defsubr! { name = "file--close-stream", gnu = "fileio.c:6620", effect = Global,
 fn file_close_stream(cx, stream: Value) {
     let fd = standard_stream(cx, stream)?;
     flush(fd);
-    let _ = crate::host::close_standard_stream(fd);
+    if crate::host::close_standard_stream(fd).is_ok() && fd == libc::STDIN_FILENO {
+        cx.vm_mut().batch_stdin_closed();
+    }
     Ok(Value::NIL)
 }}

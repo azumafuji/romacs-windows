@@ -24,8 +24,9 @@
 //! handled by minibuf.el. While `executing-kbd-macro` is non-nil the
 //! command loop (prims/keyboard.rs) reads `unread-command-events` and then the
 //! macro, GNU's batch prompt regime (`execute-kbd-macro`, ert-x.el
-//! `ert-simulate-keys`); with a host keyboard it reads that; otherwise Romacs
-//! behaves as batch GNU with an empty stdin (minibuf.c:659):
+//! `ert-simulate-keys`); with a host keyboard it reads that; otherwise it
+//! reads a line of the VM's batch input as batch GNU reads stdin
+//! (minibuf.c:659, `batch_input.rs`), and with none attached signals
 //! `(end-of-file "Error reading from stdin")`.
 use super::{Fault, Leaf, Next, Step, Then, Value, leaf};
 

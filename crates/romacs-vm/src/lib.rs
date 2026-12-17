@@ -65,6 +65,8 @@ use interpreted_closure::{CaptureBinding, CaptureLayout, CaptureSlot};
 mod cell_pairs;
 mod oclosure;
 mod host_input;
+mod batch_input;
+pub use batch_input::BatchInput;
 mod typing;
 pub use typing::{KeyOutcome, Outcome, SubmittedFrame, TypingPicture, Unattributed};
 pub use display::{DisplayAcceptance, Staleness};

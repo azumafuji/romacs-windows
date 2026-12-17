@@ -33,10 +33,10 @@ pub fn selected(argv: &[String]) -> bool {
     let mut remaining = argv.iter();
     while let Some(arg) = remaining.next() {
         match arg.as_str() {
-            "--" | "--batch" => break,
+            "--" | "--batch" | "-batch" => break,
             "--server" => return true,
             flag if flag.starts_with("--server=") => return true,
-            flag if VALUED.contains(&flag) || crate::startup::StartupOption::parse(flag).is_some() => {
+            flag if VALUED.contains(&flag) || crate::startup::StartupOption::takes_operand(flag) => {
                 remaining.next();
             }
             _ => {}
@@ -610,6 +610,9 @@ mod tests {
 
     #[test]
     fn only_a_server_option_selects_the_client() {
+        assert!(!selected(&args(&["--file", "--server=work", "--batch"])));
+        assert!(!selected(&args(&["-L", "--server", "--batch"])));
+        assert!(!selected(&args(&["-batch", "--server"])));
         assert!(!selected(&args(&["-q", "--", "--server"])));
         assert!(!selected(&args(&["--eval", "--server=literal"])));
         assert!(selected(&args(&["-Q", "--server", "work"])));

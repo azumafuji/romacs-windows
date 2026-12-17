@@ -79,13 +79,20 @@ for arg in "$@"; do
     if "$value"; then value=false; continue; fi
     case "$arg" in
         --) break ;;
-        --help|--help-all|--version|--batch) exec "$bin" "$@" ;;
+        --help|--help-all|--version|--batch|-batch) exec "$bin" "$@" ;;
         --server|--server=*) export ROMACS_BUILD_WATCH="$bin"; exec "$bin" "$@" ;;
         --world-build|--world-reset|--world-reset=all) server=off ;;
         --wayland) server=off; value=true ;;
         -q|-no-init-file|--no-init-file|--no-init|-Q|-quick|--quick) fresh=true ;;
         -l|-load|--load|-f|-funcall|--funcall|-e|-eval|--eval|-execute|--execute|\
-        --restore|--geometry|--world-store|--gc-floor) value=true ;;
+        -bw|-NSAutoLaunch|-L|-directory|--directory|-insert|--insert|-file|--file|-find-file|--find-file|\
+        -visit|--visit|-d|-display|-name|-title|-T|-fn|-font|-ib|-g|-lsp|-geometry|-fg|\
+        -foreground|-bg|-background|-ms|-xrm|-cr|-bd|--border-width|--display|--name|--title|\
+        --font|--internal-border|--geometry|--foreground-color|--background-color|\
+        --mouse-color|--xrm|--cursor-color|--line-spacing|--border-color|--smid|--parent-id|\
+        -NXAutoLaunch|-NSHost|-_NSMachLaunch|-MachLaunch|-NXOpen|-NSOpen|-NXOpenTemp|\
+        -NSOpenTemp|-GSFilePath|\
+        --restore|--world-store|--gc-floor) value=true ;;
     esac
 done
 if "$fresh" && [ "$server" != off ]; then

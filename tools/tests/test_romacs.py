@@ -49,8 +49,12 @@ class Launcher(unittest.TestCase):
                 self.assertEqual(self.launch(*args), ['--server', 'work', *args])
 
     def test_batch_keeps_stdout(self):
-        args = ['--batch', '--eval', '(princ (+ 2 2))']
-        self.assertEqual(self.launch(*args), args)
+        for flag in ('-L', '--file', '--title'):
+            args = [flag, '--server=work', '--batch', '--eval', '(princ 42)']
+            self.assertEqual(self.launch(*args), args)
+        for switch in ('--batch', '-batch'):
+            args = [switch, '--eval', '(princ (+ 2 2))']
+            self.assertEqual(self.launch(*args), args)
 
     def test_help_never_contacts_a_server(self):
         for option in ('--help', '--help-all'):

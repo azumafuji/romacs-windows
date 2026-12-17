@@ -37,12 +37,18 @@ impl Leaf<'_> {
         let read = self.vm.read_string_unlent(string, a, b);
         self.string_read(read, a)
     }
-    /// `read`'s STREAM: itself, or `standard-input`'s value for nil.
+    /// `read`'s STREAM: itself, or `standard-input`'s value for nil. Over
+    /// attached batch input (`Vm::batch_input_attached`), t and `read-char`
+    /// are t, which `read` reads through `read-minibuffer` (lread.c:2472).
     pub(crate) fn read_stream(&mut self, stream: Value) -> std::result::Result<Value, Fault> {
         let stream = if stream == Value::NIL {
             let symbol = self.intern("standard-input");
             self.variable_value(symbol)?.unwrap_or(Value::TRUE)
         } else { stream };
+        if self.is_symbol(stream) && self.vm.batch_input_attached()
+            && (stream == Value::TRUE || stream == self.intern("read-char")) {
+            return Ok(Value::TRUE);
+        }
         if stream == Value::TRUE {
             return Err(self.read_error("Reader interactive stdin is not wired"));
         }

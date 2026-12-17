@@ -6,8 +6,9 @@
 //! run and collect. The host exchanges plain frame data and events.
 //!
 //! A VM with no host attached keeps batch GNU's behaviour: the primitive
-//! returns nil (end of input) and `read-from-minibuffer` still signals
-//! `(end-of-file "Error reading from stdin")` outside a keyboard macro.
+//! returns nil (end of input), and `read-from-minibuffer` outside a keyboard
+//! macro reads a line of the attached batch input (`batch_input.rs`), or
+//! signals `(end-of-file "Error reading from stdin")` with none.
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use crate::loader::Out;

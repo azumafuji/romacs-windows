@@ -30,6 +30,8 @@ pub(crate) struct Attached {
     pub(crate) host_input: Option<Box<dyn HostInput>>,
     /// A host wait in progress, its host moved out of `host_input`.
     pub(crate) host_wait: Option<HostWait>,
+    /// A batch session's stdin for the minibuffer (`batch_input.rs`).
+    pub(crate) batch_input: Option<crate::batch_input::BatchInput>,
 }
 
 impl Attached {
@@ -37,7 +39,7 @@ impl Attached {
     fn is_empty(&self) -> bool {
         self.layout_host.is_none() && self.session_host.is_none() && self.display.is_none() && self.terminal_host.is_none()
             && self.browser.is_none()
-            && self.host_input.is_none() && self.host_wait.is_none()
+            && self.host_input.is_none() && self.host_wait.is_none() && self.batch_input.is_none()
     }
 }
 

@@ -318,6 +318,7 @@ fn the_header_size_is_the_image_size() {
 fn headless_arg_detection_skips_font_registration_only_for_headless_modes() {
     let headless = |argv: &[&str]| is_headless_args(argv.iter().map(std::ffi::OsString::from));
     assert!(headless(&["romacs", "-Q", "--batch", "--eval", "(princ 1)"]));
+    assert!(headless(&["romacs", "-batch"]));
     assert!(headless(&["romacs", "--world-store", "/w", "--batch"]));
     assert!(headless(&["romacs", "--loadup", "--world-build"]));
     assert!(headless(&["romacs", "--compile-lisp", "foo.el"]));

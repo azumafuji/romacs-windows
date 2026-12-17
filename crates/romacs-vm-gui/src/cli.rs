@@ -4,6 +4,8 @@ use super::{batch, client, exit, isolate_worker, spawn_evaluator, startup, use_c
 use romacs_vm::Vm;
 use std::path::PathBuf;
 
+mod batch_line;
+
 /// `--help`.
 const USAGE: &str = "\
 Usage: romacs [OPTION...] [[+LINE[:COLUMN]] FILE]...
@@ -117,14 +119,17 @@ impl Worlds {
         Ok(())
     }
 
-    /// Preparing the world may fork. Only ordinary batch evaluation can
-    /// start collector threads here.
-    fn batch(self, quick: bool, remaining: Args) -> Result<(), String> {
+    /// A GNU batch invocation, with its actions in command-line order.
+    /// Preparing the world may fork and takes no other argument. Only
+    /// ordinary batch evaluation can start collector threads here.
+    fn batch(self, quick: bool, actions: Vec<String>) -> Result<(), String> {
         if self.build {
+            if !actions.is_empty() { return Err("--world-build --batch takes no other arguments".into()); }
             return batch::prepare(build_store(self.store)?);
         }
         use_collector_threads();
-        batch::run(remaining.collect(), quick, self.store)
+        let (quick, args) = batch_line::order(actions, quick)?;
+        batch::run_emacs(args, quick, self.store)
     }
 
     /// The named store wins. Otherwise try the installation before the user.
@@ -206,23 +211,29 @@ type Args = std::vec::IntoIter<String>;
 
 pub(super) fn parse(arguments: Vec<String>) -> Result<Command, String> {
     let mut options = Options::default();
+    // Files and actions wait for the session, or for a later `--batch`.
+    let mut actions = Vec::new();
+    let mut batch = None;
     let mut remaining = arguments.into_iter();
     while let Some(arg) = remaining.next() {
         let end = match arg.as_str() {
             "--help" => { print!("{USAGE}"); None }
             "--help-all" => { print!("{USAGE}{ADVANCED}"); None }
             "--version" => { println!("Romacs {}", env!("CARGO_PKG_VERSION")); None }
-            "--loadup-report" => { loadup_report(remaining.collect())?; None }
-            "--batch" => { options.worlds.batch(options.session.init == Init::Quick, remaining)?; None }
-            "--compile-lisp-tree" => {
-                let jobs = match (remaining.next().as_deref(), remaining.next()) {
-                    (None, _) => 4,
-                    (Some("--jobs"), Some(n)) => n.parse::<usize>().map_err(|e| format!("--jobs: {e}"))?,
-                    _ => return Err("usage: --compile-lisp-tree [--jobs N]".into()),
-                };
-                batch::compile_lisp_tree(jobs)?;
-                None
+            "--batch" | "-batch" => {
+                if batch.is_none() && !options.worlds.build && actions.is_empty() && batch::own(remaining.as_slice()) {
+                    use_collector_threads();
+                    batch::run_forms(remaining.as_slice())?;
+                    return Ok(Command::Finished(None));
+                }
+                // GNU removes exact duplicates. A different spelling reaches
+                // command-line-1 as an unknown switch, before any action runs.
+                if batch.get_or_insert_with(|| arg.clone()) != &arg { actions.insert(0, arg); }
+                continue;
             }
+            _ if batch.is_some() => { batch_line::take_action(&mut actions, arg, &mut remaining); continue; }
+            "--loadup-report" => { loadup_report(remaining.collect())?; None }
+            "--compile-lisp-tree" => { batch::compile_lisp_tree(compile_jobs(remaining)?)?; None }
             "--compile-lisp" => {
                 let file = remaining.next().ok_or("--compile-lisp needs a FILE")?;
                 batch::compile_lisp(file.into(), options.worlds.store)?;
@@ -238,10 +249,31 @@ pub(super) fn parse(arguments: Vec<String>) -> Result<Command, String> {
                 .map(|error| exit::Exit::new("terminal-helper-error", error, 1)),
             "--isolate" => isolate_worker::run(std::iter::once(arg).chain(remaining).collect()).err()
                 .map(|error| exit::Exit::new("isolate-error", error, 1)),
-            _ => { options.apply(&arg, &mut remaining)?; continue; }
+            _ => {
+                if !options.apply(&arg, &mut remaining)? { batch_line::take_action(&mut actions, arg, &mut remaining); }
+                continue;
+            }
         };
         return Ok(Command::Finished(end));
     }
+    dispatch(options, actions, batch.is_some())
+}
+
+fn compile_jobs(mut remaining: Args) -> Result<usize, String> {
+    match (remaining.next().as_deref(), remaining.next()) {
+        (None, _) => Ok(4),
+        (Some("--jobs"), Some(n)) => n.parse::<usize>().map_err(|e| format!("--jobs: {e}")),
+        _ => Err("usage: --compile-lisp-tree [--jobs N]".into()),
+    }
+}
+
+fn dispatch(options: Options, actions: Vec<String>, batch: bool) -> Result<Command, String> {
+    if batch {
+        options.worlds.batch(options.session.init == Init::Quick, actions)?;
+        return Ok(Command::Finished(None));
+    }
+    let mut actions = actions.into_iter();
+    while let Some(arg) = actions.next() { visit(&arg, &mut actions)?; }
     if let Some(everything) = options.worlds.reset {
         options.worlds.reset(everything)?;
         return Ok(Command::Finished(None));
@@ -250,7 +282,8 @@ pub(super) fn parse(arguments: Vec<String>) -> Result<Command, String> {
 }
 
 impl Options {
-    fn apply(&mut self, arg: &str, remaining: &mut Args) -> Result<(), String> {
+    /// Take ARG when it is a session option, with its value from REMAINING.
+    fn apply(&mut self, arg: &str, remaining: &mut Args) -> Result<bool, String> {
         let session = &mut self.session;
         match arg {
             "--world-build" => self.worlds.build = true,
@@ -283,9 +316,9 @@ impl Options {
             "--gnu-lisp" => session.launch = startup::Launch::GnuOnly,
             "--loadup" => session.launch = startup::Launch::Loadup,
             "--no-gnu-lisp" => session.launch = startup::Launch::Workspace,
-            _ => visit(arg, remaining)?,
+            _ => return Ok(false),
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -371,6 +404,15 @@ mod tests {
         ] {
             let error = parse(args.into_iter().map(str::to_owned).collect()).err().unwrap();
             assert_eq!(error, reason);
+        }
+    }
+
+    /// An operand that reads as `--batch` is the operand: no batch session
+    /// starts, and the session reports the option it does not know.
+    #[test]
+    fn batch_as_an_operand_starts_no_batch_session() {
+        for (args, reason) in [(vec!["-L", "--batch"], "unknown option -L"), (vec!["--bogus", "-Q"], "unknown option --bogus")] {
+            assert_eq!(parse(args.into_iter().map(str::to_owned).collect()).err().as_deref(), Some(reason));
         }
     }
 }

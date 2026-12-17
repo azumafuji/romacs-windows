@@ -67,7 +67,7 @@ fn is_headless_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool 
             | "-eval" | "--eval" | "-execute" | "--execute" | "--restore" => {
                 let _ = iter.next();
             }
-            "--batch" | "--compile-lisp" | "--compile-lisp-tree" | "--world-build"
+            "--batch" | "-batch" | "--compile-lisp" | "--compile-lisp-tree" | "--world-build"
             | "--world-census" | "--world-reset" | "--world-reset=all" | "--isolate"
             | "--terminal-helper" | "--terminal-versions" | "--help" | "--help-all" | "--loadup-report" => {
                 return true;
