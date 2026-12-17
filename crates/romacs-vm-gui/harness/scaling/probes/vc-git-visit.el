@@ -23,7 +23,9 @@
              (write-region (format "line %d\n" i) nil
                            (expand-file-name (format "f%04d.txt" i) dir) nil 'silent))
            (call-process vc-git-program nil nil nil "add" ".")
-           (call-process vc-git-program nil nil nil "commit" "-q" "-m" "init")
+           ;; Finish packing before cleanup removes the temporary repository.
+           (call-process vc-git-program nil nil nil "-c" "maintenance.autoDetach=false"
+                         "commit" "-q" "-m" "init")
            (vc-git--program-version)
            (list dir home nil))
   :body (let* ((dir (nth 0 it))
