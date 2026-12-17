@@ -47,6 +47,8 @@
 (defvar vc-status--buffers nil "The live status buffers.")
 
 (defvar-local vc-status--data nil "The status the buffer shows: the backend's plist.")
+(defvar-local vc-status--tree-summary nil
+  "Cached (DATA FILES . SUMMARY) working-tree summary for `vc-status--data'.")
 (defvar-local vc-status--error nil "Why the status could not be read, or nil.")
 (defvar-local vc-status--stale nil "Non-nil when a file of the repository was saved while hidden.")
 (defvar-local vc-status--waiting nil "The backend's queries the read under way still waits on.")
@@ -98,11 +100,29 @@ Recent commits exclude commits already listed in Unpushed."
   (when (and vc-status--data (boundp 'vc-review-owner-functions))
     (run-hook-with-args-until-success 'vc-review-owner-functions (vc-status--root))))
 
+(defun vc-status--cache-tree-summary (data)
+  "Compute and cache the working-tree header summary for DATA."
+  (setq vc-status--tree-summary
+        (when data
+          (cons data (cons (plist-get data :files)
+                           (vc-status-render-tree-summary-data data))))))
+
+(defun vc-status--tree-summary ()
+  "Return the cached working-tree summary for `vc-status--data'."
+  (if (null vc-status--data)
+      (setq vc-status--tree-summary nil)
+    (unless (and vc-status--tree-summary
+                 (eq (car vc-status--tree-summary) vc-status--data)
+                 (eq (cadr vc-status--tree-summary) (plist-get vc-status--data :files)))
+      (vc-status--cache-tree-summary vc-status--data))
+    (cddr vc-status--tree-summary)))
+
 (defun vc-status--header-line ()
   "Compute the persistent status header line without key hints."
   (vc-status-render-header-line (vc-status--root) vc-status--data
                                 (vc-status-worktrees-summary)
-                                (or (vc-change-busy-p) (vc-status-worktrees-busy-p))))
+                                (or (vc-change-busy-p) (vc-status-worktrees-busy-p))
+                                (vc-status--tree-summary)))
 
 (defun vc-status--header ()
   "Render the header block above the sections."
@@ -308,7 +328,10 @@ Return non-nil if updated in place, nil when a full render is needed."
   (setq vc-status--reading nil)
   (vc-change-end-write)
   (vc-status--settled)
-  (setq vc-status--data (if data (vc-status--fingerprint data) vc-status--data) vc-status--error error)
+  (when data
+    (setq vc-status--data (vc-status--fingerprint data))
+    (vc-status--cache-tree-summary vc-status--data))
+  (setq vc-status--error error)
   (vc-status--render)
   (vc-status--restore state))
 

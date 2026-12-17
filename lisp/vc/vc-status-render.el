@@ -171,27 +171,48 @@
 
 ;;;; Header line (persistent, zero key hints)
 
-(defun vc-status-render--tree-summary (data)
-  "Return the compact working-tree summary of DATA for the header line."
-  (let* ((files (plist-get data :files))
-         (conflicts (seq-count (lambda (f) (eq (plist-get f :section) 'conflict)) files))
-         (totals (vc-change--totals files))
-         (count (length (seq-uniq (mapcar (lambda (f) (plist-get f :file)) files)))))
-    (cond
-     ((null data) "")
-     ((zerop count)
-      (concat "  " (vc-status-render--icon-space 'check 'vc-status-clean)
-              (propertize "clean" 'face 'vc-status-clean)))
-     (t
-      (string-join
-       (delq nil
-             (list (when (or (> (car totals) 0) (> (cdr totals) 0))
-                     (vc-change--counts (car totals) (cdr totals)))
-                   (propertize (format "%d %s" count (if (= count 1) "file" "files")) 'face 'vc-status-label)
-                   (when (> conflicts 0)
-                     (propertize (format "%d %s" conflicts (if (= conflicts 1) "conflict" "conflicts"))
-                                 'face 'error))))
-       "  ")))))
+(defun vc-status-render-tree-summary-data (data)
+  "Compute working-tree summary counts of DATA as (:count :conflicts :added :deleted).
+Return nil when DATA is nil."
+  (when data
+    (let* ((files (plist-get data :files))
+           (seen (make-hash-table :test #'equal))
+           (conflicts 0)
+           (added 0)
+           (deleted 0))
+      (dolist (f files)
+        (puthash (plist-get f :file) t seen)
+        (when (eq (plist-get f :section) 'conflict)
+          (setq conflicts (1+ conflicts)))
+        (when-let* ((a (plist-get f :added)))
+          (setq added (+ added a)))
+        (when-let* ((d (plist-get f :deleted)))
+          (setq deleted (+ deleted d))))
+      (list :count (hash-table-count seen)
+            :conflicts conflicts
+            :added added
+            :deleted deleted))))
+
+(defun vc-status-render--format-tree-summary (summary)
+  "Format precomputed working-tree SUMMARY counts for the header line."
+  (if (null summary)
+      ""
+    (let ((count (plist-get summary :count))
+          (conflicts (plist-get summary :conflicts))
+          (added (plist-get summary :added))
+          (deleted (plist-get summary :deleted)))
+      (if (zerop count)
+          (concat "  " (vc-status-render--icon-space 'check 'vc-status-clean)
+                  (propertize "clean" 'face 'vc-status-clean))
+        (string-join
+         (delq nil
+               (list (when (or (> added 0) (> deleted 0))
+                       (vc-change--counts added deleted))
+                     (propertize (format "%d %s" count (if (= count 1) "file" "files")) 'face 'vc-status-label)
+                     (when (> conflicts 0)
+                       (propertize (format "%d %s" conflicts (if (= conflicts 1) "conflict" "conflicts"))
+                                   'face 'error))))
+         "  ")))))
 
 (defun vc-status-render--worktrees-summary (worktrees)
   "Return the compact worktree badge of WORKTREES for the header line."
@@ -208,13 +229,16 @@
                                'face 'vc-status-label)))
        " · "))))
 
-(defun vc-status-render-header-line (root data worktrees busy-p)
+(defun vc-status-render-header-line (root data worktrees busy-p &optional tree-summary)
   "Render the status buffer's persistent header line without key hints.
 ROOT is the repository root, DATA the status plist, WORKTREES the
-worktree summary plist, and BUSY-P non-nil while reading."
+worktree summary plist, and BUSY-P non-nil while reading.
+When TREE-SUMMARY is non-nil, reuse that precomputed summary instead of
+scanning DATA's files."
   (let* ((branch (plist-get data :branch))
          (ab (vc-status-render--ab (plist-get data :ahead) (plist-get data :behind)))
-         (tree (vc-status-render--tree-summary data))
+         (tree (vc-status-render--format-tree-summary
+                (or tree-summary (vc-status-render-tree-summary-data data))))
          (wt (vc-status-render--worktrees-summary worktrees))
          (parts (delq nil
                       (list (concat (vc-status-render--icon-space 'worktree 'vc-status-worktree-path)
