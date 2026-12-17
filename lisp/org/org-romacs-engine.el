@@ -413,15 +413,19 @@ For agenda planning, [SCHEDULED FIRST LAST] limits the candidate days.")
 
 ;;;; O(log N) Element / Context / Parse-Buffer Wiring
 
+(defun org-romacs-engine--cache-empty-p ()
+  "Return non-nil when the base buffer's Elisp `org-element' cache is empty."
+  (org-with-base-buffer nil
+    (and (zerop (or (bound-and-true-p org-element--cache-size) 0))
+         (null (bound-and-true-p org-element--cache-sync-requests)))))
+
 ;;;###autoload
 (defun org-romacs-engine--at-point (epom cached-only)
   "Native fast path for `org-element-at-point' at EPOM.
 Return `fallback' when CACHED-ONLY or ineligible."
   (if (or cached-only
           (not (org-romacs-engine--active-p))
-          (not (org-with-base-buffer nil
-                 (and (zerop org-element--cache-size)
-                      (null org-element--cache-sync-requests)))))
+          (not (org-romacs-engine--cache-empty-p)))
       'fallback
     (let ((pos (or epom (point))))
       (if (or (< pos (point-min)) (> pos (point-max)))
@@ -433,9 +437,7 @@ Return `fallback' when CACHED-ONLY or ineligible."
   "Native fast path for `org-element-context'; return `fallback' if ineligible."
   (if (or (not (org-romacs-engine--active-p))
           (bound-and-true-p org-target-link-regexp)
-          (not (org-with-base-buffer nil
-                 (and (zerop org-element--cache-size)
-                      (null org-element--cache-sync-requests)))))
+          (not (org-romacs-engine--cache-empty-p)))
       'fallback
     (let ((res (romacs-org--context-at (point) element (org-romacs-engine--config))))
       (if (and (not (eq res 'fallback))
@@ -475,6 +477,53 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
         res))))
 
 ;;;; O(log N) Heading Navigation Wiring
+
+(defun org-romacs-engine--match-heading-at (pos limit)
+  "Match an Org heading at POS before LIMIT, setting match data on success."
+  (save-excursion
+    (save-restriction
+      (narrow-to-region (point-min) limit)
+      (goto-char pos)
+      (looking-at "^\\*+ "))))
+
+(defun org-romacs-engine--before-first-heading-p ()
+  "Native O(log N) implementation of `org-before-first-heading-p'.
+Caller must ensure `org--nav-index-eligible-p' holds."
+  (if (and (boundp 'org-element--cache-non-modifying-commands)
+           (memq this-command org-element--cache-non-modifying-commands))
+      (let ((h (romacs-org--heading-nav 'at-or-before (point))))
+        (or (null h) (< (car h) (point-min))))
+    (let* ((pmin (point-min))
+           (eol (line-end-position))
+           (h (romacs-org--heading-nav 'at-or-before eol)))
+      (not
+       (or (and h (>= (car h) pmin)
+                (or (org-romacs-engine--match-heading-at (car h) eol)
+                    (let ((prev (romacs-org--heading-nav 'prev (car h))))
+                      (and prev (>= prev pmin)
+                           (org-romacs-engine--match-heading-at prev eol)))))
+           (and (> pmin 1)
+                (org-romacs-engine--match-heading-at pmin eol)))))))
+
+(defun org-romacs-engine--back-to-heading (&optional invisible-ok)
+  "Native O(log N) ancestor search for `org-back-to-heading'.
+Assumes point is at line start and not already at a matching heading.
+Return t when moved to a matching heading, nil when none exists, or
+`fallback' when an invisible ancestor reaches level 255."
+  (let ((orig (point))
+        (h (romacs-org--heading-nav 'at-or-before (point)))
+        found)
+    (while (and h (not found))
+      (goto-char (car h))
+      (cond
+       ((or invisible-ok (not (org-invisible-p)))
+        (setq found t))
+       ((>= (nth 2 h) 255)
+        (goto-char orig)
+        (setq found 'fallback))
+       (t
+        (setq h (romacs-org--heading-nav 'parent (car h))))))
+    found))
 
 ;;;###autoload
 (defun org-romacs-engine--up-heading-safe ()

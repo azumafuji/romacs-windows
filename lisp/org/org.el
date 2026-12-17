@@ -100,6 +100,7 @@
 (require 'org-table)
 (require 'org-fold)
 (require 'org-romacs-engine nil t)
+(defvar org-romacs-native-engine)
 (defvar org-romacs-engine--read-only-cache-map)
 (require 'org-cycle)
 (require 'org-display)
@@ -21257,16 +21258,22 @@ interactive command with similar behavior."
            (not (and (featurep 'org-inlinetask)
                    (fboundp 'org-inlinetask-end-p)
                    (org-inlinetask-end-p))))
-      (unless
-          (org-element-lineage-map
-              (org-element-at-point)
-              (lambda (el)
-                (goto-char (org-element-begin el))
-                (or invisible-ok (not (org-invisible-p))))
-            '(headline inlinetask)
-            'with-self 'first-match)
-        (user-error "Before first headline at position %d in buffer %s"
-		    (point) (current-buffer))))
+      (let ((res (if (and (org--nav-index-eligible-p)
+                          (fboundp 'org-romacs-engine--back-to-heading))
+                     (org-romacs-engine--back-to-heading invisible-ok)
+                   'fallback)))
+        (unless (if (eq res 'fallback)
+                    (let ((org-romacs-native-engine nil))
+                      (org-element-lineage-map
+                          (org-element-at-point)
+                          (lambda (el)
+                            (goto-char (org-element-begin el))
+                            (or invisible-ok (not (org-invisible-p))))
+                        '(headline inlinetask)
+                        'with-self 'first-match))
+                  res)
+          (user-error "Before first headline at position %d in buffer %s"
+		      (point) (current-buffer)))))
   (point))
 
 (defun org-back-to-heading-or-point-min (&optional invisible-ok)
@@ -21280,15 +21287,25 @@ instead of back to heading."
 (defun org-before-first-heading-p ()
   "Before first heading?
 Respect narrowing."
-  (let ((cached (org-element-at-point nil 'cached)))
-    (if cached
-        (let ((cached-headline (org-element-lineage cached 'headline t)))
-          (or (not cached-headline)
-              (< (org-element-begin cached-headline) (point-min))))
-      (org-with-limited-levels
-       (save-excursion
-         (end-of-line)
-         (null (re-search-backward org-outline-regexp-bol nil t)))))))
+  (let ((indexed (and (org--nav-index-eligible-p)
+                      (fboundp 'org-romacs-engine--before-first-heading-p))))
+    (if (and indexed (org-romacs-engine--cache-empty-p))
+        (org-romacs-engine--before-first-heading-p)
+      (let ((cached (let ((org-romacs-native-engine nil))
+                      (org-element-at-point nil 'cached))))
+        (cond
+         (cached
+          (let ((cached-headline (let ((org-romacs-native-engine nil))
+                                   (org-element-lineage cached 'headline t))))
+            (or (not cached-headline)
+                (< (org-element-begin cached-headline) (point-min)))))
+         (indexed
+          (org-romacs-engine--before-first-heading-p))
+         (t
+          (org-with-limited-levels
+           (save-excursion
+             (end-of-line)
+             (null (re-search-backward org-outline-regexp-bol nil t))))))))))
 
 (defun org-at-heading-p (&optional invisible-not-ok)
   "Return t if point is on a (possibly invisible) heading line.
