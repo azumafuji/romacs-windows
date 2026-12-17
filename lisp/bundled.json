@@ -40,6 +40,7 @@
     "lisp/vc/vc-git-reflog.el",
     "lisp/vc/vc-git-review.el",
     "lisp/vc/vc-git-status.el",
+    "lisp/vc/vc-git-visit.el",
     "lisp/vc/vc-log-filter.el",
     "lisp/vc/vc-log-graph.el",
     "lisp/vc/vc-ops-bisect.el",

@@ -399,6 +399,10 @@ in the order given by `git status'."
     ;;  In other cases, let us return `edited'.
     (_ 'edited)))
 
+(declare-function vc-git-visit-state "vc-git-visit" (file))
+(declare-function vc-git-visit-working-revision "vc-git-visit" (file))
+(declare-function vc-git-visit-symbolic-ref "vc-git-visit" (file))
+
 (defun vc-git-state (file)
   "Git-specific version of `vc-state'."
   ;; It can't set `needs-update' or `needs-merge'. The rough
@@ -407,45 +411,58 @@ in the order given by `git status'."
   ;; corresponding upstream branch, and the file was modified
   ;; upstream.  We'd need to check against the upstream tracking
   ;; branch for that (an extra process call or two).
-  (let* ((args
-          `("status" "--porcelain" "-z" "--untracked-files"
-            ,@(and (version<= "1.7.6.3" (vc-git--program-version))
-                   '("--ignored"))
-            "--"))
-         (status (apply #'vc-git--run-command-string file args))
-         (root (vc-git-root default-directory))
-         (file-rel (file-relative-name file root)))
-    (if (null status)
-        ;; If status is nil, there was an error calling git, likely because
-        ;; the file is not in a git repo.
-        'unregistered
-      ;; If this code is adapted to parse 'git status' for a directory,
-      ;; note that a renamed file takes up two null values and needs to be
-      ;; treated slightly more carefully.
-      (vc-git--git-status-to-vc-state
-       ;; Work around Git bug demonstrated in Emacs bug#81625: this 'git
-       ;; status' call can return results for files other than FILE.
-       ;; Match on FILE-REL because --porcelain means results are always
-       ;; relative to the repository root.
-       (cl-loop for line in (split-string status "\0" t)
-                when (equal (substring line 3) file-rel)
-                collect (substring line 0 2))))))
+  (let ((visit (and (fboundp 'vc-git-visit-state)
+                    (vc-git-visit-state file))))
+    (if visit
+        (cdr visit)
+      (let* ((args
+              `("status" "--porcelain" "-z" "--untracked-files"
+                ,@(and (version<= "1.7.6.3" (vc-git--program-version))
+                       '("--ignored"))
+                "--"))
+             (status (apply #'vc-git--run-command-string file args))
+             (root (vc-git-root default-directory))
+             (file-rel (file-relative-name file root)))
+        (if (null status)
+            ;; If status is nil, there was an error calling git, likely because
+            ;; the file is not in a git repo.
+            'unregistered
+          ;; If this code is adapted to parse 'git status' for a directory,
+          ;; note that a renamed file takes up two null values and needs to be
+          ;; treated slightly more carefully.
+          (vc-git--git-status-to-vc-state
+           ;; Work around Git bug demonstrated in Emacs bug#81625: this 'git
+           ;; status' call can return results for files other than FILE.
+           ;; Match on FILE-REL because --porcelain means results are always
+           ;; relative to the repository root.
+           (cl-loop for line in (split-string status "\0" t)
+                    when (equal (substring line 3) file-rel)
+                    collect (substring line 0 2))))))))
 
-(defun vc-git-working-revision (_file)
+(defun vc-git-working-revision (file)
   "Git-specific version of `vc-working-revision'."
-  (let (process-file-side-effects)
-    (vc-git--rev-parse "HEAD")))
+  (let ((visit (and (not vc-use-short-revision)
+                    (fboundp 'vc-git-visit-working-revision)
+                    (vc-git-visit-working-revision file))))
+    (if visit
+        (cdr visit)
+      (let (process-file-side-effects)
+        (vc-git--rev-parse "HEAD")))))
 
 (defun vc-git--symbolic-ref (file)
   (or
    (vc-file-getprop file 'vc-git-symbolic-ref)
-   (let* (process-file-side-effects
-          (str (vc-git--run-command-string nil "symbolic-ref" "HEAD")))
-     (vc-file-setprop file 'vc-git-symbolic-ref
-                      (if str
-                          (if (string-match "^\\(refs/heads/\\)?\\(.+\\)$" str)
-                              (match-string 2 str)
-                            str))))))
+   (let* ((visit (and (fboundp 'vc-git-visit-symbolic-ref)
+                      (vc-git-visit-symbolic-ref file)))
+          (ref (if visit
+                   (cdr visit)
+                 (let* (process-file-side-effects
+                        (str (vc-git--run-command-string nil "symbolic-ref" "HEAD")))
+                   (if str
+                       (if (string-match "^\\(refs/heads/\\)?\\(.+\\)$" str)
+                           (match-string 2 str)
+                         str))))))
+     (vc-file-setprop file 'vc-git-symbolic-ref ref))))
 
 (defun vc-git-mode-line-string (file)
   "Return a string for `vc-mode-line' to put in the mode line for FILE."
@@ -3058,5 +3075,6 @@ Also note that there are git stash commands available in the
 (require 'vc-git-reflog)
 (require 'vc-git-bisect)
 (require 'vc-git-rebase)
+(require 'vc-git-visit)
 
 ;;; vc-git.el ends here
