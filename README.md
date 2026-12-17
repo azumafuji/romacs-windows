@@ -1,6 +1,6 @@
 # Romacs
 
-**An Emacs Lisp machine for people who refuse to make their buffers smaller.**
+**An Emacs Lisp machine. Scales to infinity and beyond. RAM permitting.**
 
 [Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#benchmarks) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
 
