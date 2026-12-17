@@ -49,14 +49,42 @@ impl WidthRule {
         Self { tab, table, parents, ctl_arrow, key: key.finish() }
     }
 
+    // A parent's slot applies only where all earlier tables returned nil.
+    fn width_span(&self, code: usize) -> (usize, usize, usize) {
+        let (mut lo, mut hi) = (128, usize::MAX);
+        for table in self.table.iter().chain(&self.parents) {
+            let (value, from, to) = table.span(code);
+            lo = lo.max(from);
+            hi = hi.min(to);
+            if value != Value::NIL {
+                let width = value.integer_value().map_or(1, |w| usize::try_from(w).unwrap_or(1000).min(1000));
+                return (lo, hi, width);
+            }
+        }
+        (lo, hi, 1)
+    }
+
+    pub(crate) fn advance(&self, mut column: usize, text: &str) -> usize {
+        let (mut lo, mut hi, mut width) = (1, 0, 0);
+        for c in text.chars() {
+            if c.is_ascii() {
+                column += self.columns(u32::from(c), column);
+            } else {
+                let code = c as usize;
+                if code < lo || code > hi {
+                    (lo, hi, width) = self.width_span(code);
+                }
+                column += width;
+            }
+        }
+        column
+    }
+
     /// C's columns, a tab `tab-width` of them (`char_width`'s count).
     pub(crate) fn width(&self, c: u32) -> usize {
         match c {
             0x20..=0x7e => 1,
-            0x80.. => {
-                let width = self.table.iter().chain(&self.parents).map(|t| t.get(c as usize)).find(|&w| w != Value::NIL);
-                width.and_then(Value::integer_value).map_or(1, |w| usize::try_from(w).unwrap_or(1000).min(1000))
-            }
+            0x80.. => self.width_span(c as usize).2,
             0x09 => self.tab,
             0x0a => 0,
             _ => if self.ctl_arrow { 2 } else { 4 },
@@ -73,7 +101,7 @@ impl WidthRule {
     pub(crate) fn plain(tab: usize) -> WidthRule { WidthRule { tab, table: None, parents: vec![], ctl_arrow: true, key: 0 } }
     /// The columns of S's characters, tabs counted from column 0.
     pub(crate) fn string_columns(&self, s: &str) -> usize {
-        s.chars().fold(0, |column, c| column + self.columns(c as u32, column))
+        self.advance(0, s)
     }
 }
 
@@ -103,6 +131,20 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::{CharTable, Value, Vm, WidthRule};
+
+    #[test]
+    fn width_spans_respect_parent_and_child_boundaries() {
+        let mut child = CharTable::new(Value::NIL);
+        let mut parent = CharTable::new(Value::NIL);
+        parent.set_range(128, 65535, Value::expect_fixnum(2)).unwrap();
+        child.set('字' as usize, Value::expect_fixnum(0)).unwrap();
+        parent.set('λ' as usize, Value::expect_fixnum(3)).unwrap();
+        let rule = WidthRule::from_tables(Value::NIL, Value::TRUE, [&child, &parent].into_iter());
+        for text in ["界字界", "界λ界", "字λ字", "λaλ", "字界\tλ界", "界😀界"] {
+            let expected = text.chars().fold(5, |col, c| col + rule.columns(u32::from(c), col));
+            assert_eq!(rule.advance(5, text), expected, "{text}");
+        }
+    }
 
     #[test]
     fn parent_edits_change_the_key_without_changing_a_frozen_width() {

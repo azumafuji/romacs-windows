@@ -443,9 +443,9 @@ pub(crate) struct CharTableView {
 }
 
 impl CharTableView {
-    /// INDEX's value, the default for nil (nil out of range).
-    pub(crate) fn get(&self, index: usize) -> Value {
-        span(&self.root, &self.ascii, self.default, index).map_or(Value::NIL, |(value, ..)| value)
+    /// Treat a malformed slot as nil for this character alone.
+    pub(crate) fn span(&self, index: usize) -> (Value, usize, usize) {
+        span(&self.root, &self.ascii, self.default, index).unwrap_or((Value::NIL, index, index))
     }
 }
 

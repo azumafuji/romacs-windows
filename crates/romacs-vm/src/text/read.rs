@@ -161,9 +161,7 @@ impl TextBody {
             end = at;
             match slice {
                 Slice::Utf8(s) => {
-                    for c in s.chars() {
-                        column += rule.columns(u32::from(c), column);
-                    }
+                    column = rule.advance(column, s);
                     end += s.len();
                 }
                 Slice::Raw(b) => {
