@@ -562,7 +562,7 @@ impl Marking {
             Work::Slots(slots) => {
                 let units = slots.len();
                 for slot in slots {
-                    if view.in_obarray[slot] { continue; }
+                    if view.in_obarray.get(slot).copied().unwrap_or(false) { continue; }
                     let s = &view.slots[slot];
                     if let Some(Some(VariableRedirect::Alias(target))) = view.variable_redirects.get(slot) {
                         w.stack.push(Value::reference(target + 1, 7));

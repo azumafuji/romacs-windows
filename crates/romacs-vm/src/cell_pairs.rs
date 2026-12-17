@@ -22,6 +22,10 @@ pub(crate) struct CellPairs {
     /// Bit c set when cell c is paired: a read of an unpaired cell, every
     /// cell no closure environment was handed to Lisp, asks no map.
     paired: Vec<u64>,
+    /// A clean old cell can acquire a young pair without a store to either.
+    /// A minor roots these pairs and only these mappings can lose their cell.
+    #[snapshot(fresh)]
+    added: Vec<usize>,
 }
 
 impl CellPairs {
@@ -38,6 +42,7 @@ impl CellPairs {
     }
     /// The bits again from `by_cell`, after entries went or moved.
     fn mark_paired(&mut self) {
+        self.settle();
         self.paired.clear();
         for &cell in self.by_cell.keys() {
             set_bit(&mut self.paired, cell);
@@ -57,13 +62,28 @@ impl CellPairs {
         );
         self.by_cell.insert(cell, pair);
         self.by_pair.insert(pair.0, cell);
+        self.added.push(cell);
         set_bit(&mut self.paired, cell);
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, Value)> + '_ {
         self.by_cell.iter().map(|(&cell, &pair)| (cell, pair))
     }
-    pub(crate) fn pairs(&self) -> impl Iterator<Item = Value> + '_ {
-        self.by_cell.values().copied()
+    pub(crate) fn added(&self) -> impl Iterator<Item = Value> + '_ {
+        self.added.iter().map(|cell| self.by_cell[cell])
+    }
+    pub(crate) fn settle(&mut self) {
+        self.added.clear();
+    }
+    /// Old cells cannot die in a minor. Clear a dead cell's bit before
+    /// its slot can be reused, even if its cons survives independently.
+    pub(crate) fn retain_added(&mut self, keep: impl Fn(usize) -> bool) {
+        for cell in self.added.drain(..) {
+            if !keep(cell) {
+                let pair = self.by_cell.remove(&cell).expect("new lexical pair");
+                self.by_pair.remove(&pair.0);
+                self.paired[cell / 64] &= !(1 << (cell % 64));
+            }
+        }
     }
     /// Keep the cells KEEP takes: a sweep's survivors.
     pub(crate) fn retain(&mut self, keep: impl Fn(usize) -> bool) {

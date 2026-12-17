@@ -241,6 +241,7 @@ impl Vm {
         self.flat_tables.forget();
         self.string_pool.clear();
         self.lambda_lists.clear();
+        self.lambda_list_writes.clear();
         // An escape deferred in the builder is that session's own.
         self.drop_deferred_escapes();
         self.pane_headers = crate::display::HeaderParts::default();

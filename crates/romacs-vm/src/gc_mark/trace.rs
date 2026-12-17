@@ -6,6 +6,16 @@ use crate::{Form, Name, Op, Value, Vm};
 use std::sync::atomic::Ordering;
 
 impl Worker {
+    /// Each changed id occurs once. Its code edges can only name an old
+    /// function or another id in this same set. A minor follows just its
+    /// values, including those in the lowered code.
+    pub(crate) fn trace_changed(&mut self, view: &MarkView<'_>, changed: &[usize]) {
+        for &id in changed {
+            Marking::trace_code(view, id, self);
+            self.code.clear();
+        }
+    }
+
     #[inline]
     pub(super) fn push_traced(&mut self, values: &[Value], in_obarray: &[bool]) {
         for &value in values {
@@ -196,7 +206,7 @@ fn code_edges(ops: &[Op], in_obarray: &[bool], stack: &mut Vec<Value>, code: &mu
     for mut op in ops.iter().copied() {
         op.visit_values(&mut |v| if traced(*v, in_obarray) { stack.push(*v) });
         // Only a symbol interned in an obarray of its own can die.
-        let symbol = |slot: usize| in_obarray[slot].then(|| Value::reference(slot + 1, 7));
+        let symbol = |slot: usize| in_obarray.get(slot).copied().unwrap_or(false).then(|| Value::reference(slot + 1, 7));
         // A direct call's cache is not followed: its target is read only
         // under its slot's version, and then the slot's cell holds it. A
         // site's lowered entry still names the function it last entered

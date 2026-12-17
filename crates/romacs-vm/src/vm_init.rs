@@ -53,6 +53,7 @@ impl Vm {
             anchor_ids: crate::text_access::AnchorIds::default(),
             images: crate::graphics::ImageCache::default(),
             lambda_lists: std::collections::HashMap::new(),
+            lambda_list_writes: crate::HashSet::default(),
             pane_headers: crate::display::HeaderParts::default(),
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),

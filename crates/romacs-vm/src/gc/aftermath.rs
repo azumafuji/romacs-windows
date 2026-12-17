@@ -8,6 +8,9 @@ pub(crate) struct Aftermath {
     /// Not roots; the collector dooms those it does not reach.
     // GC_CLASS(Cache)
     finalizers: Vec<Value>,
+    /// Only registrations since the last promotion can die in a minor.
+    // GC_CLASS(Free)
+    young_from: usize,
     /// alloc.c's `doomed_finalizers': unreachable finalizers kept alive
     /// until `romacs--run-finalizers' calls their functions.
     // GC_CLASS(Root)
@@ -48,9 +51,18 @@ impl Aftermath {
 
     pub(crate) fn clear(&mut self) {
         self.finalizers.clear();
+        self.young_from = 0;
         self.doomed_finalizers.clear();
         self.post_gc_due = false;
         self.undo_offers_due = false;
+    }
+
+    pub(super) fn settle(&mut self) {
+        self.young_from = self.finalizers.len();
+    }
+
+    fn from(&self, minor: bool) -> usize {
+        if minor { self.young_from } else { 0 }
     }
 
     /// A compaction moves both queues, though only the doomed one is a root.
@@ -65,9 +77,9 @@ impl Aftermath {
     /// to survive until they run, and go to DOOMED, which the collection
     /// moves to the doomed queue once it can no longer give way to a key
     /// (`collect_marked`). True when any was doomed.
-    pub(super) fn find_unreachable(&self, objects: &Table<Object>, pending: &mut Vec<Value>, doomed: &mut Vec<Value>) -> bool {
+    pub(super) fn find_unreachable(&self, minor: bool, objects: &Table<Object>, pending: &mut Vec<Value>, doomed: &mut Vec<Value>) -> bool {
         let start = doomed.len();
-        doomed.extend(self.finalizers.iter().copied().filter(|&f| {
+        doomed.extend(self.finalizers[self.from(minor)..].iter().copied().filter(|&f| {
             !(Vm::image_value(f) || objects.marked(f.payload() - 1))
         }));
         pending.extend_from_slice(&doomed[start..]);
@@ -75,11 +87,11 @@ impl Aftermath {
     }
 
     /// The finalizers a mark DOOMED leave the live list for the doomed one.
-    pub(super) fn doom(&mut self, doomed: &[Value]) {
+    pub(super) fn doom(&mut self, minor: bool, doomed: &[Value]) {
         if !doomed.is_empty() {
             let gone: HashSet<u64> = doomed.iter().map(|f| f.0).collect();
-            self.finalizers.retain(|f| !gone.contains(&f.0));
-            self.doomed_finalizers.extend(doomed.iter().copied());
+            let from = self.from(minor);
+            self.doomed_finalizers.extend(self.finalizers.extract_if(from.., |f| gone.contains(&f.0)));
         }
     }
 

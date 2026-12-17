@@ -348,6 +348,11 @@ pub struct Vm {
     // (gc.rs `weak_round`), so what it holds survives through it.
     // GC_CLASS(Root)
     lambda_lists: std::collections::HashMap<u64, source_cache::LambdaList>,
+    /// Keys inserted or replaced since promotion. A snapshot of a lambda
+    /// list never changes in place, even when Lisp mutates the source.
+    #[snapshot(at_rest)]
+    // GC_CLASS(Cache)
+    lambda_list_writes: HashSet<u64>,
     /// Each pane header's parts as last drawn, by its window's id, which a
     /// click reads.
     #[snapshot(at_rest)]

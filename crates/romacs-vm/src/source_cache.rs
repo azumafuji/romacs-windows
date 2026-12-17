@@ -324,6 +324,7 @@ impl Vm {
         // The entry lives while LIST does (`Vm::weak_round`), and a moving
         // collection rewrites it.
         if let Some(snapshot) = LambdaList::snapshot(list, self.conses(), |v| self.object_if(v)) {
+            self.lambda_list_writes.insert(list.0);
             self.lambda_lists.insert(list.0, LambdaList { snapshot, closure, world });
         }
         Ok(closure)

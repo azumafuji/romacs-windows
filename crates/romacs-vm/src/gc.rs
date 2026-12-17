@@ -359,6 +359,7 @@ impl Vm {
             if fault.before_sweep {
                 let _ = self.alloc_cons(Value::NIL, Value::NIL);
             }
+            self.cell_pairs.retain(|i| self.cells.marked(i));
             self.sweep_in_place(&marked.marking, marked.own, &self.whole_tables());
             self.store_pool.reclaim_dead();
             lap.lap(&mut self.gc.times, Phase::Sweep);
@@ -393,9 +394,9 @@ impl Vm {
         { self.gc.stress.last_mark = state.last_mark; }
         lap.lap(&mut self.gc.times, Phase::Mark);
         self.gc.marked_payload = marked.payload;
-        self.settle_cell_pairs();
+        self.settle_cell_pairs(None);
         self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
-        self.aftermath.doom(&marked.doomed);
+        self.aftermath.doom(false, &marked.doomed);
         self.gc.stats.allocations += before.saturating_sub(self.gc.retained) as u64;
         let pads = self.gc.stress.take_pads();
         let untraced_lists = std::mem::take(&mut state.untraced_lists);
@@ -438,9 +439,21 @@ impl Vm {
     }
 
     /// A lexical pair's cell takes its value, which marking only read.
-    fn settle_cell_pairs(&mut self) {
-        let pairs: Vec<(usize, Value)> = self.cell_pairs.iter().filter(|&(i, _)| self.cells.marked(i))
-            .map(|(i, pair)| (i, self.cons_pair(pair).expect("live lexical pair").1)).collect();
+    /// In a minor, only new pairs and old conses stored into can differ
+    /// from their cells. The latter include direct Lisp `setcdr` writes.
+    fn settle_cell_pairs(&mut self, changed: Option<&[Value]>) {
+        let mut pairs = Vec::new();
+        let mut record = |(i, pair)| {
+            if self.cells.marked(i) {
+                pairs.push((i, self.cons_pair(pair).expect("live lexical pair").1));
+            }
+        };
+        match changed {
+            None => self.cell_pairs.iter().for_each(record),
+            Some(conses) => for &pair in conses {
+                if let Some(i) = self.cell_pairs.cell_of(pair) { record((i, pair)); }
+            },
+        }
         for (i, value) in pairs {
             self.cells.collector_entries_mut()[i] = value;
             // An edge into the image no store recorded.
@@ -510,8 +523,6 @@ impl Vm {
     /// full's each whole, a minor's set cards: every survivor is left old
     /// and clean, and the logs empty.
     fn sweep_in_place(&mut self, marking: &gc_mark::Marking, mut own: gc_mark::Worker, runs: &[Vec<std::ops::Range<usize>>; 4]) {
-        let cells = &self.cells;
-        self.cell_pairs.retain(|i| cells.marked(i));
         let verify = self.gc.stress.verify;
         own.keep_strings(self.string_pool_room());
         let gc_mark::Swept { tables: swept, dead } = marking.sweep(self, &mut own, runs);
@@ -544,7 +555,8 @@ impl Vm {
     /// properties and nodes written since, which no entry's colour records
     /// (`crate::epoch`); the symbol slots written since (`Slots`), those of
     /// obarrays of their own included; the functions changed since
-    /// (`Functions`); every lexical pair; and every other root. Nothing a full reclaims beside
+    /// (`Functions`), new lexical pairs, replacements in the lambda cache and the other roots.
+    /// Nothing a full reclaims beside
     /// table entries and the regions attached since goes: no code is retired, no older
     /// region, obarray symbol or local binding freed, and nothing moves (a table's dead tail stays,
     /// for the next young: a full cuts it). Like a full it has spare programs forget their
@@ -599,7 +611,12 @@ impl Vm {
         let mut again: Vec<Value> = roots.to_vec();
         // The set cards, found once: what is read again and swept.
         let runs = [self.conses.touched(), self.closures.touched(), self.cells.touched(), self.objects.touched()];
+        let start = again.len();
         again.extend(self.conses.read_again(&runs[0]).into_iter().map(|i| Value::reference(i, 3)));
+        // A new mapping, even of an old clean cell, roots its pair for
+        // this minor. Keep it even if the young cell itself dies.
+        again.extend(self.cell_pairs.added());
+        let changed_conses = start..again.len();
         again.extend(self.closures.read_again(&runs[1]).into_iter().map(|i| Value::reference(i, 4)));
         again.extend(self.cells.read_again(&runs[2]).into_iter().map(|i| Value::reference(i, 5)));
         let objects = self.objects.read_again(&runs[3]);
@@ -609,22 +626,14 @@ impl Vm {
         for table in [self.conses.logged(), self.closures.logged(), self.cells.logged(), self.objects.logged()] {
             again.extend_from_slice(table);
         }
-        // A lexical pair is named by the map alone, and one may have been
-        // made since the last collection for a cell that is old and clean:
-        // a minor reads them all, at a claim each. (An old cell's pair is
-        // kept until a full finds the cell dead; a dead young cell's pair
-        // is kept by this minor, which drops its mapping, and goes at the
-        // next full.)
-        again.extend(self.cell_pairs.pairs());
         // No symbol is reclaimed: those of obarrays of their own are roots
         // like the rest, read with their names by the slots' cards.
         #[cfg(test)]
         assert!(!std::mem::take(&mut self.gc.stress.faults.minor_panics), "a planted fault");
-        let none = vec![false; self.slots.len()];
         // Setup is the old marked and what is read again gathered; Roots and
         // Mark as a full's; Weak, all that is dropped; then the sweep.
         lap.lap(&mut self.gc.times, Phase::Setup);
-        let Some(marked) = self.mark_heap(&again, &none, MarkFor::Minor, 1, &mut lap) else { unreachable!("no key ends a minor") };
+        let Some(marked) = self.mark_heap(&again, &[], MarkFor::Minor, 1, &mut lap) else { unreachable!("no key ends a minor") };
         lap.lap(&mut self.gc.times, Phase::Mark);
         if self.gc.stress.verify {
             self.check_minor(roots, &marked.state.region_marks);
@@ -633,8 +642,9 @@ impl Vm {
         #[cfg(test)]
         { self.gc.stress.minor_holders_read = state.holders_read; }
         let MarkState { weak_tables, untraced_lists, obarray_symbols_live: symbols, region_marks: regions, .. } = state;
-        self.settle_cell_pairs();
-        self.aftermath.doom(&doomed);
+        self.settle_cell_pairs(Some(&again[changed_conses]));
+        self.cell_pairs.retain_added(|i| self.cells.marked(i));
+        self.aftermath.doom(true, &doomed);
         self.drop_weak(&weak_tables, untraced_lists, &symbols, &regions);
         // No weak entry into a young region is left (above).
         self.regions.sweep_young(&regions);
@@ -650,6 +660,9 @@ impl Vm {
     /// Every promotion clears the code and symbol write sets and commits
     /// the epoch used by text and shared char-table storage.
     fn settle_writes(&mut self) {
+        self.cell_pairs.settle();
+        self.aftermath.settle();
+        self.lambda_list_writes = HashSet::default();
         self.functions.settle();
         self.slots.settle();
         self.allocation.since = crate::epoch::commit_point();
@@ -712,3 +725,5 @@ impl Vm {
 mod tests;
 #[cfg(test)]
 mod catching_tests;
+#[cfg(test)]
+mod side_table_tests;

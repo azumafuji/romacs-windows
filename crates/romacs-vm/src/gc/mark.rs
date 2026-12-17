@@ -69,6 +69,7 @@ impl Vm {
             // Here while the threads start on the rest: suspended engines'
             // lowered code.
             let changed = this.functions.changed().filter(|_| minor);
+            if let Some(ids) = changed { own.trace_changed(&view, ids); }
             this.lowered_roots(changed, &mut |v| if traced(v, in_obarray) { pending.push(v) });
             let mut key_pending = || host.as_mut().is_some_and(|host| host.key_pending());
             let mut properties = !minor;
@@ -88,7 +89,7 @@ impl Vm {
                     if !this.undo_round(owners, &undo_limits, &marking, &mut pending, &mut state.undo, &mut key_pending) { return false; }
                     continue;
                 }
-                if !std::mem::replace(&mut finalizers_doomed, true) && this.aftermath.find_unreachable(&this.objects, &mut pending, &mut doomed) {
+                if !std::mem::replace(&mut finalizers_doomed, true) && this.aftermath.find_unreachable(minor, &this.objects, &mut pending, &mut doomed) {
                     continue;
                 }
                 let Some(more) = this.weak_round(&mut state, &mut lists, keep_weak, &mut pending, &mut key_pending) else { return false };
@@ -102,18 +103,11 @@ impl Vm {
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         finished.then(|| Marked::new(marking, own, doomed, code_marks, state))
     }
-    /// A minor starts with all functions marked, except those written
-    /// since the last collection. A full mark starts from what no Value
-    /// reaches (`code_pins`) and the source cache.
+    /// A minor retires no code. Changed functions are traced directly
+    /// (`Worker::trace_changed`), so no code marks or pins are needed.
     fn code_roots(&mut self, minor: bool, values: &mut Vec<Value>) -> (Vec<usize>, Vec<AtomicBool>) {
-        let mut marks: Vec<AtomicBool> = self.functions.iter().map(|_| minor.into()).collect();
-        if minor {
-            let changed = self.functions.changed().expect("a minor with the record lost promotes instead");
-            for &id in changed {
-                if let Some(mark) = marks.get_mut(id) { *mark.get_mut() = false; }
-            }
-            return (changed.to_vec(), marks);
-        }
+        if minor { return (Vec::new(), Vec::new()); }
+        let mut marks: Vec<AtomicBool> = self.functions.iter().map(|_| false.into()).collect();
         let mut pending = self.code_pins();
         self.source_code_roots(&mut pending);
         // A minor already treats the whole image as old.
@@ -144,7 +138,8 @@ impl Vm {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
         self.owner_turns.visit_roots(&mut |v| if keep(v) { pending.push(*v) });
-        pending.extend(self.aftermath.doomed());
+        // Finalizers already queued survived the collection that doomed them.
+        if !minor { pending.extend(self.aftermath.doomed()); }
         // The slots' names are read with the slots; nil's and t's have none.
         pending.extend(self.slots.constant_names.iter().copied().filter(|v| keep(v)));
         pending.extend(self.terminal_bindings.values());
@@ -184,13 +179,16 @@ impl Vm {
     /// Start with the executable image, the regions and symbols a minor
     /// keeps, and the char-table nodes held by traversal cursors.
     fn initial_mark_state(&mut self, purpose: MarkFor, pending: &mut Vec<Value>) -> MarkState {
-        let untraced_lists = self.lambda_lists.keys().copied().collect();
         let undo_strong = matches!(purpose, MarkFor::Only { keep_weak: true } | MarkFor::Minor);
         let minor = matches!(purpose, MarkFor::Minor);
         let mut state = MarkState {
             region_marks: self.regions.initial_marks(minor),
             obarray_symbols_live: KeptSymbols { all: minor, ..KeptSymbols::default() },
-            untraced_lists,
+            untraced_lists: if minor {
+                self.lambda_list_writes.iter().copied().collect()
+            } else {
+                self.lambda_lists.keys().copied().collect()
+            },
             nodes_since: self.allocation.since,
             whole: !minor,
             undo_strong,
