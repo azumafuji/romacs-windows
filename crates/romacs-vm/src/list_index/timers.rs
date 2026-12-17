@@ -8,7 +8,9 @@
 use super::{Kind, Stamp, Watch};
 use crate::data::Object;
 use crate::{Value, Vm};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+
+mod order;
 
 /// When the timer of FIELDS, a `timer.el` vector's, fires, in picoseconds
 /// since the epoch: its (HIGH LOW USEC PSEC) exactly, as
@@ -24,11 +26,21 @@ pub(crate) fn timer_picos(fields: &[Value]) -> Option<i128> {
     seconds.checked_mul(1_000_000)?.checked_add(field(3)?)?.checked_mul(1_000_000)?.checked_add(field(8)?)
 }
 
+/// A live ten-slot timer, rounded down as `keyboard.c`'s `decode_timer`.
+pub(crate) fn deadline(fields: &[Value]) -> Option<i64> {
+    if fields.len() != 10 || fields[0] != Value::NIL { return None; }
+    i64::try_from(timer_picos(fields)?.div_euclid(1000)).ok()
+}
+
 pub(crate) struct TimerIndex {
     head: Value,
     stamp: Stamp,
-    /// Each cell by (picoseconds, place among the timers firing then).
-    order: BTreeMap<(i128, i64), Value>,
+    compactions: u64,
+    /// An immutable tree in list order, shared with running timer passes.
+    order: Value,
+    /// Finish watching a new activation after timer.el sets its flags,
+    /// at the next insertion or before a pass can take this queue.
+    pending: Option<Value>,
     /// Each cell's key in `order`, and the cell before it (nil for the head).
     cells: HashMap<u64, ((i128, i64), Value)>,
     /// Each timer's cell: also the exact set of watched (timer, cell) pairs.
@@ -41,17 +53,22 @@ fn kind(idle: bool) -> Kind {
 }
 
 impl TimerIndex {
-    fn build(head: Value, stamp: Stamp, timers: impl Iterator<Item = Option<(Value, Value, i128)>>) -> Option<Self> {
-        let mut index = Self { head, stamp, order: BTreeMap::new(), cells: HashMap::new(), timers: HashMap::new() };
+    fn build(vm: &mut Vm, idle: bool, head: Value, stamp: Stamp, timers: &[(Value, Value, i128)]) -> Option<Self> {
+        let mut index = Self {
+            head, stamp, compactions: vm.pass_compactions(), order: Value::NIL,
+            pending: None, cells: HashMap::new(), timers: HashMap::new(),
+        };
         let (mut previous, mut latest) = (Value::NIL, i128::MIN);
-        for (place, entry) in timers.enumerate() {
-            let (cell, timer, time) = entry?;
+        let mut entries = Vec::with_capacity(timers.len());
+        for (place, &(cell, timer, time)) in timers.iter().enumerate() {
             if time < latest || index.timers.insert(timer.0, cell).is_some() { return None; }
             let key = (time, i64::try_from(place).ok()?);
-            index.order.insert(key, cell);
+            entries.push(timer);
             index.cells.insert(cell.0, (key, previous));
             (previous, latest) = (cell, time);
         }
+        for &timer in &entries { vm.watch_pass_timer(timer, idle); }
+        index.order = vm.timer_tree(&entries, 0);
         Some(index)
     }
 
@@ -60,10 +77,10 @@ impl TimerIndex {
     }
 
     /// Equal times fire newest first. OLD keys keep their relative order.
-    fn insert(&mut self, time: i128, timer: Value, [cell, previous, next, head]: [Value; 4], stamp: Stamp) -> bool {
+    fn insert(&mut self, vm: &mut Vm, time: i128, timer: Value, [cell, previous, next, head]: [Value; 4], stamp: Stamp) -> bool {
         if self.timers.contains_key(&timer.0) || self.cells.contains_key(&cell.0) { return false; }
-        let place = self.order.range((time, i64::MIN)..=(time, i64::MAX)).next().map_or(0, |(&(_, place), _)| place - 1);
-        self.order.insert((time, place), cell);
+        let (_, place) = vm.timer_before(self.order, time);
+        self.order = vm.timer_change(self.order, (time, place), Some(timer));
         self.cells.insert(cell.0, ((time, place), previous));
         if let Some(after) = self.cells.get_mut(&next.0) { after.1 = cell; }
         self.timers.insert(timer.0, cell);
@@ -71,10 +88,11 @@ impl TimerIndex {
         true
     }
 
-    fn remove(&mut self, timer: Value, [cell, next, head]: [Value; 3], stamp: Stamp) -> Option<()> {
+    fn remove(&mut self, vm: &mut Vm, timer: Value, [cell, next, head]: [Value; 3], stamp: Stamp) -> Option<()> {
         let (key, previous) = self.cells.remove(&cell.0)?;
-        self.order.remove(&key);
+        self.order = vm.timer_change(self.order, key, None);
         self.timers.remove(&timer.0);
+        if self.pending == Some(timer) { self.pending = None; }
         if let Some(after) = self.cells.get_mut(&next.0) { after.1 = previous; }
         (self.head, self.stamp) = (head, stamp);
         Some(())
@@ -82,6 +100,38 @@ impl TimerIndex {
 }
 
 impl Vm {
+    /// Keep a current queue across a nonmoving collection only if its
+    /// head is already held by a permanent symbol. Never extend the life
+    /// of timers from an expired binding or a private list argument.
+    /// Compaction (including world capture) discards both indexes.
+    pub(crate) fn root_timer_indexes(&mut self) -> Option<crate::gc::RootFrame> {
+        use crate::known::Known;
+        if self.will_compact() { return None; }
+        let mut roots = [Value::NIL; 2];
+        for (i, name) in [Known::TimerList, Known::TimerIdleList].into_iter().enumerate() {
+            let Some(index) = &self.list_indexes.timers[i] else { continue };
+            if index.order != Value::NIL && index.stamp == self.list_stamp(kind(i != 0))
+                && let Some(slot) = self.known_slot_peek(name)
+                && !self.slots[slot].home.reclaimable() && self.var(slot) == index.head
+            {
+                roots[i] = index.order;
+            }
+        }
+        (roots != [Value::NIL; 2]).then(|| self.root_frame(&roots))
+    }
+
+    pub(crate) fn release_timer_indexes(&mut self, frame: crate::gc::RootFrame) {
+        let roots = self.release_frame::<2>(frame);
+        for (index, root) in self.list_indexes.timers.iter_mut().zip(roots) {
+            if root != Value::NIL && let Some(index) = index {
+                debug_assert_eq!(root, index.order);
+                // Keep both watch counts: any store during collection
+                // still invalidates the index.
+                index.stamp.0[0] = self.forwarded.collection_epoch;
+            }
+        }
+    }
+
     fn timer_time(&self, timer: Value) -> Option<i128> {
         let Object::Vector(fields) = self.object_if(timer)? else { return None };
         timer_picos(fields)
@@ -92,15 +142,17 @@ impl Vm {
         let (slot, kind) = (usize::from(idle), kind(idle));
         let stamp = self.list_stamp(kind);
         if self.list_indexes.timers[slot].as_ref().is_none_or(|i| i.stamp != stamp || i.head != list) {
-            if let Some(stale) = self.list_indexes.timers[slot].take() {
+            if let Some(stale) = self.list_indexes.timers[slot].take()
+                && stale.compactions == self.pass_compactions()
+            {
                 self.change_watches(kind, stale.watches(), Watch::unwatch);
             }
             let timers = self.conses().index_cells(list, Value::NIL).map(|pair| {
                 let (cell, timer) = pair.ok()?;
                 if Self::image_value(cell) { return None; }
                 Some((cell, timer, self.timer_time(timer)?))
-            });
-            let index = TimerIndex::build(list, stamp, timers)?;
+            }).collect::<Option<Vec<_>>>()?;
+            let index = TimerIndex::build(self, idle, list, stamp, &timers)?;
             self.change_watches(kind, index.watches(), Watch::watch);
             self.list_indexes.timers[slot] = Some(index);
         }
@@ -111,8 +163,9 @@ impl Vm {
     /// no index or TIMER is no timer.
     pub(crate) fn timer_place(&mut self, idle: bool, list: Value, timer: Value) -> Option<Value> {
         let time = self.timer_time(timer)?;
-        let index = self.timer_index(idle, list)?;
-        Some(index.order.range(..(time, i64::MIN)).next_back().map_or(Value::NIL, |(_, &cell)| cell))
+        let root = self.timer_index(idle, list)?.order;
+        let (previous, _) = self.timer_before(root, time);
+        Some(self.list_indexes.timers[usize::from(idle)].as_ref()?.timers.get(&previous.0).copied().unwrap_or(Value::NIL))
     }
     /// TIMER went into CELL, after PREVIOUS and before NEXT, at `timer_place`:
     /// HEAD is the list now.
@@ -121,11 +174,13 @@ impl Vm {
         let Some(time) = self.timer_time(timer) else { return };
         let stamp = self.list_stamp(kind);
         let private = self.private_cons(links[0]).is_some();
-        let Some(index) = self.list_indexes.timers[slot].as_mut() else { return };
-        if private && index.insert(time, timer, links, stamp) {
+        let Some(mut index) = self.list_indexes.timers[slot].take() else { return };
+        if private && index.insert(self, time, timer, links, stamp) {
+            if let Some(previous) = index.pending.replace(timer) { self.watch_pass_timer(previous, idle); }
+            self.list_indexes.timers[slot] = Some(index);
             self.change_watches(kind, [links[0], timer], Watch::watch);
-        } else if let Some(stale) = self.list_indexes.timers[slot].take() {
-            self.change_watches(kind, stale.watches(), Watch::unwatch);
+        } else {
+            self.change_watches(kind, index.watches(), Watch::unwatch);
         }
     }
     /// TIMER's cell in LIST and the cell before it (nil when the head),
@@ -140,9 +195,10 @@ impl Vm {
     pub(crate) fn timer_removed(&mut self, idle: bool, timer: Value, links: [Value; 3]) {
         let kind = kind(idle);
         let stamp = self.list_stamp(kind);
-        if let Some(index) = self.list_indexes.timers[usize::from(idle)].as_mut()
-            && index.remove(timer, links, stamp).is_some()
+        if let Some(mut index) = self.list_indexes.timers[usize::from(idle)].take()
+            && index.remove(self, timer, links, stamp).is_some()
         {
+            self.list_indexes.timers[usize::from(idle)] = Some(index);
             self.change_watches(kind, [links[0], timer], Watch::unwatch);
         }
     }
@@ -156,13 +212,73 @@ impl Vm {
     }
     /// A store into a timer's slot that no index orders by was made: the
     /// indexes CURRENT before it stay current.
-    pub(crate) fn timer_flags_kept(&mut self, current: [bool; 2]) {
-        for idle in [false, true] {
-            let stamp = self.list_stamp(kind(idle));
-            if let Some(index) = self.list_indexes.timers[usize::from(idle)].as_mut().filter(|_| current[usize::from(idle)]) {
-                index.stamp = stamp;
+    pub(crate) fn timer_flags_kept(&mut self, current: [bool; 2], changed: Option<Value>) {
+        for (slot, valid) in current.into_iter().enumerate() {
+            if !valid { continue; }
+            let Some(mut index) = self.list_indexes.timers[slot].take() else { continue };
+            if let Some(timer) = changed && let Some(cell) = index.timers.get(&timer.0) {
+                let key = index.cells[&cell.0].0;
+                index.order = self.timer_change(index.order, key, Some(timer));
+            }
+            index.stamp = self.list_stamp(kind(slot != 0));
+            self.list_indexes.timers[slot] = Some(index);
+        }
+    }
+
+    /// All changes since the idle index was current are trigger clears.
+    /// Refresh the whole queue once, instead of copying a path per timer.
+    pub(crate) fn timers_rearmed(&mut self) {
+        let stamp = self.list_stamp(Kind::IdleTimers);
+        if let Some(mut index) = self.list_indexes.timers[1].take() {
+            index.order = self.refresh_all(index.order, true);
+            index.stamp = stamp;
+            self.list_indexes.timers[1] = Some(index);
+        }
+    }
+
+    fn pass_kind(idle: bool) -> Kind {
+        if idle { Kind::IdleTimerPass } else { Kind::TimerPass }
+    }
+
+    // A canceled vector remains in every pass that began with it. Its
+    // extra watch ends at slot reuse or compaction, not at cancellation.
+    fn watch_pass_timer(&mut self, timer: Value, idle: bool) {
+        self.change_watches(Self::pass_kind(idle), [timer], Watch::watch);
+    }
+
+    pub(crate) fn pass_compactions(&self) -> u64 {
+        self.objects.watch.compactions
+    }
+
+    pub(crate) fn pass_stores(&self, idle: bool) -> u64 {
+        self.objects.watch.stores(Self::pass_kind(idle) as usize)
+    }
+
+    pub(crate) fn indexed_first(&self, idle: bool, list: Value) -> Option<Value> {
+        let index = self.list_indexes.timers[usize::from(idle)].as_ref()?;
+        if index.head != list || index.stamp != self.list_stamp(kind(idle)) { return None; }
+        Some(self.timer_best(index.order))
+    }
+
+    pub(crate) fn timer_snapshot(&mut self, idle: bool, list: Value) -> Option<Value> {
+        if list == Value::NIL { return Some(Value::NIL); }
+        let root = self.timer_index(idle, list)?.order;
+        if let Some(timer) = self.list_indexes.timers[usize::from(idle)].as_mut()?.pending.take() {
+            self.watch_pass_timer(timer, idle);
+        }
+        Some(root)
+    }
+
+    pub(crate) fn timer_refresh(&mut self, root: Value, idle: bool, compactions: u64, before: u64) -> Value {
+        if root == Value::NIL { return root; }
+        if compactions == self.pass_compactions() {
+            if before == self.pass_stores(idle) { return root; }
+            let (slot, since) = self.objects.watch.timer_write(idle);
+            if since <= before && self.timer_best(root).object_index_if() == Some(slot) {
+                return self.refresh_best(root);
             }
         }
+        self.refresh_all(root, idle)
     }
 }
 
@@ -170,6 +286,30 @@ impl Vm {
 mod tests {
     use super::Kind;
     use crate::Vm;
+
+    #[test]
+    fn only_a_current_live_queue_survives_an_in_place_collection() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.set_gc_stress(0);
+        vm.set_gc_moving(false);
+        vm.eval_source("(defvar timer-list nil)
+            (setq tm (vector nil 0 42 0 nil 'ignore nil nil 0 nil)
+                  timer-list (romacs--timer-insert tm nil nil nil))").unwrap();
+        vm.collect_garbage();
+        let index = vm.list_indexes.timers[0].as_ref().unwrap();
+        assert_eq!(index.stamp, vm.list_stamp(Kind::Timers));
+        assert_eq!(vm.timer_best(index.order), vm.private_cons(index.head).unwrap().0);
+        vm.eval_source("(let ((timer-list nil)) (garbage-collect))").unwrap();
+        assert_ne!(vm.list_indexes.timers[0].as_ref().unwrap().stamp, vm.list_stamp(Kind::Timers));
+        vm.eval_source("(romacs--timer-cell tm timer-list nil) (aset tm 2 43)").unwrap();
+        vm.collect_garbage();
+        assert_ne!(vm.list_indexes.timers[0].as_ref().unwrap().stamp, vm.list_stamp(Kind::Timers));
+        vm.eval_source("(romacs--timer-cell tm timer-list nil)").unwrap();
+        vm.collect_compacting();
+        assert_ne!(vm.list_indexes.timers[0].as_ref().unwrap().stamp, vm.list_stamp(Kind::Timers));
+        vm.eval_source(r#"(unless (eq (car (romacs--timer-cell tm timer-list nil)) tm) (error "stale timer"))"#).unwrap();
+    }
 
     /// Repeated insert/delete cycles of repeating timers keep the timer index
     /// strictly bounded to live timers and leave removed cells/timers unwatched.
@@ -198,7 +338,7 @@ mod tests {
         let index = vm.list_indexes.timers[0].as_ref().expect("timer index should exist");
         assert_eq!(index.timers.len(), 5);
         assert_eq!(index.cells.len(), 5);
-        assert_eq!(index.order.len(), 5);
+        assert_eq!(vm.timer_best(index.order), vm.private_cons(index.head).unwrap().0);
         let stamp_before = vm.list_stamp(Kind::Timers);
         assert_eq!(index.stamp, stamp_before);
         // Mutating removed timers and removed cells must not disturb the watched stamp.

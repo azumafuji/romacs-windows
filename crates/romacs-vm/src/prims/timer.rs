@@ -3,7 +3,7 @@
 //! (`timer_check_2`) and the pass that runs every ripe one (`timer_check`).
 //!
 //! `timer-list` and `timer-idle-list` stay the truth: vectors `timer.el`
-//! makes and Lisp writes, read here on every call and cached nowhere. A
+//! makes and Lisp writes, watched by the live indexes. A
 //! pass with nothing ripe reads them and answers, with no Lisp and no
 //! allocation but its answer; a ripe timer runs through
 //! `lisp/vm/subprocess.el`'s `romacs--timer-run`, so `timer-event-handler`
@@ -28,16 +28,9 @@ fn timer_picos(cx: &Leaf<'_>, timer: Value) -> Option<i128> {
     crate::list_index::timers::timer_picos(cx.vector_slots(timer)?)
 }
 
-/// `keyboard.c` `decode_timer`: when TIMER, a `timer.el` vector, fires, in
-/// nanoseconds since the epoch, the picoseconds floored (`list4_to_timespec`);
-/// None for anything else, or one triggered. The scan runs over every
-/// timer on every key.
+/// The nanosecond deadline of an untriggered timer.
 fn decode_timer(cx: &Leaf<'_>, timer: Value) -> Option<i64> {
-    let fields = cx.vector_slots(timer)?;
-    if fields.len() != 10 || fields[0] != Value::NIL {
-        return None;
-    }
-    i64::try_from(timer_picos(cx, timer)?.div_euclid(1000)).ok()
+    crate::list_index::timers::deadline(cx.vector_slots(timer)?)
 }
 
 /// `timer--activate`'s walk of TIMERS, a sorted timer list, for a list
@@ -100,7 +93,7 @@ fn timer_aset(cx, timer: Value, slot: Value, value: Value) {
 fn timer_set(cx: &mut Leaf<'_>, timer: Value, slot: Value, value: Value) -> Result<(), Fault> {
     let current = cx.vm_mut().timer_indexes_current();
     cx.vector_set(timer, slot, value)?;
-    if !matches!(slot.integer_value(), Some(1 | 2 | 3 | 8)) { cx.vm_mut().timer_flags_kept(current); }
+    if !matches!(slot.integer_value(), Some(1 | 2 | 3 | 8)) { cx.vm_mut().timer_flags_kept(current, (slot.integer_value() == Some(0)).then_some(timer)); }
     Ok(())
 }
 
@@ -148,7 +141,10 @@ fn float_seconds(cx: &mut Leaf<'_>, nanos: i64) -> Value {
 /// The first valid timer of TIMERS, a live list, and when it fires: GNU's
 /// head-first walk. `timer.el` keeps the lists ordered, so it is the one
 /// that fires first, found without reading the rest.
-fn first_valid(cx: &Leaf<'_>, timers: Value) -> Option<(Value, i64)> {
+fn first_valid(cx: &mut Leaf<'_>, timers: Value, idle: bool) -> Option<(Value, i64)> {
+    if let Some(first) = cx.vm_mut().indexed_first(idle, timers) {
+        return Some((first, decode_timer(cx, first)?));
+    }
     members(cx, timers).find_map(|timer| Some((timer, decode_timer(cx, timer)?)))
 }
 
@@ -227,8 +223,10 @@ fn live_lists(cx: &mut Leaf<'_>) -> Result<(Value, Value), Fault> {
 }
 
 /// What the live lists hold next: GNU's choice over their heads.
-fn choose_live(cx: &Leaf<'_>, timers: Value, idle_timers: Value) -> Due {
-    choose(cx, first_valid(cx, timers), first_valid(cx, idle_timers))
+fn choose_live(cx: &mut Leaf<'_>, timers: Value, idle_timers: Value) -> Due {
+    let first = first_valid(cx, timers, false);
+    let idle = first_valid(cx, idle_timers, true);
+    choose(cx, first, idle)
 }
 
 /// The nanoseconds until the next valid timer in the live lists is ripe,
@@ -251,6 +249,12 @@ fn delay(cx: &mut Leaf<'_>, due: Due) -> Result<Value, Fault> {
         Due::Never => Value::NIL,
     })
 }
+
+defsubr! { name = "romacs--timer-first", gnu = "keyboard.c:4763", effect = Reads,
+fn timer_first(cx, timers: Value, idle: Value) -> Value {
+    // The timer whose deadline a live wait uses from this queue.
+    first_valid(cx, timers, idle != Value::NIL).map_or(Value::NIL, |(timer, _)| timer)
+}}
 
 defsubr! { name = "romacs--timer-time", gnu = "keyboard.c:4735", effect = Reads,
 fn timer_time(cx, timer: Value) -> Value {
@@ -281,18 +285,13 @@ fn timer_delay(cx) {
     delay(cx, due)
 }}
 
-// The registers of a pass between the timers it runs:
-//   [START, IDLE-FORM, ORDINARY, TIMER..., IDLE-TIMER...]
-// START is when the pass began, in microseconds of the wall clock;
-// IDLE-FORM non-nil when the pass answers as `romacs--timer-check-idle';
-// ORDINARY how many of the timers that follow are ordinary. They are the
-// lists as the pass began (GNU's copies): a timer added meanwhile waits
-// for the next pass, and one that ran is skipped as triggered or chosen
-// again at its new time.
+// A continuation roots two private order trees. The fallback for
+// non-indexable lists holds their members in original order instead.
 const START: usize = 0;
 const IDLE_FORM: usize = 1;
-const ORDINARY: usize = 2;
-const TIMERS: usize = 3;
+const COMPACTIONS: usize = 2;
+const QUEUES: usize = 3;
+const STORES: usize = 5;
 
 defsubr! { name = "romacs--timer-check", gnu = "keyboard.c:4851", effect = Global,
 fn timer_check(cx) -> Next {
@@ -348,10 +347,18 @@ fn pass(cx: &mut Leaf<'_>, idle_form: bool) -> Next {
         due => return answer(cx, idle_form, false, due),
     };
     let start = checked_fixnum(now_nanos() / 1000)?;
-    let mut saved = cx.step_vec(&[start, if idle_form { Value::TRUE } else { Value::NIL }, Value::NIL]);
-    saved.extend(members(cx, timers));
-    saved[ORDINARY] = checked_fixnum(i64::try_from(saved.len() - TIMERS).unwrap_or(i64::MAX))?;
-    saved.extend(members(cx, idle_timers));
+    let mut saved = cx.step_vec(&[start, Value::from_bool(idle_form), Value::NIL]);
+    if let Some(ordinary) = cx.vm_mut().timer_snapshot(false, timers)
+        && let Some(idle) = cx.vm_mut().timer_snapshot(true, idle_timers)
+    {
+        saved.extend([ordinary, idle, Value::NIL, Value::NIL]);
+        stamp(cx, &mut saved);
+    } else {
+        for list in [timers, idle_timers] {
+            let entries = members(cx, list).collect();
+            saved.push(cx.vector_from(entries));
+        }
+    }
     Ok(run(cx, first, saved))
 }
 
@@ -379,15 +386,37 @@ fn ran(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
             return answer(cx, idle_form, true, Due::Ripe(Value::NIL));
         }
     }
-    let ordinary = saved[ORDINARY].index_value().unwrap_or(0);
-    let (timers, idle_timers) = saved[TIMERS..].split_at(ordinary);
-    match choose(cx, earliest(cx, timers.iter().copied()), earliest(cx, idle_timers.iter().copied())) {
+    let mut saved = cx.step_vec(saved);
+    let [ordinary, idle] = [false, true].map(|idle| next_in_pass(cx, &mut saved, idle));
+    match choose(cx, ordinary, idle) {
         Due::Ripe(timer) => {
-            let saved = cx.step_vec(saved);
+            if saved[COMPACTIONS] != Value::NIL { stamp(cx, &mut saved); }
             Ok(run(cx, timer, saved))
         }
         due => answer(cx, idle_form, true, due),
     }
+}
+
+fn stamp(cx: &mut Leaf<'_>, saved: &mut [Value]) {
+    let vm = cx.vm_mut();
+    saved[COMPACTIONS] = Value::expect_fixnum(vm.pass_compactions());
+    for idle in [false, true] {
+        saved[STORES + usize::from(idle)] = Value::expect_fixnum(vm.pass_stores(idle));
+    }
+}
+
+fn next_in_pass(cx: &mut Leaf<'_>, saved: &mut [Value], idle: bool) -> Option<(Value, i64)> {
+    let slot = usize::from(idle);
+    let queue = saved[QUEUES + slot];
+    let Some(compactions) = saved[COMPACTIONS].integer_value() else {
+        return earliest(cx, cx.vector_slots(queue)?.iter().copied());
+    };
+    let before = saved[STORES + slot].integer_value()?.cast_unsigned();
+    let vm = cx.vm_mut();
+    let root = vm.timer_refresh(queue, idle, compactions.cast_unsigned(), before);
+    saved[QUEUES + slot] = root;
+    let timer = vm.timer_best(root);
+    Some((timer, vm.timer_nanos(timer)?))
 }
 
 /// `input-pending-p`: requeued input, or the host's.
@@ -453,14 +482,18 @@ fn internal_timer_start_idle(cx) {
 /// Clear the triggered flag of each timer of `timer-idle-list`.
 fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
     let mut list = cx.known_value(Known::TimerIdleList)?.unwrap_or(Value::NIL);
+    let indexed = cx.vm_mut().indexed_first(true, list).is_some();
+    let mut changed = false;
     let first_slot = checked_fixnum(0)?;
     while let Some((timer, rest)) = cx.pair(list) {
         // timer.el's `timerp': a vector of 10.
         if cx.vector_slots(timer).is_some_and(|fields| fields.len() == 10 && fields[0] != Value::NIL) {
-            timer_set(cx, timer, first_slot, Value::NIL)?;
+            cx.vector_set(timer, first_slot, Value::NIL)?;
+            changed = true;
         }
         list = rest;
     }
+    if changed && indexed { cx.vm_mut().timers_rearmed(); }
     Ok(())
 }
 
@@ -590,6 +623,77 @@ mod tests {
         assert_eq!(vm.next_timer_deadline().unwrap().map(|wait| wait.as_secs()), Some(59));
     }
 
+    #[test]
+    fn a_nested_pass_changes_the_outer_snapshot_only_through_writes_to_its_timers() {
+        let mut vm = timers_vm();
+        printed(&mut vm, "(defun enqueue (tm)
+              (setq timer-list (romacs--timer-insert tm timer-list nil nil)))
+            (setq later (at 600 (lambda () (push 'later ran))))
+            (enqueue later)
+            (enqueue (at -1 (lambda ()
+              (push 'outer ran)
+              (enqueue (at -2 (lambda () (push 'inner ran))))
+              (romacs--timer-check)
+              (setq timer-list (romacs--timer-delete later timer-list nil))
+              (aset later 1 0)
+              (enqueue (at -3 (lambda () (push 'deferred ran)))))))");
+        assert_eq!(printed(&mut vm, "(list (romacs--timer-check) ran (romacs--timer-delay))"),
+                   "(nil (later inner outer) 0)");
+        assert_eq!(printed(&mut vm, "(progn (romacs--timer-check) ran)"), "(deferred later inner outer)");
+    }
+
+    #[test]
+    fn a_minor_in_a_callback_copies_only_the_winners_paths() {
+        for future in [64_u32, 1024] {
+            let mut vm = timers_vm();
+            vm.set_gc_stress(0);
+            vm.set_gc_moving(false);
+            vm.set_gc_minor(true);
+            printed(&mut vm, &format!("(setq gc-cons-threshold 1000000000)
+                (dotimes (i {future})
+                  (setq timer-list (romacs--timer-insert (at (+ 600 i) #'ignore) timer-list nil nil)))
+                (setq timer-list (romacs--timer-insert
+                  (at -5 (lambda ()
+                    (romacs--take-collections)
+                    (make-string (* 5 1024 1024) ?x)
+                    (romacs--safepoint)
+                    (setq ran (mapcar #'car (cdr (romacs--take-collections))))))
+                  timer-list nil nil))"));
+            vm.collect_garbage();
+            let before = vm.live_census().vectors;
+            assert_eq!(printed(&mut vm, "(list (floatp (romacs--timer-check)) ran)"), "(t (minor))");
+            // Nothing allocated on resumption can have been swept yet.
+            // Count all new vectors, including the live and saved AVL paths.
+            let added = vm.live_census().vectors - before;
+            assert!(added <= (4 * future.ilog2() + 8) as usize, "{future} future timers, {added} new vectors");
+        }
+    }
+
+    #[test]
+    fn a_moving_collection_keeps_pass_members_even_after_list_surgery() {
+        let mut vm = timers_vm();
+        vm.set_gc_moving(true);
+        printed(&mut vm, "(setq timer-list (list
+            (at -5 (lambda () (setcdr timer-list nil) (garbage-collect)))
+            (at -4 (lambda () (push 'original ran)))))");
+        assert_eq!(printed(&mut vm, "(list (romacs--timer-check) ran)"), "(nil (original))");
+    }
+
+    #[test]
+    fn retriggering_the_winner_keeps_original_tie_order() {
+        let mut vm = timers_vm();
+        printed(&mut vm, "(setq first (at -5 (lambda ()
+              (push 'a ran)
+              (when (null (cdr ran))
+                (aset first 1 (aref second 1))
+                (aset first 2 (aref second 2))
+                (aset first 3 (aref second 3))
+                (romacs--timer-aset first 0 nil))))
+            second (at -4 (lambda () (push 'b ran)))
+            timer-list (list first second))");
+        assert_eq!(printed(&mut vm, "(list (romacs--timer-check) ran)"), "(nil (b a a))");
+    }
+
     /// A timer that signals ends the pass with its signal; it stays
     /// triggered, and the next pass runs the ripe timers after it.
     #[test]
@@ -624,6 +728,19 @@ mod tests {
         assert_eq!(printed(&mut vm, "(list (input-pending-p t) ran)"), "(t nil)");
         assert_eq!(printed(&mut vm, "(progn (setq unread-command-events nil) (list (input-pending-p t) ran unread-command-events))"), "(t (ran) (107))");
         assert_eq!(printed(&mut vm, "(progn (setq unread-command-events nil) (list (input-pending-p t) ran))"), "(nil (ran))");
+    }
+
+    #[test]
+    fn idle_rearm_recomputes_all_triggered_deadlines_in_one_cycle() {
+        let mut vm = timers_vm();
+        printed(&mut vm, "(dotimes (_ 64)
+          (let ((tm (at 0 (lambda () (push t ran)) nil t)))
+            (aset tm 0 t)
+            (setq timer-idle-list (romacs--timer-insert tm timer-idle-list nil t))))");
+        for count in [64, 128] {
+            assert_eq!(printed(&mut vm, "(progn (romacs--timer-start-idle)
+                (romacs--timer-check) (romacs--timer-check) (romacs--timer-stop-idle) (length ran))"), count.to_string());
+        }
     }
 
     /// Idle timers run only while idle; starting idleness rearms them

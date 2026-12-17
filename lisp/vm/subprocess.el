@@ -531,7 +531,7 @@ in order, after the key.  Nil runs them all, as GNU does.")
 timer_check_2 does: triggered first, in case its Lisp fails to reschedule
 it, with quits held and `deactivate-mark' kept."
   (let ((old-deactivate-mark deactivate-mark))
-    (aset timer 0 t)
+    (romacs--timer-aset timer 0 t)
     (let ((inhibit-quit t))
       (funcall 'timer-event-handler timer))
     (setq deactivate-mark old-deactivate-mark)

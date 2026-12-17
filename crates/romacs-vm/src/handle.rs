@@ -440,7 +440,9 @@ impl Vm {
         let minor = !until_key && !self.gc.collection_log.explicit && self.minor_chosen();
         let late = self.collection_late(minor);
         let last = std::mem::take(&mut self.gc.times);
+        let timers = self.root_timer_indexes();
         let collected = if minor { self.collect_minor_rooted(roots) } else { self.collect_rooted(roots, until_key) };
+        if let Some(frame) = timers { self.release_timer_indexes(frame); }
         if !collected {
             self.gc.times = last;
         }

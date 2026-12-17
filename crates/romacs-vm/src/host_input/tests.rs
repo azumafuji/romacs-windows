@@ -243,3 +243,23 @@ fn a_pending_quit_precedes_the_deferred_key_and_keeps_its_frame() {
     vm.ui.discard_input(&[]);
     assert!(!vm.ui.input_pending());
 }
+
+#[test]
+fn prompt_redisplay_rechecks_deadlines_and_requeued_input() {
+    for edit in [
+        "(aset tm 2 7)",
+        "(aset tm 0 t)",
+        "(setq timer-idle-list (list tm))",
+        "(setq unread-command-events '(42))",
+    ] {
+        let mut vm = waiting(vec![HostEvent::Key(CommandEvent::Character(120))]);
+        vm.install_lisp_prelude().unwrap();
+        let source = format!("(progn
+             (setq tm (vector nil 0 42 0 nil 'ignore nil nil 0 nil)
+                   timer-list (romacs--timer-insert tm nil nil nil)
+                   timer-idle-list nil
+                   mode-line-format '(:eval (progn {edit} \"m\")))
+             (list (romacs--read-host-event) (romacs--read-host-event)))");
+        assert_eq!(shown(&mut vm, &source), "(nil 120)", "{edit}");
+    }
+}

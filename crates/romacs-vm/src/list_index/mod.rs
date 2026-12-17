@@ -2,7 +2,7 @@
 //! (`features`, the timer lists, a Custom group's members, a theme's
 //! settings, `current-load-list`'s end), so that a lookup or a change
 //! finds its cell without walking the list. Each is derived from its list
-//! and is current exactly while no collection has run and nothing has
+//! and is current exactly while no unrooted collection has run and nothing has
 //! stored into a cell or object it watches (`table::watch`); else it is
 //! made again from the list. The lists stay the truth: what Lisp writes
 //! to them it writes as GNU's code does.
@@ -25,6 +25,8 @@ pub(crate) enum Kind {
     LoadList,
     Groups,
     Themes,
+    TimerPass,
+    IdleTimerPass,
     Syntax,
     SyntaxTable,
     Fzf,

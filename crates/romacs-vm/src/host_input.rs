@@ -444,7 +444,7 @@ impl crate::ui::Ui {
 }
 
 /// What a host wait's deadline depends on besides the clock, as
-/// `romacs--wait-state` (`lisp/vm/keyboard.el`) prints it: empty before the
+/// `romacs--wait-state` (`lisp/vm/keyboard.el`) sees it: empty before the
 /// Lisp half is installed.
 const WAIT_STATE: &str = "(lambda () (and (fboundp 'romacs--wait-state) (romacs--wait-state)))";
 /// The echo area brought up to date (`romacs--echo-sync`): whether it changed.
@@ -570,9 +570,28 @@ fn synchronize_echo<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) -> Result<bool> 
     threaded::call_source(m, gc, ECHO_SYNC, None, (), |_, (), echoed| echoed.map(|value| value != Value::NIL))
 }
 
-/// The wait-state probe's printed value (`WAIT_STATE`).
-fn wait_state<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) -> Result<String> {
-    threaded::call_source(m, gc, WAIT_STATE, None, (), |vm, (), state| state.and_then(|v| vm.display(v)))
+/// Keep the two deadlines as bits across a possible moving collection.
+/// Advice returning something else retains the printed comparison.
+type WaitState = std::result::Result<(bool, Option<u64>, Option<u64>), String>;
+
+fn wait_state<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) -> Result<WaitState> {
+    threaded::call_source(m, gc, WAIT_STATE, None, (), |vm, (), state| {
+        let state = state?;
+        let deadline = |value| match vm.object_if(value) {
+            Some(crate::data::Object::Float(n)) => Some(Some(n.to_bits())),
+            _ if value == Value::NIL => Some(None),
+            _ => None,
+        };
+        if let Ok((unread, tail)) = vm.cons_pair(state)
+            && matches!(unread, Value::NIL | Value::TRUE)
+            && let Ok((timer, tail)) = vm.cons_pair(tail)
+            && let Ok((idle, Value::NIL)) = vm.cons_pair(tail)
+            && let (Some(timer), Some(idle)) = (deadline(timer), deadline(idle))
+        {
+            return Ok(Ok((unread == Value::TRUE, timer, idle)));
+        }
+        vm.display(state).map(Err)
+    })
 }
 
 /// `Vm::land_images` within the wait: the decodes that finished landed, and

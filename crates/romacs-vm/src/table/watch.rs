@@ -2,6 +2,8 @@
 //! into one counts against each kind of index watching it, so an index is
 //! current exactly while its kind's count stands (and no collection ran).
 
+use crate::list_index::Kind;
+
 /// The kinds of index that may watch an entry, a bit each.
 pub(crate) const KINDS: usize = 16;
 
@@ -9,8 +11,14 @@ pub(crate) const KINDS: usize = 16;
 pub(crate) struct Watch {
     /// The kinds watching each entry, by index; as long as the last watched.
     marks: Vec<u16>,
+    /// Compaction discards timer pass marks. In-place collections keep
+    /// the marks of every timer rooted by a running pass.
+    pub(crate) compactions: u64,
     /// The stores into watched entries so far, by kind.
     stores: [u64; KINDS],
+    /// For each timer queue, the last written slot and the store count
+    /// before the uninterrupted run of writes to that slot.
+    timer_writes: [(usize, u64); 2],
 }
 
 impl Watch {
@@ -20,11 +28,16 @@ impl Watch {
         if let Some(&kinds) = self.marks.get(i)
             && kinds != 0
         {
-            self.count(kinds);
+            self.count(kinds, i);
         }
     }
     #[cold]
-    fn count(&mut self, kinds: u16) {
+    fn count(&mut self, kinds: u16, i: usize) {
+        for (write, kind) in self.timer_writes.iter_mut().zip([Kind::TimerPass, Kind::IdleTimerPass]) {
+            if kinds & (1 << kind as usize) != 0 && write.0 != i {
+                *write = (i, self.stores[kind as usize]);
+            }
+        }
         for (kind, stores) in self.stores.iter_mut().enumerate() {
             if kinds & (1 << kind) != 0 {
                 *stores += 1;
@@ -60,9 +73,13 @@ impl Watch {
     pub(crate) fn stores(&self, kind: usize) -> u64 {
         self.stores[kind]
     }
+    pub(crate) fn timer_write(&self, idle: bool) -> (usize, u64) {
+        self.timer_writes[usize::from(idle)]
+    }
     /// Syntax properties outlive a collection. All other indexes rebuild.
     /// Pack marks in place, before the table prepends the padding slots.
     pub(super) fn compact(&mut self, map: &super::Relocation) {
+        self.compactions += 1;
         let syntax = (1 << (crate::list_index::Kind::Syntax as usize))
             | (1 << (crate::list_index::Kind::SyntaxTable as usize));
         let mut len = 0;

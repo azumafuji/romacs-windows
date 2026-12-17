@@ -75,21 +75,18 @@ that defines GNU's later replaces what is still this.")
   "Non-nil while the command loop reads a command's key sequence, between
 commands: completed background commands may run their callbacks then.")
 
+(defun romacs--wait-head (timers idle)
+  "Return the first valid deadline in TIMERS, an idle queue if IDLE."
+  (let ((timer (romacs--timer-first timers idle)))
+    (and timer (romacs--timer-time timer))))
+
 (defun romacs--wait-state ()
-  "What a host wait's deadline depends on besides the clock: whether input
-is requeued, and when each ordinary and idle timer fires.  A redisplay
-inside the wait that changes it (a mode-line `:eval' that schedules a
-timer) ends the wait, so the deadline is computed again (host_input.rs)."
-  (let ((times nil)
-        (lists (list (and (boundp 'timer-list) timer-list)
-                     (and (boundp 'timer-idle-list) timer-idle-list))))
-    (while lists
-      (let ((timers (car lists)))
-        (while timers
-          (setq times (cons (romacs--timer-time (car timers)) times)
-                timers (cdr timers))))
-      (setq times (cons 'idle times) lists (cdr lists)))
-    (cons (romacs--unread-p) times)))
+  "What a host wait's deadline depends on besides the clock.
+Redisplay that changes unread input or the next ordinary or idle deadline
+ends the wait, so the host computes the deadline again."
+  (list (romacs--unread-p)
+        (romacs--wait-head (and (boundp 'timer-list) timer-list) nil)
+        (romacs--wait-head (and (boundp 'timer-idle-list) timer-idle-list) t)))
 
 (defvar romacs-batch-read-horizon 1.0
   "Seconds a batch read with nothing queued waits for a timer to queue input.
