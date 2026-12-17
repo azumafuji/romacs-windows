@@ -259,12 +259,9 @@ impl Vm {
         self.with_window_buffer(window, |vm, buffer| {
             let vscroll = vm.window(window)?.vscroll_px;
             let opts = QueryOpts { body_height: Some(px::of(body)), vscroll_px: Some(vscroll), point_byte: Some(pos), width: None };
-            if vm.is_plain_for_query(window, buffer)? {
-                let q = Query::JustVisible { start, pos, margin, force_start, never_centre };
-                return Ok(match vm.query_plain(window, buffer, opts, q)? {
-                    Some(Reply::JustVisible(v)) => Some(v),
-                    _ => None,
-                });
+            let q = Query::JustVisible { start, pos, margin, force_start, never_centre };
+            if let Some(Reply::JustVisible(v)) = vm.query_redisplay(window, buffer, opts, q)? {
+                return Ok(Some(v));
             }
             vm.shown_just_visible(window, buffer, start, pos, body, vscroll, margin, force_start, never_centre)
         })

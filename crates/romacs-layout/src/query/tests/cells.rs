@@ -262,3 +262,25 @@ fn every_partial_row_of_a_fractional_grid_matches_the_walker() {
         }
     }
 }
+
+#[test]
+fn truncated_projection_preserves_point_shift_and_skips_only_hidden_tails() {
+    use romacs_layout_input::Reply;
+    let text = plain_slice(&format!("{}\n{}\nend", "x".repeat(9000), "y".repeat(9000)));
+    let view = Indexed::new(&text);
+    let hold = CtxHold::new();
+    let mut ctx = hold.ctx(110, 30.0, LineWrap::Truncate, Hscroll { rows: 0, point_row: 1500 });
+    let mut engine = LayoutEngine::cells(10, 10);
+    let q = Query::Project { start: 0, limit: text.utf8.len(), rows: 3 };
+    ctx.point_byte = Some(9160);
+    let Reply::Clipped(parts) = engine.query(&view, &ctx, &OneColumn, q).unwrap() else { panic!("no projection") };
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0].start, 0);
+    assert!((12..150).contains(&parts[0].end));
+    assert_eq!(parts[1].start, 9000);
+    assert!(parts[1].end >= 9001 + 162);
+    assert_eq!(&text.utf8[parts[2].clone()], "\nend");
+    assert!(view.fetched.get() < 1024);
+    ctx.point_byte = Some(15000);
+    assert_eq!(engine.query(&view, &ctx, &OneColumn, q).unwrap(), Reply::Projection(None));
+}

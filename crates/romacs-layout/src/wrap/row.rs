@@ -73,6 +73,7 @@ impl Walk<'_> {
         let slot = self.line.slot_at(byte);
         let (face_ascent, face_height, cell, space) = self.metrics(slot);
         let shown = self.shown_at(byte, ch, slot, cell, state.inside);
+        if let Shown::Composed { end, .. } = shown { *horizon = (*horizon).max(end); }
         let face = (face_ascent, face_height);
         let (ascent, height) = self.rise(byte, ch, slot, &shown, face, state.cluster_rise);
         let mixed = (ascent, height) != face && !matches!(shown, Shown::Image(_));

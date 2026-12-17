@@ -377,8 +377,13 @@ impl Vm {
         // The layout host first certifies the plain text it can show.
         // Testing the original span for display elements would scan
         // every byte of a long line, even outside the viewport.
-        if region.is_none() && let Some(rows) = rows {
-            self.project_rows(window, buffer, &mut question, rows)?;
+        // An explicit position can differ from the actual point whose
+        // row takes the scroll. Keep both positions in one coordinate space.
+        if region.is_none() && let Some(rows) = rows
+            && (at.is_none() || !self.hscrolls_current_line(window, buffer)?)
+            && let Some(shown) = self.project_rows(window, buffer, &mut question, rows)? {
+            self.display_state.faces.note_shown(self.window(window)?.id, &shown);
+            return Ok(shown);
         }
         let elements = !mini && self.shows_elements(window, buffer, question.shown.clone())?;
         let converting = self.display_state.converting(self.window(window)?.id);
@@ -398,20 +403,25 @@ impl Vm {
     /// logical span would fill at least a chunk. Explicit caller spans
     /// (motion, measurement), display elements and the mini-window do
     /// their own conversion.
-    fn project_rows(&mut self, window: Value, buffer: Value, question: &mut shown_rows::Question, rows: usize) -> Result<()> {
+    fn project_rows(&mut self, window: Value, buffer: Value, question: &mut shown_rows::Question, rows: usize) -> Result<Option<ShownText>> {
         use romacs_layout_input::{Query, Reply};
 
         if question.shown.len() < romacs_store::CHUNK_BYTES || question.labels.is_some()
-            || !self.is_plain_for_query(window, buffer)? || self.terminal_binding_for_buffer(buffer).is_some()
+            || self.terminal_binding_for_buffer(buffer).is_some()
         {
-            return Ok(());
+            return Ok(None);
         }
         let query = Query::Project { start: question.start_byte, limit: question.shown.end, rows };
-        if let Some(Reply::Projection(Some(span))) = self.query_plain(window, buffer, crate::layout_view::QueryOpts::default(), query)? {
-            question.at_zv &= span.end == question.shown.end;
-            question.shown = span;
+        let opts = crate::layout_view::QueryOpts { point_byte: Some(question.point_byte), ..Default::default() };
+        match self.query_redisplay(window, buffer, opts, query)? {
+            Some(Reply::Projection(Some(span))) => {
+                question.at_zv &= span.end == question.shown.end;
+                question.shown = span;
+            }
+            Some(Reply::Clipped(ranges)) => return self.clipped_rows(window, question, ranges).map(Some),
+            _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The element walk QUESTION's rows need, for a window of ROWS rows

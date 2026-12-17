@@ -343,11 +343,11 @@ impl Vm {
         let window = self.var(root);
         let w = self.window(window)?;
         let (id, buffer) = (w.id, w.buffer);
-        let ShownText { text, start_byte, point_byte, faces, base, range: _, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
+        let ShownText { text, start_byte, point_byte, faces, base: _, range, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         let (mode_line, header_line, band_stretches) = self.band_slices(root, &table, bands, band_face, header_face)?;
         let header_line_rule = self.header_line_rule(window, &table, header_line.is_some())?;
         // Before FACES is published: what it asks for is realised as it asks.
-        let chrome = self.text_chrome(window, &table, base, at_zv)?;
+        let chrome = self.text_chrome(window, &table, range.start, at_zv)?;
         let snapshot = WindowSnapshot {
             id, width, height, start_byte, point_byte,
             buffer_version: self.display_state.version,
@@ -611,7 +611,8 @@ impl Vm {
             let byte_of = |pos: i64| b.byte_of_char(crate::coordinates::CharOffset::from_position(pos).unwrap_or_default()).map(|at| at.0);
             let point_byte = byte_of(point)?;
             let (start_byte, offset) = if self.display_state.segments(id).is_some() {
-                // Display elements place the cursor: on an element at point.
+                // A clipped row has segments but no element marks.
+                // Rebuild on point motion so XOf sees the true line.
                 let shown = self.display_state.shown.get(&id).and_then(|shown| shown.elements.as_ref());
                 let Some(offset) = shown.and_then(|elements| elements.at_point(point)) else { return Ok(None) };
                 (byte_of(key.start)?, offset)

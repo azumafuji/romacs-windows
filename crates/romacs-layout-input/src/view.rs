@@ -216,7 +216,7 @@ pub struct WindowCtx<'a> {
 /// Pure layout query dispatched through `LayoutHost::query`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Query {
-    /// A range sufficient to paint ROWS rows at START. LIMIT is the
+    /// Ranges sufficient to paint ROWS rows at START. LIMIT is the
     /// caller's full logical-line bound, no later than the end of text.
     Project { start: usize, limit: usize, rows: usize },
     /// Step `n` screen rows from `from` (positive down, negative up).
@@ -253,6 +253,9 @@ pub enum Query {
 pub enum Reply {
     /// Bytes to publish, or None to keep the logical line range.
     Projection(Option<Range<usize>>),
+    /// Truncated rows in buffer order. Only tails beyond overflow
+    /// are omitted. Each newline and the first overflowing glyph stay.
+    Clipped(Vec<Range<usize>>),
     Rows(MotionRows),
     RowsBetween(SpanRows),
     PositionAt(usize),

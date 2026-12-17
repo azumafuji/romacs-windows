@@ -294,6 +294,33 @@ impl Vm {
         Ok(walk.map(|walk| Walk { key, ..walk }))
     }
 
+    /// Convert just the ranges the layout host certified. Keep no
+    /// contiguous Walk across the gaps. As with display elements the
+    /// last segment maps the byte past the snapshot to its real end.
+    pub(super) fn clipped_rows(&mut self, window: Value, question: &Question, ranges: Vec<std::ops::Range<usize>>) -> Result<ShownText> {
+        let buffer = self.window(window)?.buffer;
+        let table = self.display_faces_for(window, buffer)?;
+        self.display_state.stats.texts += 1;
+        let mut joined: Option<Walk> = None;
+        for range in ranges {
+            let mut part = self.convert_rows(window, range.clone(), false, None, &table)?.ok_or("window text unconverted")?;
+            part.segments.push(mini_window::Segment { display: 0, buffer: range.start, len: range.len(), string: false });
+            if let Some(walk) = &mut joined { walk.extend(part); } else { joined = Some(part); }
+        }
+        let mut walk = joined.ok_or("empty row projection")?;
+        let faces = window_faces(self, self.face_table(&table), buffer);
+        let len = walk.text.utf8.len();
+        if question.at_zv && decorated(&faces.default) { walk.text.extends.push(Extend { byte: len, face: FaceHandle(0) }); }
+        walk.segments.push(mini_window::Segment { display: len, buffer: question.shown.end, len: 1, string: false });
+        let mut shown = ShownText {
+            text: walk.text, start_byte: 0, point_byte: len, faces, base: 0, range: question.shown.clone(),
+            at_zv: question.at_zv, table, merged: walk.merged.into_iter().collect(), segments: Some(walk.segments),
+            stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, marks: None,
+        };
+        if question.shown.contains(&question.point_byte) { shown.point_byte = shown.display_byte(question.point_byte); }
+        Ok(shown)
+    }
+
     /// Keep WALK for its window's next question, under the key it holds,
     /// while that window is redisplayed.
     pub(super) fn keep_walk(&mut self, window: Value, walk: Walk) -> Result<()> {

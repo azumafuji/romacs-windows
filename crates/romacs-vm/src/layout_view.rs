@@ -35,6 +35,8 @@ pub(crate) struct BufferView<'a> {
     // CELL(Plain)
     cursor: RefCell<romacs_store::Cursor<'a>>,
     faces: Option<ViewFaces<'a>>,
+    // CELL(Plain)
+    prefixes: Option<RefCell<Vec<Range<usize>>>>,
 }
 
 impl<'a> BufferView<'a> {
@@ -45,6 +47,7 @@ impl<'a> BufferView<'a> {
             bounds: r.start.0..r.end.0,
             cursor: RefCell::new(body.store_text().cursor()),
             faces: None,
+            prefixes: None,
         }
     }
 }
@@ -285,6 +288,7 @@ impl TextView for BufferView<'_> {
         let end = range.end.min(self.bounds.end);
         let start = range.start.max(self.bounds.start).min(end);
         if start < end {
+            if let Some(prefixes) = &self.prefixes { prefixes.borrow_mut().push(start..end); }
             out.extend(self.cursor.borrow_mut().chunks_in(start..end).map(|(s, _)| to_layout_slice(s)));
         }
     }
@@ -346,6 +350,18 @@ impl Vm {
 
     /// Whether a query can read BUFFER directly as shown by WINDOW.
     pub(crate) fn is_plain_for_query(&mut self, window: Value, buffer: Value) -> Result<bool> {
+        self.plain_view(window, buffer, false)
+    }
+
+    /// Truncated redisplay can validate substitutions in just the bytes
+    /// the row walker read. All other queries need a whole-buffer proof.
+    pub(crate) fn query_redisplay(&mut self, window: Value, buffer: Value, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
+        let prefixes = self.window_line_wrap(window, buffer)? == romacs_layout_input::LineWrap::Truncate;
+        if !self.plain_view(window, buffer, prefixes)? { return Ok(None); }
+        self.query_buffer(window, buffer, opts, q, prefixes)
+    }
+
+    fn plain_view(&mut self, window: Value, buffer: Value, prefixes: bool) -> Result<bool> {
         let w = self.window(window)?;
         if w.mini || w.display_table != Value::NIL { return Ok(false); }
         let Ok(b) = self.shown_text(buffer) else { return Ok(false) };
@@ -376,12 +392,12 @@ impl Vm {
             && (spelling || !self.region_matches_default_layout(window)?)
         { return Ok(false); }
         if self.buffer_known(buffer, Known::CtlArrow)? == Value::NIL { return Ok(false); }
-        if !is_ascii && (has_raw || !matches!(
+        if has_raw || (!is_ascii && !prefixes && !matches!(
             self.buffer_variable(buffer, "nobreak-char-display")?, Value::NIL | Value::UNBOUND
         )) {
             return Ok(false);
         }
-        Ok(!self.glyphless_override(buffer, is_ascii)?)
+        Ok(!self.glyphless_override(buffer, is_ascii || prefixes)?)
     }
 
     /// The column walker and plain window publication both bypass the
@@ -427,7 +443,7 @@ impl Vm {
 
     /// QUERY's reply over WINDOW, and the faces a plain view, reading
     /// TABLE's faces, lacked for it; SHOWN's own faces when given.
-    fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, table: Option<&TableRef>, opts: QueryOpts, q: Query) -> Result<(Option<Reply>, Vec<Vec<Value>>)> {
+    fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, direct: Option<(&TableRef, bool)>, opts: QueryOpts, q: Query) -> Result<(Option<Reply>, Vec<Vec<Value>>)> {
         if !self.ui.has_layout() { return Ok((None, vec![])); }
         let inputs = if shown.is_none() { self.query_face_inputs(buffer) } else { None };
         let (columns, (width, height)) = (self.buffer_width_rule(buffer)?, self.window_body_size(window)?);
@@ -437,7 +453,7 @@ impl Vm {
         let (tab_width, wrap, hscroll) = (self.buffer_tab_width(buffer)?, self.window_line_wrap(window, buffer)?, self.window_hscroll_px(window, buffer)?);
         if self.font_alternatives_moved() { self.font_alternative_state()?; }
         let (fontsets, no_font) = (self.fontset_state(), self.no_font_display());
-        let borrowed_faces = table.map(|t| self.face_table(t).faces_borrow());
+        let borrowed_faces = direct.map(|(t, _)| self.face_table(t).faces_borrow());
         let owned_faces = shown.map(|s| s.published_faces(self));
         let faces: &[Face] = match (&owned_faces, &borrowed_faces) {
             (Some(f), _) => f,
@@ -459,33 +475,46 @@ impl Vm {
         }
         let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
         let mut view = BufferView::new(text);
-        if let (Some((keys, spell)), Some(table)) = (inputs, table) {
+        let (table, prefixes) = direct.ok_or("missing query face table")?;
+        if prefixes { view.prefixes = Some(RefCell::default()); }
+        if let Some((keys, spell)) = inputs {
             view.faces = Some(ViewFaces::new(self, text, self.face_table(table), window, buffer, keys, spell)?);
         }
-        let reply = match self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose() {
-            Ok(reply) => reply,
-            Err(error) => {
-                drop(view);
-                drop(borrowed_faces);
-                self.native_poll_text()?;
-                return Err(error);
+        let reply = self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose();
+        let prefixes = view.prefixes.take();
+        let faces = view.face_queries();
+        drop(borrowed_faces);
+        if reply.is_err() { self.native_poll_text()?; }
+        Ok(self.checked_reply(window, reply?, prefixes, faces))
+    }
+
+    fn checked_reply(&mut self, window: Value, reply: Option<Reply>, prefixes: Option<RefCell<Vec<Range<usize>>>>,
+                     faces: Option<(Vec<Vec<Value>>, Seen)>) -> (Option<Reply>, Vec<Vec<Value>>) {
+        if let Some(reads) = prefixes {
+            for span in reads.into_inner() {
+                if crate::prim::Leaf::new(self).window_text_shows_glyphs(window, span.start, span.end).unwrap_or(true) {
+                    return (None, vec![]);
+                }
             }
-        };
-        let Some((missing, seen)) = view.face_queries() else { return Ok((reply, vec![])) };
+        }
+        let Some((missing, seen)) = faces else { return (reply, vec![]) };
         // Faces used to locate the first row can lie outside the slice.
         // Include those mutable references in the window’s read set too.
-        if missing.is_empty() && matches!(reply, Some(Reply::Projection(Some(_)))) {
-            drop(borrowed_faces);
+        if missing.is_empty() && matches!(reply, Some(Reply::Projection(Some(_)) | Reply::Clipped(_))) {
             for (layers, _) in seen.into_values().flatten() {
                 for face in layers { self.note_read(face); }
             }
         }
-        Ok((reply, missing))
+        (reply, missing)
     }
 
     /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies,
     /// again after making the faces it met that WINDOW's table lacked.
     pub(crate) fn query_plain(&mut self, window: Value, buffer: Value, opts: QueryOpts, q: Query) -> Result<Option<Reply>> {
+        self.query_buffer(window, buffer, opts, q, false)
+    }
+
+    fn query_buffer(&mut self, window: Value, buffer: Value, opts: QueryOpts, q: Query, prefixes: bool) -> Result<Option<Reply>> {
         // One table for every round, as `convert_rows' holds one: taken
         // again, a table past its limit would start empty. Each round makes
         // the faces the last lacked, which the table then knows, so a round
@@ -493,7 +522,7 @@ impl Vm {
         // round could not make answers None, never a reply in a wrong face.
         let table = self.window_faces(window)?;
         loop {
-            let (reply, missing) = self.query_window(window, buffer, None, Some(&table), opts, q)?;
+            let (reply, missing) = self.query_window(window, buffer, None, Some((&table, prefixes)), opts, q)?;
             if missing.is_empty() { return Ok(reply); }
             crate::host_calls::count("layout.face-miss");
             let faces = self.face_table(&table);

@@ -4,6 +4,7 @@
 use super::{Kept, LineText, Pass, Restart, ViewSpan, Wrapped};
 use crate::wrap::{Context, Mode};
 use std::rc::Rc;
+use romacs_layout_input::Reply;
 
 pub(super) struct Cells {
     pub(super) line: Option<Rc<LineText>>,
@@ -70,6 +71,37 @@ impl Pass<'_, '_> {
             pen = next;
         }
         None
+    }
+
+    /// Preserve real newlines across omitted tails. A mid-line start
+    /// restarts the walker at a different origin, so keep its full line.
+    pub(super) fn truncated_rows(&mut self, start: usize, limit: usize, rows: usize, kept: &mut Kept) -> Result<Reply, String> {
+        if start >= limit || self.ctx.width == 0 || self.ctx.line_numbers.is_some() || start != super::line_start(self.view, start)
+            || self.point_line.is_some_and(|head| !(start..=limit).contains(&head))
+        {
+            return Ok(Reply::Projection(None));
+        }
+        let (mut from, mut head) = (start, start);
+        let mut ranges = Vec::new();
+        for _ in 0..rows {
+            let line = self.read_line(kept, head, limit, false, None)?;
+            let next = line.next_line_start(self.view, limit);
+            let end = next.map_or(limit, |n| n - 1);
+            if line.end < end {
+                // Point in the tail or on its newline needs the real
+                // distance from the left edge, even when offscreen.
+                if self.ctx.point_byte.is_some_and(|p| (line.end..=end).contains(&p)) {
+                    return Ok(Reply::Projection(None));
+                }
+                ranges.push(from..line.end);
+                from = end;
+            }
+            head = next.unwrap_or(limit);
+            if head == limit { break; }
+        }
+        if ranges.is_empty() || head != limit { return Ok(Reply::Projection(None)); }
+        if from < limit { ranges.push(from..limit); }
+        Ok(Reply::Clipped(ranges))
     }
 
     /// Keep a full preceding row so the renderer sees a real continuation.

@@ -517,8 +517,8 @@ impl Vm {
         if !self.ui.has_layout() { return Ok(None); }
         let buffer = self.window(window)?.buffer;
         let opts = crate::layout_view::QueryOpts { vscroll_px: Some(0), point_byte: Some(point_byte), ..Default::default() };
-        if self.is_plain_for_query(window, buffer)? {
-            let Some(romacs_layout_input::Reply::XOf(place)) = self.query_plain(window, buffer, opts, romacs_layout_input::Query::XOf { pos: point_byte })? else { return Ok(None) };
+        let q = romacs_layout_input::Query::XOf { pos: point_byte };
+        if let Some(romacs_layout_input::Reply::XOf(place)) = self.query_redisplay(window, buffer, opts, q)? {
             return Ok(Some(place));
         }
         let Ok(b) = self.shown_text(buffer) else { return Ok(None) };

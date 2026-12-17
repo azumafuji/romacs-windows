@@ -43,7 +43,9 @@ impl LayoutEngine {
             Ok(match q {
                 Query::Project { start, limit, rows } => {
                     let start = clamp(start);
-                    Reply::Projection(pass.project(start, limit.clamp(start, bounds.end), rows, kept)?)
+                    let limit = limit.clamp(start, bounds.end);
+                    if pass.geom.truncate { pass.truncated_rows(start, limit, rows, kept)? }
+                    else { Reply::Projection(pass.project(start, limit, rows, kept)?) }
                 }
                 Query::Rows { from, n, anchor, row_start } => Reply::Rows(pass.rows(kept, clamp(from), n, anchor, row_start)?),
                 Query::RowsBetween { from, to, y_limit } => {
@@ -227,7 +229,9 @@ impl<'a, 'v> Pass<'a, 'v> {
             let line = Rc::new(self.line_view.own(&text));
             let rise = (self.metrics0.0, self.metrics0.1);
             let (row, next, _) = wrap_loose(&line, &context, &Restart::start(rise), None, None, kept);
-            if row.truncated {
+            // Leave lookahead after the overflowing cluster. A selector
+            // or trailing ZWJ at the probe boundary can change its glyph.
+            if row.truncated && row.horizon.saturating_add(4) < text.len() {
                 let kind = LineKind::Direct { line, rows: vec![(row, next)] };
                 return Ok(LineHandle { start, end, after: After::Prefix(OnceCell::new()), context, kind });
             }

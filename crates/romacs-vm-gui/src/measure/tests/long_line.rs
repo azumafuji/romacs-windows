@@ -447,3 +447,67 @@ fn starting_at_the_accessible_end_of_an_unterminated_line_preserves_the_full_wal
         assert_eq!(indexed.eval(state), full.eval(state), "{setup}");
     }
 }
+
+fn truncated_view(h: &mut Hosted, edit: &str) -> (Paint, usize, (String, Option<romacs_layout_input::PointPlace>)) {
+    h.eval(edit);
+    let paint = h.paint();
+    let snapshot = h.vm.frame_snapshot(h.width, h.height).unwrap();
+    let bytes = snapshot.windows[0].snapshot.text.utf8.len();
+    let id = snapshot.windows[0].snapshot.id;
+    let (_, ends) = h.engine.borrow_mut().layout_frame(&Rc::new(snapshot), 2, None).unwrap();
+    let place = ends.iter().find(|e| e.id == id).unwrap().point;
+    let positions = h.eval(r#"(list (window-start) (window-end) (window-end nil t) (window-hscroll)
+        (point) (pos-visible-in-window-p (point) nil t) (cdr (posn-at-point (point)))
+        (nth 1 (posn-at-x-y 48 (+ (frame-char-height) 3))))"#);
+    (paint, bytes, (positions, place))
+}
+
+#[test]
+fn truncated_publication_keeps_overflow_and_maps_real_newlines() {
+    let (mut h, _) = counted(true);
+    let (mut control, _) = counted(false);
+    let setup = r#"(progn (erase-buffer) (setq noninteractive nil truncate-lines t auto-hscroll-mode nil)
+        (insert "λ\t" (make-string 12000 ?λ) "\nnext\trow\n" (make-string 48000 ?x))
+        (goto-char 4) (set-window-start nil 1))"#;
+    for edit in [
+        setup,
+        "(progn (forward-line 1) (forward-char 3))",
+        "(progn (setq auto-hscroll-mode 'current-line nobreak-char-display t) (goto-char 501))",
+        "(progn (goto-char 60) (set-window-hscroll nil 40))",
+        "(progn (setq auto-hscroll-mode t) (goto-char 501))",
+        "(progn (goto-char 6) (insert \"a\"))",
+        "(progn (goto-char 1) (forward-line 1) (set-window-start nil (point)))",
+        "(progn (narrow-to-region 12100 53456) (goto-char (point-min)) (set-window-start nil (point)))",
+    ] {
+        let (paint, bytes, positions) = truncated_view(&mut h, edit);
+        let (full, size, expected) = truncated_view(&mut control, edit);
+        if edit.contains("current-line") {
+            let adjacent = "(list (window-hscroll) (pos-visible-in-window-p (1+ (point)) nil t) (cdr (posn-at-point (1+ (point)))))";
+            assert_ne!(control.eval("(pos-visible-in-window-p (1+ (point)))"), "nil");
+            assert_eq!(h.eval(adjacent), control.eval(adjacent), "{edit}");
+        }
+        assert!(bytes < 4096 && size > 32768, "{edit}: published {bytes} vs {size}");
+        assert_eq!(positions, expected, "{edit}");
+        assert_eq!(paint.cursor, full.cursor, "{edit}");
+        assert!(paint.glyphs == full.glyphs, "{edit}: painted glyphs");
+    }
+}
+
+#[test]
+fn truncated_publication_falls_back_for_hidden_point_and_substitutions() {
+    let (mut h, _) = counted(true);
+    let (mut control, _) = counted(false);
+    let setup = r#"(progn (erase-buffer) (setq noninteractive nil truncate-lines t auto-hscroll-mode nil
+        nobreak-char-display t) (insert (make-string 48000 ?x)) (goto-char 1) (set-window-start nil 1))"#;
+    for host in [&mut h, &mut control] { host.eval(setup); host.paint(); }
+    for edit in ["(goto-char 9000)", "(goto-char (point-max))", "(progn (insert 10) (backward-char 1))",
+                 "(progn (goto-char 2) (insert 160))",
+                 "(progn (goto-char 1) (put-text-property 1 4 'display \"different\"))"] {
+        let (paint, bytes, positions) = truncated_view(&mut h, edit);
+        let (full, size, expected) = truncated_view(&mut control, edit);
+        assert_eq!(bytes, size, "{edit}");
+        assert_eq!(positions, expected, "{edit}");
+        assert_eq!(paint.cursor, full.cursor, "{edit}");
+        assert!(paint.glyphs == full.glyphs, "{edit}: painted glyphs");
+    }
+}
