@@ -356,8 +356,15 @@ end it with `/'.  DIR must be either `project-root' or one of
        (grep-find-ignored-files dir)
      grep-find-ignored-files)))
 
+(declare-function romacs-completion-register-snapshot
+                  "romacs-completion-candidates" (table list))
+(require 'romacs-completion-candidates nil t)
+
 (defun project--file-completion-table (all-files)
-  (project--completion-table-with-category all-files 'project-file))
+  (let ((table (project--completion-table-with-category all-files 'project-file)))
+    (when (fboundp 'romacs-completion-register-snapshot)
+      (romacs-completion-register-snapshot table all-files))
+    table))
 
 ;; Switch to `completion-table-with-metadata' when we can.
 (defun project--completion-table-with-category (table category)

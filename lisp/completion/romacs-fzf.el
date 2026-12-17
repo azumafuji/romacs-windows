@@ -73,8 +73,15 @@ environment variable's name."
 QUERY is as `romacs-fzf--query' gives it, CASE as `romacs-fzf--case'."
   (let* ((completion-ignore-case (if (eq case 'smart) (string= query (downcase query)) case))
          (candidates (romacs-completion-list prefix table pred)))
-    (romacs--fzf-filter (car candidates) query case romacs-fzf-parallel-threshold
-                        (cdr candidates))))
+    (condition-case err
+        (romacs--fzf-filter (car candidates) query case romacs-fzf-parallel-threshold
+                            (cdr candidates))
+      (wrong-type-argument
+       (unless (romacs-completion-snapshot-p prefix table pred (car candidates))
+         (signal (car err) (cdr err)))
+       (let ((all (let ((completion-regexp-list nil)) (all-completions prefix table pred))))
+         (romacs--fzf-filter all query case romacs-fzf-parallel-threshold
+                             (romacs-completion-names all table)))))))
 
 (defun romacs-fzf--highlight (strings query case table copy)
   "STRINGS with what QUERY matches in their TABLE names highlighted."
