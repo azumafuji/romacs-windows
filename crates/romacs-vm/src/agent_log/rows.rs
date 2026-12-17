@@ -128,13 +128,16 @@ fn statx_exists(root_fd: &OwnedFd, rel: &str) -> bool {
 
 /// Read raw bytes of `rel` under `root_fd` into `buf`, returning true on success.
 fn read_bytes_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> bool {
+    read_file_at(root_fd, rel, buf).is_ok()
+}
+
+fn read_file_at(root_fd: &OwnedFd, rel: &str, buf: &mut Vec<u8>) -> io::Result<()> {
     let flags = rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NONBLOCK;
     // HOST(rustix::file, acquisition): open session metadata file non-blocking relative to root fd
-    let Ok(fd) = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty()) else {
-        return false;
-    };
+    let fd = rustix::fs::openat(root_fd, rel, flags, rustix::fs::Mode::empty())?;
     buf.clear();
-    File::from(fd).read_to_end(buf).is_ok()
+    File::from(fd).read_to_end(buf)?;
+    Ok(())
 }
 
 /// Read `rel` under `root_fd` into `buf` as parsed JSON, or `None` if missing/invalid.
@@ -149,25 +152,28 @@ fn is_candidate_name(name: &str) -> bool {
 
 /// List candidate subdirectory names in `root` using `d_type` when available.
 fn dir_names(root: &Path) -> io::Result<Vec<String>> {
-    // HOST(std::fs, read_dir, pure): list session directories under the agent state root
-    let entries = match std::fs::read_dir(root) {
-        Ok(it) => it,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(err),
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        // HOST(Path::is_dir, Path::is_symlink, pure): inspect DirEntry d_type without extra stat
-        if !ft.is_dir() && !ft.is_symlink() {
-            continue;
-        }
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        if is_candidate_name(&name) {
-            out.push(name);
-        }
+    match dir_entries(root) {
+        Ok(entries) => Ok(entries.flatten().collect()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err),
     }
-    Ok(out)
+}
+
+// Request lookups must reject partial listings. Other board scans have
+// historically skipped individual unreadable entries.
+fn dir_entries(root: &Path) -> io::Result<impl Iterator<Item = io::Result<String>> + use<>> {
+    // HOST(std::fs, read_dir, pure): list session directories under the agent state root
+    Ok(std::fs::read_dir(root)?.filter_map(|entry| candidate_name(entry).transpose()))
+}
+
+fn candidate_name(entry: io::Result<std::fs::DirEntry>) -> io::Result<Option<String>> {
+    let entry = entry?;
+    let ft = entry.file_type()?;
+    // HOST(Path::is_dir, Path::is_symlink, pure): inspect DirEntry d_type without extra stat
+    if !ft.is_dir() && !ft.is_symlink() {
+        return Ok(None);
+    }
+    Ok(entry.file_name().into_string().ok().filter(|name| is_candidate_name(name)))
 }
 
 fn rel_path<'a>(rel: &'a mut String, id: &str, suffix: &str) -> &'a str {
@@ -635,46 +641,9 @@ pub fn read_all<S: BuildHasher + Sync>(
     Ok(rows)
 }
 
-/// Find the first non-excluded session in `root` (newest-first) whose manifest
-/// matches `parent` and `request`.
-///
-/// # Errors
-/// Returns an I/O error if `root` exists but cannot be opened or listed.
-pub fn find_requested<S: BuildHasher>(
-    root: &Path,
-    parent: Option<&str>,
-    request: &str,
-    exclude: &HashSet<String, S>,
-) -> io::Result<Option<String>> {
-    let Some(root_fd) = open_root(root)? else {
-        return Ok(None);
-    };
-    let mut rel = String::with_capacity(64);
-    let mut scored: Vec<(Stamp, String)> = Vec::new();
-    for id in dir_names(root)? {
-        if exclude.contains(&id) {
-            continue;
-        }
-        if let Some(st) = statx_mtime(&root_fd, rel_path(&mut rel, &id, "/manifest.json")) {
-            scored.push((st, id));
-        }
-    }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let mut buf = Vec::with_capacity(4096);
-    for (_, id) in scored {
-        let path = rel_path(&mut rel, &id, "/manifest.json");
-        if !read_bytes_at(&root_fd, path, &mut buf) || !may_hold(&buf, request) {
-            continue;
-        }
-        let Some(manifest) = serde_json::from_slice::<Json>(&buf).ok() else {
-            continue;
-        };
-        if manifest_request(&manifest) == Some(request) && manifest_parent(&manifest) == parent {
-            return Ok(Some(json_str(&manifest, "id").unwrap_or(id)));
-        }
-    }
-    Ok(None)
-}
+mod requests;
+pub use requests::find_requested;
+pub(crate) use requests::{Matches, requested};
 
 /// Acquire a non-blocking exclusive `flock` on `root/owner.lock` (`0o600`).
 /// Returns `Ok(Some(file))` when acquired, or `Ok(None)` when another process holds it.

@@ -105,8 +105,9 @@ fn agent_rows_since(cx, root: Value, place: Value) -> Next {
 
 // (romacs--agent-rows-requested ROOT PARENT REQUEST EXCLUDE): return the id of
 // the newest non-excluded session under ROOT matching PARENT and REQUEST, or nil.
+// EXCLUDE is a list of directory names or an equal hash table keyed by name.
 defsubr! { name = "romacs--agent-rows-requested", gnu = "romacs:agent-log", effect = Global,
-fn agent_rows_requested(cx, root: Value, parent: Value, request: Value, exclude: Value) {
+fn agent_rows_requested(cx, root: Value, parent: Value, request: Value, exclude: Value) -> Next {
     cx.agent_rows_requested(root, parent, request, exclude)
 }}
 

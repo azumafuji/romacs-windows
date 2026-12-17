@@ -189,8 +189,7 @@ The scan can wait.  Read the live children after it returns."
 
 (defun romacs-agent-index-requested (parent request)
   "Id of the newest unloaded session matching PARENT and REQUEST, or nil."
-  (romacs--agent-rows-requested (romacs-agent--state-root) parent request
-                                (romacs-agent-index--loaded-ids)))
+  (romacs--agent-rows-requested (romacs-agent--state-root) parent request romacs-agent--sessions))
 
 (defun romacs-agent-index-quiet-p (dir)
   "Whether DIR's session wants nothing now from `status.json' and `manifest.json'."

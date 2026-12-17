@@ -143,9 +143,12 @@ parent's, and goes."
 (defun romacs-agent-requested (parent request)
   "The session PARENT started with client request id REQUEST, or nil;
 loaded if a start left it a row."
-  (when-let* ((id (or (gethash (cons parent request) romacs-agent--requests)
-                      (run-hook-with-args-until-success 'romacs-agent-requested-functions parent request))))
-    (romacs-agent-get id)))
+  (let* ((key (cons parent request))
+         (disk (unless (gethash key romacs-agent--requests)
+                 (run-hook-with-args-until-success 'romacs-agent-requested-functions parent request))))
+    ;; Another turn may have started this request while the disk lookup parked.
+    (when-let* ((id (or (gethash key romacs-agent--requests) disk)))
+      (romacs-agent-get id))))
 
 (defun romacs-agent--set-options (session options)
   "Make OPTIONS SESSION's, in its manifest too.  Out of plan mode, it

@@ -34,6 +34,7 @@ pub(crate) enum Scanned {
     Since(std::io::Result<(Vec<String>, SincePlace)>),
     Candidates(std::io::Result<rows::CandidatesResult>),
     All(std::io::Result<Vec<SessionRow>>),
+    Requested(std::io::Result<rows::Matches>),
 }
 
 /// Read on the turn that asked (`job_wait.rs`).
@@ -43,9 +44,10 @@ impl super::job_wait::Parked for Scanned {
     fn waits(vm: &mut crate::Vm) -> &mut crate::worker_jobs::JobTickets<Self> {
         &mut vm.agent_logs.scans
     }
-    fn finish(self, cx: &mut Leaf<'_>, _: &[Value]) -> Next {
+    fn finish(self, cx: &mut Leaf<'_>, args: &[Value]) -> Next {
         let failed = |e: std::io::Error| Fault::Error(format!("Agent rows: {e}"));
         match self {
+            Scanned::Requested(rows) => cx.agent_requested_value(&rows.map_err(failed)?, args[0]),
             Scanned::All(rows) => cx.agent_rows_list(&rows.map_err(failed)?),
             Scanned::Since(since) => cx.agent_rows_since_value(since.map_err(failed)?),
             Scanned::Candidates(found) => cx.agent_rows_candidates_value(&found.map_err(failed)?),
@@ -280,14 +282,14 @@ impl Leaf<'_> {
 
     /// Hand off the scan, except in an isolate where no thread is available.
     /// Never fall back to a blocking scan on the editor after a pool error.
-    fn agent_rows_scan(&mut self, scan: impl FnOnce(crate::worker_jobs::Stop<'_>) -> Scanned + Send + 'static) -> Next {
+    fn agent_rows_scan(&mut self, args: &[Value], scan: impl FnOnce(crate::worker_jobs::Stop<'_>) -> Scanned + Send + 'static) -> Next {
         if self.vm.isolate_has_parent() {
-            return super::job_wait::Parked::finish(scan(&|| false), self, &[]);
+            return super::job_wait::Parked::finish(scan(&|| false), self, args);
         }
         let pool = scans().ok_or_else(|| Fault::Error("Agent rows: could not start the worker".into()))?;
         let ticket = pool.start(scan, || Scanned::Since(Err(std::io::Error::other("the scan failed"))))
             .map_err(|error| Fault::Error(format!("Agent rows: {error}")))?;
-        self.job_park(ticket, &[])
+        self.job_park(ticket, args)
     }
 
     /// Select filtered candidate IDs under ROOT (`offset`..`offset + limit`).
@@ -305,7 +307,7 @@ impl Leaf<'_> {
         let exclude = self.agent_rows_exclude(exclude)?;
         let offset = usize::try_from(offset.max(0)).unwrap_or(0);
         let limit = usize::try_from(limit.max(0)).unwrap_or(0);
-        self.agent_rows_scan(move |stop| {
+        self.agent_rows_scan(&[], move |stop| {
             Scanned::Candidates(rows::read_candidates(&root, &exclude, offset, limit, include_children, include_settled, stop))
         })
     }
@@ -340,7 +342,7 @@ impl Leaf<'_> {
         let root = self.file_name_path(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let exclude = self.agent_rows_exclude(exclude)?;
-        self.agent_rows_scan(move |stop| {
+        self.agent_rows_scan(&[], move |stop| {
             Scanned::All(rows::read_all(&root, parent.as_deref(), &exclude, stop))
         })
     }
@@ -392,7 +394,7 @@ impl Leaf<'_> {
         gated()?;
         let root = self.file_name_path(root)?;
         let since = self.decode_since_place(place)?;
-        self.agent_rows_scan(move |stop| Scanned::Since(rows::rows_since(&root, since.as_ref(), stop)))
+        self.agent_rows_scan(&[], move |stop| Scanned::Since(rows::rows_since(&root, since.as_ref(), stop)))
     }
 
     fn agent_rows_since_value(&mut self, (ids, next): (Vec<String>, SincePlace)) -> Out {
@@ -412,18 +414,31 @@ impl Leaf<'_> {
     }
 
     /// Return the newest session ID matching PARENT and REQUEST under ROOT.
-    pub(crate) fn agent_rows_requested(&mut self, root: Value, parent: Value, request: Value, exclude: Value) -> Out {
+    pub(crate) fn agent_rows_requested(&mut self, root: Value, parent: Value, request: Value, exclude: Value) -> Next {
         gated()?;
         let root = self.file_name_path(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let request = self.string_text(request)?;
-        let exclude = self.agent_rows_exclude(exclude)?;
-        match rows::find_requested(&root, parent.as_deref(), &request, &exclude)
-            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?
-        {
-            Some(id) => Ok(self.string(&id)),
-            None => Ok(Value::NIL),
+        self.agent_rows_scan(&[exclude], move |stop| {
+            Scanned::Requested(rows::requested(&root, parent.as_deref(), &request, stop))
+        })
+    }
+
+    fn agent_requested_value(&mut self, rows: &rows::Matches, exclude: Value) -> Out {
+        if self.kind(exclude) != super::Kind::HashTable {
+            let ids = self.agent_rows_exclude(exclude)?;
+            let found = rows.iter().rev().find(|(_, dir, _)| !ids.contains(dir));
+            return Ok(self.opt_str(found.map(|(_, _, id)| id.as_str())));
         }
+        // Check the live table on the requesting turn, never on a worker.
+        for (_, dir, id) in rows.iter().rev() {
+            self.job_look()?;
+            let key = self.string(dir);
+            if self.vm.declaration_hash_get(exclude, key).map_err(Fault::Error)?.is_none() {
+                return Ok(self.string(id));
+            }
+        }
+        Ok(Value::NIL)
     }
 
     /// Manage exclusive `owner.lock` ownership for an agents state root.

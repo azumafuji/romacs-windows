@@ -328,6 +328,23 @@
           (romacs-agent-board--redraw)
           (should (romacs-list--find (romacs-agent-index-tests--id 1))))))))
 
+(ert-deftest romacs-agent-index-request-retries-with-loaded-and-parked-sessions ()
+  (romacs-agent-index-tests--with-no-sqlite
+    (let* ((root (romacs-agent--state-root))
+           (older (romacs-agent-index-tests--seed root 1 'codex 'idle :parent "p" :request "r"))
+           (newer (romacs-agent-index-tests--seed root 2 'codex 'idle :parent "p" :request "r"))
+           (id (romacs-agent-id newer)))
+      (should (equal (romacs-agent-index-requested "p" "r") id))
+      (puthash id newer romacs-agent--sessions)
+      (should (equal (romacs-agent-index-requested "p" "r") (romacs-agent-id older)))
+      (should (equal (romacs--agent-rows-requested root "p" "r" (list id)) (romacs-agent-id older)))
+      ;; A start can finish before the worker hands its answer back.
+      (let ((romacs-agent-requested-functions
+             (list (lambda (_parent _request)
+                     (romacs-agent--index newer)
+                     (romacs-agent-id older)))))
+        (should (eq newer (romacs-agent-requested "p" "r")))))))
+
 (ert-deftest romacs-agent-index-ids-since-requested-quiet-and-settle ()
   "Statx ids/prefix/since, requested lookup, quiet-p, and settle work with 0 SQLite."
   (romacs-agent-index-tests--with-no-sqlite
