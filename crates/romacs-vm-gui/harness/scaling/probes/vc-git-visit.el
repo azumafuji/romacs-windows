@@ -3,7 +3,9 @@
 ;; Visiting a fixed number of tracked files in a local Git repository of
 ;; N committed files should keep VM work flat in N and spawn at most 2
 ;; git processes per visit (ls-files + scoped status --porcelain=v2).
-(scaling-probe vc-git-visit :n 400 :k 4 :slope 200
+;; At 400 files, run-to-run variation reached 241k instructions over
+;; 20 visits. Use 3200 to 12800 files to resolve growth above that noise.
+(scaling-probe vc-git-visit :n 3200 :k 4 :slope 200
   :setup (let* ((dir (file-name-as-directory (make-temp-file "scaling-vc-git-" t)))
                 (home (file-name-as-directory (make-temp-file "scaling-vc-home-" t)))
                 (default-directory dir)
