@@ -141,3 +141,34 @@ fn reads_between_the_middle_and_the_ends_keep_the_middles_cursor() {
     }
     assert!(fresh.scanned.get() < 9000 + 100 * 40, "bytes stepped: {}", fresh.scanned.get());
 }
+
+#[test]
+fn distant_readers_keep_both_interior_offsets() {
+    let text = LispString::new(&"aλ🦀".repeat(4000));
+    // Both positions are closer to each other than to the far end.
+    for _ in 0..200 {
+        assert_eq!(text.get(CharOffset(3000)), Some('a'));
+        assert_eq!(text.get(CharOffset(6001)), Some('λ'));
+    }
+    assert!(text.scanned.get() <= text.len());
+    text.scanned.set(0);
+    for _ in 0..200 {
+        assert_eq!(text.char_of_byte(8400), Some(3600));
+        assert_eq!(text.char_of_byte(14700), Some(6300));
+    }
+    assert!(text.scanned.get() <= text.bytes().len());
+}
+
+#[test]
+fn alternating_slices_keep_the_other_reader() {
+    let n = 4096;
+    let text = LispString::new(&"λ".repeat(4 * n));
+    for _ in 0..100 {
+        for start in [n, 3 * n] {
+            for c in [start, start + 100] {
+                assert_eq!(text.byte_offset(CharOffset(c)), Some(2 * c));
+            }
+        }
+    }
+    assert!(text.scanned.get() <= 2 * n + 400 * 100);
+}

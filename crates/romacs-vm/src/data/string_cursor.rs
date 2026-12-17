@@ -3,10 +3,9 @@
 //! conversion starts from the nearest of the cursors, the start and the
 //! end, and leaves its cursor there, so lookups at nearby offsets, as a walk
 //! of the string's property runs makes, cost the characters stepped. A
-//! conversion that starts from the start or the end leaves the cursor
-//! farther from it there instead, keeping the nearer one: reads that
-//! alternate between the middle and an end each keep a cursor. The ends
-//! themselves are known and move no cursor.
+//! distant seek keeps the last lookup even if it started from there.
+//! Otherwise two readers inside the same half can evict each other.
+//! Nearby steps advance their own cursor to retain interleaved walks.
 use super::LispString;
 use crate::coordinates::CharOffset;
 
@@ -25,6 +24,19 @@ impl LispString {
             (character, byte, slot) = (self.chars, self.bytes.len(), 1 - near);
         }
         (character, byte, slot)
+    }
+
+    fn remember_offset(&self, slot: usize, distance: usize, offset: (usize, usize)) {
+        // Preserve the other walk for strides local to this cursor.
+        // Endpoints are always available, so never save one over a reader.
+        let previous = self.cursors[0].get();
+        let other = self.cursors[1].get();
+        if slot == 1 || other.0 == 0 || other.0 == self.chars
+            || distance > previous.0.abs_diff(other.0) / 2
+        {
+            self.cursors[1].set(previous);
+        }
+        self.cursors[0].set(offset);
     }
 
     /// Characters the next lookup would step, without moving either cursor.
@@ -48,6 +60,7 @@ impl LispString {
             return Some(self.bytes.len());
         }
         let (mut character, mut byte, slot) = self.nearest_cursor(target);
+        let distance = target.abs_diff(character);
         #[cfg(test)]
         self.scanned
             .set(self.scanned.get() + target.abs_diff(character));
@@ -66,7 +79,7 @@ impl LispString {
             }
             character -= 1;
         }
-        self.cursors[slot].set((target, byte));
+        self.remember_offset(slot, distance, (target, byte));
         Some(byte)
     }
 
@@ -101,9 +114,10 @@ impl LispString {
         }
         #[cfg(test)]
         self.scanned.set(self.scanned.get() + b.abs_diff(byte));
+        let initial = character;
         let leads = |from: usize, to: usize| bytes[from..to].iter().filter(|&&byte| byte & 0xc0 != 0x80).count();
         let character = if byte <= b { character + leads(byte, b) } else { character - leads(b, byte) };
-        self.cursors[slot].set((character, b));
+        self.remember_offset(slot, character.abs_diff(initial), (character, b));
         Some(character)
     }
 }
