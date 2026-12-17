@@ -278,6 +278,24 @@ impl Text {
             .map(|(c, r, at)| (c.slice_gnu(r), at)))
     }
 
+    /// As in [`Self::chunks`], but omit chunks proven entirely printable
+    /// ASCII. Gaps between returned byte offsets cost one column per byte.
+    ///
+    /// # Errors
+    /// `Error::Range` for invalid bounds or character boundaries.
+    pub fn non_printable_chunks(
+        &self,
+        range: Range<usize>,
+    ) -> Result<impl Iterator<Item = (Slice<'_>, usize)>, Error> {
+        self.check_range(&range)?;
+        let mut iter = self.tree.iter_from(range.start);
+        Ok(std::iter::from_fn(move || loop {
+            let (chunk, at) = iter.next_descending(|s| s.non_printable())?;
+            let (part, pos) = clip_chunk(chunk, at, range.start, range.end)?;
+            if chunk.non_printable { return Some((chunk.slice_gnu(part), pos)); }
+        }))
+    }
+
     /// RANGE as one UTF-8 string when every chunk in RANGE is `Utf8`;
     /// borrowed when one chunk holds it, `Ok(None)` when any chunk is non-UTF-8.
     ///
@@ -412,6 +430,25 @@ mod tests {
                 assert_eq!(text.printable_ascii(start..end), expected, "{start}..{end}");
             }
         }
+    }
+
+    #[test]
+    fn non_printable_chunks_skip_ascii_gaps_and_clip_edges() {
+        let pad = "a".repeat(12 * CHUNK_BYTES);
+        let source = format!("xxλ{pad}\t{pad}βzz");
+        let text = Text::new(&Piece::plain(&source), true);
+        let end = source.len() - 2;
+        let mut next = 2;
+        let mut skipped = 0;
+        for (slice, at) in text.non_printable_chunks(next..end).expect("valid range") {
+            assert!(source[next..at].bytes().all(|b| b == b'a'));
+            skipped += at - next;
+            let Slice::Utf8(s) = slice else { panic!("plain text") };
+            next = at + s.len();
+            assert_eq!(s, &source[at..next]);
+        }
+        assert_eq!(next, end);
+        assert!(skipped > pad.len());
     }
 
     #[test]

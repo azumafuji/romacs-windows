@@ -744,19 +744,26 @@ impl<'a, T: Summarized> Iter<'a, T> {
         }
         None
     }
+
+    /// Return the next item, omitting right subtrees whose summaries
+    /// prove they contain no candidates. The initial seek path stays.
+    pub(crate) fn next_descending(&mut self, descend: impl Fn(&T::Summary) -> bool) -> Option<(&'a T, usize)> {
+        let (node, start) = self.pop()?;
+        let mut link = &node.right;
+        let base = start + item_len(node);
+        while let Some(n) = link {
+            if !descend(&n.summary) { break; }
+            self.push((n, base + total(n.left.as_ref())));
+            link = &n.left;
+        }
+        Some((&node.item, start))
+    }
 }
 
 impl<'a, T: Summarized> Iterator for Iter<'a, T> {
     type Item = (&'a T, usize);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (node, start) = self.pop()?;
-        let mut link = &node.right;
-        let base = start + item_len(node);
-        while let Some(n) = link {
-            self.push((n, base + total(n.left.as_ref())));
-            link = &n.left;
-        }
-        Some((&node.item, start))
+        self.next_descending(|_| true)
     }
 }

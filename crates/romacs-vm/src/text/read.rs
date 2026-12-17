@@ -153,10 +153,12 @@ impl TextBody {
         if r.len() > 256 && self.store.text().printable_ascii(r.clone()) {
             return Ok((!stop.is_some_and(crate::quit::NativeStop::due)).then_some(r.len()));
         }
-        let chunks = self.store.text().chunks(r.clone()).map_err(|_| "index out of range")?;
+        let chunks = self.store.text().non_printable_chunks(r.clone()).map_err(|_| "index out of range")?;
         let mut column = 0;
         let mut end = r.start;
-        for (slice, _) in chunks {
+        for (slice, at) in chunks {
+            column += at - end;
+            end = at;
             match slice {
                 Slice::Utf8(s) => {
                     for c in s.chars() {
@@ -185,7 +187,7 @@ impl TextBody {
                 return Ok(None);
             }
         }
-        Ok(Some(column))
+        Ok(Some(column + (r.end - end)))
     }
     pub(super) fn unheld(&self, at: ByteOffset, unheld: &romacs_store::internal::Unheld) -> String {
         unheld_message(unheld, self.char_of_byte(at).map_or(0, |c| c.0) + 1)
