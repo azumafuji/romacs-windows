@@ -201,8 +201,9 @@ buried chat that still displays live activity."
           (with-current-buffer buffer
             (romacs-agent-log--activity-refresh)
             (romacs-agent-log--header-show)))))
-    (dolist (buffer (buffer-list))
+    (dolist (buffer (romacs-agent-log-activity-buffers))
       (when (and (not (memq buffer seen))
+                 (buffer-live-p buffer)
                  (buffer-local-value 'romacs-agent-log--input buffer)
                  (with-current-buffer buffer (romacs-agent-log-activity-bounds)))
         (with-current-buffer buffer

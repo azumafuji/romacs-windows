@@ -39,6 +39,9 @@
 (defvar-local romacs-agent-log-activity--threads nil
   "The working threads in the live activity, from id to their marker.")
 
+(defvar romacs-agent-log-activity--buffers (make-hash-table :test #'eq)
+  "Live buffers currently displaying an activity view.")
+
 (defconst romacs-agent-log-activity--cols 4
   "How many cells a native subagent's animation fills.")
 
@@ -207,6 +210,45 @@ in ROWS within WIDTH."
   "The active view's (START . END) markers, or nil."
   (cdr romacs-agent-log-activity--view))
 
+(defun romacs-agent-log-activity--untrack ()
+  "Remove the current buffer from tracked active-activity buffers."
+  (remhash (current-buffer) romacs-agent-log-activity--buffers)
+  (remove-hook 'kill-buffer-hook #'romacs-agent-log-activity--teardown t)
+  (remove-hook 'change-major-mode-hook #'romacs-agent-log-activity--teardown t))
+
+(defun romacs-agent-log-activity--teardown ()
+  "Release the live activity view and remove this buffer from tracking."
+  (romacs-agent-log-activity--animate)
+  (pcase romacs-agent-log-activity--view
+    (`(,_ewoc ,start . ,end)
+     (set-marker start nil)
+     (set-marker end nil)))
+  (setq romacs-agent-log-activity--view nil)
+  (romacs-agent-log-activity--untrack))
+
+(defun romacs-agent-log-activity--track ()
+  "Register the current buffer as displaying live activity."
+  (let ((buffer (current-buffer)))
+    (unless (gethash buffer romacs-agent-log-activity--buffers)
+      (puthash buffer t romacs-agent-log-activity--buffers)
+      (add-hook 'kill-buffer-hook #'romacs-agent-log-activity--teardown nil t)
+      (add-hook 'change-major-mode-hook #'romacs-agent-log-activity--teardown nil t))))
+
+(defun romacs-agent-log-activity-buffers ()
+  "Return live buffers currently registered with an activity view.
+Dead or stale entries are pruned."
+  (when (> (hash-table-count romacs-agent-log-activity--buffers) 0)
+    (let (live stale)
+      (maphash (lambda (buffer _)
+                 (if (and (buffer-live-p buffer)
+                          (buffer-local-value 'romacs-agent-log-activity--view buffer))
+                     (push buffer live)
+                   (push buffer stale)))
+               romacs-agent-log-activity--buffers)
+      (dolist (buffer stale)
+        (remhash buffer romacs-agent-log-activity--buffers))
+      live)))
+
 (defun romacs-agent-log-activity--animate (&optional start end)
   "Attach the working animations to the rows between START and END."
   (let ((old romacs-agent-log-activity--threads) (next nil) (at start))
@@ -240,11 +282,14 @@ in ROWS within WIDTH."
                     (delete-region (1- start) start)
                     (set-marker start nil)
                     (set-marker end nil)
-                    (setq romacs-agent-log-activity--view nil))
+                    (setq romacs-agent-log-activity--view nil)
+                    (romacs-agent-log-activity--untrack))
                    ((not (equal-including-properties text (ewoc-data node)))
                     (ewoc-set-data node text)
                     (ewoc-invalidate ewoc node)
-                    (romacs-agent-log-activity--animate start end)))))
+                    (romacs-agent-log-activity--animate start end)
+                    (romacs-agent-log-activity--track))
+                   (t (romacs-agent-log-activity--track)))))
           (_ (unless (string-empty-p text)
                (goto-char at)
                ;; The transcript grows before this newline.  Its insertions
@@ -255,6 +300,7 @@ in ROWS within WIDTH."
                      (ewoc (ewoc-create #'insert nil nil t)))
                  (ewoc-enter-last ewoc text)
                  (setq romacs-agent-log-activity--view (cons ewoc (cons start end)))
+                 (romacs-agent-log-activity--track)
                  (romacs-agent-log-activity--animate start end)))))))))
 
 (provide 'romacs-agent-log-activity)
