@@ -140,8 +140,12 @@ Emacs. See [test commands and evidence](doc/testing.md) for selectors and costs.
   environment restored. Neither `beta` nor `master` takes direct commits
   or moves backward. Merge current `beta` into your branch. Preserve external
   PR commits when integrating on a local branch.
-- Run `python3 tools/dev-check` or `romacs_dev_check`. Fix findings and
-  complete skipped stages as directed. Verify the frozen tree and receipts.
+- For a landing or promotion that changes only the root `README.md`, review
+  the diff and check references. Skip builds, tests, dev-check and the full
+  gate. Check the entire diff from the destination tip (`beta` for landing,
+  `master` for promotion). Keep the usual signing, authorization and ref checks.
+- For other landings run `python3 tools/dev-check` or `romacs_dev_check`. Fix
+  findings and complete skipped stages. Verify the frozen tree and receipts.
   If the tip moved, merge and recheck. Advance with the expected old tip,
   then verify ancestry and the main checkout.
 
@@ -158,9 +162,10 @@ Emacs. See [test commands and evidence](doc/testing.md) for selectors and costs.
   `Closes romacs#N`. Keep the namespaces separate. For GNU idioms that fail
   here, file `agent-friction` with the form, expected and actual behavior.
 - In a new maintainer clone create `beta` from `master` before `tools/git-setup`.
-  Promotion and release each require explicit authorization. For promotion
-  run `python3 tools/gate full` on frozen `beta`, verify the receipt and both
-  tips, then fast-forward master with the expected old tip.
+  Promotion and release each require explicit authorization. Unless the
+  promotion is README-only as defined above, run `python3 tools/gate full`
+  on frozen `beta` and verify the receipt. Always verify both tips, then
+  fast-forward master with the expected old tip.
 
   ```sh
   ROMACS_LAND=1 git update-ref refs/heads/master CHECKED_REV OLD_MASTER
