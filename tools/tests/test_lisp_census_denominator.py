@@ -34,6 +34,17 @@ class DenominatorTests(unittest.TestCase):
         subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
         return root
 
+    def test_explicit_owner_is_loaded_but_not_counted_as_gnu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.tree(tmp)
+            path = root / 'lisp/bundled.json'
+            path.write_text(json.dumps({**json.loads(path.read_text()), 'owned': ['lisp/same.el']}))
+            with patch.object(census, 'ROOT', root):
+                self.assertIn(root / 'lisp/same.el', census.lisp_layout.census_files(root))
+                inventory = census.oracle_inventory()
+        self.assertIn('lisp/same.el', inventory['bundled_paths'])
+        self.assertEqual(inventory['library_paths'], ['lisp/failed.el'])
+
     def test_the_population_has_three_parts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.tree(tmp)

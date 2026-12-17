@@ -14,8 +14,8 @@
 ;;            owns, one that requires this file directly or not, given in
 ;;            the lower file and in each higher one whose names it reads.
 ;;
-;; A file owns the names it defines in its namespaces: `romacs-', and in a
-;; subsystem directory the first word of its file name too (`lean-',
+;; A file owns the names it defines in its namespaces: `romacs-', and for
+;; explicit owners and subsystem files the first word of the file name (`lean-',
 ;; `documents-'), so a Romacs file that redefines a function of GNU's owns
 ;; nothing of GNU's.  A `defvar' with no value and a `declare-function'
 ;; define nothing: they name what another file owns.  A subsystem is the
@@ -80,14 +80,15 @@ by LAYOUT, the tree's lisp/bundled.json (see `romacs-lint-modules-own-file-p')."
        (let ((top (cadr (split-string relative "/"))))
          (and (not (member relative (alist-get 'files layout)))
               (not (equal top (alist-get 'packages layout)))
-              (or (member top (append (alist-get 'directories layout) (alist-get 'off_path layout)))
+              (or (member relative (alist-get 'owned layout))
+                  (member top (append (alist-get 'directories layout) (alist-get 'off_path layout)))
                   (string-prefix-p "romacs-" (file-name-nondirectory relative)))))))
 
 (defun romacs-lint-modules-own-file-p (file root)
   "Non-nil when FILE is Romacs's own Lisp, which documents every public
 definition: a file of a subsystem directory or of the VM's halves, or a
 `romacs-' file elsewhere on the load-path, as ROOT's lisp/bundled.json
-lays the tree out (`romacs-bundled-autoloads' reads it so too).  Not a
+lays the tree out, or one of its explicit `owned' files.  Not a
 bundled package's, nor a file that json names from outside (`files').
 FILE may be a base's copy outside ROOT, at its path under a lisp/."
   (romacs-lint-modules--own-p (romacs-lint-modules--relative file root)
@@ -100,10 +101,11 @@ in, `lisp' for a file directly there."
     (if (cddr parts) (cadr parts) "lisp")))
 
 (defun romacs-lint-modules--namespaces (relative layout)
-  "The name prefixes own file RELATIVE owns: `romacs', and in a subsystem
-directory of LAYOUT the first word of its file name."
+  "The name prefixes own file RELATIVE owns: `romacs', and for explicit
+owners and subsystem files in LAYOUT the first word of the file name."
   (delete-dups
-   (cons "romacs" (and (member (romacs-lint-modules--subsystem relative) (alist-get 'directories layout))
+   (cons "romacs" (and (or (member relative (alist-get 'owned layout))
+                           (member (romacs-lint-modules--subsystem relative) (alist-get 'directories layout)))
                        (list (car (split-string (file-name-base relative) "-")))))))
 
 (defun romacs-lint-modules--owns-p (name namespaces)

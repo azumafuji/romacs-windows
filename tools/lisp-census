@@ -339,9 +339,10 @@ def run_file(path, oracle, binary, load_paths, timeout, preload=(), eager_target
 
 def oracle_inventory():
     """The census population of our tree: the libraries, the generated files measured as support,
-    and Romacs's runtime files and packages (bundled), which the census leaves to their suites."""
+    and Romacs's runtime files and packages (bundled), including owned libraries also exercised by the load census."""
     tracked = {p for p in tracked_lisp() if p.endswith('.el')}
     census = {str(p.relative_to(ROOT)) for p in lisp_layout.census_files(ROOT)} & tracked
+    census -= set(lisp_layout.layout(ROOT).get('owned', ()))
     support = lisp_layout.generated_files(ROOT) & census
     return {'library_paths': sorted(census - support), 'generated_support_paths': sorted(support),
             'bundled_paths': sorted(tracked - census)}
@@ -364,7 +365,7 @@ def census_figure(artifact):
     support = summary.get('generated_support', {'loaded': 0, 'total': 0})
     return (f"**{artifact['mode'].upper()} at `{artifact['base_commit']}`: {p['loaded']}/{p['shared_total']} libraries load; "
             f"generated support {support['loaded']}/{support['total']} load; "
-            f"bundled {b['loaded']}/{b['total']} load (their suites, not the census, measure them).**")
+            f"bundled {b['loaded']}/{b['total']} load in this run.**")
 
 
 def summarize(rows, tracked, mode, inventory=None):

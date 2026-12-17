@@ -102,6 +102,20 @@ class LispLayoutTests(unittest.TestCase):
         for name in ('lisp/gnu', 'lisp/romacs', 'gnu-lisp', 'rlisp', 'lisp-bundled', 'vendor-lisp'):
             self.assertFalse((ROOT / name).exists(), f'RETIRED_LISP_ROOT: {name}')
 
+    def test_explicit_owners_keep_loaddefs_autoloads(self):
+        layout = lisp_layout.layout(ROOT)
+        borrowed = 'lisp/textmodes/romacs-borrowed.el'
+        self.assertFalse(lisp.own({**layout, 'files': [borrowed]}, borrowed))
+        names = layout['owned']
+        self.assertEqual(names, sorted(set(names)))
+        for name in ('lisp/calendar/calendar-floater.el', 'lisp/org/org-romacs-engine.el',
+                     'lisp/progmodes/kotlin-ts-mode.el', 'lisp/vc/vc-change.el'):
+            self.assertIn(name, names)
+        for name in names:
+            self.assertTrue((ROOT / name).is_file(), name)
+            self.assertTrue(lisp.own(layout, name), name)
+            self.assertFalse(lisp_layout.is_scanned(ROOT, ROOT / name), name)
+
     def test_owned_modules_are_romacs_lisp(self):
         romacs = self.romacs_files()
         for name in GUI_MODULES:

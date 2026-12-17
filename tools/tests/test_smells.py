@@ -484,7 +484,7 @@ class BaseCountsTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.repo)
         self.addCleanup(shutil.rmtree, self.cache)
         self.measured = []
-        for name, value in (('measure_sources', self.measure), ('counting', lambda: self.how),
+        for name, value in (('measure_sources', self.measure), ('counting', lambda modules=None: self.how),
                             ('run_clippy', lambda root: [FINISHED]), ('cache_dir', lambda: Path(self.cache))):
             patch = mock.patch.object(smells, name, value)
             patch.start()
@@ -517,6 +517,24 @@ class BaseCountsTest(unittest.TestCase):
     def rise(self, have, had):
         return (f'todos: {have}, above the {had} of its merge-base; remove {have - had}, '
                 'or name its tracker issue: `TODO(#N)`')
+
+    def test_taking_ownership_checks_growth_against_the_existing_source(self):
+        root = Path(self.repo)
+        layout = root / 'lisp/bundled.json'
+        layout.parent.mkdir()
+        data = dict(directories=[], off_path=[], packages='packages')
+        layout.write_text(json.dumps(data))
+        source = root / 'lisp/view.el'
+        body = '(defun view ()\n' + '  (f)\n' * 801 + ')\n'
+        source.write_text(body)
+        self.commit(5)
+        layout.write_text(json.dumps(dict(data, owned=['lisp/view.el'])))
+        self.assertEqual(smells.functions_held_to_base(root, 'HEAD'), [])
+        source.write_text(body.replace(')\n', ')\n  (g)\n', 1))
+        findings = smells.functions_held_to_base(root, 'HEAD')
+        self.assertEqual(len(findings), 2)
+        self.assertIn('view.el grew', findings[0])
+        self.assertIn('view grew', findings[1])
 
     def test_the_branch_is_held_to_its_fork_not_to_the_trunk_since(self):
         self.commit(5, name='other')                      # the branch: unchanged TODO count

@@ -565,16 +565,43 @@ def long_files_base(root, commit):
     return counts
 
 
+def include_new_owners(root, commit, base):
+    """Measure existing files entering the owned set on both sides of the
+    comparison. Use the actual merge-base blobs, never candidate sizes.
+    The extra measurements depend on the branch, so keep them out of caches."""
+    path = Path(root) / lisp_functions.LAYOUT
+    if not path.is_file():
+        return
+    layout = json.loads(path.read_text())
+    names = {name for name in layout.get('owned', ()) if lisp_functions.own(layout, name)}
+    if not names:
+        return
+    previous = git(root, 'show', f'{commit}:{lisp_functions.LAYOUT}')
+    if previous:
+        old = json.loads(previous)
+        names = {name for name in names if not lisp_functions.own(old, name)}
+    if names:
+        sources = lisp_functions.blobs(root, commit, 'lisp', names.__contains__)
+        found, errors = lisp_functions.census(layout, sources)
+        if errors:
+            raise ValueError('\n'.join(errors))
+        base['long_files'].update(long_files.census([], sources))
+        base['long_functions'].update(lisp_functions.long_functions(found))
+        base['lisp_keys'].extend(found)
+
+
 def functions_held_to_base(root, rev):
     """The long-file, long-function and floor findings, Lisp and Rust, for the tree
     at ROOT against its merge-base with REV, that merge-base read from git's objects."""
     commit = merge_base(root, rev)
     found, errors = lisp_functions.tree_census(root)
-    base, _ = lisp_functions.commit_census(root, commit)
+    functions, _ = lisp_functions.commit_census(root, commit)
+    base = {'long_files': long_files_base(root, commit), 'lisp_keys': list(functions),
+            'long_functions': lisp_functions.long_functions(functions)}
+    include_new_owners(root, commit, base)
     return unread(errors) \
-        + long_files.rises(long_files_base(root, commit), long_files.tree_census(root)) \
-        + lisp_functions.rises(lisp_functions.long_functions(base),
-                               lisp_functions.long_functions(found), base, found) \
+        + long_files.rises(base['long_files'], long_files.tree_census(root)) \
+        + lisp_functions.rises(base['long_functions'], lisp_functions.long_functions(found), base['lisp_keys'], found) \
         + rust_functions.rises(rust_base(root, commit), rust_functions.summary(rust_functions.tree_census(root)))
 
 
@@ -668,7 +695,9 @@ def held_to_base(root: Path | str, rev: str, tree: dict) -> list[str]:
     own = clean_tree(root)
     if own:
         keep(kept(own, how), tree)
-    return rises(base_counts(root, commit, how), tree)
+    base = base_counts(root, commit, how)
+    include_new_owners(root, commit, base)
+    return rises(base, tree)
 
 
 def report(now, top=12):

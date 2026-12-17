@@ -164,6 +164,7 @@ a lisp/bundled.json; return ((PATH . FINDINGS)...), each finding
           (make-directory (expand-file-name "lisp" root))
           (with-temp-file (expand-file-name "lisp/bundled.json" root)
             (insert "{\"directories\": [\"agents\"], \"packages\": \"packages\", \"off_path\": [\"vm\"],"
+                    " \"owned\": [\"lisp/org/org-ours.el\"],"
                     " \"files\": [\"lisp/textmodes/romacs-borrowed.el\"]}"))
           (pcase-dolist (`(,path . ,lines) files)
             (let ((file (expand-file-name path root)))
@@ -205,6 +206,7 @@ for a variable GNU documents pass."
                    `(("lisp/agents/romacs-lint-tests-a.el" ,@own)
                      ("lisp/romacs-lint-tests-b.el" ,@own)
                      ("lisp/vm/lint-tests-c.el" ,@own)
+                     ("lisp/org/org-ours.el" ,@own)
                      ("lisp/lint-tests-gnu.el" ,@own)
                      ("lisp/packages/p/romacs-lint-tests-d.el" ,@own)
                      ("lisp/textmodes/romacs-borrowed.el" ,@own))))
@@ -218,7 +220,8 @@ for a variable GNU documents pass."
                      "16 warning: in romacs-lint-tests-struct: public definition has no docstring; fix: say what it does, as its body does it"
                      "19 warning: in romacs-lint-tests-wrapped: public definition has no docstring; fix: say what it does, as its body does it"
                      "20 warning: in romacs-lint-tests-lone: public definition has no docstring; fix: say what it does, as its body does it")))
-    (dolist (path '("lisp/agents/romacs-lint-tests-a.el" "lisp/romacs-lint-tests-b.el" "lisp/vm/lint-tests-c.el"))
+    (dolist (path '("lisp/agents/romacs-lint-tests-a.el" "lisp/romacs-lint-tests-b.el" "lisp/vm/lint-tests-c.el"
+                    "lisp/org/org-ours.el"))
       (should (equal (cons path (cdr (assoc path results))) (cons path expected))))
     (dolist (path '("lisp/lint-tests-gnu.el" "lisp/packages/p/romacs-lint-tests-d.el" "lisp/textmodes/romacs-borrowed.el"))
       (should (equal (assoc path results) (list path))))))
@@ -460,7 +463,8 @@ whose subsystem directories are agents and ui."
   (with-temp-file (expand-file-name "Cargo.lock" root))
   (make-directory (expand-file-name "lisp" root))
   (with-temp-file (expand-file-name "lisp/bundled.json" root)
-    (insert "{\"directories\": [\"agents\", \"ui\"], \"packages\": \"packages\", \"off_path\": [\"vm\"], \"files\": []}"))
+    (insert "{\"directories\": [\"agents\", \"ui\"], \"packages\": \"packages\", \"off_path\": [\"vm\"],"
+            " \"owned\": [\"lisp/org/org-ours.el\"], \"files\": []}"))
   (pcase-dolist (`(,path . ,lines) files)
     (let ((file (expand-file-name path root)))
       (make-directory (file-name-directory file) t)
@@ -487,6 +491,15 @@ as ((PATH \"LINE LEVEL: WHAT\"...)...)."
                                           file (car (romacs-lint-modules-read (romacs-lint--file-text file))) root)))))
                   paths))
       (delete-directory root t))))
+
+(ert-deftest romacs-lint-tests-modules-explicit-owner ()
+  "An owned file in a shared directory owns its private namespace."
+  (let ((result (romacs-lint-tests--modules
+                 '(("lisp/org/org-ours.el" "(defun org-ours--private () nil)")
+                   ("lisp/ui/romacs-panel.el" "(defun romacs-panel () (org-ours--private))"))
+                 "lisp/ui/romacs-panel.el")))
+    (should (equal (cdar result)
+                   '("1 warning: in romacs-panel: reaches `org-ours--private', internal to lisp/org/org-ours.el of subsystem org")))))
 
 (ert-deftest romacs-lint-tests-modules-foreign-internals ()
   "A `--' function or variable another subsystem owns is reached across

@@ -13,7 +13,7 @@ A deliberately long function is declared in the comment lines directly above
 it: `;; SMELL(long-function): reason`.
 
 Romacs's own Lisp is lisp/bundled.json's: its subsystem directories, its
-off-path halves, and `romacs-*' files elsewhere under lisp/, never a bundled
+off-path halves, explicit `owned' files and `romacs-*' files elsewhere under lisp/, never a bundled
 package.  tools/lib/smells.py holds the count over LONG_FUNCTION_LINES to the
 merge-base's, and no function already over it may grow.
 
@@ -286,9 +286,10 @@ def own(layout, path):
     if p.suffix != '.el' or p.parts[:1] != ('lisp',) or len(p.parts) < 2:
         return False
     top = p.parts[1] if len(p.parts) > 2 else None
-    if top == layout['packages']:
+    if top == layout['packages'] or str(p) in layout.get('files', ()):
         return False
-    return top in {*layout['directories'], *layout['off_path']} or p.name.startswith('romacs-')
+    return (top in {*layout['directories'], *layout['off_path']} or p.name.startswith('romacs-')
+            or str(p) in layout.get('owned', ()))
 
 
 def census(layout, sources):
