@@ -1,6 +1,6 @@
 //! Reading chunks, characters and byte ranges of the shared text.
 use super::encoding::{internal_to_placeholders, internal_with_stand_ins, unheld_message};
-use super::{FrozenText, TextBody, store_chunk_before, store_chunk_from};
+use super::{ColumnPrefix, FrozenText, TextBody, store_chunk_before, store_chunk_from};
 use crate::Result;
 use crate::coordinates::{ByteOffset, CharOffset};
 use romacs_store::Slice;
@@ -11,6 +11,36 @@ use std::ops::Range;
 use crate::{Value, properties::Key, store_val::{StoreVal, store_key}};
 #[cfg(test)]
 use romacs_store::Typed;
+
+/// Minimum byte length of a cached column prefix and the printable-ASCII
+/// shortcut so short lines incur no tree descent or cache churn.
+const COLUMN_PREFIX_MIN_BYTES: usize = 256;
+
+/// Advance COLUMN across one store chunk SLICE under RULE, returning the new
+/// column and GNU byte length consumed.
+fn advance_slice(mut column: usize, slice: Slice<'_>, rule: &crate::width_rule::WidthRule) -> (usize, usize) {
+    match slice {
+        Slice::Utf8(s) => (rule.advance(column, s), s.len()),
+        Slice::Raw(b) => {
+            let mut bytes = 0;
+            for &byte in b {
+                let code = if byte < 0x80 { u32::from(byte) } else { 0x80 };
+                column += rule.columns(code, column);
+                bytes += if byte < 0x80 { 1 } else { 2 };
+            }
+            (column, bytes)
+        }
+        Slice::Verbatim(b) => {
+            let mut rest = b;
+            while let Some((code, width)) = crate::lstring::decode_char(rest) {
+                let col_code = if code > crate::lstring::MAX_5_BYTE_CHAR { 0x80 } else { code };
+                column += rule.columns(col_code, column);
+                rest = &rest[width..];
+            }
+            (column, b.len())
+        }
+    }
+}
 
 impl TextBody {
     /// The contiguous bytes from AT to the end of its chunk (or leading ASCII
@@ -148,44 +178,42 @@ impl TextBody {
         rule: &crate::width_rule::WidthRule,
         stop: Option<&crate::quit::NativeStop>,
     ) -> Result<Option<usize>> {
-        // WidthRule assigns exactly one column to each printable ASCII
-        // byte. Avoid another tree descent for short prefixes.
-        if r.len() > 256 && self.store.text().printable_ascii(r.clone()) {
+        let long = r.len() > COLUMN_PREFIX_MIN_BYTES;
+        if long && self.store.text().printable_ascii(r.clone()) {
             return Ok((!stop.is_some_and(crate::quit::NativeStop::due)).then_some(r.len()));
         }
-        let chunks = self.store.text().non_printable_chunks(r.clone()).map_err(|_| "index out of range")?;
-        let mut column = 0;
-        let mut end = r.start;
+        let identity = if long { rule.exact_identity() } else { None };
+        let (mut end, mut column) = (r.start, 0);
+        if let Some(id) = identity
+            && let Some(prefix) = self.column_prefix.get()
+            && prefix.rule == id && prefix.start == r.start && prefix.end <= r.end
+        {
+            if stop.is_some_and(crate::quit::NativeStop::due) { return Ok(None); }
+            if prefix.end == r.end { return Ok(Some(prefix.column)); }
+            (end, column) = (prefix.end, prefix.column);
+            if r.end - end > COLUMN_PREFIX_MIN_BYTES && self.store.text().printable_ascii(end..r.end) {
+                let total = column + (r.end - end);
+                self.column_prefix.set(Some(ColumnPrefix { end: r.end, column: total, ..prefix }));
+                return Ok(Some(total));
+            }
+        }
+        let chunks = self.store.text().non_printable_chunks(end..r.end).map_err(|_| "index out of range")?;
         for (slice, at) in chunks {
             column += at - end;
-            end = at;
-            match slice {
-                Slice::Utf8(s) => {
-                    column = rule.advance(column, s);
-                    end += s.len();
-                }
-                Slice::Raw(b) => {
-                    for &byte in b {
-                        let code = if byte < 0x80 { u32::from(byte) } else { 0x80 };
-                        column += rule.columns(code, column);
-                        end += if byte < 0x80 { 1 } else { 2 };
-                    }
-                }
-                Slice::Verbatim(b) => {
-                    let mut rest = b;
-                    while let Some((code, width)) = crate::lstring::decode_char(rest) {
-                        let col_code = if code > crate::lstring::MAX_5_BYTE_CHAR { 0x80 } else { code };
-                        column += rule.columns(col_code, column);
-                        rest = &rest[width..];
-                    }
-                    end += b.len();
-                }
-            }
+            let (next_col, width) = advance_slice(column, slice, rule);
+            #[cfg(test)]
+            super::COLUMN_SCANNED_BYTES.with(|c| c.set(c.get() + width));
+            column = next_col;
+            end = at + width;
             if end < r.end && stop.is_some_and(crate::quit::NativeStop::due) {
                 return Ok(None);
             }
         }
-        Ok(Some(column + (r.end - end)))
+        let total = column + (r.end - end);
+        if let Some(rule) = identity {
+            self.column_prefix.set(Some(ColumnPrefix { start: r.start, end: r.end, column: total, rule }));
+        }
+        Ok(Some(total))
     }
     pub(super) fn unheld(&self, at: ByteOffset, unheld: &romacs_store::internal::Unheld) -> String {
         unheld_message(unheld, self.char_of_byte(at).map_or(0, |c| c.0) + 1)

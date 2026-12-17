@@ -12,6 +12,14 @@ use crate::data::Object;
 use crate::{Known, Result, Value, Vm};
 use std::hash::{Hash, Hasher};
 
+/// Exact identity of a parentless [`WidthRule`], without hashing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) struct WidthIdentity {
+    tab: usize,
+    ctl_arrow: bool,
+    table: Option<(u64, u64)>,
+}
+
 #[derive(Clone)]
 pub(crate) struct WidthRule {
     /// `SANE_TAB_WIDTH`.
@@ -24,6 +32,8 @@ pub(crate) struct WidthRule {
     /// The tables' identities and writes, and `ctl-arrow`: what changes
     /// whenever the rule does (`Columns::key`).
     key: u64,
+    /// Exact identity when no parent table participates; `None` bypasses caching.
+    identity: Option<WidthIdentity>,
 }
 
 /// A layout in character cells counts a character's columns by the rule.
@@ -35,18 +45,31 @@ impl romacs_layout_input::Columns for WidthRule {
 impl WidthRule {
     /// Keep a view and revision of the same tables, including at most
     /// 64 parents even if Lisp has built a cycle.
-    fn from_tables<'a>(tab: Value, ctl_arrow: Value, tables: impl Iterator<Item = &'a CharTable>) -> Self {
+    pub(crate) fn from_tables<'a>(tab: Value, ctl_arrow: Value, tables: impl Iterator<Item = &'a CharTable>) -> Self {
         let tab = tab.index_value().filter(|n| (1..=1000).contains(n)).unwrap_or(8);
         let ctl_arrow = !matches!(ctl_arrow, Value::NIL | Value::UNBOUND);
         let mut key = rustc_hash::FxHasher::default();
         ctl_arrow.hash(&mut key);
-        let mut views = tables.map(|table| {
-            table.edits().hash(&mut key);
-            table.view()
-        });
-        let table = views.next();
-        let parents = views.take(64).collect();
-        Self { tab, table, parents, ctl_arrow, key: key.finish() }
+        let mut table = None;
+        let mut first_edits = None;
+        let mut parents = Vec::new();
+        for entry in tables.take(65) {
+            let edits = entry.edits();
+            edits.hash(&mut key);
+            if table.is_none() {
+                first_edits = Some(edits);
+                table = Some(entry.view());
+            } else {
+                parents.push(entry.view());
+            }
+        }
+        let identity = parents.is_empty().then_some(WidthIdentity { tab, ctl_arrow, table: first_edits });
+        Self { tab, table, parents, ctl_arrow, key: key.finish(), identity }
+    }
+
+    /// Exact identity when no parent table participates; `None` bypasses caching.
+    pub(crate) const fn exact_identity(&self) -> Option<WidthIdentity> {
+        self.identity
     }
 
     // A parent's slot applies only where all earlier tables returned nil.
@@ -98,7 +121,16 @@ impl WidthRule {
     /// Tab stops every TAB columns, `ctl-arrow` on, and every other
     /// non-ASCII character one column: character.c's defaults.
     #[cfg(test)]
-    pub(crate) fn plain(tab: usize) -> WidthRule { WidthRule { tab, table: None, parents: vec![], ctl_arrow: true, key: 0 } }
+    pub(crate) fn plain(tab: usize) -> WidthRule {
+        WidthRule {
+            tab,
+            table: None,
+            parents: vec![],
+            ctl_arrow: true,
+            key: 0,
+            identity: Some(WidthIdentity { tab, ctl_arrow: true, table: None }),
+        }
+    }
     /// The columns of S's characters, tabs counted from column 0.
     pub(crate) fn string_columns(&self, s: &str) -> usize {
         self.advance(0, s)
@@ -174,5 +206,28 @@ mod tests {
         assert_eq!(vm.buffer_width_rule(other).unwrap().string_columns("\t\x01"), 7);
         assert_eq!(vm.buffer_cell(), selected);
         assert_eq!(vm.width_rule().unwrap().string_columns("\t\x01"), 11);
+    }
+
+    #[test]
+    fn exact_identity_tracks_tab_ctl_arrow_table_edits_and_bypasses_parents() {
+        let mut first = CharTable::new(Value::NIL);
+        let second = CharTable::new(Value::NIL);
+        let tab4 = Value::expect_fixnum(4);
+        let plain8 = WidthRule::plain(8);
+        let plain4 = WidthRule::plain(4);
+        let no_arrow = WidthRule::from_tables(Value::NIL, Value::NIL, std::iter::empty());
+        assert_ne!(plain8.exact_identity(), plain4.exact_identity());
+        assert_ne!(plain8.exact_identity(), no_arrow.exact_identity());
+        let with_first = WidthRule::from_tables(Value::NIL, Value::TRUE, [&first].into_iter());
+        let with_second = WidthRule::from_tables(Value::NIL, Value::TRUE, [&second].into_iter());
+        let with_first_tab4 = WidthRule::from_tables(tab4, Value::TRUE, [&first].into_iter());
+        assert_ne!(plain8.exact_identity(), with_first.exact_identity());
+        assert_ne!(with_first.exact_identity(), with_second.exact_identity());
+        assert_ne!(with_first.exact_identity(), with_first_tab4.exact_identity());
+        first.set('界' as usize, Value::expect_fixnum(2)).unwrap();
+        let edited_first = WidthRule::from_tables(Value::NIL, Value::TRUE, [&first].into_iter());
+        assert_ne!(with_first.exact_identity(), edited_first.exact_identity());
+        let with_parent = WidthRule::from_tables(Value::NIL, Value::TRUE, [&first, &second].into_iter());
+        assert_eq!(with_parent.exact_identity(), None);
     }
 }

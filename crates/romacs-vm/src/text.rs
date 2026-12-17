@@ -50,11 +50,28 @@ pub fn copied_bytes() -> usize {
 thread_local! {
     /// Byte positions this thread's texts converted to characters.
     static CHAR_CONVERSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Non-printable chunk bytes scanned by `TextBody::column_range` on this thread.
+    static COLUMN_SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 /// The byte positions this thread's texts have converted so far.
 #[cfg(test)]
 pub(crate) fn char_conversions() -> usize {
     CHAR_CONVERSIONS.with(std::cell::Cell::get)
+}
+/// The non-printable chunk bytes `TextBody::column_range` has scanned so far.
+#[cfg(test)]
+fn column_scanned_bytes() -> usize {
+    COLUMN_SCANNED_BYTES.with(std::cell::Cell::get)
+}
+
+/// One cached column count for a long byte prefix `start..end` under an exact
+/// [`WidthIdentity`](crate::width_rule::WidthIdentity).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+struct ColumnPrefix {
+    start: usize,
+    end: usize,
+    column: usize,
+    rule: crate::width_rule::WidthIdentity,
 }
 
 /// What redisplay owes a text (`Vm::defer_parse`): the bytes inserted
@@ -119,6 +136,11 @@ pub struct TextBody {
     #[snapshot(fresh)]
     // CELL(Plain)
     syntax_unset_cache: std::cell::Cell<(u64, usize, usize)>,
+    /// Cached column count of one previous long prefix `(start..end)` under an
+    /// exact [`WidthRule`](crate::width_rule::WidthRule) identity.
+    #[snapshot(fresh)]
+    // CELL(Plain)
+    column_prefix: std::cell::Cell<Option<ColumnPrefix>>,
     /// The tree-sitter parsers of this text (GNU's base buffer
     /// `ts_parser_list`), whose trees every change edits.
     pub(crate) treesit: crate::treesit::Registry,
@@ -154,6 +176,7 @@ impl TextBody {
             syntax_changes: None,
             syntax_prop_gen: 1,
             syntax_unset_cache: std::cell::Cell::new((0, 0, 0)),
+            column_prefix: std::cell::Cell::new(None),
             treesit: crate::treesit::Registry::default(),
             unshown: Unshown::default(),
             syntax: std::cell::RefCell::default(),

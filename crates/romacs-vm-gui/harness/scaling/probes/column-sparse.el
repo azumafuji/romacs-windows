@@ -8,6 +8,6 @@
            (insert "λ" (make-string n ?a) "\t" (make-string n ?b) "β")
            (current-buffer))
   :body (with-current-buffer it
-          (dotimes (_ 320)
+          (dotimes (_ 640)
             (unless (= (current-column) (+ (* 2 n) 9))
               (error "Wrong column after tab")))))
