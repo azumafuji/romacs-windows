@@ -434,7 +434,7 @@ mod tests {
         vm.eval_source_raw("(aset a 0 t) (aset b 0 t)")?;
         assert_eq!(vm.idle_rearm(head), None);
         let result = vm.eval_source_raw("(internal-timer-start-idle)
-            (list (aref a 0) (aref b 0) (aref old 0)))")?;
+            (list (aref a 0) (aref b 0) (aref old 0))")?;
         assert_eq!(vm.display(result)?, "(nil nil t)");
         assert_eq!(vm.idle_rearm(head), Some(Vec::new()));
         Ok(())

@@ -228,10 +228,10 @@ fn text_loops_quit_before_they_change_anything() {
     let bytes = "(progn (set-buffer-multibyte nil) (insert (make-string 200000 ?a)) (goto-char 1))";
     reaches("subst-char-in-region", bytes, "(list 1 (point-max) ?a ?b)", "(string= (buffer-string) (make-string 200000 ?a))");
     reaches("string-distance", "(setq a (make-string 1100 ?a) b (make-string 1100 ?b))", "(list a b)", "t");
-    let indent_mb = "(progn (insert (make-string 50000 ?\\s) \"x\") (goto-char 1))";
-    reaches("current-indentation", indent_mb, "nil", "(= (point) 1)");
-    let indent_ub = "(progn (set-buffer-multibyte nil) (insert (make-string 50000 ?\\s) \"x\") (goto-char 1))";
-    reaches("current-indentation", indent_ub, "nil", "(= (point) 1)");
+    let multibyte_indent = "(progn (insert (make-string 50000 ?\\s) \"x\") (goto-char 1))";
+    reaches("current-indentation", multibyte_indent, "nil", "(= (point) 1)");
+    let byte_buffer_setup = "(progn (set-buffer-multibyte nil) (insert (make-string 50000 ?\\s) \"x\") (goto-char 1))";
+    reaches("current-indentation", byte_buffer_setup, "nil", "(= (point) 1)");
 }
 
 #[test]
