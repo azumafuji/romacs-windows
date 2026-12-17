@@ -646,25 +646,6 @@ form; nil at the end of the accessible text."
       (if (eq (char-after) ?\;) (skip-chars-forward "^\n") (setq done t))))
   (not (eobp)))
 
-(defun romacs--build-load-history (filename entire)
-  "lread.c build_load_history: FILENAME's entry in `load-history' from
-`current-load-list', replacing an old one when ENTIRE, else merged in."
-  (let ((tail load-history) (previous nil) (found nil))
-    (while (consp tail)
-      (if (not (equal filename (car-safe (car tail))))
-          (setq previous tail)
-        (setq found t)
-        (if entire
-            (if previous (setcdr previous (cdr tail)) (setq load-history (cdr tail)))
-          (let ((new current-load-list))
-            (while (consp new)
-              (if (not (member (car new) (car tail)))
-                  (setcar tail (cons (car (car tail)) (cons (car new) (cdr (car tail))))))
-              (setq new (cdr new))))))
-      (setq tail (cdr tail)))
-    (if (or entire (not found))
-        (setq load-history (cons (reverse current-load-list) load-history)))))
-
 (defun romacs--readevalloop-read (buffer readfun)
   "The next form of BUFFER at point for `romacs--readevalloop', as
 (FORM . MORE), MORE nil when READFUN left point at the end; nil at the

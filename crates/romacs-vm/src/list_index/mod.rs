@@ -12,6 +12,7 @@ use crate::{Result, Value, Vm, data::Conses, table::watch::Watch};
 pub(crate) mod custom;
 pub(crate) mod features;
 pub(crate) mod fzf;
+pub(crate) mod load_history;
 pub(crate) mod load_list;
 pub(crate) mod timers;
 
@@ -23,6 +24,7 @@ pub(crate) enum Kind {
     Timers,
     IdleTimers,
     LoadList,
+    LoadHistory,
     Groups,
     Themes,
     Visit,
@@ -43,6 +45,7 @@ pub(crate) struct ListIndexes {
     /// Buffer list nodes survive collection, so only writes invalidate these keys.
     pub(crate) visits: Option<Box<crate::forwarded::Visits>>,
     features: Option<features::FeatureIndex>,
+    load_history: Option<load_history::LoadHistory>,
     load_list: Option<load_list::LoadList>,
     /// `timer-list`'s and `timer-idle-list`'s.
     timers: [Option<timers::TimerIndex>; 2],

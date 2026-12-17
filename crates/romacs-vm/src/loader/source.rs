@@ -50,13 +50,32 @@ impl Vm {
     /// load GNU would satisfy with an `.elc` first when there is one
     /// (lread.c openp over `load-suffixes`).
     pub(crate) fn source_path(&mut self, name: &str, nosuffix: bool) -> Result<Option<(PathBuf, bool)>> {
+        self.record_source_resolution(name, nosuffix, |vm| vm.resolve_source(name, nosuffix))
+    }
+
+    /// As `source_path`, reusing an already-compiled `load-path` slice.
+    pub(crate) fn source_path_with_roots(
+        &mut self,
+        roots: &[String],
+        name: &str,
+        nosuffix: bool,
+    ) -> Result<Option<(PathBuf, bool)>> {
+        self.record_source_resolution(name, nosuffix, |vm| vm.resolve_source_with_roots(roots, name, nosuffix))
+    }
+
+    fn record_source_resolution(
+        &mut self,
+        name: &str,
+        nosuffix: bool,
+        resolve: impl FnOnce(&mut Self) -> Result<Option<(PathBuf, bool)>>,
+    ) -> Result<Option<(PathBuf, bool)>> {
         // A compile process records each resolution, not its probes: a
         // load of its artifact resolves the name again on the `load-path'
         // then in force (`compiled_lisp').
         if crate::host::mode() != crate::host::Mode::Record {
-            return self.resolve_source(name, nosuffix);
+            return resolve(self);
         }
-        let found = crate::host::unrecorded(|| self.resolve_source(name, nosuffix))?;
+        let found = crate::host::unrecorded(|| resolve(self))?;
         crate::host::record("resolved", serde_json::json!({"name": name, "nosuffix": nosuffix,
             "path": found.as_ref().map(|(p, _)| p.to_string_lossy())}));
         Ok(found)
@@ -109,6 +128,19 @@ impl Vm {
         let path = Path::new(name);
         let roots = if path.is_absolute() { Vec::new() } else { self.compile_load_path()? };
         Ok(find_source(&roots, path, nosuffix))
+    }
+
+    fn resolve_source_with_roots(
+        &mut self,
+        roots: &[String],
+        name: &str,
+        nosuffix: bool,
+    ) -> Result<Option<(PathBuf, bool)>> {
+        let expanded = self.expand_home_name(name)?;
+        let name = expanded.as_deref().unwrap_or(name);
+        let path = Path::new(name);
+        let search = if path.is_absolute() { &[] } else { roots };
+        Ok(find_source(search, path, nosuffix))
     }
     /// The name and resolved path of a load of PATH. GNU names the file as openp
     /// found it, expanded but not resolved through symlinks (`hist_file_name`,

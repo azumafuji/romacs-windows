@@ -3,6 +3,7 @@
 use super::{Arc, Form, Known, LocalSpecials, NameSet, Primitive, Result, Value, Vm, eval_depth, hash, prim, threaded};
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 mod cookie;
@@ -51,6 +52,9 @@ pub(super) struct Loader {
     pub(super) active: LoadActive,
     /// Every file a step was entered in, once, in first-step order.
     pub(super) files: Vec<PathBuf>,
+    /// O(1) lookup for `files`, rebuilt lazily after snapshot restore.
+    #[snapshot(fresh)]
+    file_indices: HashMap<PathBuf, usize>,
     /// Steps still in progress, in entry order across turns.
     entered: Vec<Entered>,
     /// Steps entered so far: the next one's token.
@@ -71,10 +75,20 @@ pub(super) struct Loader {
 impl Loader {
     /// PATH's index in `files`, added at the end when new.
     fn file_index(&mut self, path: &Path) -> usize {
-        self.files.iter().rposition(|p| p == path).unwrap_or_else(|| {
-            self.files.push(path.to_owned());
-            self.files.len() - 1
-        })
+        if self.file_indices.len() < self.files.len() {
+            self.file_indices.clear();
+            for (i, existing) in self.files.iter().enumerate() {
+                self.file_indices.insert(existing.clone(), i);
+            }
+        }
+        if let Some(&index) = self.file_indices.get(path) {
+            return index;
+        }
+        let index = self.files.len();
+        let owned = path.to_owned();
+        self.files.push(owned.clone());
+        self.file_indices.insert(owned, index);
+        index
     }
     /// A form's step, entered: its token, by which `finish_step` finishes it.
     fn enter_step(&mut self, file: usize, ordinal: usize, byte: usize, line: usize) -> usize {

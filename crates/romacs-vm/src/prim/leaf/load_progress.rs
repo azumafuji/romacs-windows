@@ -18,4 +18,23 @@ impl Leaf<'_> {
         }
         Ok(self.list(&loads))
     }
+
+    /// `lread.c` `build_load_history`: update `load-history` for FILENAME from
+    /// `current-load-list`, replacing an old entry when ENTIRE else merging.
+    /// Returns the values to write through `set` when `load-history` is watched.
+    pub(crate) fn build_load_history(
+        &mut self,
+        filename: Value,
+        entire: bool,
+    ) -> std::result::Result<Vec<Value>, Fault> {
+        self.quittable(|cx| {
+            cx.vm.build_load_history(filename, entire).map_err(|err| {
+                if cx.vm.mutator.propagated_escape.is_some() {
+                    Fault::Escape
+                } else {
+                    Fault::Error(err)
+                }
+            })
+        })
+    }
 }

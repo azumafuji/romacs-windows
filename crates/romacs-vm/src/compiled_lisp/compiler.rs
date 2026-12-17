@@ -83,7 +83,7 @@ impl Vm {
         let identity = configured.identity().ok_or("no compile world")?;
         let source = host::canonicalize(source).map_err(|e| format!("{}: {e}", source.display()))?;
         let load_path = self.compile_load_path()?;
-        if let Ok(Some((held, artifact))) = configured.stored(&source, &load_path, |name, nosuffix| self.source_path(name, nosuffix).ok()) {
+        if let Ok(Some((held, artifact))) = configured.stored(&source, &load_path, |name, nosuffix| self.source_path_with_roots(&load_path, name, nosuffix).ok()) {
             return Ok((held, true, report_status(&source, &artifact.status)));
         }
         let digest = store::source_digest(&config.store, &source).map_err(|e| e.to_string())?;

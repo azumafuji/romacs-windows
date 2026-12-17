@@ -656,7 +656,7 @@ impl Vm {
             return Ok((Route::Miss(Miss::Chain), None));
         }
         let load_path = self.compile_load_path()?;
-        Ok(configured.load(path, &load_path, |name, nosuffix| self.source_path(name, nosuffix).ok()))
+        Ok(configured.load(path, &load_path, |name, nosuffix| self.source_path_with_roots(&load_path, name, nosuffix).ok()))
     }
 
     /// Install unit INDEX of a compiled load, with SLOTS for its names:
