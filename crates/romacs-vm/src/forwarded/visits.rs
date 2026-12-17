@@ -114,7 +114,7 @@ impl Vm {
 
     fn visit_keys(&mut self, buffer: Value, slot: Option<usize>) -> Result<Vec<Key>> {
         let index = buffer.object_index().map_err(Fault::Error)?;
-        let fields = self.objects.per_buffer(index).ok_or(Fault::Wrong("bufferp", buffer))?;
+        let fields = self.objects.per_buffer(index).ok_or_else(|| Fault::Wrong("bufferp", buffer))?;
         let name = fields.get(FILE_NAME).unwrap_or(Value::NIL);
         let truename = fields.get(FILE_TRUENAME).unwrap_or(Value::NIL);
         let number = slot.and_then(|s| self.objects.local_here(index, s)).unwrap_or(Value::NIL);
