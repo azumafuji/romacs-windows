@@ -4,51 +4,12 @@ use super::{Fault, Leaf, Primitive, Value};
 mod column_scan;
 use column_scan::ScanEnd;
 
-/// A line's text, point's byte offset in it, its byte start and how a character advances.
-type LineText = (String, usize, usize, fn(char) -> usize);
-
 impl Leaf<'_> {
     /// `SANE_TAB_WIDTH` of the current buffer.
     pub(crate) fn tab_width(&mut self) -> std::result::Result<usize, Fault> {
         let variable = self.intern("tab-width");
         Ok(self.variable_value(variable)?.and_then(Value::index_value)
             .filter(|n| (1..=1000).contains(n)).unwrap_or(8))
-    }
-    /// Point's line within the accessible text, point's byte offset in it,
-    /// the line's absolute byte start, and how a character of it advances
-    /// in the buffer: by its own bytes, or in a unibyte buffer by one.
-    fn line_text(&mut self) -> std::result::Result<LineText, Fault> {
-        use crate::text::Newlines as _;
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let (line, start, point) = match &self.vm.objects[index] {
-            crate::data::Object::Buffer(b) => {
-                let (r, point, body) = (b.accessible(), b.point.0, b.body());
-                let start = body.previous_newline(point, r.start.0).map_or(r.start.0, |at| at + 1);
-                let end = body.next_newline(point, r.end.0).unwrap_or(r.end.0);
-                // A placeholder stands in for its character, of its width: a
-                // raw byte shows as `\NNN', four columns like a C1 control; a
-                // lone surrogate or a code above U+10FFFF one column, as GNU
-                // counts them.
-                let range = crate::coordinates::ByteOffset(start)..crate::coordinates::ByteOffset(end);
-                (b.slice_standing_in(range, &crate::text::COLUMN_STAND_INS).map_err(Fault::Error)?.into_owned(), start, point)
-            }
-            crate::data::Object::ByteBuffer(b) => {
-                let (r, point) = (b.restriction.start.0..b.restriction.end.0, b.point.0);
-                let text = b.store_text();
-                let start = text.previous_newline(point, r.start).map_or(r.start, |at| at + 1);
-                let end = text.next_newline(point, r.end).unwrap_or(r.end);
-                // Each byte a character; above 127, as a raw byte shows.
-                let slice = b.slice_bytes(start..end).map_err(Fault::Error)?;
-                let line: String = slice.iter().map(|&byte| if byte < 128 { char::from(byte) } else { '\u{80}' }).collect();
-                let at = line.char_indices().nth(point - start).map_or(line.len(), |(at, _)| at);
-                return Ok((line, at, start, |_| 1));
-            }
-            _ => unreachable!(),
-        };
-        if !line.is_char_boundary(point - start) {
-            return Err(Fault::Error("Romacs VM columns cannot display non-UTF-8 bytes".into()));
-        }
-        Ok((line, point - start, start, char::len_utf8))
     }
     pub fn set_point_byte(&mut self, byte: usize) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -60,22 +21,42 @@ impl Leaf<'_> {
         let at = text.byte_of_char(super::point_position::buffer_offset(position)?).map_err(Fault::Error)?;
         self.set_point_byte(at.0)
     }
-    /// indent.c `position_indentation` from the start of point's line:
-    /// spaces and tabs, and characters of category `\s`.
+    /// Scan only the accessible indentation prefix, as in indent.c.
     pub fn current_indentation(&mut self) -> super::super::Out {
+        let stop = self.native_stop();
+        let column = if let Some(column) = self.indentation_prefix(&stop)? {
+            column
+        } else {
+            self.native_poll()?;
+            self.indentation_prefix(&crate::quit::NativeStop::never())?
+                .ok_or_else(|| Fault::Error("Indentation stopped without a quit probe".into()))?
+        };
+        Value::integer(column).map_err(Fault::Error)
+    }
+
+    fn indentation_prefix(&mut self, stop: &crate::quit::NativeStop) -> std::result::Result<Option<usize>, Fault> {
+        let buffer = self.current_buffer()?;
         let tab = self.tab_width()?;
-        let (line, ..) = self.line_text()?;
         let table = self.current_category_table()?;
+        let text = self.vm.text(buffer).map_err(Fault::Error)?;
+        let range = text.accessible();
+        let store = text.store_text();
+        let start = store.newline_before(text.point().0, range.start.0).map_or(range.start.0, |at| at + 1);
+        let chars = store.chars(start..range.end.0).map_err(|_| Fault::Error("index out of range".into()))?;
         let mut column = 0;
-        for c in line.chars() {
-            match c {
-                ' ' => column += 1,
-                '\t' => column += tab - column % tab,
-                c if !c.is_ascii() && self.char_has_category(table, c as usize, b' ')? => column += 1,
+        for (i, code) in chars.enumerate() {
+            if i != 0 && i % 4096 == 0 && stop.due() {
+                return Ok(None);
+            }
+            match code {
+                32 => column += 1,
+                9 => column += tab - column % tab,
+                0xa0 if !text.multibyte() => column += 1,
+                c if c >= 128 && text.multibyte() && self.char_has_category(table, c as usize, b' ')? => column += 1,
                 _ => break,
             }
         }
-        Value::integer(column).map_err(Fault::Error)
+        Ok(Some(column))
     }
     /// indent.c `current_column`: a line with hidden or `display` text is
     /// scanned as `scan_for_column` does; any other is folded in place.

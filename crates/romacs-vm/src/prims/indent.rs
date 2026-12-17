@@ -38,7 +38,7 @@ fn insert_copies(cx: &mut Leaf<'_>, unit: &[u8], multibyte: bool, count: Value, 
 
 defsubr! { name = "current-indentation", gnu = "indent.c:997", effect = Reads,
 fn current_indentation(cx) {
-    cx.current_indentation()
+    cx.quittable(Leaf::current_indentation)
 }}
 
 // Findent_to: tabs up to the last stop when indent-tabs-mode, then spaces.
@@ -169,6 +169,57 @@ mod tests {
             (list (buffer-size) (char-after 1) (char-before (point-max))
                   (condition-case e (insert-byte -1 1) (error e))))")?;
         assert_eq!(vm.display(result)?, "(4001 255 255 (args-out-of-range -1 0 255))");
+        Ok(())
+    }
+
+    #[test]
+    fn current_indentation_streams_multibyte_categories_and_narrowing() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw(r#"(let ((tb (make-category-table)))
+            (define-category ?\s "space" tb)
+            (modify-category-entry ?\u3000 ?\s tb)
+            (modify-category-entry ?a ?\s tb)
+            (modify-category-entry #x3fffa0 ?\s tb)
+            (with-temp-buffer
+              (set-category-table tb)
+              (setq tab-width 4)
+              (insert " \t\u3000" (char-to-string #x3fffa0) "a\n"
+                      "  \u3000" (make-string 50000 ?x) "\n"
+                      (make-string 40000 ?\s) "z")
+              (let ((line1 (progn (goto-char 1) (current-indentation)))
+                    (line2-bol (progn (goto-char 7) (current-indentation)))
+                    (line2-eol (progn (goto-char 50009) (current-indentation)))
+                    (line3-multi-chunk (progn (goto-char (point-max)) (current-indentation)))
+                    (narrow-mid (save-restriction (narrow-to-region 8 50009) (goto-char (point-max)) (current-indentation)))
+                    (narrow-end (save-restriction (narrow-to-region 7 9) (goto-char 7) (current-indentation))))
+                (list line1 line2-bol line2-eol line3-multi-chunk narrow-mid narrow-end))))"#)?;
+        assert_eq!(vm.display(result)?, "(6 3 3 40000 2 2)");
+        Ok(())
+    }
+
+    #[test]
+    fn current_indentation_streams_unibyte_nbsp_and_ignores_categories() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw(r#"(let ((tb (make-category-table)))
+            (define-category ?\s "space" tb)
+            (modify-category-entry #xa1 ?\s tb)
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (set-category-table tb)
+              (setq tab-width 4)
+              (insert-byte ?\s 1)
+              (insert-byte ?\t 1)
+              (insert-byte #xa0 2)
+              (insert-byte #xa1 1)
+              (insert (make-string 50000 ?x) "\n")
+              (insert-byte ?\s 40000)
+              (insert "z")
+              (let ((bol (progn (goto-char 1) (current-indentation)))
+                    (eol (progn (goto-char 50005) (current-indentation)))
+                    (narrow (save-restriction (narrow-to-region 3 5) (goto-char 3) (current-indentation)))
+                    (multi-chunk (progn (goto-char (point-max)) (current-indentation))))
+                (list bol eol narrow multi-chunk))))"#)?;
+        assert_eq!(vm.display(result)?, "(6 6 2 40000)");
         Ok(())
     }
 }

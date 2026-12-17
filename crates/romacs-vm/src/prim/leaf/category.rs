@@ -73,7 +73,7 @@ impl Leaf<'_> {
     }
 
     /// `CHAR_HAS_CATEGORY` of C in TABLE.
-    pub(crate) fn char_has_category(&mut self, table: Value, c: usize, category: u8) -> std::result::Result<bool, Fault> {
+    pub(crate) fn char_has_category(&self, table: Value, c: usize, category: u8) -> std::result::Result<bool, Fault> {
         let set = self.char_table_element(table, c)?;
         Ok(self.bool_vector_ref(set).ok().and_then(|bits| bits.get(usize::from(category))).unwrap_or(false))
     }
