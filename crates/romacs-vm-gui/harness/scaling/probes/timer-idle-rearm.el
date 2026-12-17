@@ -3,6 +3,6 @@
 (scaling-probe timer-idle-rearm :n 256 :k 8 :budget 0.25
   :setup (dotimes (i n)
            (run-with-idle-timer (+ 3600 i) nil #'ignore))
-  :body (dotimes (_ 40)
+  :body (dotimes (_ 800)
           (romacs--timer-stop-idle)
           (romacs--timer-start-idle)))
