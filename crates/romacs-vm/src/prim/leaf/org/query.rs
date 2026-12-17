@@ -80,7 +80,7 @@ impl Leaf<'_> {
 
     pub(crate) fn org_next_planning(&mut self, pos: Value, scheduled: Value, first: Value, last: Value) -> R<Value> {
         fn day(v: Value) -> R<u32> {
-            let n = v.integer_value().ok_or(Fault::Wrong("integerp", v))?;
+            let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
             Ok(u32::try_from(n.max(0)).unwrap_or(u32::MAX))
         }
         let buffer = self.org_multibyte_buffer()?;
