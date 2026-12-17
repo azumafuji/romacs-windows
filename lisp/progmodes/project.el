@@ -1891,16 +1891,24 @@ Return non-nil if PROJECT is not a remote project."
   (add-to-list 'completion-category-defaults
                '(project-buffer (styles . (basic substring)))))
 
+(defun project--buffer-set (buffers)
+  "Return an `eq' hash table whose keys are the elements of BUFFERS."
+  (let ((table (make-hash-table :test #'eq :size (length buffers))))
+    (dolist (buf buffers)
+      (puthash buf t table))
+    table))
+
 (defun project--read-project-buffer ()
   (let* ((pr (project-current t))
          (current-buffer (current-buffer))
          (other-buffer (other-buffer current-buffer))
          (buffers (project-buffers pr))
+         (buffer-set (project--buffer-set buffers))
          (predicate
           (lambda (buffer)
             ;; BUFFER is an entry (BUF-NAME . BUF-OBJ) of Vbuffer_alist.
             (setq buffer (cdr buffer))
-            (and (memq buffer buffers)
+            (and (gethash buffer buffer-set)
                  (not (project--buffer-check
                        buffer project-ignore-buffer-conditions)))))
          (completion-ignore-case read-buffer-completion-ignore-case)
