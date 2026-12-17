@@ -425,6 +425,14 @@
                "* Diary\nSCHEDULED: <%%(diary-date 6 8 2035)>\n")
        '(6 8 2035) #'org-agenda-get-scheduled 3 t))))
 
+(ert-deftest org-agenda-planning-index-respects-search-end ()
+  (with-temp-buffer
+    (insert "* First\n* Later\nDEADLINE: <2035-06-05 Tue>\n")
+    (org-mode)
+    (let ((window [nil 1 1000000]))
+      (should (org-romacs-engine--next-planning-heading 1 (point-max) "DEADLINE:" window))
+      (should-not (org-romacs-engine--next-planning-heading 1 5 "DEADLINE:" window)))))
+
 (ert-deftest org-agenda-planning-index-follows-edits ()
   "Repair edited planning dates, shifted headings, and the final line."
   (skip-unless (fboundp 'romacs-org--next-planning))

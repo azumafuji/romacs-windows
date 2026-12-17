@@ -526,7 +526,7 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
     (while (and (not found) (< cur to-pos)
                 (setq section (romacs-org--next-planning
                                cur (aref window 0) (aref window 1) (aref window 2))))
-      (when (>= (car section) cur)
+      (when (and (>= (car section) cur) (< (car section) to-pos))
         (goto-char (car section))
         (when (re-search-forward re (min to-pos (cdr section)) t)
           (setq found (romacs-org--heading-nav 'at-or-before (match-beginning 0)))))
