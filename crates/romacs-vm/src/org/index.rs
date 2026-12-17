@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use crate::offset_tree::{OffsetTree, Summary};
 
-use super::elements::{IndexedBlockKind, headline_level};
+use super::elements::IndexedBlockKind;
 use super::index_scan::{LineScanner, find_line_start, stream_lines};
 use super::planning::PlanningTree;
 
@@ -448,20 +448,10 @@ impl Index {
                     min_stop = min_stop.max(p.saturating_add(a.span_len()).min(len_bytes));
                     next_old_idx += 1;
                 }
-                if line_start >= min_stop {
-                    if headline_level(line).is_some() {
-                        if !scanner.is_normal() {
-                            scanner.mark_unclosed();
-                        }
-                        stop_at = Some(line_start);
-                        replace_hi = next_old_idx;
-                        return false;
-                    }
-                    if !full_section && scanner.is_normal() {
-                        stop_at = Some(line_start);
-                        replace_hi = next_old_idx;
-                        return false;
-                    }
+                if line_start >= min_stop && scanner.can_stop_before(line, full_section) {
+                    stop_at = Some(line_start);
+                    replace_hi = next_old_idx;
+                    return false;
                 }
             }
             scanner.feed_line(line_start, line, next_start);

@@ -104,6 +104,19 @@ pub(super) struct LineScanner {
 }
 
 impl LineScanner {
+    /// A headline ends even an unclosed block. Otherwise only a local
+    /// repair in normal scanner state can stop before this line.
+    pub(super) fn can_stop_before(&mut self, line: &[u8], full_section: bool) -> bool {
+        if headline_level(line).is_some() {
+            if !self.is_normal() {
+                self.mark_unclosed();
+            }
+            true
+        } else {
+            !full_section && self.is_normal()
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             state: OpenState::Normal,
@@ -115,11 +128,11 @@ impl LineScanner {
     }
 
     #[inline]
-    pub(super) fn is_normal(&self) -> bool {
+    fn is_normal(&self) -> bool {
         matches!(self.state, OpenState::Normal)
     }
 
-    pub(super) fn mark_unclosed(&mut self) {
+    fn mark_unclosed(&mut self) {
         if let Some(i) = self.cur_headline_idx {
             self.anchors[i].1 = self.anchors[i].1.with_unclosed(true);
         } else {
