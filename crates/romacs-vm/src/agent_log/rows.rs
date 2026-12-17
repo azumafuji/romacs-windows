@@ -26,6 +26,7 @@ fn stopped() -> io::Error {
 pub type Stamp = (i64, i64);
 
 mod changes;
+mod page;
 pub use changes::rows_since;
 
 /// A change cursor. At the floor, keys distinguish same-tick renames
@@ -605,12 +606,8 @@ pub fn read_candidates<S: BuildHasher + Sync>(
             visible.push((entry.id, entry.time));
         }
     }
-    visible.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    let start = offset.min(visible.len());
-    let span = if offset == 0 { limit.saturating_add(attention.len()) } else { limit };
-    let end = start.saturating_add(span).min(visible.len());
-    let recent = visible[start..end].to_vec();
-    Ok(CandidatesResult { attention, recent, more: visible.len() - end, total })
+    let (recent, more) = page::select(visible, offset, limit, attention.len());
+    Ok(CandidatesResult { attention, recent, more, total })
 }
 
 /// Read every non-excluded session row in `root` (optionally filtered to
