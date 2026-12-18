@@ -28,7 +28,7 @@
 # It verifies the release against its SHA256SUMS and installs under
 # ~/.local. Romacs's first start prepares its startup image, which its
 # window shows as it goes, and its Lisp compiles in the background while
-# it is idle (lisp/romacs/session/romacs-precompile.el). It asks before using
+# it is idle (lisp/session/romacs-precompile.el). It asks before using
 # sudo, and only to install missing system libraries or Arch's cef
 # package. The whole script runs inside `main', so a truncated download
 # executes nothing.

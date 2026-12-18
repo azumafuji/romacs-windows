@@ -1,5 +1,5 @@
 //! The file compiler open-codes a call of a defsubst its own file defined
-//! (lisp/emacs-lisp/romacs-compile.el, `romacs-compile--open-code`): a
+//! (lisp/elisp/compiler/romacs-compile.el, `romacs-compile--open-code`): a
 //! file compiled so answers as its source does, through optional and rest
 //! arguments, argument order, a closure, a docstring and a redefinition;
 //! an argument named by a special variable is lexical, as GNU compiles

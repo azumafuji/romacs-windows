@@ -32,9 +32,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/lib"))
+import lisp_layout  # noqa: E402
 
 
 def org_with_greek():
@@ -42,7 +45,7 @@ def org_with_greek():
     of every 80: a user's `α.*ω` / `α.*?ω` shape over real text -- most
     lines match neither, half the `α` lines match, and the `ω` lines without
     an `α` do not."""
-    lines = (ROOT / "lisp/org/org.el").read_text().splitlines()
+    lines = lisp_layout.library(ROOT, "org").read_text().splitlines()
     out = []
     for i, line in enumerate(lines):
         if i % 40 == 0:
@@ -54,7 +57,7 @@ def org_with_greek():
 
 
 def simple_el():
-    return (ROOT / "lisp/simple.el").read_text()
+    return lisp_layout.library(ROOT, "simple").read_text()
 
 
 # (name, kind, pattern, subject thunk, all matches?, iters)

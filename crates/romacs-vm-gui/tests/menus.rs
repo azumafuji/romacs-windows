@@ -1,4 +1,4 @@
-//! Romacs's floating menus (lisp/romacs/ui/romacs-popup.el) on the real --loadup
+//! Romacs's floating menus (lisp/ui/romacs-popup.el) on the real --loadup
 //! chain with a window system: every kind takes its look from one table, a
 //! key grid lays groups out in bands that fit, which-key's popup is a
 //! `panel' and an eval chip a `cursor'.

@@ -22,7 +22,7 @@ fn own_mode_line(name: &str) -> String {
                  (prog1 (if (eq mode-line-format 'romacs-test-probe) 'GLOBAL mode-line-format) \
                    (set-default 'mode-line-format old))))", lisp_string(name))
 }
-/// The default face's size (lisp/romacs/session/romacs-startup.el), in pixels.
+/// The default face's size (lisp/session/romacs-startup.el), in pixels.
 const FOURTEEN_POINTS: f32 = 14.0 * 96.0 / 72.0;
 fn workspace(floor: usize) -> Vm {
     let mut vm = Vm::new();
@@ -261,27 +261,17 @@ fn keymap_commands_manage_nested_windows_and_quit() {
     assert_eq!(printed(&mut vm, "romacs-gui-quit-requested"), "t");
 }
 
-/// GNU's `loadup.el` preload order for the WARM census: loadup's first 17
-/// load sites.
-const GNU_BOOTSTRAP_CHAIN: [&str; 17] = [
-    "emacs-lisp/debug-early", "emacs-lisp/byte-run", "emacs-lisp/backquote", "subr",
-    "keymap", "version", "widget", "custom", "emacs-lisp/map-ynp", "international/mule",
-    "international/mule-conf", "env", "format", "bindings", "window", "files",
-    "emacs-lisp/macroexp",
-];
-
+/// The WARM census and the GUI start with the same libraries in `loadup.el`.
 #[test]
 fn preload_chain_is_the_warm_census_chain() {
     let script = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/lisp-census")).unwrap();
     let start = script.find("BOOTSTRAP_CHAIN = [").expect("census chain") + "BOOTSTRAP_CHAIN = [".len();
     let list = &script[start..start + script[start..].find(']').unwrap()];
     let census: Vec<&str> = list.split(',').map(|s| s.trim().trim_matches('\'')).filter(|s| !s.is_empty()).collect();
-    assert_eq!(census, GNU_BOOTSTRAP_CHAIN.to_vec());
-    // ... and it is loadup.el's own first 17 load sites, which the GUI runs.
-    let loadup = std::fs::read_to_string(lisp_dir().join("loadup.el")).unwrap();
+    let loadup = std::fs::read_to_string(source_lisp().join(tree_file("loadup"))).unwrap();
     let (_, sites) = crate::loadup::load_sites(&loadup).unwrap();
-    let first: Vec<&str> = sites.iter().take(17).map(|s| s.name.as_str()).collect();
-    assert_eq!(first, GNU_BOOTSTRAP_CHAIN.to_vec());
+    let first: Vec<&str> = sites.iter().take(census.len()).map(|s| s.name.as_str()).collect();
+    assert_eq!((census.len(), first), (17, census));
 }
 
 /// A world's noted errors are newest first: a session restored from it
@@ -307,37 +297,49 @@ fn scratch_lisp(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     dir
 }
 
-/// A runtime root for `--loadup`: `lisp/` holding FILES, and in it
-/// `romacs/session/` holding BOOTSTRAP as the shared chain and an interactive
-/// session file that clears `noninteractive` and stands in for the
-/// startup sequence. Returns `lisp/`.
+/// The checkout's lisp/, the source tree scratch trees link into.
+fn source_lisp() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp")
+}
+
+/// The file of the checkout's library NAME, relative to its lisp/: where
+/// `load` finds it on the runtime tree's load path.
+pub(super) fn tree_file(name: &str) -> String {
+    let lisp = source_lisp();
+    let file = crate::lisp_layout::locate(&crate::lisp_layout::own_load_path(&lisp).unwrap(), name)
+        .unwrap_or_else(|| panic!("no library {name} in {}", lisp.display()));
+    file.strip_prefix(&lisp).unwrap().to_string_lossy().into_owned()
+}
+
+/// A runtime root for `--loadup`: `lisp/` holding FILES (relative to it),
+/// BOOTSTRAP as the shared chain, and an interactive session file that
+/// clears `noninteractive` and stands in for the startup sequence, each
+/// where the checkout has its library. Returns `lisp/`.
 fn scratch_runtime(name: &str, bootstrap: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let root = scratch_lisp(name, &[]);
     let gnu = root.join("lisp");
     std::fs::create_dir_all(&gnu).unwrap();
-    for directory in ["lisp/romacs/session", "lisp/romacs/completion"] {
-        std::fs::create_dir_all(root.join(directory)).unwrap();
-    }
+    let place = |path: &str| {
+        let file = gnu.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // A file of the tree's own replaces its link, never the source.
+        let _ = std::fs::remove_file(&file);
+        file
+    };
     // Romacs's own Lisp, which the launch loads from its tree, its
     // layout, and the GNU files it takes editing functions a short
     // chain lacks from.
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
-    for path in launch_lisp().chain(["bundled.json"]).chain(GNU_EDITING.iter().map(|(file, _)| *file)) {
-        let link = gnu.join(path);
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(source.join(path), link).unwrap();
+    let source = source_lisp();
+    let libraries = launch_lisp().chain(GNU_EDITING.iter().map(|(library, _)| *library)).map(tree_file);
+    for path in libraries.chain(["bundled.json".to_owned()]) {
+        std::os::unix::fs::symlink(source.join(&path), place(&path)).unwrap();
     }
-    for (file, text) in files {
-        // A file of the tree's own replaces its link, never the source.
-        let _ = std::fs::remove_file(gnu.join(file));
-        std::fs::write(gnu.join(file), text).unwrap();
-    }
-    std::fs::write(loadup_bootstrap(&gnu), bootstrap).unwrap();
+    for (file, text) in files { std::fs::write(place(file), text).unwrap(); }
+    std::fs::write(place(&tree_file(LOADUP_BOOTSTRAP)), bootstrap).unwrap();
     // A scratch chain has no startup.el: its session file clears
     // `noninteractive', stands in for the screen's directory and
     // keymap, and always shows the full startup screen.
-    let _ = std::fs::remove_file(root.join("lisp/romacs/session/romacs-gui-loadup.el"));
-    std::fs::write(root.join("lisp/romacs/session/romacs-gui-loadup.el"), "(setq noninteractive nil)
+    std::fs::write(place(&tree_file("romacs-gui-loadup")), "(setq noninteractive nil)
 (setq command-line-default-directory default-directory romacs-startup-screen-map (make-sparse-keymap))
 (defun romacs-gui-loadup-after-init () nil)
 (defun romacs-gui-loadup-command-line-1 () 'full)
@@ -354,8 +356,7 @@ fn scratch_runtime(name: &str, bootstrap: &str, files: &[(&str, &str)]) -> std::
 (defun romacs-gui-loadup-startup-screen (buffer concise) (set-window-buffer nil buffer) (set-buffer buffer))
 (defun romacs-gui-loadup-normal-top-level () nil)\n").unwrap();
     // A scratch chain has no minibuffer.el or icomplete.el to configure.
-    let _ = std::fs::remove_file(root.join("lisp/romacs/completion/romacs-completion-defaults.el"));
-    std::fs::write(root.join("lisp/romacs/completion/romacs-completion-defaults.el"), "(provide 'romacs-completion-defaults)\n").unwrap();
+    std::fs::write(place(&tree_file("romacs-completion-defaults")), "(provide 'romacs-completion-defaults)\n").unwrap();
     gnu
 }
 

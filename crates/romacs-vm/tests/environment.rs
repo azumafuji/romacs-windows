@@ -55,7 +55,7 @@ fn getenv_internal_matches_pinned_gnu_bytes_and_precedence() {
 #[test]
 fn setenv_internal_matches_pinned_gnu() {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
-    let env_el = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/env.el");
+    let env_el = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/system/env.el");
     let abc = r#"(list "A=1" "B=2" "C=3")"#;
     let near = r#"(list "A=1" "BB=2")"#;
     let cases = [

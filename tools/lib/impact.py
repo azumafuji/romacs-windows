@@ -137,11 +137,14 @@ CRATE_RULES = {'romacs-display-runtime': 'package(romacs-display-runtime) & test
 # world's identity: compiled_lisp/, the world store and batch.rs, which
 # configures both, and main.rs, which dispatches --compile-lisp-tree and its
 # --compile-lisp children; the rest of world/ is left to the full gate.
+# A library under lisp/, by its name: libraries are unique on the load-path, so a rule
+# naming one holds wherever the tree keeps it.
+LIBRARY = r'lisp/(?:[\w.+-]+/)*'
 PATH_GATED = {
     'romacs-vm-gui::lisp_tree_compiles': re.compile(
         r'^(?:crates/romacs-vm/src/compiled_lisp/'
         r'|crates/romacs-vm/src/(?:request_code|expand|variable_definitions|capture|sealed|closure_key)\.rs$'
-        r'|lisp/emacs-lisp/(?:romacs-compile|macroexp|byte-run|bytecomp|cconv)\.el$)'),
+        rf'|{LIBRARY}(?:romacs-compile|macroexp|byte-run|bytecomp|cconv)\.el$)'),
     'romacs-vm-gui::compiled_lisp_install': re.compile(
         r'^(?:crates/romacs-vm/src/(?:compiled_lisp/|world/store(?:\.rs$|/))'
         r'|crates/romacs-vm-gui/src/(?:batch|main)\.rs$)'),
@@ -157,7 +160,7 @@ HARNESSES = ('world', 'autoloads', 'completion', 'fontify', 'timers', 'popup', '
 HARNESS_RULES = (
     # The agent client end to end (sessions, selections and restarts, relays, tools),
     # its board a list (romacs-list.el), and its private compositor core (tools/lib/headless.py).
-    (re.compile(r'^(?:lisp/romacs/agents/.*\.el$|lisp/romacs/ui/romacs-list\.el|crates/romacs-mcp/'
+    (re.compile(rf'^(?:lisp/agents/.*\.el$|{LIBRARY}romacs-list\.el$|crates/romacs-mcp/'
                 r'|crates/romacs-vm-gui/harness/(?:agent_live|fake_[a-z]+)\.py|tools/lib/headless\.py$)'), 'agent'),
     # A startup that fails holds its screen until the window is closed: the evaluator's end
     # (main.rs, exit.rs), the screen (loading.rs) and the Lisp errors it shows (startup.rs).
@@ -166,15 +169,15 @@ HARNESS_RULES = (
     # the display's key events, the GUI keys' fallbacks and terminal bytes.
     (re.compile(r'^(?:crates/romacs-vm-gui/src/native\.rs'
                 r'|crates/romacs-display-runtime/src/render_thread/(?:input|window_events)\.rs'
-                r'|crates/romacs-vm/src/terminal/keys\.rs|lisp/romacs/editing/romacs-editing\.el'
+                rf'|crates/romacs-vm/src/terminal/keys\.rs|{LIBRARY}romacs-editing\.el$'
                 r'|crates/romacs-vm-gui/harness/gui_keys_live\.py)'), 'gui_keys'),
     # The working thread: drawn by the render thread while the main VM is busy.
-    (re.compile(r'^(?:lisp/romacs/ui/romacs-(?:working|animate)\.el|crates/romacs-logo/src/working\.rs'
+    (re.compile(rf'^(?:{LIBRARY}romacs-(?:working|animate)\.el$|crates/romacs-logo/src/working\.rs'
                 r'|crates/romacs-display-protocol/src/text_animation\.rs'
                 r'|crates/romacs-display-runtime/src/render_thread/text_animations(?:\.rs|/)'
                 r'|crates/romacs-vm-gui/harness/working_live\.py)'), 'working'),
     # Lisp changed in a worktree loaded into a running session (romacs-live-update).
-    (re.compile(r'^(?:lisp/romacs/session/live/romacs-live[^/]*\.el|crates/romacs-vm-gui/harness/live_update_live\.py)'),
+    (re.compile(r'^(?:lisp/session/live/romacs-live[^/]*\.el|crates/romacs-vm-gui/harness/live_update_live\.py)'),
      'live_update'),
 )
 EDITOR = 'romacs-vm-gui'

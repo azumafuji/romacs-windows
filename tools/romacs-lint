@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Lint Lisp against a running Romacs (lisp/emacs-lisp/romacs-lint.el).
+"""Lint Lisp against a running Romacs (the romacs-lint library).
 
 The host loads each file and holds what it names to what the machine defines:
 unknown functions, wrong argument counts, untrue `declare-function`s, free and
 unused variables, line pins, undocumented public definitions in Romacs's own
 Lisp, its module boundaries (a `require' cycle, a reach into another
 subsystem's `--' internals or up into a file that requires this one:
-lisp/emacs-lisp/romacs-lint-modules.el), and hints for what Romacs offers
+romacs-lint-modules.el), and hints for what Romacs offers
 instead. One finding a line, with its fix.
 
 Each file is linted in a machine of its own, since loading a file can change
@@ -37,6 +37,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools/lib'))
+import lisp_layout  # noqa: E402
 SCRUBBED = ('DISPLAY', 'WAYLAND_DISPLAY', 'NOTMUCH_CONFIG', 'NOTMUCH_DATABASE', 'MAIL', 'MAILDIR')
 FINDING = re.compile(r'^(?P<file>.+?):\d+: (?P<level>error|warning|hint): (?P<text>.*)$')
 FAILING = ('error', 'warning')
@@ -156,7 +158,7 @@ def lint(binary, arguments, timeout, root=ROOT):
     STATUS is None unless the lint ran to its closing line: a host that did
     not start, a file that ended the host as it loaded, a timeout. CAUSE says
     which, as `timeout' or `exit N', or is None when the lint finished."""
-    command = [str(binary), '-Q', '--batch', '-l', str(ROOT / 'lisp/emacs-lisp/romacs-lint.el'), '-f', 'romacs-lint-batch']
+    command = [str(binary), '-Q', '--batch', '-l', str(lisp_layout.library(ROOT, 'romacs-lint')), '-f', 'romacs-lint-batch']
     with tempfile.TemporaryDirectory(prefix='romacs-lint-') as home:
         try:
             done = subprocess.run(command + arguments, env=environment(binary, Path(home)), cwd=home,

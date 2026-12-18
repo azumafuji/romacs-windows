@@ -62,9 +62,9 @@ import time
 import parity_live
 from parity_live import C, K, M, T, Engine, lisp_string, plist, prepare_world, private_tree, wait
 
-# The GNU chain's first file (lisp/romacs/session/): without it no Lisp starts.
+# The GNU chain's first file: without it no Lisp starts.
 BOOTSTRAP = 'romacs-loadup-bootstrap.el'
-# Romacs's first startup file (lisp/romacs/session/), and what a broken one signals.
+# Romacs's first startup file, and what a broken one signals.
 STARTUP = 'romacs-startup.el'
 BROKEN = 'broken on purpose'
 # A launch font size a launch refuses before its startup steps (6..72 points).
@@ -129,6 +129,38 @@ def start(args, base, name):
     return engine, root / 'engine.log', root / 'usage.jsonl'
 
 
+def broken_files(lisp, breaks):
+    """BREAKS as overlay changes to LISP: the bootstrap file left out, the
+    startup file signalling first."""
+    def library(file):
+        return parity_live.lisp_layout.library(lisp.parent, Path(file).stem)
+    changes = {}
+    if 'bootstrap' in breaks:
+        changes[library(BOOTSTRAP).relative_to(lisp)] = None
+    if 'startup' in breaks:
+        startup = library(STARTUP)
+        changes[startup.relative_to(lisp)] = f'(error "{BROKEN}")\n' + startup.read_text()
+    return changes
+
+
+def overlay(source, target, changes):
+    """TARGET as SOURCE with each entry linked, but for CHANGES: each path
+    relative to SOURCE mapped to its new text, or to None to leave it out.
+    The directories leading to a change are made, not linked."""
+    target.mkdir(parents=True)
+    tops = {path.parts[0]: {} for path in changes}
+    for path, text in changes.items():
+        if len(path.parts) > 1:
+            tops[path.parts[0]][Path(*path.parts[1:])] = text
+    for entry in source.iterdir():
+        if entry.name not in tops:
+            (target / entry.name).symlink_to(entry)
+        elif entry.is_dir():
+            overlay(entry, target / entry.name, tops[entry.name])
+        elif changes[Path(entry.name)] is not None:
+            (target / entry.name).write_text(changes[Path(entry.name)])
+
+
 def start_failed(args, base, name, serve=(), breaks=('bootstrap',), world=False):
     """A session for workflow NAME over this checkout's Lisp tree but for
     BREAKS: `bootstrap', the chain's bootstrap file gone, so its startup
@@ -137,18 +169,7 @@ def start_failed(args, base, name, serve=(), breaks=('bootstrap',), world=False)
     world it builds first when WORLD.  Nothing waits for an init."""
     root, _home, env = private_tree('romacs', base, args.tools, prefix=f'exit-{name}-')
     lisp = root / 'lisp'
-    (lisp / 'romacs/session').mkdir(parents=True)
-    for entry in (parity_live.ROOT / 'lisp').iterdir():
-        if entry.name != 'romacs':
-            (lisp / entry.name).symlink_to(entry)
-    for entry in (parity_live.ROOT / 'lisp/romacs').iterdir():
-        if entry.name != 'session':
-            (lisp / 'romacs' / entry.name).symlink_to(entry)
-    for entry in (parity_live.ROOT / 'lisp/romacs/session').iterdir():
-        if entry.name == STARTUP and 'startup' in breaks:
-            (lisp / 'romacs/session' / STARTUP).write_text(f'(error "{BROKEN}")\n' + entry.read_text())
-        elif entry.name != BOOTSTRAP or 'bootstrap' not in breaks:
-            (lisp / 'romacs/session' / entry.name).symlink_to(entry)
+    overlay(parity_live.ROOT / 'lisp', lisp, broken_files(parity_live.ROOT / 'lisp', breaks))
     env.update(ROMACS_LISP_DIR=str(lisp), ROMACS_GUI_FONT='Iosevka', ROMACS_GUI_FONT_SIZE='14')
     # A binary copied out of its build (a check's) finds its tree by name.
     if 'ROMACS_RUNTIME_ROOT' in os.environ:

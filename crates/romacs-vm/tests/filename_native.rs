@@ -52,7 +52,7 @@ fn filename_native_helper_gc() {
 #[test]
 fn filename_native_real_lisp_helper() {
     let mut vm = Vm::new();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/env.el");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/system/env.el");
     vm.load_file(&root).expect("load env.el");
     assert_eq!(
         eval(

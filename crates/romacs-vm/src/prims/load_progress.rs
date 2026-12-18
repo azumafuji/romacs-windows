@@ -1,5 +1,5 @@
 //! The loads under way, for a caller that reports where an error came
-//! from (lisp/romacs/session/romacs-init-load.el, the user's init).
+//! from (lisp/session/romacs-init-load.el, the user's init).
 use super::{Step, Value};
 
 // Each load under way, in entry order across turns: (FILE LINE ORDINAL BYTE), the

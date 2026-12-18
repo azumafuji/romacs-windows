@@ -196,7 +196,7 @@ fn compiled_store(worlds: Option<&Path>, interactive: bool) -> Option<(PathBuf, 
 /// the batch world of the compile environment in the store's `worlds/`,
 /// and that world's identity keys every artifact. An interactive session
 /// never waits for a compile: a load with no artifact reads source and the
-/// session compiles the file in the background (lisp/romacs/session/romacs-precompile.el).
+/// session compiles the file in the background (lisp/session/romacs-precompile.el).
 /// COMPILING is the file a compile process compiles.
 pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool, compiling: Option<&Path>) {
     if !romacs_vm::compiled_lisp::requested(interactive) || romacs_vm::world::store::disabled() { return; }

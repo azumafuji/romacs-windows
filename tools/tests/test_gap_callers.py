@@ -150,5 +150,51 @@ class ProblemsTest(unittest.TestCase):
                                             "`called: FILE FUNCTION`"), lines[0])
 
 
+class MovedRecordsTest(unittest.TestCase):
+    """A record names a library: read where the tree keeps it now, never anywhere looser."""
+
+    def tree(self, root):
+        lisp = Path(root) / 'lisp'
+        for name in ('net', 'system', 'text', 'international/quail'):
+            (lisp / name).mkdir(parents=True, exist_ok=True)
+        (lisp / 'bundled.json').write_text('{"directories": ["net", "system", "text", "international"], '
+                                           '"packages": "packages", "off_path": ["vm"], "runtime": []}')
+        (lisp / 'system/thread.el').write_text('(defun thread-list--get-status () (gone))\n')
+        (lisp / 'net/twice.el').write_text('(defun a () (gone))\n')
+        (lisp / 'text/twice.el').write_text('(defun a () (gone))\n')
+        (lisp / 'international/quail/thai.el').write_text('(defun q () (gone))\n')
+        gaps = Path(root) / gc.GAPS
+        gaps.mkdir(parents=True)
+        (gaps / 'gone').write_text('pending\ncalled: lisp/thread.el thread-list--get-status\n'
+                                   'called: lisp/leim/quail/thai.el q\ncalled: lisp/twice.el a\n'
+                                   'called: lisp/deleted.el f\n')
+        return gc.gaps(root)['gone']
+
+    def test_a_moved_library_is_read_at_its_new_place(self):
+        with tempfile.TemporaryDirectory() as root:
+            gap = self.tree(root)
+            self.assertIn(('lisp/system/thread.el', 'thread-list--get-status'), gap.called)
+            self.assertIn(('lisp/international/quail/thai.el', 'q'), gap.called)
+            self.assertEqual(gap.recorded['lisp/system/thread.el'], 'lisp/thread.el')
+
+    def test_a_gone_or_ambiguous_record_stays_as_written_and_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            gap = self.tree(root)
+            self.assertIn(('lisp/deleted.el', 'f'), gap.called)
+            self.assertIn(('lisp/twice.el', 'a'), gap.called)
+            found = [gc.Call('gone', 'lisp/system/thread.el', 'thread-list--get-status', 1),
+                     gc.Call('gone', 'lisp/international/quail/thai.el', 'q', 1)]
+            wrong = gc.problems(found, {'gone': gap})
+            self.assertEqual(sorted(line.split(', which')[0] for line in wrong),
+                             ['ledger/defun-gaps/gone: lists lisp/deleted.el f', 'ledger/defun-gaps/gone: lists lisp/twice.el a'])
+
+    def test_a_moved_record_whose_call_is_gone_names_the_line_it_wrote(self):
+        with tempfile.TemporaryDirectory() as root:
+            gap = self.tree(root)
+            wrong = gc.problems([], {'gone': gap})
+            self.assertIn('ledger/defun-gaps/gone: lists lisp/thread.el thread-list--get-status, which no longer calls',
+                          '\n'.join(wrong))
+
+
 if __name__ == '__main__':
     unittest.main()

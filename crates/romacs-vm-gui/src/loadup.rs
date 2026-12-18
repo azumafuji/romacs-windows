@@ -30,7 +30,7 @@
 //! 3. **The drive ends at `(eval top-level t)`; its `subdirs.el` step is
 //!    done in Rust.** loadup.el's last form calls `normal-top-level`
 //!    (startup.el), which starts the session: the session's own startup
-//!    (lisp/romacs/session/romacs-gui-loadup.el) takes those steps, so the drive
+//!    (lisp/session/romacs-gui-loadup.el) takes those steps, so the drive
 //!    does not evaluate the form, and the built world holds the runtime
 //!    alone, nothing of a session's HOME or command line. Of
 //!    `normal-top-level` it keeps one step: loading `subdirs.el` from each
@@ -65,7 +65,7 @@ use report::one_line;
 pub struct Site {
     /// 1-based, source order: the Nth `(load ...)` call in loadup.el's source order.
     pub index: usize,
-    /// The literal file argument, e.g. `"emacs-lisp/byte-run"`.
+    /// The literal file argument, e.g. `"byte-run"`.
     pub name: String,
     /// 1-based line in loadup.el.
     pub line: usize,
@@ -152,8 +152,8 @@ const WRAPPER: &str = r#"
       (if (and romacs-loadup--adapt (member file '("custom" "cus-face" "faces")))
           (progn (setq romacs-loadup--log (cons (cons site 'native) romacs-loadup--log)) nil)
         (when (and romacs-loadup--adapt (equal file "simple"))
-          (load "emacs-lisp/inline")
-          (load "emacs-lisp/derived"))
+          (load "inline")
+          (load "derived"))
         (if (load file noerror nomessage nosuffix must-suffix)
             (progn (setq romacs-loadup--log (cons (cons site 'ok) romacs-loadup--log)) t)
           (setq romacs-loadup--log (cons (cons site 'absent) romacs-loadup--log))
@@ -181,8 +181,11 @@ fn rewrite(form_text: &str, offset: usize, sites: &[Site]) -> String {
     out
 }
 
-/// Run loadup.el from `dir` in this VM. `load-path` is `(DIR)`, as GNU's
-/// temacs has it before loadup.el adds its own subdirectories.
+/// Run loadup.el of the Lisp tree `dir` in this VM. For GNU's original
+/// tree `load-path` is `(DIR)`, as GNU's temacs has it before loadup.el adds
+/// its own subdirectories, and grows by the subdirs step; a runtime tree's
+/// is the one its layout declares (`lisp_layout::own_load_path`), where
+/// loadup.el is a library like any other.
 ///
 /// # Errors
 /// Fails if the tree or driver cannot be read, the VM cannot run the driver
@@ -191,37 +194,48 @@ fn rewrite(form_text: &str, offset: usize, sites: &[Site]) -> String {
 pub fn drive(vm: &mut Vm, dir: &Path) -> Result<Loadup, String> {
     let begun = std::time::Instant::now();
     let dir = dir.canonicalize().map_err(|e| format!("GNU lisp directory {}: {e}", dir.display()))?;
-    vm.set_load_path(std::slice::from_ref(&dir))?;
-    let mut loadup = run_recorded(vm, &dir.join("loadup.el"), std::slice::from_ref(&dir), true)?;
-    // normal-top-level's subdirs loop, the one step of it the drive keeps.
-    let (path, applied, subdirs_skipped) = apply_subdirs(load_path(vm)?, &dir);
-    vm.set_load_path(&path.iter().map(PathBuf::from).collect::<Vec<_>>())?;
-    loadup.subdirs = applied;
-    loadup.subdirs_skipped = subdirs_skipped;
+    let gnu = crate::lisp_layout::gnu_original(&dir);
+    let search = if gnu { vec![dir.clone()] } else { crate::lisp_layout::own_load_path(&dir)? };
+    let file = crate::lisp_layout::locate(&search, "loadup").ok_or_else(|| format!("{}: no loadup.el", dir.display()))?;
+    vm.set_load_path(&search)?;
+    let mut loadup = run_recorded(vm, &file, &search, true)?;
+    let mut path: Vec<PathBuf> = load_path(vm)?.into_iter().map(PathBuf::from).collect();
+    if gnu {
+        // normal-top-level's subdirs loop, the one step of it the drive keeps.
+        let (grown, applied, subdirs_skipped) = apply_subdirs(load_path(vm)?, &dir);
+        path = grown.into_iter().map(PathBuf::from).collect();
+        vm.set_load_path(&path)?;
+        loadup.subdirs = applied;
+        loadup.subdirs_skipped = subdirs_skipped;
+    }
     loadup.load_path_len = path.len();
     if loadup.rows.iter().any(|row| row.site.name == "simple" && matches!(row.outcome, Outcome::Partial { .. })) {
-        let source = std::fs::read_to_string(dir.join("simple.el")).map_err(|e| e.to_string())?;
+        let simple = resolve(&path, "simple").ok_or("no simple.el on the load path")?;
+        let source = std::fs::read_to_string(simple).map_err(|e| e.to_string())?;
         loadup.command_definitions = load_line_command_definitions(vm, &source)?;
     }
     loadup.seconds = begun.elapsed().as_secs_f64();
     Ok(loadup)
 }
 
-/// GNU's installed `load-path` for the Lisp directory `dir`: `(DIR)` grown by
+/// GNU's installed `load-path` for the Lisp directory `dir`: for GNU's
+/// original tree (`lisp_layout::gnu_original`), `(DIR)` grown by
 /// `normal-top-level`'s subdirs loop ([`apply_subdirs`]), as a dumped GNU
-/// Emacs starts with it.
+/// Emacs starts with it; none for a runtime tree, whose layout declares
+/// every directory (`lisp_layout::own_load_path`).
 ///
 /// # Errors
 /// Returns an error when the root cannot be resolved or an entry has
 /// subdirectories outside the domain reproduced by [`apply_subdirs`].
 pub fn installed_load_path(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let dir = dir.canonicalize().map_err(|e| format!("GNU lisp directory {}: {e}", dir.display()))?;
+    if !crate::lisp_layout::gnu_original(&dir) { return Ok(vec![]); }
     let (path, _, skipped) = apply_subdirs(vec![dir.to_string_lossy().into_owned()], &dir);
     if let Some((entry, why)) = skipped.first() { return Err(format!("subdirs.el of {entry}: {why}")); }
     Ok(path.into_iter().map(PathBuf::from).collect())
 }
 
-/// Run `bootstrap` (lisp/romacs/session/romacs-loadup-bootstrap.el, the chain the batch
+/// Run `bootstrap` (lisp/session/romacs-loadup-bootstrap.el, the chain the batch
 /// package runner preloads) on `load_path`, as that runner does: the path is
 /// already GNU's installed one, so the drive adds no subdirs step and no
 /// adaptation of its own; the file's adaptations are its forms. Deviation 1
@@ -429,7 +443,7 @@ pub fn load_path(vm: &mut Vm) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 /// Returns an error if the directory or one of its entries cannot be read.
-pub fn update_subdirs(dir: &Path, skip: &[String]) -> Result<SubdirsEl, String> {
+pub fn update_subdirs(dir: &Path) -> Result<SubdirsEl, String> {
     use std::os::unix::ffi::OsStrExt;
     let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?
         .map(|e| e.map(|e| e.file_name()).map_err(|e| e.to_string()))
@@ -441,7 +455,7 @@ pub fn update_subdirs(dir: &Path, skip: &[String]) -> Result<SubdirsEl, String> 
         let b = file.as_bytes();
         let skipped = [&b".elc"[..], b".el", b"~", b".orig", b".rej"].iter().any(|s| b.ends_with(s))
             || [&b"term"[..], b"RCS", b"CVS", b"Old"].contains(&b) || b.starts_with(b"=");
-        if skipped || skip.iter().any(|s| s.as_bytes() == b) || !dir.join(&file).is_dir() { continue; }
+        if skipped || !dir.join(&file).is_dir() { continue; }
         if !portable(b) { odd.push(file.to_string_lossy().into_owned()); continue; }
         let file = file.to_string_lossy().into_owned();
         // ONE decision per name for both the text and the names.
@@ -496,16 +510,10 @@ fn gnu_subdirs_el(lisp: &Path, dir: &Path) -> SubdirsEl {
     if !rel.components().all(|c| portable(c.as_os_str().as_bytes())) {
         return SubdirsEl::Unsupported(format!("directory {} is outside the reproduced domain", rel.display()));
     }
-    // GNU's build sees GNU's tree: Romacs's own directories of lisp/ (lisp/bundled.json)
-    // are no GNU directory, and follow GNU's on load-path by their own rule.
-    let own = crate::lisp_layout::own_directories(&crate::lisp_layout::own_lisp(lisp)).unwrap_or_default();
-    if rel.components().next().is_some_and(|c| own.iter().any(|o| c.as_os_str() == o.as_str())) {
-        return SubdirsEl::None;
-    }
     let rel = rel.to_string_lossy();
     if rel.starts_with("cedet") || rel.starts_with("leim") { return SubdirsEl::None; }
     // An unreadable directory: the script's `cd` fails and writes nothing.
-    update_subdirs(&canonical, if rel.is_empty() { &own } else { &[] }).unwrap_or(SubdirsEl::None)
+    update_subdirs(&canonical).unwrap_or(SubdirsEl::None)
 }
 
 /// GNU's `normal-top-level-add-to-load-path` (startup.el:472-486): find
@@ -587,10 +595,10 @@ fn log_entry(vm: &mut Vm, site: usize) -> Result<Option<String>, String> {
     Ok(Some(serde_json::from_str::<String>(&printed).unwrap_or(printed)))
 }
 
-/// Where `(load NAME)` finds NAME on `search`: per directory, NAME.el, then NAME.
+/// Where `(load NAME)` finds NAME on `search` (`lisp_layout::locate`), by
+/// its true name.
 pub(crate) fn resolve(search: &[PathBuf], name: &str) -> Option<PathBuf> {
-    search.iter().flat_map(|dir| [dir.join(format!("{name}.el")), dir.join(name)])
-        .find(|p| p.is_file()).and_then(|p| p.canonicalize().ok())
+    crate::lisp_layout::locate(search, name).and_then(|p| p.canonicalize().ok())
 }
 
 fn first_step(vm: &Vm, from: usize, to: usize, path: Option<&Path>) -> Option<usize> {

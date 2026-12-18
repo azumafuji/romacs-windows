@@ -175,11 +175,11 @@ SHOWING says FORM is inside a call that shows its arguments."
   "Text shown to the user holds no key's name it spelled out itself."
   (let ((sources (romacs-idioms-test--sources)) (found nil))
     (romacs-should (> (length sources) 60))
-    ;; Cover both standalone subsystems under lisp/romacs/ and GNU-adjacent Romacs files.
-    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/romacs/terminal/romacs-term.el" f)) sources))
+    ;; Cover Romacs files across the domains, beside the Lisp they extend.
+    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/terminal/romacs-term.el" f)) sources))
     (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/mail/romacs-mail.el" f)) sources))
     (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/org/romacs-org-motion.el" f)) sources))
-    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/emacs-lisp/romacs-lint.el" f)) sources))
+    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/elisp/tools/romacs-lint.el" f)) sources))
     (dolist (file sources)
       (dolist (text (romacs-idioms-test--file-keys file))
         (push (list (file-name-nondirectory file) text) found)))

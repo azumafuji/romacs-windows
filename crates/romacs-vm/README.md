@@ -42,7 +42,7 @@ printf '%s\n' '(+ 20 22)' | "$vm" --source --dump-ir
 | --- | --- |
 | Machine state and initialization | [Vm](src/lib.rs), [constructor](src/vm_init.rs) |
 | Files, features, autoloads | [Loader](src/loader.rs), [autoload](src/autoload.rs), [compiled Lisp](src/compiled_lisp/) |
-| Startup or persisted sessions | [Worlds](src/world/), [editor loadup](../romacs-vm-gui/src/loadup.rs), [session restore](../../lisp/romacs/session/restart/warm-restart.el) |
+| Startup or persisted sessions | [Worlds](src/world/), [editor loadup](../romacs-vm-gui/src/loadup.rs), [session restore](../../lisp/session/restart/warm-restart.el) |
 | Keyboard input and waiting | [Key sequences](src/command_loop/keyseq.rs), [parked turns](src/park.rs), [write claims](../romacs-core/src/claims.rs) |
 | Child process output | [Channel](src/subprocess/channel.rs) holds pending bytes and decoder state. [Process reads](src/prim/leaf/process/io.rs) feed the [decoder](src/prim/leaf/coding_safe.rs) through EOF. See [process read tests](../../test/romacs/lisp/process-read-tests.el). |
 | Buffers and their contents | [Buffer identity](src/buffer.rs), [text operations](src/text.rs), [versioned store](../romacs-store/) |

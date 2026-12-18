@@ -179,11 +179,11 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
     let dir = std::env::temp_dir().join(format!("romacs-batch-broken-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let lisp = dir.join("sources");
-    symlink_tree_branch(&root.join("lisp"), &lisp, &["romacs", "editing"]);
+    symlink_tree_branch(&root.join("lisp"), &lisp, &["files"]);
     std::os::unix::fs::symlink(root.join("etc"), dir.join("etc")).unwrap();
-    let dired = std::fs::read_to_string(root.join("lisp/romacs/editing/romacs-dired.el")).unwrap() + "\n(error \"broken on purpose\")\n";
-    std::fs::remove_file(lisp.join("romacs/editing/romacs-dired.el")).unwrap();
-    std::fs::write(lisp.join("romacs/editing/romacs-dired.el"), dired).unwrap();
+    let dired = std::fs::read_to_string(root.join("lisp/files/romacs-dired.el")).unwrap() + "\n(error \"broken on purpose\")\n";
+    std::fs::remove_file(lisp.join("files/romacs-dired.el")).unwrap();
+    std::fs::write(lisp.join("files/romacs-dired.el"), dired).unwrap();
     let mut child = Command::new(romacs)
         .arg("--batch").arg(&lisp)
         .env("HOME", &dir).env("XDG_CONFIG_HOME", &dir).env("ROMACS_LISP_DIR", &lisp)
@@ -197,11 +197,11 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
     // The run's own error, its last line: the noted error, not only the
     // loader's line as it noted it.
     let last = stderr.lines().last().unwrap_or_default();
-    assert!(last.contains("sources/romacs/editing/romacs-dired.el: line ") && last.contains("broken on purpose"), "{stderr}");
+    assert!(last.contains("sources/files/romacs-dired.el: line ") && last.contains("broken on purpose"), "{stderr}");
 }
 
-/// A batch program writes no settings, as a session writes none (lisp/cus-edit.el,
-/// lisp/novice.el): `disable-command` creates no ~/.emacs, and with an init named,
+/// A batch program writes no settings, as a session writes none (lisp/config/cus-edit.el,
+/// lisp/help/novice.el): `disable-command` creates no ~/.emacs, and with an init named,
 /// neither GNU writer touches it or makes a custom.el.
 #[test]
 fn batch_writers_leave_the_init_alone() {

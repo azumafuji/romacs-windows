@@ -121,13 +121,13 @@ class Forecast(unittest.TestCase):
 
 class Lint(unittest.TestCase):
     def test_runtime_lisp_that_is_still_there_is_linted(self):
-        names = {'lisp/emacs-lisp/romacs-lint.el', 'lisp/session/romacs-deleted-by-the-change.el', 'lisp/simple.el',
+        names = {'lisp/elisp/tools/romacs-lint.el', 'lisp/session/romacs-deleted-by-the-change.el', 'lisp/editing/simple.el',
                  'lisp/session/README', 'crates/romacs-vm/src/gc.rs', 'lisp/packages/gnosis/gnosis.el'}
-        self.assertEqual(check.lisp_files(names, ROOT), ['lisp/emacs-lisp/romacs-lint.el', 'lisp/simple.el'])
+        self.assertEqual(check.lisp_files(names, ROOT), ['lisp/editing/simple.el', 'lisp/elisp/tools/romacs-lint.el'])
 
     def test_a_file_moved_with_its_text_unchanged_is_not_linted(self):
-        names = {'lisp/simple.el', 'lisp/emacs-lisp/romacs-lint.el'}
-        self.assertEqual(check.lisp_files(names, ROOT, {'lisp/simple.el'}), ['lisp/emacs-lisp/romacs-lint.el'])
+        names = {'lisp/editing/simple.el', 'lisp/elisp/tools/romacs-lint.el'}
+        self.assertEqual(check.lisp_files(names, ROOT, {'lisp/editing/simple.el'}), ['lisp/elisp/tools/romacs-lint.el'])
 
     def test_the_loaddefs_stage_runs_only_for_lisp_and_themes(self):
         self.assertEqual(check.loaddefs(ROOT, {'crates/romacs-vm/src/gc.rs', 'lisp/GENERATED'}),

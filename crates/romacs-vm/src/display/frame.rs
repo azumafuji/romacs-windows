@@ -114,7 +114,7 @@ impl Vm {
     }
     /// Top-level frame FRAME's pane chrome, from its `romacs-pane-radius`,
     /// `romacs-pane-dim` and `romacs-pane-chrome` parameters
-    /// (lisp/romacs/ui/romacs-chrome.el) and the `romacs-pane-focus` and
+    /// (lisp/ui/romacs-chrome.el) and the `romacs-pane-focus` and
     /// `romacs-pane-border` faces' foregrounds: the window with the focus edge
     /// is the active pane's (`active_pane_window`), whether or not the frame
     /// shows pane headers (VM2-PANE-CHROME), while the frame's panes hold

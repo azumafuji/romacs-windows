@@ -1,5 +1,5 @@
 //! Native file-watcher primitives (`file_watch/`, `prim/leaf/file_watch.rs`),
-//! used by `lisp/filenotify.el` and `lisp/autorevert.el`.
+//! used by `lisp/files/filenotify.el` and `lisp/files/autorevert.el`.
 use super::{Integer, Value};
 
 // (romacs--file-watch-add DIR NAME CHANGE ATTRIBUTES &optional BUFFER):

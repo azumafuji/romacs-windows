@@ -247,7 +247,7 @@ class CliContractTests(unittest.TestCase):
             binary.write_text('#!/bin/sh\n')
             wt = root / 'wt'
             (wt / 'lisp').mkdir(parents=True)
-            (wt / 'lisp/loadup.el').write_text('')
+            (wt / 'lisp/bundled.json').write_text('{}')
             env = {
                 'PATH': os.environ.get('PATH', '/usr/bin:/bin'),
                 'HOME': str(root / 'home'),

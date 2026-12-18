@@ -611,7 +611,7 @@ fn close_window(vm: &mut Vm, host: &std::rc::Rc<std::cell::RefCell<prompt::Share
     vm.acknowledge_terminal_close();
     terminate(vm, host, Lent { live: &mut *lent.live, width: &mut *lent.width, height: &mut *lent.height })?;
     // A server's window is a resource of the session: closing it ends the
-    // session only when Lisp says so (lisp/romacs/session/romacs-server.el).
+    // session only when Lisp says so (lisp/session/romacs-server.el).
     if host.borrow().server.is_some() {
         return lent.run(host, |live| {
             live.changed();

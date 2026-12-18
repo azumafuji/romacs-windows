@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A preloaded file: the bootstrap loads it after `simple`.
-const PRELOADED: &str = "lisp/romacs/completion/romacs-commands.el";
+const PRELOADED: &str = "lisp/completion/romacs-commands.el";
 
 /// `--compile-lisp TREE/FILE` in the fresh HOME ROOT/NAME, over an empty
 /// store, compile traces on: (exit success, standard output, standard
@@ -103,7 +103,7 @@ fn a_nested_compile_failure_reaches_the_compile_that_started_it() {
     let tree = tree_copy(&root);
     let broken = tree.join(PRELOADED);
     plant(&broken);
-    let (ok, stdout, stderr) = compile(&root, "nested", &tree, "lisp/cus-load.el");
+    let (ok, stdout, stderr) = compile(&root, "nested", &tree, "lisp/config/cus-load.el");
     let said = format!("{stdout}{stderr}");
     assert!(ok, "{said}");
     assert!(compiled_nested(&stderr, &broken), "the boot compiled no other file:\n{said}");

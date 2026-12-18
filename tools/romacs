@@ -11,7 +11,7 @@
 #                  and --wayland run standalone (default --no-gnu-lisp).
 #   --no-gnu-lisp  Romacs's own workspace with no GNU Lisp; every journey key
 #                  is a romacs stand-in.
-#   --loadup       run GNU's lisp/loadup.el in its own order, every load site
+#   --loadup       run GNU's loadup.el in its own order, every load site
 #                  the VM can reach; then, for each journey key whose GNU
 #                  command did not load, a romacs stand-in named romacs-...
 #                  With ROMACS_DIAGNOSTICS=1 the log lists every load
@@ -66,7 +66,7 @@ export ROMACS_LISP_DIR="$root/lisp"
 # A lane's RUST_MIN_STACK must not hide the evaluator's own 64 MiB reservation.
 unset RUST_MIN_STACK
 
-# Server-first (lisp/romacs/session/romacs-server.el, ledger/divergences SERVER2): connect to
+# Server-first (lisp/session/romacs-server.el, ledger/divergences SERVER2): connect to
 # the server named ROMACS_SERVER (default romacs), starting it as a user
 # unit when none runs, and ask it for a window; ROMACS_SERVER=off runs a
 # standalone session as before. Batch and installer runs stay standalone.

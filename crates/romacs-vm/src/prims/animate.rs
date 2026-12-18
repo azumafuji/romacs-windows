@@ -1,9 +1,9 @@
-//! What the display tells Lisp's animations (lisp/romacs/ui/romacs-animate.el).
+//! What the display tells Lisp's animations (lisp/ui/romacs-animate.el).
 //! The animations themselves travel with each frame (`Vm::text_animations`).
 use super::{Kind, Step, Value};
 
 // Whether this display shows animation drawn frame by frame (Lisp's,
-// lisp/romacs/ui/romacs-animate.el): t on a GPU, nil on a software rasterizer (every
+// lisp/ui/romacs-animate.el): t on a GPU, nil on a software rasterizer (every
 // headless harness) unless ROMACS_LAYER_ANIMATION is 1 or more, nil with no
 // window, `unknown' until the window has chosen its adapter and while no
 // host is attached.
@@ -42,7 +42,7 @@ fn pointer(cx) -> Value { cx.pointer() }}
 defsubr! { name = "romacs--native-monitors", gnu = "romacs:display", effect = Reads,
 fn native_monitors(cx) { cx.native_monitors() }}
 // The host frame's native window, for a server session whose window comes
-// and goes (lisp/romacs/session/romacs-server.el): ACTION `show' makes it anew when it was
+// and goes (lisp/session/romacs-server.el): ACTION `show' makes it anew when it was
 // closed, else raises it; `hide' closes it and keeps the session; `query' only asks.
 // t when a window shows after the request, nil when none does or the host has no native
 // windows; a session that is not a server's shows its window always.  Any other ACTION

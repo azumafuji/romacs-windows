@@ -94,7 +94,9 @@ fn property_entry(cx: &mut Leaf<'_>, prop: Value) -> Out {
 // replaces it. Either way the result is the entry's current cdr, the
 // table or, when the file did not provide one, the file name. A table
 // whose decoder C knows gets its ASCII cache re-derived (the printed
-// table carries a separate copy of that block), as GNU does.
+// table carries a separate copy of that block), as GNU does. GNU loads
+// "international/FILE"; FILE is loaded by name from `load-path', which
+// holds the directory of the tables in GNU's tree and in the runtime tree.
 defsubr! { name = "unicode-property-table-internal", gnu = "chartab.c:1303", effect = Global,
 fn unicode_property_table_internal(cx, prop: Value) -> Next {
     let entry = property_entry(cx, prop)?;
@@ -102,9 +104,7 @@ fn unicode_property_table_internal(cx, prop: Value) -> Next {
     if !matches!(cx.kind(file), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {
         return Ok(Step::Done(prepared(cx, file)?));
     }
-    let path = format!("international/{}", cx.string_text(file)?);
-    let path = cx.string(&path);
-    Ok(Step::Call { f: cx.intern("load"), args: vec![path, Value::TRUE, Value::TRUE, Value::TRUE, Value::TRUE],
+    Ok(Step::Call { f: cx.intern("load"), args: vec![file, Value::TRUE, Value::TRUE, Value::TRUE, Value::TRUE],
         then: property_loaded, saved: vec![prop] })
 }}
 fn property_loaded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -166,3 +166,22 @@ fn put_unicode_property_internal(cx, table: Value, ch: Value, value: Value) {
     cx.set_char_table_range(table, Value::expect_fixnum(c), encoded)?;
     Ok(Value::NIL)
 }}
+
+#[cfg(test)]
+mod tests {
+    /// A property's table file is found by name on `load-path`, in
+    /// whichever directory holds it (lisp/international/tables/ in the
+    /// runtime tree), not only under an international/ directory.
+    #[test]
+    fn a_property_table_file_is_loaded_by_name_from_load_path() -> crate::Result<()> {
+        let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+        std::fs::write(scratch.path().join("uni-romacs-test.el"),
+                       "(setcdr (assq 'romacs-test-prop char-code-property-alist) 'loaded)\n").map_err(|e| e.to_string())?;
+        let mut vm = crate::Vm::new();
+        vm.set_load_path(&[scratch.path().to_owned()])?;
+        let result = vm.eval_source_raw("(progn (setq char-code-property-alist (list (cons 'romacs-test-prop \"uni-romacs-test.el\")))
+                                                (list (unicode-property-table-internal 'romacs-test-prop) (cdr (assq 'romacs-test-prop char-code-property-alist))))")?;
+        assert_eq!(vm.display(result)?, "(loaded loaded)");
+        Ok(())
+    }
+}

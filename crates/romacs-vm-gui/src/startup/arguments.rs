@@ -149,7 +149,7 @@ impl StartupOption {
             // GNU's check for text after the expression matches anywhere
             // (startup.el:2877), so any is ignored.
             Self::Eval => format!("(progn (setq inhibit-startup-screen t) (eval (car (read-from-string {text})) t))"),
-            // A session image (lisp/romacs/session/restart/warm-restart.el), restored over what the
+            // A session image (lisp/session/restart/warm-restart.el), restored over what the
             // init made. A failure is reported and keeps the image; it never
             // ends the startup.
             Self::Restore => format!("(progn (setq inhibit-startup-screen t)

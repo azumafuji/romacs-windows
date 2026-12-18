@@ -147,26 +147,35 @@ class ChainDefinitionTests(unittest.TestCase):
     def test_chain_follows_gnu_loadup_order_and_every_link_exists(self):
         chain = census.bootstrap_chain()
         paths = [p for p in chain if isinstance(p, Path)]
-        names = [str(p.relative_to(census.ROOT / 'lisp')) for p in paths]
-        self.assertEqual(names[:4], ['emacs-lisp/debug-early.el', 'emacs-lisp/byte-run.el', 'emacs-lisp/backquote.el', 'subr.el'])
+        library = lambda name: census.lisp_layout.library(census.ROOT, name)
+        names = [p.stem for p in paths]
+        self.assertEqual(names[:4], ['debug-early', 'byte-run', 'backquote', 'subr'])
         for path in paths:
             self.assertTrue(path.is_file(), path)
+            self.assertEqual(path, library(path.stem), 'each link is its library on the load-path')
         macroexp = chain.index(census.macroexp_bootstrap_form())
-        self.assertEqual(chain[macroexp - 1], census.ROOT / 'lisp/emacs-lisp/macroexp.el')
+        self.assertEqual(chain[macroexp - 1], library('macroexp'))
         self.assertIn("(let ((macroexp--pending-eager-loads '(skip)))", chain[macroexp])
-        self.assertIn('(load "emacs-lisp/pcase")', chain[macroexp])
-        self.assertIn('(load "emacs-lisp/macroexp")', chain[macroexp])
+        self.assertRegex(chain[macroexp], r'\(load "(?:[\w-]+/)*pcase"\)')
+        self.assertRegex(chain[macroexp], r'\(load "(?:[\w-]+/)*macroexp"\)')
         gv = chain.index(census.gv_bootstrap_form())
         self.assertIn("(require 'gv)", chain[gv])
-        self.assertEqual(chain[gv + 1], census.ROOT / 'lisp/emacs-lisp/cl-preloaded.el')
+        self.assertEqual(chain[gv + 1], library('cl-preloaded'))
         self.assertLess(macroexp, gv)
-        self.assertEqual(chain[-1], census.ROOT / 'lisp/abbrev.el')
-        self.assertLess(names.index('window.el'), names.index('emacs-lisp/macroexp.el'))
-        self.assertLess(names.index('files.el'), names.index('emacs-lisp/macroexp.el'))
-        loadup = (census.ROOT / 'lisp/loadup.el').read_text()
-        positions = [loadup.index(f'(load "{n[:-3]}")') for n in names]
+        self.assertEqual(chain[-1], library('abbrev'))
+        self.assertLess(names.index('window'), names.index('macroexp'))
+        self.assertLess(names.index('files'), names.index('macroexp'))
+        loadup = census.loadup_source(census.ROOT)
+        positions = [census.load_site(loadup, name) for name in names]
         self.assertEqual(positions, sorted(positions), 'chain must keep loadup.el order')
 
+    def test_a_load_name_is_its_library_wherever_the_tree_keeps_it(self):
+        self.assertEqual(census.chain_file(census.ROOT, 'emacs-lisp/byte-run'), census.chain_file(census.ROOT, 'byte-run'))
+        source = '(load "subr")\n(load "emacs-lisp/subr-x")\n(load "lisp/emacs-lisp/subr")'
+        self.assertEqual(census.load_site(source, 'subr'), 0)
+        self.assertEqual(census.load_site(source, 'subr', 1), source.index('(load "lisp/emacs-lisp/subr")'))
+        with self.assertRaises(ValueError):
+            census.load_site(source, 'cus-face')
 
 if __name__ == '__main__':
     unittest.main()

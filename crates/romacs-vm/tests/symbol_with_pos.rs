@@ -4,6 +4,7 @@ include!("support/eval.rs");
 #[path = "support/source_only_bootstrap.rs"]
 mod source_only_bootstrap;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
+use source_only_bootstrap::lisp_path::library;
 
 #[test]
 fn predicate_rejects_every_bare_kind() {
@@ -187,14 +188,14 @@ fn positioned_symbol_chain_frontier() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()]).unwrap();
+    vm.set_load_path(&source_only.load_path(&root)).unwrap();
     for file in ["debug-early.el", "byte-run.el", "backquote.el"] {
-        vm.load_file(&root.join("lisp/emacs-lisp").join(file)).unwrap();
+        vm.load_file(&library(&root, file)).unwrap();
     }
-    for file in ["subr.el", "keymap.el", "emacs-lisp/pcase.el", "emacs-lisp/gv.el", "emacs-lisp/inline.el"] {
-        vm.load_file(&root.join("lisp").join(file)).unwrap();
+    for file in ["subr.el", "keymap.el", "pcase.el", "gv.el", "inline.el"] {
+        vm.load_file(&library(&root, file)).unwrap();
     }
-    let result = vm.load_file(&root.join("lisp/emacs-lisp/ert.el")).map(|_| ());
+    let result = vm.load_file(&library(&root, "ert.el")).map(|_| ());
     assert!(result.is_err(), "frontier must be remeasured if ERT loads");
     let report = vm.load_report();
     let cl_macs: Vec<_> = report["steps"].as_array().unwrap().iter()

@@ -7,6 +7,9 @@ use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::library;
 include!("support/eval_ok.rs");
 
 const PINNED: Pinned = Pinned { clock: UNIX_EPOCH, pid: 4242, seed: [1, 2, 3, 4] };
@@ -112,7 +115,7 @@ fn a_buffer_shown_in_the_recipe_reads_no_clock() {
 #[test]
 fn startup_reads_p_facts_and_only_the_bootstrap_switches() {
     let dir = scratch("startup");
-    let bootstrap = write(&dir.join("lisp/romacs/session/romacs-loadup-bootstrap.el"), "(unwind-protect\n    (progn (romacs--startup-phase t) (setq s1 (getenv-internal \"TMPDIR\")) (setq s2 (emacs-pid)))\n  (romacs--startup-phase nil))\n(setq s3 (getenv-internal \"TERM\"))\n(unwind-protect (romacs--startup-phase t) (romacs--startup-phase nil))\n");
+    let bootstrap = write(&dir.join("lisp/session/romacs-loadup-bootstrap.el"), "(unwind-protect\n    (progn (romacs--startup-phase t) (setq s1 (getenv-internal \"TMPDIR\")) (setq s2 (emacs-pid)))\n  (romacs--startup-phase nil))\n(setq s3 (getenv-internal \"TERM\"))\n(unwind-protect (romacs--startup-phase t) (romacs--startup-phase nil))\n");
     let other = write(&dir.join("other.el"), "(romacs--startup-phase t)\n(setq s4 (getenv-internal \"PATH\"))\n");
     let (_, trace) = build(&[bootstrap, other]);
     let allowed: Vec<_> = items(&trace, "records", "p-read").iter().map(|r| (r["what"].as_str().unwrap(), r["allowed"].as_str().unwrap())).collect();
@@ -130,9 +133,9 @@ fn startup_reads_p_facts_and_only_the_bootstrap_switches() {
 #[test]
 fn a_reseed_form_reads_its_fact_and_tracks_its_variable() {
     let dir = scratch("reseed");
-    let extra = write(&dir.join("emacs-lisp/cl-extra.el"),
+    let extra = write(&dir.join("elisp/cl-extra.el"),
                       "(defvar cl--random-state (current-time))\n(defvar cl-other (current-time))\n");
-    let find_func = write(&dir.join("emacs-lisp/find-func.el"),
+    let find_func = write(&dir.join("elisp/find-func.el"),
                           "(defvar find-function-C-source-directory (expand-file-name \"p\"))\n");
     let after = write(&dir.join("after.el"), "(defvar seen (car cl--random-state))\n(defvar seen2 find-function-C-source-directory)\n");
     let (_, trace) = build(&[extra, find_func, after]);
@@ -150,17 +153,18 @@ fn a_reseed_form_reads_its_fact_and_tracks_its_variable() {
 #[test]
 fn reseed_forms_restate_their_gnu_sources() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bootstrap = std::fs::read_to_string(root.join("lisp/romacs/session/romacs-loadup-bootstrap.el")).unwrap();
+    let bootstrap = std::fs::read_to_string(library(&root, "romacs-loadup-bootstrap.el")).unwrap();
     for (file, source, restated) in [
-        ("emacs-lisp/cl-extra.el", "(defvar cl--random-state (cl--make-random-state (cl--random-time)))",
+        ("cl-extra.el", "(defvar cl--random-state (cl--make-random-state (cl--random-time)))",
          "(setq cl--random-state (cl--make-random-state (cl--random-time)))"),
-        ("emacs-lisp/find-func.el",
+        ("find-func.el",
          "(defvar find-function-C-source-directory\n  (let ((dir (expand-file-name \"src\" source-directory)))\n    (if (file-accessible-directory-p dir) dir))",
          "(let ((dir (expand-file-name \"src\" source-directory)))\n             (if (file-accessible-directory-p dir) dir))"),
     ] {
-        let gnu = std::fs::read_to_string(root.join("lisp").join(file)).unwrap();
+        let gnu = std::fs::read_to_string(library(&root, file)).unwrap();
         assert!(gnu.contains(source), "{file} no longer has {source}");
-        assert!(bootstrap.contains(&format!("\"{file}\"")) && bootstrap.contains(restated), "the re-seed of {file}");
+        let named = bootstrap.contains(&format!("\"{file}\"")) || bootstrap.contains(&format!("/{file}\""));
+        assert!(named && bootstrap.contains(restated), "the re-seed of {file}");
     }
 }
 

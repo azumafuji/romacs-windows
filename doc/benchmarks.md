@@ -131,7 +131,7 @@ characters and SHA-256
 `efde3f827fb12cde990ee2f00f62ad085caa8a5ba81cc415da8e601d6d67adf7`.
 Acorn 8.17.0 supplied the last class, its three members and
 the last six variable declarators. We passed that sample to
-[`eglot--imenu-DocumentSymbol`](../lisp/progmodes/eglot.el) once and checked
+[`eglot--imenu-DocumentSymbol`](../lisp/projects/eglot.el) once and checked
 the tree, names, kinds, regions and destinations. The clock starts with
 the reply in memory. Server work and full-file indexing are excluded.
 

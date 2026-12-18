@@ -1,4 +1,7 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 #[test]
 fn inventory() {
@@ -38,11 +41,11 @@ fn target_frontiers() {
         let mut vm = Vm::new();
         vm.record_load_steps(true);
         vm.install_lisp_prelude().unwrap();
-        vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
-        for prerequisite in ["emacs-lisp/byte-run.el", "subr.el", "emacs-lisp/macroexp.el", "emacs-lisp/pcase.el", "custom.el"] {
-            vm.load_file(&root.join("lisp").join(prerequisite)).unwrap();
+        vm.set_load_path(&load_path(&root)).unwrap();
+        for prerequisite in ["byte-run.el", "subr.el", "macroexp.el", "pcase.el", "custom.el"] {
+            vm.load_file(&library(&root, prerequisite)).unwrap();
         }
-        let path = root.join("lisp").join(target);
+        let path = library(&root, target);
         let result = vm.load_file(&path).map(drop);
         let canonical = path.canonicalize().unwrap().to_string_lossy().into_owned();
         let report = vm.load_report();

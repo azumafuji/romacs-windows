@@ -50,8 +50,8 @@ const PROBE: &str = r#";;; -*- lexical-binding: t -*-
 /// Elisp with strings, character literals and `syntax-propertize` at work;
 /// C with both comment styles and the preprocessor.
 const FILES: [(&str, &str); 3] = [
-    ("lisp/subr.el", "emacs-lisp-mode"),
-    ("lisp/emacs-lisp/rx.el", "emacs-lisp-mode"),
+    ("lisp/elisp/subr.el", "emacs-lisp-mode"),
+    ("lisp/elisp/rx.el", "emacs-lisp-mode"),
     // `c-mode' aliases `c-ts-mode' (VM2-TS-DEFAULT); `objc-mode' stays CC Mode in both.
     ("test/gnu/test/manual/etags/c-src/etags.c", "objc-mode"),
 ];

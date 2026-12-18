@@ -1,6 +1,6 @@
 //! Mirror the editor’s ping exchange on the relay connection.
-//! `romacs-mcp--frame` in lisp/romacs/agents/romacs-mcp.el decodes the request.
-//! `romacs-mcp--dispatch` in lisp/romacs/agents/romacs-mcp-protocol.el checks
+//! `romacs-mcp--frame` in lisp/agents/romacs-mcp.el decodes the request.
+//! `romacs-mcp--dispatch` in lisp/agents/romacs-mcp-protocol.el checks
 //! its era and produces the reply. Leave an unconfirmed ping to the editor.
 use super::id::Id;
 use super::raw;

@@ -7,7 +7,7 @@
 
 ;;; Commentary:
 ;; The Ristretto palette as a Romacs theme: its base colours, from
-;; which lisp/romacs/ui/themes/romacs-theme.el derives every face.
+;; which lisp/ui/themes/romacs-theme.el derives every face.
 
 ;;; Code:
 

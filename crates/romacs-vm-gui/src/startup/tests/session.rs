@@ -132,7 +132,7 @@ fn a_boot_under_home_keeps_nothing_of_the_builders_session() {
 }
 
 /// `--loadup` on this tree: it runs the batch package runner's chain,
-/// every load site of lisp/romacs/session/romacs-loadup-bootstrap.el in order and each
+/// every load site of lisp/session/romacs-loadup-bootstrap.el in order and each
 /// complete, then the interactive session; the window keeps a mode line
 /// and a cursor, and GNU's commands run the journey keys.
 #[test]
@@ -146,11 +146,11 @@ fn loadup_launch_runs_the_shared_chain_and_keeps_a_cursor() {
         let rows: Vec<String> = loadup.rows.iter().map(|r| r.site.name.clone()).collect();
         // A nested file of the Lisp tree is named from its directory, as a row is.
         let nested: Vec<&str> = loadup.rows.iter().flat_map(|r| &r.nested).map(|n| n.0.as_str()).collect();
-        assert!(nested.contains(&"emacs-lisp/pcase.el"), "{}", loadup.table());
+        assert!(nested.contains(&"elisp/pcase.el"), "{}", loadup.table());
         let tree = lisp_dir().canonicalize().unwrap().to_string_lossy().into_owned();
         assert!(!nested.iter().any(|n| n.starts_with(&tree)), "{}", loadup.table());
         let complete = (loadup.complete(), loadup.form_failures.len(), printed(&mut vm, "(list noninteractive (featurep 'romacs-loadup-bootstrap) (display-graphic-p))"));
-        let text = std::fs::read_to_string(loadup_bootstrap(&lisp_dir())).unwrap();
+        let text = std::fs::read_to_string(loadup_bootstrap(&lisp_dir()).unwrap()).unwrap();
         let sites: Vec<String> = crate::loadup::load_sites(&text).unwrap().1.into_iter().map(|s| s.name).collect();
         let snapshot = vm.frame_snapshot(1200, 800).unwrap();
         let mode_line = snapshot.windows[0].snapshot.mode_line.is_some();
@@ -290,7 +290,7 @@ fn loadup_redisplay_fontifies_a_visited_lisp_file_through_jit_lock() {
         private_home(&mut vm, "jit-lock");
         let started = resume_loadup(&mut vm, Launch::Loadup, loadup).unwrap();
         finish_loadup(&mut vm, &started).unwrap();
-        let subr = std::fs::read_to_string(lisp_dir().join("subr.el")).unwrap();
+        let subr = std::fs::read_to_string(lisp_dir().join(super::tree_file("subr"))).unwrap();
         let lines: Vec<&str> = subr.lines().take(2000).collect();
         let dir = scratch_lisp("jit-lock-visit", &[("sample.el", &(lines.join("\n") + "\n"))]);
         visit_files(&mut vm, &[dir.join("sample.el")]).unwrap();

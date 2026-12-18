@@ -7,7 +7,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import signal
@@ -107,13 +107,15 @@ def recommendations(rows):
         reason = 'Core capability/state; implement its real semantics rather than stubbing it. A Lisp implementation remains possible; cost is unmeasured.' if name in runtime else 'Existing Lisp helper/macro or absent bootstrap dependency: resolve its definition/load order before adding a Rust primitive; do not create the incidental variable named by this failure.'
         location = example.get('cause_file')
         form = example.get('cause_form_index')
-        pinned = (ROOT / 'lisp/emacs-lisp/macroexp.el').read_text().split('\n')
-        subr = (ROOT / 'lisp/subr.el').read_text().split('\n')
+        macroexp, subr_file = lisp_layout.library(ROOT, 'macroexp'), lisp_layout.library(ROOT, 'subr')
+        pinned = macroexp.read_text().split('\n')
+        subr = subr_file.read_text().split('\n')
         if name == 'cadr' and len(pinned) > 74 and '(list (cadr var+list))' in pinned[74] and len(subr) > 726 and '(defun cadr (x)' in subr[726]:
-            reason = 'Candidate call attribution points to macroexp--accumulate. cadr already exists at lisp/subr.el:727. Cheapest local bootstrap rewrite to test: (cadr var+list) -> (car (cdr var+list)) at lisp/emacs-lisp/macroexp.el:75, definition form 5; it removes this first frontier for the observed files, NOT a proof they then load. Loading the existing subr definition in a reviewed bootstrap sequence is another option. Source line text is checked before emitting this pinned recommendation.'
-            location, form = 'lisp/emacs-lisp/macroexp.el', 5
+            at, subr_at = macroexp.relative_to(ROOT).as_posix(), subr_file.relative_to(ROOT).as_posix()
+            reason = f'Candidate call attribution points to macroexp--accumulate. cadr already exists at {subr_at}:727. Cheapest local bootstrap rewrite to test: (cadr var+list) -> (car (cdr var+list)) at {at}:75, definition form 5; it removes this first frontier for the observed files, NOT a proof they then load. Loading the existing subr definition in a reviewed bootstrap sequence is another option. Source line text is checked before emitting this pinned recommendation.'
+            location, form = at, 5
         elif head in {'declare-function', 'defgroup', 'defsubst', 'defmacro', 'defvar-keymap'}:
-            reason = f'Failure arises in {head}, not evidence the named argument should become a global variable. Restore a Romacs-compatible declaration/bootstrap helper once; look up the existing definitions in subr.el (declare-function), custom.el (defgroup), or emacs-lisp/byte-run.el (defsubst). Preserve semantics; no no-op runtime shim.'
+            reason = f'Failure arises in {head}, not evidence the named argument should become a global variable. Restore a Romacs-compatible declaration/bootstrap helper once; look up the existing definitions in subr.el (declare-function), custom.el (defgroup), or byte-run.el (defsubst). Preserve semantics; no no-op runtime shim.'
         out.append({'symbol': name, 'files_blocked_at_first_frontier': len({r['file'] for r in entries}), 'attribution': 'provisional_post_verdict_replay', 'recommended_remedy': remedy, 'reasoning': reason, 'edit_or_failure_file': location, 'form_index': form, 'example_failure_head': head, 'deletion_assessment': 'No deletion recommendation: loading failure is not evidence a subsystem is outside the product. Owner scope/usage evidence is required.'})
     return sorted(out, key=lambda r: (-r['files_blocked_at_first_frontier'], r['symbol']))
 
@@ -173,35 +175,50 @@ def measurement_output(stdout):
     return measured
 
 
-# GNU lisp/loadup.el preloads these, in this order, before anything else is
-# loaded (loadup.el:122-148). WARM mode loads them into every measured VM,
+# GNU's loadup.el preloads these, in this order, before anything else is
+# loaded (loadup.el:122-148), by the names it loads them by; each is the library
+# of its last component (chain_file). WARM mode loads them into every measured VM,
 # stopping at the first one that fails: "the chain as far as it reaches".
 # WARM loads the first file sites in order, then executes the following
 # conditional directly from GNU's source (including both dynamic bindings).
 # Every failed file OR form ends preload; target measurement remains separate.
-BOOTSTRAP_CHAIN = ['emacs-lisp/debug-early', 'emacs-lisp/byte-run', 'emacs-lisp/backquote', 'subr',
-                   'keymap', 'version', 'widget', 'custom', 'emacs-lisp/map-ynp', 'international/mule',
-                   'international/mule-conf', 'env', 'format', 'bindings', 'window', 'files',
-                   'emacs-lisp/macroexp']
-POST_MACROEXP_CHAIN = ['cus-face', 'faces', 'loaddefs', 'button', 'emacs-lisp/cl-preloaded', 'emacs-lisp/oclosure',
+BOOTSTRAP_CHAIN = ['debug-early', 'byte-run', 'backquote', 'subr',
+                   'keymap', 'version', 'widget', 'custom', 'map-ynp', 'mule',
+                   'mule-conf', 'env', 'format', 'bindings', 'window', 'files',
+                   'macroexp']
+POST_MACROEXP_CHAIN = ['cus-face', 'faces', 'loaddefs', 'button', 'cl-preloaded', 'oclosure',
                        'obarray', 'abbrev']
+
+
+def chain_file(root, name):
+    """The file of loadup.el's load NAME (`emacs-lisp/byte-run'): its library, by the last component."""
+    return lisp_layout.library(root, PurePosixPath(name).name)
+
+
+def loadup_source(root):
+    return lisp_layout.library(root, 'loadup').read_text()
+
+
+def load_site(source, name, start=0):
+    """Where SOURCE, loadup.el's text, loads library NAME by any directory, from START."""
+    found = re.compile(r'\(load "(?:[\w.+-]+/)*' + re.escape(name) + r'"\)').search(source, start)
+    if not found:
+        raise ValueError(f'loadup.el loads no {name} after position {start}')
+    return found.start()
 
 
 def macroexp_bootstrap_form(root=None):
     """Use GNU's conditional/bindings verbatim, rather than flattening its loads."""
-    root = root or ROOT
-    source = (root / 'lisp/loadup.el').read_text()
+    source = loadup_source(root or ROOT)
     start = source.index("(if (compiled-function-p (symbol-function 'macroexpand-all))")
-    end = source.index('(load "cus-face")', start)
-    return source[start:end].strip()
+    return source[start:load_site(source, 'cus-face', start)].strip()
 
 
 def gv_bootstrap_form(root=None):
     """loadup.el's `(require 'gv)' conditional, verbatim."""
-    source = ((root or ROOT) / 'lisp/loadup.el').read_text()
+    source = loadup_source(root or ROOT)
     start = source.index("(when (interpreted-function-p (symbol-function 'add-hook))")
-    end = source.index('(load "emacs-lisp/cl-preloaded")', start)
-    return source[start:end].strip()
+    return source[start:load_site(source, 'cl-preloaded', start)].strip()
 
 
 def bootstrap_chain(root=None):
@@ -212,7 +229,7 @@ def bootstrap_chain(root=None):
             # romacs-loadup-bootstrap.el's adaptation: subr.el's defvars own
             # these maps in GNU, so the native skeleton yields them first.
             chain.append("(progn (current-global-map) (mapc #'makunbound '(global-map esc-map ctl-x-map)))")
-        chain.append(root / 'lisp' / f'{name}.el')
+        chain.append(chain_file(root, name))
         if name == 'window':
             chain.append("(setq resize-mini-windows 'grow-only)")
             chain.append("(setq load-source-file-function #'load-with-code-conversion)")
@@ -222,24 +239,16 @@ def bootstrap_chain(root=None):
     # conditional, then cl-preloaded (the obsolete-file warning's
     # bytecomp needs it).
     for name in POST_MACROEXP_CHAIN:
-        if name == 'emacs-lisp/cl-preloaded':
+        if name == 'cl-preloaded':
             chain.append(gv_bootstrap_form(root))
-        chain.append(root / 'lisp' / f'{name}.el')
+        chain.append(chain_file(root, name))
     return chain
 
 
 
 def load_path(root=None):
-    """GNU's installed load-path, as test/gnu/run.py load_path: the Lisp
-    root, then the immediate subdirectories its generated subdirs.el names
-    (reverse name order, obsolete last, term and VCS/backup names omitted)."""
-    root = root or ROOT
-    lisp = root / 'lisp'
-    names = sorted(p.name for p in lisp.iterdir() if p.is_dir() and lisp_layout.is_gnu_directory(root, p)
-                   and p.name not in ('term', 'RCS', 'CVS', 'Old')
-                   and not p.name.startswith('=') and not p.name.endswith(('~', '.orig', '.rej')))
-    ordered = [n for n in reversed(names) if n != 'obsolete'] + (['obsolete'] if 'obsolete' in names else [])
-    return [lisp] + [lisp / name for name in ordered]
+    """The runtime load-path of ROOT's tree (tools/lib/lisp_layout.py load_path)."""
+    return lisp_layout.load_path(root or ROOT)
 
 
 def chain_consensus(rows):
@@ -509,7 +518,7 @@ def main():
                 raise RuntimeError(f"row lacks eager counterfactual attestation: {row['file']}")
     chain = chain_consensus(rows) if args.mode == 'warm' else None
     # The rglob denominator includes build-generated, git-ignored .el files
-    # (e.g. lisp/international/charscript.el), so it moves with build state.
+    # (e.g. lisp/international/tables/charscript.el), so it moves with build state.
     # The tracked figures are the stable, comparable denominator.
     tracked = {str(p.relative_to(ROOT)) for p in lisp_layout.census_files(ROOT)} & tracked_lisp()
     summary = summarize(rows, tracked, args.mode, inventory)

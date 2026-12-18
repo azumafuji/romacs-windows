@@ -107,7 +107,13 @@ impl Site {
     }
 
     fn at(&self, (file, head): (&str, &str)) -> bool {
-        self.file.ends_with(file) && self.head.starts_with(head)
+        self.named(file) && self.head.starts_with(head)
+    }
+
+    /// Whether the site's file is named NAME, in whichever directory of the
+    /// tree: a library's name is unique on the load path.
+    fn named(&self, name: &str) -> bool {
+        std::path::Path::new(&self.file).file_name().is_some_and(|file| file == name)
     }
 }
 
@@ -157,37 +163,30 @@ pub const P_ENV: [&str; 17] = [
     "OMP_NUM_THREADS", "OMP_THREAD_LIMIT",
 ];
 
-/// The baked site, (file suffix, form head): `emacs-build-time` is the time
+/// The baked site, (file name, form head): `emacs-build-time` is the time
 /// the world was built, as a dumped GNU's is its dump time.
-const BAKED: (&str, &str) = ("/version.el", "(defconst emacs-build-time");
+const BAKED: (&str, &str) = ("version.el", "(defconst emacs-build-time");
 /// The baked site of the machine's name: `emacs-build-system` is the host
 /// the world was built on, as a dumped GNU's is its dump's.
-const BAKED_HOST: (&str, &str) = ("/version.el", "(defconst emacs-build-system");
+const BAKED_HOST: (&str, &str) = ("version.el", "(defconst emacs-build-system");
 /// jit-lock.el's default for `jit-lock-stealth-load' only asks whether
 /// `load-average' works, and a dumped GNU keeps the dump's answer.
-const BAKED_LOAD: (&str, &str) = ("/jit-lock.el", "(defcustom jit-lock-stealth-load");
+const BAKED_LOAD: (&str, &str) = ("jit-lock.el", "(defcustom jit-lock-stealth-load");
 
 /// Load-time forms outside startup that GNU evaluates in each process and
-/// restore re-seeds (`romacs--world-reseed`): (file suffix, form head, the P
+/// restore re-seeds (`romacs--world-reseed`): (file name, form head, the P
 /// fact or tracked variable the form may read, the variable it sets, which is
 /// tracked once the form ends).
-const RESEED: [(&str, &str, &str, Option<&str>); 6] = [
-    ("/emacs-lisp/cl-extra.el", "(defvar cl--random-state", "clock", Some("cl--random-state")),
-    ("/emacs-lisp/find-func.el", "(defvar find-function-C-source-directory", "default-directory",
+const RESEED: [(&str, &str, &str, Option<&str>); 4] = [
+    ("cl-extra.el", "(defvar cl--random-state", "clock", Some("cl--random-state")),
+    ("find-func.el", "(defvar find-function-C-source-directory", "default-directory",
      Some("find-function-C-source-directory")),
     // It asks only whether exec-path is bound: its standard value is the
     // expression cus-start gives, so nothing it sets needs re-seeding.
-    ("/cus-start.el", "(let* ((quoter", "exec-path", None),
-    // The user's persistent connection history, this process's state: the
-    // read is no keyed fact, and restore reads the file again.
-    ("/net/tramp-cache.el", "(when (and (stringp tramp-persistency-file-name)", "user-file", None),
+    ("cus-start.el", "(let* ((quoter", "exec-path", None),
     // The lock-refresh timer org-persist starts when it loads: restore
     // starts this process's own.
-    ("/org/org-persist.el", "(unless (and org-persist--disable-when-emacs-Q", "clock", Some("org-persist--refresh-gc-lock-timer")),
-    // tramp-set-completion-function keeps a completion entry whose file is
-    // the empty string when `(file-exists-p "")' is true: the working
-    // directory exists in every process, so nothing it sets needs re-seeding.
-    ("/net/tramp.el", "(run-hooks 'tramp--startup-hook)", "default-directory", None),
+    ("org-persist.el", "(unless (and org-persist--disable-when-emacs-Q", "clock", Some("org-persist--refresh-gc-lock-timer")),
 ];
 
 /// The re-seed entry of the form being loaded, if it is one.
@@ -221,7 +220,7 @@ pub(crate) fn reseed_output() -> Option<&'static str> {
 
 /// The sites that may switch the startup phase, in order: the chain's batch
 /// steps, then an interactive session's, which supersede them.
-const STARTUP: [&str; 2] = ["/lisp/romacs/session/romacs-loadup-bootstrap.el", "/lisp/romacs/session/romacs-gui-loadup.el"];
+const STARTUP: [&str; 2] = ["romacs-loadup-bootstrap.el", "romacs-gui-loadup.el"];
 
 // HOST(pure): the world build's recorder: thread-local state, no host access
 #[must_use]
@@ -367,7 +366,7 @@ pub(crate) fn switch_startup(on: bool) -> bool {
             (Phase::Startup, Phase::Recipe, b.startups.saturating_sub(1))
         };
         let allowed = b.phase == from
-            && b.site.as_ref().is_some_and(|s| STARTUP.get(run).is_some_and(|file| s.file.ends_with(file)));
+            && b.site.as_ref().is_some_and(|s| STARTUP.get(run).is_some_and(|file| s.named(file)));
         if allowed {
             b.phase = to;
             b.startups += usize::from(on);
@@ -781,6 +780,28 @@ mod tests {
             recorded.as_object_mut().unwrap().remove("site");
             answer.as_object_mut().unwrap().remove("site");
             assert_eq!(answer["result"], recorded["result"], "{key}");
+        }
+    }
+
+    /// Each named site is one file of the runtime tree's Lisp, holding its
+    /// form: a site that names a file the tree no longer has, or has twice,
+    /// would never match, and no fact there would be classed as it says.
+    #[test]
+    fn every_named_site_is_one_file_of_the_tree_with_its_form() {
+        fn files(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { files(&path, name, found) } else if path.file_name().is_some_and(|n| n == name) { found.push(path) }
+            }
+        }
+        let lisp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
+        let sites = [BAKED, BAKED_HOST, BAKED_LOAD].into_iter().chain(RESEED.iter().map(|r| (r.0, r.1)))
+            .chain(STARTUP.iter().map(|file| (*file, "")));
+        for (name, head) in sites {
+            let mut found = vec![];
+            files(&lisp, name, &mut found);
+            assert_eq!(found.len(), 1, "{name}: {found:?}");
+            assert!(std::fs::read_to_string(&found[0]).unwrap().lines().any(|line| line.starts_with(head)), "{name}: no {head}");
         }
     }
 }

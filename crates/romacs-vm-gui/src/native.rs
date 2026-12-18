@@ -4,7 +4,7 @@
 //! `make_lispy_event'), but for the keys a terminal could only send as
 //! another: Ctrl+m, Ctrl+i and Ctrl+[ are the symbol events `C-m', `C-i'
 //! and `C-[', not RET, TAB and ESC (ledger/divergences/VM2-GUI-KEYS).
-//! lisp/romacs/editing/romacs-editing.el makes an unbound one the character a terminal
+//! lisp/editing/romacs-editing.el makes an unbound one the character a terminal
 //! sent, through `function-key-map', as simple.el makes `return' RET.
 use romacs_display_protocol::px;
 use romacs_display_runtime::backend::wgpu::{

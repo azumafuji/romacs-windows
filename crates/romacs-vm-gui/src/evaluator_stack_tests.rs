@@ -3,7 +3,7 @@ use std::os::unix::process::ExitStatusExt;
 const CHILD: &str = "ROMACS_GUI_EVALUATOR_STACK_CHILD";
 const COMPLETE: &str = "romacs-evaluator-stack-workload-complete";
 /// GNU's widest real forms, byte-exact from the pinned oracle tree
-/// 45b0f7699df (our lisp/cus-start.el is edited in place and is one
+/// 45b0f7699df (our lisp/config/cus-start.el is edited in place and is one
 /// operand narrower, so it is not the fixture). Operand counts were
 /// measured by GNU 32.0.50 `read`.
 const GNU_WIDEST: [(&str, &str, usize); 2] = [

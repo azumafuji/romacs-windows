@@ -3,14 +3,16 @@
 
     lisp-loaddefs [--binary EMACS] [--check]
 
-Runs lisp/emacs-lisp/loaddefs-gen.el's `loaddefs-generate` from our tree over the directories
-lisp_layout.loaddefs_directories names (GNU's SUBDIRS_ALMOST rule, packages/ and vm/ left out),
-leaving out the files GNU's build leaves out (the preloaded ones) and the files the bundled-autoloads
-scan holds (lisp_layout.scanned_files: Romacs's runtime files, whose cookies run after loadup).
-Always in full, into lisp/loaddefs.el, the *-loaddefs.el files sources name, and theme-loaddefs.el
-from etc/themes. The files are committed, since loadup loads them before anything could make them;
-`--check` generates into a scratch copy of lisp/ and etc/themes and exits 1 naming each file that
-differs from the tree's.
+Loads our loaddefs-gen library and runs its `loaddefs-generate` over the directories
+lisp_layout.loaddefs_directories names (packages/ and vm/ left out); its
+`loaddefs-generate--file-load-name` names each library the autoloads load. It leaves out the files GNU's build leaves out, the libraries loadup.el
+preloads and ldefs-boot.el, and the files the bundled-autoloads scan holds (lisp_layout.scanned_files:
+Romacs's runtime files, whose cookies run after loadup). Our files are found by library name
+(lisp_layout.library), wherever lisp/ keeps them, never on the binary's own load-path. Always in
+full, into the loaddefs and theme-loaddefs libraries (theme-loaddefs from etc/themes) and the
+*-loaddefs.el files sources name beside themselves. The files are committed, since loadup loads them
+before anything could make them; `--check` generates into a scratch copy of lisp/ and etc/themes and
+exits 1 naming each file that differs from the tree's.
 
 The pinned GNU binary runs it (tools/lib/gnu_oracle.py, which refuses a binary that is not the
 recorded oracle), as a build tool over our sources, until Romacs runs loaddefs-gen.el; --binary
@@ -20,6 +22,7 @@ import argparse
 import filecmp
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,12 +34,51 @@ sys.path.insert(0, str(ROOT / 'tools/lib'))
 import lisp_layout  # noqa: E402
 
 GENERATE = '''(let* ((lisp-directory (file-name-as-directory {lisp}))
-       (default-directory lisp-directory))
-  (require 'loaddefs-gen)
-  (loaddefs-generate (list {dirs}) (expand-file-name "loaddefs.el")
-                     (append (loaddefs-generate--excluded-files) (list {scanned})) nil t t)
+       (default-directory lisp-directory)
+       (load-path (append load-path (list {path} {themes}))))
+  (load {generator} nil t t)
+  (loaddefs-generate (list {dirs}) {output} (list {excluded}) nil t t)
   (let ((lisp-mode-autoload-regexp "^;;;###\\\\(\\\\(noexist\\\\)-\\\\)?\\\\(theme-autoload\\\\)"))
-    (loaddefs-generate (expand-file-name "../etc/themes/") (expand-file-name "theme-loaddefs.el") nil nil nil t)))'''
+    (loaddefs-generate {themes} {theme_output} nil nil nil t)))'''
+
+
+def preloaded(loadup: str) -> list[str]:
+    """The libraries LOADUP, loadup.el's text, preloads, read as GNU's build reads them: each
+    `(load "NAME")` that starts a line, but site- files, by library name."""
+    return [lisp_layout.library_name(name) for name in re.findall(r'^\(load "([^"]+)"', loadup, re.M)
+            if not name.startswith('site-')]
+
+
+def excluded(loadup: str, find) -> list[Path]:
+    """The files loaddefs.el leaves out as GNU's build does: the libraries LOADUP (loadup.el's text)
+    preloads, each of which the tree must have, and ldefs-boot.el when it keeps one. FIND gives
+    a library's file by name, raising LookupError."""
+    try:
+        boot = [find('ldefs-boot')]
+    except LookupError:
+        boot = []
+    return [*map(find, preloaded(loadup)), *boot]
+
+
+def quoted(*paths) -> str:
+    """PATHS as Lisp strings, separated by spaces."""
+    return ' '.join(json.dumps(str(p)) for p in paths)
+
+
+def source(root: Path) -> str:
+    """The Lisp the pinned binary evaluates to generate ROOT's loaddefs files: our libraries by name,
+    or a refusal naming the one the tree lacks or has twice."""
+    def find(name):
+        return Path(root) / lisp_layout.library(root, name)
+    try:
+        skip = [*excluded(find('loadup').read_text(), find), *lisp_layout.scanned_files(root)]
+        return GENERATE.format(lisp=quoted(root / 'lisp'), generator=quoted(find('loaddefs-gen')),
+                               path=quoted(*lisp_layout.load_path(root)),
+                               dirs=quoted(*lisp_layout.loaddefs_directories(root)), output=quoted(find('loaddefs')),
+                               excluded=quoted(*skip), themes=quoted(f'{root / "etc/themes"}/'),
+                               theme_output=quoted(find('theme-loaddefs')))
+    except LookupError as error:
+        raise SystemExit(f'lisp-loaddefs: {error}') from None
 
 
 def generated(lisp: Path) -> list[Path]:
@@ -46,17 +88,13 @@ def generated(lisp: Path) -> list[Path]:
 
 def run(binary: str, root: Path) -> None:
     """Generate under ROOT (a checkout or a copy of one) with a private HOME and XDG."""
-    lisp = root / 'lisp'
-    dirs = ' '.join(json.dumps(str(d)) for d in lisp_layout.loaddefs_directories(root))
-    # Romacs's own runtime files keep their autoloads in the bundled scan, which runs after loadup.
-    scanned = ' '.join(json.dumps(str(p)) for p in lisp_layout.scanned_files(root))
+    generate = source(root)
     with tempfile.TemporaryDirectory(prefix='lisp-loaddefs-') as home:
         env = {k: os.environ[k] for k in ('PATH',) if k in os.environ}
         env.update(HOME=home, TMPDIR=home, LANG='C.UTF-8', LC_ALL='C.UTF-8',
                    **{k: str(Path(home) / k.lower()) for k in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME',
                                                                 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR')})
-        source = GENERATE.format(lisp=json.dumps(str(lisp)), dirs=dirs, scanned=scanned)
-        done = subprocess.run([binary, '-Q', '--batch', '--eval', source], env=env, stdin=subprocess.DEVNULL,
+        done = subprocess.run([binary, '-Q', '--batch', '--eval', generate], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True)
     if done.returncode:
         raise SystemExit(f'lisp-loaddefs: {binary} exited {done.returncode}:\n{done.stderr[-2000:]}')

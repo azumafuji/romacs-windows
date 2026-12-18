@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
-;; lisp/romacs/session/romacs-gui-command-line.el, in batch: the buffers
+;; lisp/session/romacs-gui-command-line.el, in batch: the buffers
 ;; `romacs-gui-loadup-command-line-1' shows and what it returns, the
 ;; startup hooks and frame settings, the startup screen's buffer and
 ;; window.  The GUI's whole start: the startup, world and layout_journey
@@ -12,7 +12,7 @@
 (require 'cl-lib)
 (require 'romacs-gui-command-line)
 
-;; lisp/romacs/session/romacs-startup.el's, which a batch session does not load.
+;; lisp/session/romacs-startup.el's, which a batch session does not load.
 (defvar romacs-gui-displayable-buffers nil)
 
 (defmacro romacs-gui-command-line-tests--with (&rest body)

@@ -1,4 +1,4 @@
-//! Message toasts (lisp/romacs/ui/romacs-layer.el) across commands on the real
+//! Message toasts (lisp/ui/romacs-layer.el) across commands on the real
 //! --loadup chain with a window system, keys read by the Lisp command loop
 //! as the GUI reads them (`Presentation::host_command`): a command that
 //! leaves the shown message again (eldoc's pre-command refresh) keeps its

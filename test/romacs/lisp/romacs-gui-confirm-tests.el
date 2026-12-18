@@ -2,13 +2,13 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
-;; lisp/romacs/session/romacs-startup.el's `romacs-gui-confirm', in batch, which
+;; lisp/session/romacs-startup.el's `romacs-gui-confirm', in batch, which
 ;; does not load that file on its own.
 
 (require 'ert)
 (require 'cl-lib)
 (require 'romacs-popup)
-(load (expand-file-name "../../../lisp/romacs/session/romacs-startup.el"
+(load (expand-file-name "../../../lisp/session/romacs-startup.el"
                         (file-name-directory (or load-file-name buffer-file-name)))
       nil t)
 

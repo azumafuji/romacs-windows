@@ -1,4 +1,4 @@
-//! Document primitives (lisp/romacs/documents/documents.el): view requests sent to
+//! Document primitives (lisp/documents/documents.el): view requests sent to
 //! the display, and questions asked of the document engine
 //! (`crate::document_host`). Lisp's values are checked and turned into the
 //! protocol's here; answers come back as plain lists.

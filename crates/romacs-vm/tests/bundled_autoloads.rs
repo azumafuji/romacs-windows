@@ -1,4 +1,4 @@
-//! The bundled packages' autoloads (lisp/romacs/session/romacs-bundled-autoloads.el,
+//! The bundled packages' autoloads (lisp/session/romacs-bundled-autoloads.el,
 //! which scans Romacs's own files and the bundled packages as it loads) in the
 //! GNU world the package ERT runner boots: each command is an autoload until
 //! it is called, and calling it loads the package's own file from its
@@ -58,16 +58,16 @@ fn a_world_build_records_what_the_bundled_scan_reads() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let mut vm = gnu_ert_vm::bootstrapped();
     host::enter_build(Pinned { clock: UNIX_EPOCH, pid: 4242, seed: [1, 2, 3, 4] });
-    let loaded = vm.load_file(&root.join("lisp/romacs/session/romacs-bundled-autoloads.el"));
+    let loaded = vm.load_file(&root.join("lisp/session/romacs-bundled-autoloads.el"));
     let trace = host::leave_build().expect("a build was recording");
     loaded.unwrap();
     let records = trace["records"].as_array().unwrap();
     let recorded = |kind: &str, path: &Path| records.iter().any(|r| r["kind"] == kind && r["path"] == json!(path.to_string_lossy()));
-    for dir in ["lisp", "lisp/emacs-lisp", "lisp/romacs/agents", "lisp/packages/gnosis", "lisp/packages/goto-chg"] {
+    for dir in ["lisp", "lisp/elisp", "lisp/agents", "lisp/packages/gnosis", "lisp/packages/goto-chg"] {
         assert!(recorded("dir-list", &root.join(dir)), "{dir} is listed");
     }
     for file in ["lisp/bundled.json", "lisp/packages/goto-chg/goto-chg.el", "lisp/packages/gnosis/gnosis-dashboard.el",
-                 "lisp/romacs/agents/romacs-attach.el"] {
+                 "lisp/agents/romacs-attach.el"] {
         assert!(recorded("file-read", &root.join(file)), "{file} is read");
     }
     assert_eq!(trace["uncaptured"], json!([]));
@@ -94,7 +94,7 @@ fn the_scan_yields_the_forms_loaddefs_generate_writes() {
         std::fs::write(dir.join(name), text).unwrap();
     }
     let mut vm = gnu_ert_vm::bootstrapped();
-    vm.load_file(&root.join("lisp/romacs/session/romacs-bundled-autoloads.el")).unwrap();
+    vm.load_file(&root.join("lisp/session/romacs-bundled-autoloads.el")).unwrap();
     let dir_name = format!("{:?}", dir.to_string_lossy());
     let found = query(&mut vm, &format!("(let* ((dir {dir_name}) (output (expand-file-name \"=loaddefs.el\" dir)))
         (loaddefs-generate dir output nil nil nil t)
@@ -120,7 +120,7 @@ fn the_scan_yields_the_forms_loaddefs_generate_writes() {
 fn the_scan_holds_what_lisp_layout_says_it_does() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let mut vm = gnu_ert_vm::bootstrapped();
-    vm.load_file(&root.join("lisp/romacs/session/romacs-bundled-autoloads.el")).unwrap();
+    vm.load_file(&root.join("lisp/session/romacs-bundled-autoloads.el")).unwrap();
     let listed = query(&mut vm, &format!("(mapconcat #'identity (sort (apply #'append (mapcar #'cdr (romacs-bundled-autoloads--scan {:?}))) #'string<) \" \")",
         root.to_string_lossy()));
     let scanned: Vec<String> = serde_json::from_str::<String>(&listed).unwrap().split(' ').map(str::to_owned).collect();
@@ -129,7 +129,7 @@ fn the_scan_holds_what_lisp_layout_says_it_does() {
               print('\\n'.join(sorted(str(p) for p in lisp_layout.scanned_files(Path(sys.argv[1])))))")
         .arg(&root).output().unwrap();
     assert!(python.status.success(), "{}", String::from_utf8_lossy(&python.stderr));
-    let own = root.join("lisp/romacs/session/romacs-bundled-autoloads.el").to_string_lossy().into_owned();
+    let own = root.join("lisp/session/romacs-bundled-autoloads.el").to_string_lossy().into_owned();
     let mut expected: Vec<String> = String::from_utf8(python.stdout).unwrap().lines()
         .filter(|line| *line != own).map(str::to_owned).collect();
     expected.sort();

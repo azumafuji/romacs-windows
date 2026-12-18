@@ -123,7 +123,7 @@ fn a_gui_world_serves_a_session_however_it_was_started() {
 }
 
 /// A `--batch` session's world holds the stock theme the chain enables
-/// (lisp/romacs/ui/themes/romacs-theme.el `romacs-theme-start`): the session that prepares
+/// (lisp/ui/themes/romacs-theme.el `romacs-theme-start`): the session that prepares
 /// it and one restored from it both start in `default`. The first says why
 /// it booted from source under `ROMACS_DIAGNOSTICS=1`; the second says nothing.
 #[test]
@@ -324,7 +324,7 @@ fn a_world_built_over_broken_lisp_says_which_file_and_line() {
         let linked = std::process::Command::new("cp").arg("-as").arg(checkout.join(dir)).arg(tree.join(dir)).status().unwrap();
         assert!(linked.success(), "a tree of links to the checkout's {dir}");
     }
-    let popup = tree.join("lisp/romacs/ui/romacs-popup.el");
+    let popup = tree.join("lisp/ui/romacs-popup.el");
     let text = std::fs::read_to_string(&popup).unwrap();
     std::fs::remove_file(&popup).unwrap();
     std::fs::write(&popup, format!("{text}\n(error \"broken on purpose\")\n")).unwrap();
@@ -340,7 +340,7 @@ fn a_world_built_over_broken_lisp_says_which_file_and_line() {
     let prepared = prepared.unwrap_or_else(|| panic!("no prepared GUI world: {said}"));
     let errors = prepared["lisp_errors"].as_array().unwrap_or_else(|| panic!("{prepared}"));
     assert_eq!(errors.len(), 1, "{prepared}");
-    let named = tree.canonicalize().unwrap().join("lisp/romacs/ui/romacs-popup.el");
+    let named = tree.canonicalize().unwrap().join("lisp/ui/romacs-popup.el");
     assert_eq!(errors[0]["file"], named.to_string_lossy().as_ref(), "{prepared}");
     assert!(errors[0]["line"].as_u64().is_some_and(|line| line > 1), "{prepared}");
     let _ = std::fs::remove_dir_all(&home);

@@ -5,8 +5,8 @@
 ;; - lisp/org/org-list.el, org-table.el, org-agenda.el
 ;; - lisp/packages/gnosis/gnosis-dashboard-{table,core,themata}.el,
 ;;   gnosis-export-import.el, gnosis-agent.el
-;; - lisp/vc/ediff-diff.el
-;; - lisp/eshell/em-cmpl.el, em-ls.el
+;; - lisp/vc/ediff/ediff-diff.el
+;; - lisp/terminal/eshell/em-cmpl.el, em-ls.el
 
 ;;; Code:
 

@@ -36,7 +36,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from parity_live import ROMACS_DEFAULTS_OFF, ROOT, lisp_copy, lisp_string
+import parity_live
+from parity_live import ROMACS_DEFAULTS_OFF, ROOT, lisp_copy, lisp_layout, lisp_string
 
 CONFIG_ENV = 'ROMACS_BENCH_PROFILE'
 PROFILES = ('stock', 'init')
@@ -111,10 +112,7 @@ GNU_COMPLETION_STYLES = '''(setq completion-styles '(basic partial-completion em
 def gnu_settings():
     """The settings Romacs's --loadup makes before the user's init, for
     GNU's init, as the parity harnesses' GNU takes them."""
-    return ('(menu-bar-mode -1) (tool-bar-mode -1) (scroll-bar-mode -1)\n'
-            '(setq scroll-conservatively 101)\n'
-            f'(load {lisp_string(str(ROOT / "lisp/romacs/completion/romacs-completion-defaults.el"))} nil t)\n'
-            + GNU_COMPLETION_STYLES)
+    return parity_live.gnu_setup() + GNU_COMPLETION_STYLES
 
 
 GNU_COMPLETION_UI = GNU_COMPLETION_STYLES + '''(romacs-complete-mode -1)
@@ -143,8 +141,8 @@ def init_source(engine, lisp, port_file, token, profile, config):
 {f"(setq load-path (cons {lisp_string(str(lisp))} load-path))" if real else ""}
 {setup}(setq inhibit-startup-screen t)
 {blocks}
-(load {lisp_string(str(ROOT / 'lisp/romacs/agents/romacs-mcp.el'))} nil t)
-(load {lisp_string(str(ROOT / 'lisp/romacs/agents/romacs-mcp-session.el'))} nil t)
+(load {lisp_string(str(lisp_layout.library(ROOT, 'romacs-mcp')))} nil t)
+(load {lisp_string(str(lisp_layout.library(ROOT, 'romacs-mcp-session')))} nil t)
 (romacs-mcp-enable-session-tools)
 (cd "~/")
 ;; The endpoint starts here, not from `emacs-startup-hook': a session whose

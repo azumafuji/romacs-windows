@@ -69,7 +69,7 @@ In a unibyte buffer, leave POSITIONS unchanged."
 prepare_to_modify_buffer_1 does on its first change.  An indirect
 buffer's edit locks its base's file (insdel.c:2160).  So does any edit
 of a modified buffer whose base has a local `warm-restart-lock-pending'
-\(lisp/romacs/session/restart/warm-restart.el), until a lock-file returns:
+\(lisp/session/restart/warm-restart.el), until a lock-file returns:
 a refusal refuses this edit and the next one asks again."
   (let ((base (or (buffer-base-buffer) (current-buffer))))
     (if (and (or (not (buffer-modified-p)) (local-variable-p 'warm-restart-lock-pending base))

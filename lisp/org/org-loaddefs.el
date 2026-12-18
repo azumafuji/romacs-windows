@@ -7,7 +7,7 @@
 
 
 
-;;; Generated autoloads from ob-core.el
+;;; Generated autoloads from babel/ob-core.el
 
 (autoload 'org-babel-execute-safely-maybe "ob-core"
 "Maybe `org-babel-execute-maybe'.
@@ -199,7 +199,7 @@ With optional prefix argument ARG, jump backward ARG many source blocks.
 "Mark current source block." t)
 
 
-;;; Generated autoloads from ob-lob.el
+;;; Generated autoloads from babel/ob-lob.el
 
 (autoload 'org-babel-lob-execute-maybe "ob-lob"
 "Execute a Library of Babel source block, if appropriate.
@@ -228,7 +228,7 @@ see.
 (fn &optional DATUM NO-EVAL)")
 
 
-;;; Generated autoloads from ob-tangle.el
+;;; Generated autoloads from babel/ob-tangle.el
 
 (autoload 'org-babel-tangle-file "ob-tangle"
 "Extract the bodies of source code blocks in FILE.
@@ -2205,7 +2205,7 @@ using three \\[universal-argument] prefix arguments.
 (fn &optional OPT)" t)
 
 
-;;; Generated autoloads from ox.el
+;;; Generated autoloads from export/ox.el
 
 (autoload 'org-export-get-backend "ox"
 "Return export backend named after NAME.
@@ -2416,7 +2416,7 @@ When ARG is `\\[universal-argument] \\[universal-argument]', display the asynchr
 (fn &optional ARG)" t)
 
 
-;;; Generated autoloads from ox-ascii.el
+;;; Generated autoloads from export/ox-ascii.el
 
 (autoload 'org-ascii-convert-region-to-ascii "ox-ascii"
 "Assume region has Org syntax, and convert it to plain ASCII." t)
@@ -2514,7 +2514,7 @@ Return output file name.
 (fn PLIST FILENAME PUB-DIR)")
 
 
-;;; Generated autoloads from ox-beamer.el
+;;; Generated autoloads from export/ox-beamer.el
 
 (autoload 'org-beamer-mode "ox-beamer"
 "Support for editing Beamer oriented Org mode files.
@@ -2653,7 +2653,7 @@ Return output file name.
 (fn PLIST FILENAME PUB-DIR)")
 
 
-;;; Generated autoloads from ox-html.el
+;;; Generated autoloads from export/ox-html.el
 
 (put 'org-html-head-include-default-style 'safe-local-variable 'booleanp)
 (put 'org-html-head 'safe-local-variable 'stringp)
@@ -2749,7 +2749,7 @@ Return output file name.
 (fn PLIST FILENAME PUB-DIR)")
 
 
-;;; Generated autoloads from ox-icalendar.el
+;;; Generated autoloads from export/ox-icalendar.el
 
 (autoload 'org-icalendar-export-to-ics "ox-icalendar"
 "Export current buffer to an iCalendar file.
@@ -2795,7 +2795,7 @@ The file is stored under the name chosen in
 (fn &optional ASYNC)" t)
 
 
-;;; Generated autoloads from ox-latex.el
+;;; Generated autoloads from export/ox-latex.el
 
 (autoload 'org-latex-make-preamble "ox-latex"
 "Return a formatted LaTeX preamble.
@@ -2921,7 +2921,7 @@ Return output file name.
 (fn PLIST FILENAME PUB-DIR)")
 
 
-;;; Generated autoloads from ox-md.el
+;;; Generated autoloads from export/ox-md.el
 
 (autoload 'org-md-export-as-markdown "ox-md"
 "Export current buffer to a Markdown buffer.
@@ -2986,7 +2986,7 @@ Return output file name.
 (fn PLIST FILENAME PUB-DIR)")
 
 
-;;; Generated autoloads from ox-odt.el
+;;; Generated autoloads from export/ox-odt.el
 
 (put 'org-odt-preferred-output-format 'safe-local-variable 'stringp)
 (autoload 'org-odt-export-as-odf "ox-odt"
@@ -3040,7 +3040,7 @@ is non-nil then the newly converted file is opened using
 (fn &optional IN-FILE OUT-FMT OPEN)" t)
 
 
-;;; Generated autoloads from ox-org.el
+;;; Generated autoloads from export/ox-org.el
 
 (autoload 'org-org-export-as-org "ox-org"
 "Export current buffer to an Org buffer.
@@ -3114,7 +3114,7 @@ Return output file name.
 (fn PLIST FILENAME PUB-DIR)")
 
 
-;;; Generated autoloads from ox-publish.el
+;;; Generated autoloads from export/ox-publish.el
 
 (defalias 'org-publish-project 'org-publish)
 (autoload 'org-publish "ox-publish"
@@ -3151,7 +3151,7 @@ the project.
 (fn &optional FORCE ASYNC)" t)
 
 
-;;; Generated autoloads from ox-texinfo.el
+;;; Generated autoloads from export/ox-texinfo.el
 
 (autoload 'org-texinfo-export-to-texinfo "ox-texinfo"
 "Export current buffer to a Texinfo file.

@@ -7,7 +7,7 @@
 ;;; Commentary:
 
 ;; What a review draws only under Romacs, in its in-buffer UI kit
-;; (lisp/romacs/ui/romacs-ui.el): gnosis.el requires it there, and nowhere else,
+;; (lisp/ui/romacs-ui.el): gnosis.el requires it there, and nowhere else,
 ;; so GNU Emacs keeps the classic review text.
 
 ;;; Code:

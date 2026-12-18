@@ -1,14 +1,17 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 // generate-new-buffer is GNU Lisp, not a native VM primitive. Load its real
 // definition before replaying the inherited marker corpus.
 fn prepared_vm() -> Vm {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
-    vm.set_load_path(&[root.clone(), root.join("emacs-lisp")]).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
     vm.install_lisp_prelude().unwrap();
-    for name in ["emacs-lisp/debug-early", "emacs-lisp/byte-run", "emacs-lisp/backquote", "subr"] {
-        vm.load_file(&root.join(format!("{name}.el"))).unwrap();
+    for name in ["debug-early", "byte-run", "backquote", "subr"] {
+        vm.load_file(&library(&root, &format!("{name}.el"))).unwrap();
     }
     // These fixtures contain no subprocesses; isolate marker lifetime from
     // GNU's unrelated process query hook (the process substrate is absent).

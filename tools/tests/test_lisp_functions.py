@@ -122,6 +122,14 @@ class ScopeTest(unittest.TestCase):
             ['lisp/romacs/agents/a.el', 'lisp/romacs/ui/b.el', 'lisp/romacs/ui/themes/c.el', 'lisp/org/org-ours.el'],
         )
 
+    def test_own_lisp_in_a_mixed_directory_is_what_the_manifest_lists(self):
+        mixed = {'directories': ['ui', 'net'], 'off_path': ['vm'], 'packages': 'packages',
+                 'runtime': ['lisp/ui/warm.el'], 'owned': ['lisp/net/ours.el'], 'files': ['lisp/net/romacs-borrowed.el']}
+        cases = ['lisp/ui/warm.el', 'lisp/ui/romacs-x.el', 'lisp/net/ours.el', 'lisp/vm/y.el', 'lisp/ui/inherited.el',
+                 'lisp/net/romacs-borrowed.el', 'lisp/packages/p/romacs-p.el']
+        self.assertEqual([p for p in cases if lf.own(mixed, p)],
+                         ['lisp/ui/warm.el', 'lisp/ui/romacs-x.el', 'lisp/net/ours.el', 'lisp/vm/y.el'])
+
     def test_a_name_defined_twice_is_kept_twice(self):
         found, errors = lf.census(LAYOUT, [('lisp/ui/a.el', '(defun f () 1)\n'), ('lisp/vm/b.el', '(defun f () 2)\n'),
                                            ('lisp/ui/c.el', '(defun g (')])

@@ -109,17 +109,14 @@ def init_source(engine, root, lisp):
     # their directories on `load-path' and the same bundled autoloads
     # Romacs's --loadup loads, whose libraries need Romacs's directories
     # too.  gnosis and keymap-popup come byte-compiled.
-    bundled = [lisp] + [d for d in lisp_layout.romacs_load_path(ROOT) if d.name not in ('gnosis', 'keymap-popup')]
+    # After GNU's own directories, so GNU still runs its own Lisp.
+    bundled = [d for d in lisp_layout.load_path(ROOT) if d != ROOT / 'lisp' and d.name not in ('gnosis', 'keymap-popup')]
     load = '' if lisp is None else (
-        f'(setq load-path (append (list {" ".join(lisp_string(str(d)) for d in bundled[:1])}) load-path'
-        f' (list {" ".join(lisp_string(str(d)) for d in bundled[1:])})))\n'
-        f'(load {lisp_string(str(ROOT / "lisp/romacs/session/romacs-bundled-autoloads.el"))} nil t)\n')
-    # GNU takes the settings Romacs's --loadup makes before the user's init:
-    # its completion defaults (the same file), its scroll-conservatively
-    # (romacs-startup.el) and no GUI chrome Romacs lacks.
-    gnu_setup = ('(menu-bar-mode -1) (tool-bar-mode -1) (scroll-bar-mode -1)\n'
-                 '(setq scroll-conservatively 101)\n'
-                 f'(load {lisp_string(str(ROOT / "lisp/romacs/completion/romacs-completion-defaults.el"))} nil t)\n') if engine == 'gnu' else ''
+        f'(setq load-path (append (list {lisp_string(str(lisp))}) load-path'
+        f' (list {" ".join(lisp_string(str(d)) for d in bundled)})))\n'
+        f'(load {lisp_string(str(lisp_layout.library(ROOT, "romacs-bundled-autoloads")))} nil t)\n')
+    # GNU takes the settings Romacs's --loadup makes before the user's init.
+    gnu_setup = parity_live.gnu_setup() if engine == 'gnu' else ''
     return f''';; -*- lexical-binding: t -*-
 {load}{gnu_setup}{parity_live.GNU_COMPLETION}(setq inhibit-startup-screen t initial-scratch-message nil)
 (setq gnosis-dir {lisp_string(str(root / 'gnosis') + '/')})
@@ -159,7 +156,7 @@ def gnu_lisp(base):
     """gnosis and keymap-popup (with romacs-grid, its layout) byte-compiled
     by the pinned GNU, as a GNU user runs them; cached by source hash."""
     sources = (sorted((ROOT / 'lisp/packages/gnosis').glob('*.el'))
-               + [ROOT / 'lisp/romacs/ui/romacs-grid.el', ROOT / 'lisp/packages/keymap-popup/keymap-popup.el'])
+               + [lisp_layout.library(ROOT, 'romacs-grid'), lisp_layout.library(ROOT, 'keymap-popup')])
     return lisp_copy(base, 'gnu-gnosis', sources, True)
 
 

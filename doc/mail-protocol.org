@@ -25,7 +25,7 @@ service, NDJSON).
 * Framing
 
 One JSON object a line, JSON-RPC 2.0 shapes, as
-=lisp/romacs/agents/romacs-agent-rpc.el= frames them.  The longest line is
+=lisp/agents/romacs-agent-rpc.el= frames them.  The longest line is
 1 MiB; bodies larger than that travel as a file path.
 
 - First line, from the daemon on accept:
@@ -43,7 +43,7 @@ One JSON object a line, JSON-RPC 2.0 shapes, as
 * Lists come from SQLite, not the socket
 
 =search= compiles a query and answers SQL; Lisp pages the rows itself with
-=romacs-rows-sql= (=lisp/romacs/ui/romacs-rows.el=) on its own read-only connection
+=romacs-rows-sql= (=lisp/ui/romacs-rows.el=) on its own read-only connection
 to =index=.  The index is in WAL mode, so Lisp reads while the daemon
 writes.  Lisp passes =from=, =where= and =args= on unchanged and never
 builds SQL itself.

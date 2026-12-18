@@ -255,7 +255,7 @@ fn load_corpus_patterns() -> Vec<String> {
             if let Some(q) = first_lisp_string(line) && !q.is_empty() && q.len() <= 64 { pats.push(q); }
         }
     }
-    for rel in ["lisp/emacs-lisp/lisp-mode.el", "lisp/org/org.el", "lisp/progmodes/python.el", "lisp/simple.el"] {
+    for rel in ["lisp/languages/lisp-mode.el", "lisp/org/org.el", "lisp/languages/python.el", "lisp/editing/simple.el"] {
         if let Ok(src) = std::fs::read_to_string(root.join(rel)) {
             pats.extend(src.lines().map(str::trim)
                 .filter(|t| t.starts_with("(\"") || t.contains("re-search-forward \"") || t.contains("looking-at \""))

@@ -3,7 +3,7 @@
 //! of sysdep.c's Darwin branch in its order (`ttname` only with a
 //! controlling terminal, which a test may lack), this VM's own record, and a
 //! child's, which a live session's checkpoint relies on to tell it alive
-//! (lisp/romacs/session/restart/romacs-checkpoint.el `romacs-checkpoint--proc-info`).
+//! (lisp/session/restart/romacs-checkpoint.el `romacs-checkpoint--proc-info`).
 #![cfg(target_os = "macos")]
 use romacs_vm::Vm;
 

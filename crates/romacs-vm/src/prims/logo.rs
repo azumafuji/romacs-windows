@@ -1,6 +1,6 @@
 //! Frames the romacs-logo crate draws, for Lisp's still frames:
 //! `romacs--logo-frame`, the Romacs mark and wordmark in braille cells
-//! (lisp/romacs/ui/romacs-landing.el).
+//! (lisp/ui/romacs-landing.el).
 use super::leaf_scalars::number;
 use super::{Fault, Value};
 

@@ -1,6 +1,9 @@
 //! Strict source-only thunk bootstrap: every dependency must finish in a fresh VM.
 //! GNU's Lisp owns the macros; native Custom/faces are deliberately not replaced.
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 use std::{
     io::Write,
     path::PathBuf,
@@ -45,17 +48,17 @@ fn real_thunk_bootstrap_completes_without_custom_or_failed_prefix_reuse() {
     // Pin the ordinary CLI-sized stack rather than hiding dispatch retention
     // behind a larger test-thread stack. Stack/depth limits remain unchanged.
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut vm = Vm::new();
         vm.record_load_steps(true);
         vm.install_lisp_prelude().unwrap();
-        vm.set_load_path(&[root.clone(), root.join("emacs-lisp")]).unwrap();
+        vm.set_load_path(&load_path(&root)).unwrap();
         for name in [
-            "emacs-lisp/debug-early", "emacs-lisp/byte-run", "emacs-lisp/backquote",
-            "subr", "keymap", "emacs-lisp/pcase", "emacs-lisp/gv", "emacs-lisp/inline",
-            "bindings", "emacs-lisp/easy-mmode", "emacs-lisp/thunk",
+            "debug-early", "byte-run", "backquote",
+            "subr", "keymap", "pcase", "gv", "inline",
+            "bindings", "easy-mmode", "thunk",
         ] {
-            let result = vm.load_file(&root.join(format!("{name}.el"))).map(|_| ());
+            let result = vm.load_file(&library(&root, &format!("{name}.el"))).map(|_| ());
             assert!(result.is_ok(), "STRICT_THUNK_OWNER_MUST_COMPLETE {name}: {result:?}");
         }
         assert_eq!(vm.eval_source("(list (featurep 'cl-lib) (featurep 'thunk) (featurep 'custom) (car (symbol-function 'thunk-delay)))").unwrap().display().unwrap(), "(t t nil macro)");

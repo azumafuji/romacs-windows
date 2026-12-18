@@ -1,5 +1,5 @@
 //! Document views and the document engine (Romacs only), over
-//! `prim/leaf/document.rs`. lisp/romacs/documents/documents.el is what uses them.
+//! `prim/leaf/document.rs`. lisp/documents/documents.el is what uses them.
 use super::Value;
 use romacs_display_protocol::document::DocumentChange;
 

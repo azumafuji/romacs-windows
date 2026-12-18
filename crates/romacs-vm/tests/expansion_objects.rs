@@ -18,6 +18,9 @@
 //!   (funcall (car (eval-when-compile (list (lambda () 9)))))      => 9
 use romacs_vm::Vm;
 use std::path::PathBuf;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 include!("support/eval_ok.rs");
 use self::eval as shown;
 
@@ -199,17 +202,17 @@ fn macroexp_el_loads_past_its_eval_when_compile_add_hook_form() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
-    vm.load_file(&root.join("lisp/emacs-lisp/byte-run.el")).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
+    vm.load_file(&library(&root, "byte-run.el")).unwrap();
     // subr.el stops at its own frontier (pinned in bootstrap_descriptors.rs).
     // Since Phase 0 restored GNU's subr.el that frontier (form 139, the radix
     // reader gap G1) comes BEFORE `add-hook` (subr.el:2295), which is all
     // macroexp.el's eval-when-compile form needs. This test protects the
     // closure-in-quoted-expansion representation, not subr's frontier, so it
-    // loads GNU's own `add-hook` defun, verbatim from lisp/subr.el, through the
+    // loads GNU's own `add-hook` defun, verbatim from lisp/elisp/subr.el, through the
     // loader (lazy body, as GNU defines it) instead of depending on the frontier.
-    let _ = vm.load_file(&root.join("lisp/subr.el"));
-    let subr = std::fs::read_to_string(root.join("lisp/subr.el")).unwrap();
+    let _ = vm.load_file(&library(&root, "subr.el"));
+    let subr = std::fs::read_to_string(library(&root, "subr.el")).unwrap();
     let start = subr.find("\n(defun add-hook (hook function &optional depth local)\n").expect("GNU add-hook") + 1;
     let end = start + subr[start..].find("\n(defun remove-hook ").expect("GNU remove-hook follows add-hook");
     let add_hook = std::env::temp_dir().join(format!("gnu-add-hook-{}.el", std::process::id()));
@@ -217,7 +220,7 @@ fn macroexp_el_loads_past_its_eval_when_compile_add_hook_form() {
     let loaded = vm.load_file(&add_hook);
     let _ = std::fs::remove_file(&add_hook);
     loaded.unwrap();
-    let path = root.join("lisp/emacs-lisp/macroexp.el").canonicalize().unwrap();
+    let path = library(&root, "macroexp.el").canonicalize().unwrap();
     let result = vm.load_file(&path).map(|_| ());
     let report = vm.load_report();
     // The form's line, found by its text: the file's edits move it.

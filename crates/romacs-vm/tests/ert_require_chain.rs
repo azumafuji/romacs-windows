@@ -1,20 +1,23 @@
 use romacs_vm::Vm;
 use std::path::{Path, PathBuf};
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 #[test]
 fn ordered_real_ert_dependency_frontier() {
     // VM2-BCALL1: the source call in easy-mmode.el names the missing
     // macro before evaluating its emacs-lisp-docstring-fill-column argument.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
     vm.record_load_steps(true);
-    vm.set_load_path(&[root.clone(), root.join("emacs-lisp")])
+    vm.set_load_path(&load_path(&root))
         .unwrap();
     vm.install_lisp_prelude().unwrap();
     load_dependencies(&mut vm, &root);
     assert_eq!(vm.eval_source("(list (featurep 'pcase) (featurep 'gv) (featurep 'easy-mmode) (car (symbol-function 'define-minor-mode)))").unwrap().display().unwrap(), "(t t t macro)");
     let error = vm
-        .load_file(&root.join("emacs-lisp/cl-lib.el"))
+        .load_file(&library(&root, "cl-lib.el"))
         .unwrap_err();
     assert!(
         error.contains(" form 95: ") && error.ends_with("(void-function bound-and-true-p)"),
@@ -25,25 +28,25 @@ fn ordered_real_ert_dependency_frontier() {
         .find(|s| s["file"].as_str().unwrap().ends_with("/cl-lib.el") && s["status"] == "error").unwrap();
     assert!(failed["source"].as_str().unwrap().starts_with("(define-minor-mode cl-old-struct-compat-mode"), "ORDERED_CL_LIB_FRONTIER: {failed}");
     // A separate dependency diagnosis, not permission to resume this failed chain.
-    let bindings = vm.load_file(&root.join("bindings.el"));
+    let bindings = vm.load_file(&library(&root, "bindings.el"));
     assert!(bindings.is_ok(), "ORDERED_BINDINGS_COMPLETE: {bindings:?}");
     assert_eq!(vm.eval_source("(fboundp 'bound-and-true-p)").unwrap().display().unwrap(), "t");
 }
 
 fn load_dependencies(vm: &mut Vm, root: &Path) {
     for (name, count) in [
-        ("emacs-lisp/debug-early", 6),
-        ("emacs-lisp/byte-run", 56),
-        ("emacs-lisp/backquote", 16),
+        ("debug-early", 6),
+        ("byte-run", 56),
+        ("backquote", 16),
         ("subr", 526),
         ("keymap", 25),
-        ("emacs-lisp/pcase", 53),
-        ("emacs-lisp/gv", 176),
-        ("emacs-lisp/inline", 22),
+        ("pcase", 53),
+        ("gv", 176),
+        ("inline", 22),
         ("custom", 92),
-        ("emacs-lisp/easy-mmode", 18),
+        ("easy-mmode", 18),
     ] {
-        let file = root.join(format!("{name}.el"));
+        let file = library(root, &format!("{name}.el"));
         vm.load_file(&file)
             .unwrap_or_else(|e| panic!("ORDERED_LOAD {name}: {e}"));
         let report = vm.load_report();

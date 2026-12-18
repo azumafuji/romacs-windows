@@ -161,11 +161,11 @@ def session(engine, binary, theme, args, out):
         (config / 'rc.xml').write_text(live.RC_XML)
         src = root / 'src'
         src.mkdir()
-        for name in ('romacs/session/romacs-defaults.el', 'romacs/ui/themes/romacs-theme.el',
-                     'romacs/compat/romacs-frame.el', 'romacs/ui/romacs-chrome.el'):
-            shutil.copy(ROOT / 'lisp' / name, src / Path(name).name)
-        diff = subprocess.run(['git', '-C', str(ROOT), 'log', '-1', '-p', '--format=', '--', 'lisp/romacs/ui/themes/romacs-theme.el'],
-                              capture_output=True, text=True).stdout or ';; no diff\n'
+        for name in ('romacs-defaults', 'romacs-theme', 'romacs-frame', 'romacs-chrome'):
+            shutil.copy(lisp_layout.library(ROOT, name), src / f'{name}.el')
+        theme_file = lisp_layout.library(ROOT, 'romacs-theme').relative_to(ROOT)
+        diff = subprocess.run(['git', '-C', str(ROOT), 'log', '-1', '-p', '--follow', '--diff-filter=M', '--format=',
+                               '--', str(theme_file)], capture_output=True, text=True).stdout or ';; no diff\n'
         (root / 'sample.diff').write_text(diff)
         notmuch = shutil.which('notmuch') and (SITE_LISP / 'notmuch.el').exists()
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home), 'LANG': 'C.UTF-8',
@@ -188,9 +188,10 @@ def session(engine, binary, theme, args, out):
             # The packages Romacs bundles (gnosis among them), on GNU's
             # `load-path' with Romacs's bundled autoloads, as
             # gnosis_parity_live.py gives them.
-            bundled = ' '.join(f'"{d}"' for d in lisp_layout.romacs_load_path(ROOT))
-            packages = (f'(setq load-path (append (list {bundled}) load-path))\n'
-                        f'(load "{ROOT / "lisp/romacs/session/romacs-bundled-autoloads.el"}" nil t)\n') if args.gnosis_db else ''
+            # After GNU's own directories, so GNU still runs its own Lisp.
+            bundled = ' '.join(f'"{d}"' for d in lisp_layout.load_path(ROOT) if d != ROOT / 'lisp')
+            packages = (f'(setq load-path (append load-path (list {bundled})))\n'
+                        f'(load "{lisp_layout.library(ROOT, "romacs-bundled-autoloads")}" nil t)\n') if args.gnosis_db else ''
             (home / 'init.el').write_text(GNU_RUM % {'inputs': INPUTS} + packages + SCENES)
             command = [str(binary), '-Q', '-l', str(home / 'init.el')]
             env['GDK_BACKEND'] = 'wayland'

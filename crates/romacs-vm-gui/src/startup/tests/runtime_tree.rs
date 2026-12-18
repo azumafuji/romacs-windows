@@ -1,6 +1,6 @@
 //! Runtime selection, load-path precedence and bootstrap diagnostics.
 use super::*;
-use super::super::runtime::{is_gnu_lisp, lisp_dir_from};
+use super::super::runtime::{is_lisp_tree, lisp_dir_from};
 use super::super::definitions::{define_gnu_editing, gnu_source};
 
 #[test]
@@ -31,72 +31,72 @@ fn runtime_load_path_finds_dependencies_without_exporting_vm_helpers() {
         lisp_string(&directory.join("goto-chg.el").to_string_lossy()));
     // markdown-mode is Romacs's compatibility library (ledger/divergences/MD1.md).
     assert_eq!(printed(&mut vm, "(locate-file-internal \"markdown-mode\" load-path '(\".el\"))"),
-        lisp_string(&dir.join("textmodes/markdown-mode.el").to_string_lossy()));
+        lisp_string(&dir.join("text/markdown/markdown-mode.el").to_string_lossy()));
     assert!(!path.contains(&dir.join("vm")), "VM helpers are compile-time inputs, not public libraries");
 }
 
 #[test]
-fn runtime_root_resolves_gnu_lisp_before_bundled_lisp() {
+fn runtime_root_resolves_each_library_in_its_directory() {
     let root = romacs_vm::host::runtime_root().canonicalize().unwrap();
-    let dir = lisp_dir_from(None, || root.clone(), is_gnu_lisp).0.canonicalize().unwrap();
+    let dir = lisp_dir_from(None, || root.clone(), is_lisp_tree).0.canonicalize().unwrap();
     let mut vm = Vm::new();
     vm.set_load_path(&runtime_load_path(&dir).unwrap()).unwrap();
     let locate = |vm: &mut Vm, name: &str| printed(vm, &format!("(locate-file-internal {} load-path '(\".elc\" \".el\"))", lisp_string(name)));
-    let gnu = root.join("lisp/obsolete/package-x.el");
-    assert!(gnu.is_file());
-    assert_eq!(locate(&mut vm, "package-x"), lisp_string(&gnu.to_string_lossy()));
-    for (name, file) in [("gnosis", "gnosis/gnosis.el"), ("goto-chg", "goto-chg/goto-chg.el"),
-                         ("keymap-popup", "keymap-popup/keymap-popup.el")] {
-        assert_eq!(locate(&mut vm, name), lisp_string(&root.join("lisp/packages").join(file).to_string_lossy()), "{name}");
+    for (name, file) in [("package-x", "config/package-x.el"), ("subr", "elisp/subr.el"),
+                         ("romacs-mcp-companion", "agents/romacs-mcp-companion.el"),
+                         ("romacs-agent-service-peer", "agents/service/romacs-agent-service-peer.el"),
+                         // A language environment, not the input method of its
+                         // name, which only `quail/' reaches (leim-list.el).
+                         ("greek", "international/locales/greek.el"), ("quail/greek", "international/quail/greek.el"),
+                         ("gnosis", "packages/gnosis/gnosis.el"), ("goto-chg", "packages/goto-chg/goto-chg.el"),
+                         ("keymap-popup", "packages/keymap-popup/keymap-popup.el")] {
+        assert_eq!(locate(&mut vm, name), lisp_string(&dir.join(file).to_string_lossy()), "{name}");
     }
-    assert_eq!(locate(&mut vm, "romacs-mcp-companion"), lisp_string(&root.join("lisp/romacs/agents/romacs-mcp-companion.el").to_string_lossy()));
-    assert_eq!(locate(&mut vm, "romacs-agent-service-peer"),
-               lisp_string(&root.join("lisp/romacs/agents/service/romacs-agent-service-peer.el").to_string_lossy()));
     assert_eq!(locate(&mut vm, "romacs-win"), "nil");
 }
 
+/// The runtime tree's load path is its lisp/, the directories its layout
+/// declares, in order, that it has, then each package: no other directory.
 #[test]
-fn runtime_load_path_finds_bundled_lisp_beside_gnu_lisp() {
+fn runtime_load_path_is_the_tree_its_declared_directories_then_packages() {
     let dir = lisp_dir().canonicalize().unwrap();
     let path = runtime_load_path(&dir).unwrap();
-    let bundled = bundled_load_path(&dir).unwrap();
-    let first = path.iter().position(|p| bundled.contains(p)).expect("Romacs's directories on load-path");
-    assert_eq!(path[first..], bundled[..], "Romacs's directories follow GNU's, in order: {path:?}");
-    assert!(path[..first].iter().all(|p| p == &dir || p.parent() == Some(dir.as_path())), "{path:?}");
-    let packages = bundled.iter().position(|p| p.parent() == Some(dir.join("packages").as_path())).expect("packages");
+    assert_eq!(path, bundled_load_path(&dir).unwrap(), "a runtime tree has no GNU subdirs step");
     let layout = crate::lisp_layout::layout(&dir).unwrap();
-    let subsystems: Vec<_> = layout.directories.iter().map(|name| dir.join(name)).collect();
-    assert_eq!(bundled[..packages], subsystems, "all subsystems before packages");
-    assert!(dir.join("romacs/agents/romacs-mcp-companion.el").is_file());
-    for (directory, file) in [("romacs/agents", "romacs-agent.el"), ("packages/gnosis", "gnosis.el"), ("packages/goto-chg", "goto-chg.el")] {
+    let declared: Vec<_> = std::iter::once(dir.clone()).chain(layout.directories.iter().map(|name| dir.join(name))).collect();
+    let packages = path.iter().position(|p| p.parent() == Some(dir.join("packages").as_path())).expect("packages");
+    assert_eq!(path[..packages], declared, "the tree, then every declared directory, before packages");
+    for (directory, file) in [("agents", "romacs-agent.el"), ("packages/gnosis", "gnosis.el"), ("packages/goto-chg", "goto-chg.el")] {
         let entry = dir.join(directory);
         assert!(path.contains(&entry) && entry.join(file).is_file(), "{} not loadable from {path:?}", entry.join(file).display());
     }
     let root = std::env::temp_dir().join(format!("romacs-loadpath-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("lisp/emacs-lisp")).unwrap();
+    std::fs::create_dir_all(root.join("lisp")).unwrap();
     std::os::unix::fs::symlink(dir.join("bundled.json"), root.join("lisp/bundled.json")).unwrap();
-    assert_eq!(runtime_load_path(&root.join("lisp")).unwrap(), vec![root.join("lisp"), root.join("lisp/emacs-lisp")]);
-    for directory in ["lisp/romacs/agents/service", "lisp/romacs/ui", "lisp/packages/websocket", "lisp/vm"] {
+    for directory in ["lisp/undeclared", "lisp/agents/service", "lisp/ui", "lisp/packages/websocket", "lisp/vm"] {
         std::fs::create_dir_all(root.join(directory)).unwrap();
     }
-    let installed = runtime_load_path(&root.join("lisp")).unwrap();
+    let scratch = runtime_load_path(&root.join("lisp")).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(installed, vec![root.join("lisp"), root.join("lisp/emacs-lisp"),
-        root.join("lisp/romacs/agents"), root.join("lisp/romacs/agents/service"),
-        root.join("lisp/romacs/ui"), root.join("lisp/packages/websocket")]);
+    // agents/ is there as agents/service's parent; undeclared/ and vm/ are on no path.
+    assert_eq!(scratch, vec![root.join("lisp"), root.join("lisp/agents"), root.join("lisp/agents/service"),
+        root.join("lisp/ui"), root.join("lisp/packages/websocket")]);
 }
 
+/// GNU's original tree named by `ROMACS_LISP_DIR` comes before the runtime
+/// tree beside it: a runtime file is never found in place of a GNU file of
+/// the same name, before loadup or after.
 #[test]
 fn synthetic_name_collision_keeps_gnu_first_before_and_after_loadup() {
     let root = std::env::temp_dir().join(format!("romacs-loadpath-collision-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let gnu = root.join("lisp");
+    let gnu = root.join("gnu");
     let owned = root.join("lisp/packages/example");
     std::fs::create_dir_all(&gnu).unwrap();
     std::fs::create_dir_all(&owned).unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
-    std::os::unix::fs::symlink(source.join("bundled.json"), gnu.join("bundled.json")).unwrap();
+    std::os::unix::fs::symlink(source.join("bundled.json"), root.join("lisp/bundled.json")).unwrap();
     std::fs::write(gnu.join("loadup.el"), "").unwrap();
     std::fs::write(gnu.join("collision.el"), "(provide 'collision)").unwrap();
     std::fs::write(owned.join("collision.el"), "(error \"wrong owner\")").unwrap();
@@ -104,7 +104,9 @@ fn synthetic_name_collision_keeps_gnu_first_before_and_after_loadup() {
     on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
-        vm.set_load_path(&runtime_load_path(&in_vm).unwrap()).unwrap();
+        let path = runtime_load_path(&in_vm).unwrap();
+        assert!(path.contains(&in_vm.parent().unwrap().join("lisp/packages/example")), "{path:?}");
+        vm.set_load_path(&path).unwrap();
         let query = "(locate-file-internal \"collision\" load-path '(\".el\"))";
         let expected = lisp_string(&in_vm.join("collision.el").to_string_lossy());
         assert_eq!(printed(&mut vm, query), expected, "GNU_WINS_NAME_COLLISION");
@@ -182,14 +184,14 @@ fn loadup_loads_romacs_lisp_from_its_tree() {
         private_home(&mut vm, "tree-lisp");
         resume_loadup(&mut vm, Launch::Loadup, loadup).unwrap();
         let failed = printed(&mut vm, &format!("(and (boundp '{LISP_ERRORS}) {LISP_ERRORS})"));
-        let unloaded = launch_lisp().filter(|path| {
-            let file = lisp_string(&dir.join(path).to_string_lossy());
+        let unloaded = launch_lisp().filter(|name| {
+            let file = lisp_string(&dir.join(super::tree_file(name)).to_string_lossy());
             printed(&mut vm, &format!("(and (assoc {file} load-history) t)")) != "t"
         }).collect::<Vec<_>>();
         // Nothing of GNU's editing is missing after the chain: no GNU file
         // is read, so a tree with none of them serves.
-        define_gnu_editing(&mut vm, std::path::Path::new("/nonexistent-romacs-tree")).unwrap();
-        let simple = lisp_string(&dir.join("simple.el").to_string_lossy());
+        define_gnu_editing(&mut vm, &["/nonexistent-romacs-tree".into()]).unwrap();
+        let simple = lisp_string(&dir.join(super::tree_file("simple")).to_string_lossy());
         let kill_ring = printed(&mut vm, &format!("(mapcar (lambda (f) (and (not (subrp (symbol-function f)))
                                                                                (equal (symbol-file f) {simple})))
                                                                '(kill-new current-kill))"));
@@ -207,8 +209,8 @@ fn loadup_runs_the_romacs_lisp_its_tree_holds_now() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
     let edited = |path: &str| format!("{}\n(defvar romacs-test-edited-in-tree {path:?})\n",
                                       std::fs::read_to_string(source.join(path)).unwrap());
-    let paths = ["romacs/session/romacs-startup.el", "romacs/ui/romacs-key-hint.el", "romacs/editing/romacs-editing.el"];
-    let files: Vec<(&str, String)> = paths.iter().map(|path| (*path, edited(path))).collect();
+    let paths = ["romacs-startup", "romacs-key-hint", "romacs-editing"].map(super::tree_file);
+    let files: Vec<(&str, String)> = paths.iter().map(|path| (path.as_str(), edited(path))).collect();
     for (path, text) in files {
         let dir = scratch_runtime("tree-edit", "", &[(path, &text)]);
         let ran = on_evaluator(move || {
@@ -227,30 +229,35 @@ fn loadup_runs_the_romacs_lisp_its_tree_holds_now() {
 #[test]
 fn gnu_source_reads_a_file_as_it_is_now() {
     let dir = scratch_lisp("gnu-source", &[("x.el", "(defun a () 1)\n")]);
-    let (first, _) = gnu_source(&dir, "x.el").unwrap();
+    let search = [dir.clone()];
+    let (first, _) = gnu_source(&search, "x").unwrap();
     let modified = std::fs::metadata(dir.join("x.el")).unwrap().modified().unwrap();
     std::fs::write(dir.join("x.el"), "(defun b () 2)\n").unwrap();
     std::fs::File::options().write(true).open(dir.join("x.el")).unwrap().set_modified(modified).unwrap();
-    let (second, scanned) = gnu_source(&dir, "x.el").unwrap();
-    let (_, again) = gnu_source(&dir, "x.el").unwrap();
+    let (second, scanned) = gnu_source(&search, "x").unwrap();
+    let (_, again) = gnu_source(&search, "x").unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!((first.as_str(), second.as_str()), ("(defun a () 1)\n", "(defun b () 2)\n"));
     assert!(std::rc::Rc::ptr_eq(&scanned, &again), "the same text keeps its scan");
 }
 
-/// `ROMACS_LISP_DIR` may name GNU's Lisp apart from the runtime tree's
-/// lisp/: a --loadup launch then takes Romacs's files, its layout and
-/// its bootstrap from that lisp/, never from GNU's directory, whose own
-/// bundled.json (here not even JSON) it does not read.
+/// `ROMACS_LISP_DIR` may name GNU's original Lisp apart from the runtime
+/// tree's lisp/: a --loadup launch then takes Romacs's files, its layout
+/// and its bootstrap from that lisp/, never from GNU's directory, whose
+/// own bundled.json (here not even JSON) it does not read.
 #[test]
 fn loadup_takes_romacs_lisp_from_the_runtime_tree_beside_gnu_lisp() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
-    let edited = std::fs::read_to_string(source.join("romacs/editing/romacs-editing.el")).unwrap() + "\n(defvar romacs-test-runtime-tree t)\n";
-    let lisp = scratch_runtime("gnu-apart", "", &[("romacs/editing/romacs-editing.el", &edited)]);
+    let editing = super::tree_file("romacs-editing");
+    let edited = std::fs::read_to_string(source.join(&editing)).unwrap() + "\n(defvar romacs-test-runtime-tree t)\n";
+    let lisp = scratch_runtime("gnu-apart", "", &[(&editing, &edited)]);
     let root = lisp.parent().unwrap().to_path_buf();
     let gnu = root.join("gnu");
     std::fs::create_dir_all(&gnu).unwrap();
-    for (file, _) in GNU_EDITING { std::os::unix::fs::symlink(source.join(file), gnu.join(file)).unwrap(); }
+    for (library, _) in GNU_EDITING {
+        std::os::unix::fs::symlink(source.join(super::tree_file(library)), gnu.join(format!("{library}.el"))).unwrap();
+    }
+    std::fs::write(gnu.join("loadup.el"), "").unwrap();
     std::fs::write(gnu.join("bundled.json"), "not json").unwrap();
     let ran = on_evaluator(move || {
         let mut vm = Vm::new();
@@ -270,12 +277,14 @@ fn a_workspace_runs_the_lisp_of_the_tree_it_was_given() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
     let root = std::env::temp_dir().join(format!("romacs-startup-given-tree-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    let dired = super::tree_file("romacs-dired");
+    let branch: Vec<&str> = std::path::Path::new(&dired).parent().unwrap().iter().filter_map(|part| part.to_str()).collect();
     for (name, mark) in [("sources", "given"), ("lisp", "beside")] {
         let dir = root.join(name);
-        symlink_tree_branch(&source, &dir, &["romacs", "editing"]);
-        let dired = std::fs::read_to_string(source.join("romacs/editing/romacs-dired.el")).unwrap() + &format!("\n(defvar romacs-test-tree {mark:?})\n");
-        std::fs::remove_file(dir.join("romacs/editing/romacs-dired.el")).unwrap();
-        std::fs::write(dir.join("romacs/editing/romacs-dired.el"), dired).unwrap();
+        symlink_tree_branch(&source, &dir, &branch);
+        let text = std::fs::read_to_string(source.join(&dired)).unwrap() + &format!("\n(defvar romacs-test-tree {mark:?})\n");
+        std::fs::remove_file(dir.join(&dired)).unwrap();
+        std::fs::write(dir.join(&dired), text).unwrap();
     }
     std::os::unix::fs::symlink(source.join("../etc"), root.join("etc")).unwrap();
     let dir = root.join("sources");
@@ -344,8 +353,8 @@ fn symlink_tree_branch(source: &std::path::Path, dest: &std::path::Path, branch:
 /// naming no line has neither.
 #[test]
 fn a_noted_lisp_error_names_its_file_and_line() {
-    assert_eq!(lisp_error_fields("/t/lisp/romacs/ui/x.el: line 12 form 3: (error \"boom\")"),
-               serde_json::json!({"file": "/t/lisp/romacs/ui/x.el", "line": 12, "error": "/t/lisp/romacs/ui/x.el: line 12 form 3: (error \"boom\")"}));
+    assert_eq!(lisp_error_fields("/t/lisp/ui/x.el: line 12 form 3: (error \"boom\")"),
+               serde_json::json!({"file": "/t/lisp/ui/x.el", "line": 12, "error": "/t/lisp/ui/x.el: line 12 form 3: (error \"boom\")"}));
     assert_eq!(lisp_error_fields("file missing: /t/lisp/x.el: No such file or directory"),
                serde_json::json!({"error": "file missing: /t/lisp/x.el: No such file or directory"}));
     let named = "/tmp/build: line 7/tree/x.el: line 12 form 3: (error \"boom\")";
@@ -362,8 +371,8 @@ fn a_noted_lisp_error_names_its_file_and_line() {
 fn a_romacs_file_that_signals_is_reported_not_fatal() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
     let broken = |path: &str| format!("(error \"broken on purpose\")\n{}", std::fs::read_to_string(source.join(path)).unwrap());
-    let files = [("romacs/completion/romacs-buffer-switch.el", broken("romacs/completion/romacs-buffer-switch.el")),
-                 ("vm/process.el", broken("vm/process.el"))];
+    let (switch, process) = (super::tree_file("romacs-buffer-switch"), super::tree_file("vm/process"));
+    let files = [(switch.as_str(), broken(&switch)), (process.as_str(), broken(&process))];
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
     // Shown with nothing but `message': no usage log, no warnings.
     let bare = scratch_runtime("broken-bare", "", &files);
@@ -385,8 +394,8 @@ fn a_romacs_file_that_signals_is_reported_not_fatal() {
     let (noted, reported, again, _) = report(bare, "(fmakunbound 'romacs-usage-log-note)");
     assert_eq!(noted, "2");
     let at = |file: &str| reported.find(&format!("{file}: line 1 "));
-    assert!(at("romacs/completion/romacs-buffer-switch.el").is_some() && at("vm/process.el").is_some(), "{reported}");
-    assert!(at("romacs/completion/romacs-buffer-switch.el") < at("vm/process.el"), "in launch order: {reported}");
+    assert!(at(&switch).is_some() && at(&process).is_some(), "{reported}");
+    assert!(at(&switch) < at(&process), "in launch order: {reported}");
     assert_eq!(reported, again, "an error is reported once");
     let (_, reported, _, shown) = report(warned, "(progn
             (defvar romacs-test-shown nil)
@@ -396,51 +405,24 @@ fn a_romacs_file_that_signals_is_reported_not_fatal() {
     assert_eq!(shown.matches("\"lisp-error\"").count(), 2, "{shown}");
 }
 
-/// `--gnu-lisp`/`--loadup`: GNU's directories come before every bundled
-/// one, so a bundled file is never found in place of a GNU file of the
-/// same name on GNU's own `load-path`. The synthetic collision test
-/// covers name precedence without retaining an obsolete bundled copy.
+/// No two libraries on the runtime tree's load path share a name, so the
+/// order of its directories decides nothing a `load' of a library finds;
+/// the input methods of quail/, which language environments' names
+/// collide with, are reached only as `quail/NAME' through their parent.
 #[test]
-fn loadup_load_path_finds_every_gnu_file_before_bundled_lisp() {
+fn no_two_libraries_on_the_runtime_load_path_share_a_name() {
     let dir = lisp_dir().canonicalize().unwrap();
-    let bundled = bundled_load_path(&dir).unwrap();
-    let in_vm = dir.clone();
-    let romacs = bundled.clone();
-    let (obsolete, path, collisions) = on_evaluator(move || {
-        let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot::GNU_ONLY);
-        resume_loadup(&mut vm, Launch::GnuOnly, loadup).unwrap();
-        let found = vm.eval_source("(locate-file-internal \"package-x\" load-path '(\".elc\" \".el\"))")
-            .and_then(romacs_vm::Local::display);
-        assert_eq!(found,
-            Ok(lisp_string(&in_vm.join("obsolete/package-x.el").to_string_lossy())),
-            "locate-file-internal: load-path must resolve GNU before bundled Lisp after loadup");
-        let n: usize = printed(&mut vm, "(length load-path)").parse().unwrap();
-        let path: Vec<std::path::PathBuf> = (0..n).map(|i| {
-            let v = vm.eval_source(&format!("(nth {i} load-path)")).unwrap();
-            std::path::PathBuf::from(serde_json::from_str::<String>(&v.display().unwrap()).unwrap())
-        }).collect();
-        // Every bundled .el whose name a GNU load-path directory also has.
-        let gnu: Vec<_> = path.iter().filter(|p| !romacs.contains(p)).cloned().collect();
-        let mut collisions = vec![];
-        for entry in path.iter().filter(|p| romacs.contains(p)) {
-            let mut names: Vec<_> = std::fs::read_dir(entry).unwrap().map(|e| e.unwrap().path())
-                .filter(|p| p.extension().is_some_and(|x| x == "el")).collect();
-            names.sort();
-            for file in names {
-                let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
-                if let Some(owner) = gnu.iter().map(|g| g.join(format!("{stem}.el"))).find(|f| f.is_file()) {
-                    let found = printed(&mut vm, &format!("(locate-file-internal {} load-path '(\".elc\" \".el\"))", lisp_string(&stem)));
-                    collisions.push((stem, lisp_string(&owner.to_string_lossy()), found));
-                }
+    let path = runtime_load_path(&dir).unwrap();
+    assert!(!path.iter().any(|p| p.ends_with("quail") || p.ends_with("vm")), "{path:?}");
+    let mut seen = std::collections::HashMap::new();
+    let mut shared = vec![];
+    for entry in &path {
+        for file in std::fs::read_dir(entry).unwrap().map(|e| e.unwrap().path()) {
+            if file.extension().is_some_and(|x| x == "el") && file.is_file()
+                && let Some(first) = seen.insert(file.file_name().unwrap().to_owned(), file.clone()) {
+                shared.push((first, file));
             }
         }
-        (printed(&mut vm, "(locate-file-internal \"package-x\" load-path '(\".elc\" \".el\"))"), path, collisions)
-    });
-    assert_eq!(obsolete, lisp_string(&dir.join("obsolete/package-x.el").to_string_lossy()), "package-x is not GNU's file: {path:?}");
-
-    let wrong: Vec<_> = collisions.iter().filter(|(_, gnu, found)| gnu != found).collect();
-    assert!(wrong.is_empty(), "bundled files found in place of GNU's: {wrong:?}");
-    let first = path.iter().position(|p| bundled.contains(p)).expect("Romacs's directories on load-path");
-    assert!(path[..first].iter().all(|p| !bundled.contains(p))
-        && path[first..].iter().all(|p| bundled.contains(p)), "{path:?}");
+    }
+    assert!(shared.is_empty(), "libraries sharing a name: {shared:?}");
 }

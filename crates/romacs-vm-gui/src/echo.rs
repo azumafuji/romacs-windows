@@ -3,7 +3,7 @@
 //! the echo area as GNU's does, through `command-error-function` in the
 //! Lisp command loop (lisp/vm/keyboard.el). Each change runs
 //! `romacs-echo-area-functions` with the message, or nil once cleared,
-//! where a layer shows messages (lisp/romacs/completion/romacs-complete.el).
+//! where a layer shows messages (lisp/completion/romacs-complete.el).
 //! The display's clearing waits for the command's first message, or its
 //! return: a command that leaves the message shown, the same text and
 //! faces again (eldoc's refresh), keeps its display, and one that leaves
@@ -450,9 +450,9 @@ mod tests {
         crate::test_home::private_home(&mut vm, "echo-keymap");
         let started = crate::startup::resume_loadup(&mut vm, crate::startup::Launch::GnuOnly, loadup).unwrap();
         let loadup = started.loadup.as_ref().unwrap();
-        assert!(loadup.rows.iter().any(|r| r.site.name == "emacs-lisp/backquote"
+        assert!(loadup.rows.iter().any(|r| std::path::Path::new(&r.site.name).file_name().is_some_and(|name| name == "backquote")
             && matches!(r.outcome, crate::loadup::Outcome::Complete { .. })), "{}", loadup.table());
-        assert!(loadup.rows.iter().flat_map(|r| &r.nested).any(|n| n.0 == "emacs-lisp/pcase.el"), "{}", loadup.table());
+        assert!(loadup.rows.iter().flat_map(|r| &r.nested).any(|n| n.0 == "elisp/pcase.el"), "{}", loadup.table());
         assert!(started.bindings.is_empty(), "--gnu-lisp installs no stand-ins");
         let (mut commands, mut presentation) = (crate::command::Commands::default(), crate::presentation::Presentation::default());
         // GNU's global-map is subr.el's, not Romacs's built-in one.

@@ -1,13 +1,16 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 include!("support/eval.rs");
 
 fn boot() -> Vm {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
-    for file in ["emacs-lisp/debug-early", "emacs-lisp/byte-run", "emacs-lisp/backquote", "subr"] {
-        vm.load_file(&root.join(format!("lisp/{file}.el"))).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
+    for file in ["debug-early.el", "byte-run.el", "backquote.el", "subr.el"] {
+        vm.load_file(&library(&root, file)).unwrap();
     }
     vm
 }

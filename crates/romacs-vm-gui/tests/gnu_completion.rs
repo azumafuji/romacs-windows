@@ -606,7 +606,7 @@ fn a_theme_switch_recomputes_the_background_mode() {
         r##"(nil light "#7f7f7f" t)"##]);
 }
 
-/// lisp/romacs/ui/themes/romacs-theme.el's themes under Custom (tests/romacs-theme-custom-test.el):
+/// lisp/ui/themes/romacs-theme.el's themes under Custom (tests/romacs-theme-custom-test.el):
 /// the session starts in the stock theme `default`;
 /// defining a theme changes no face; a colour scheme replaces the stock
 /// theme once; disabling it gives GNU's faces.
@@ -682,7 +682,7 @@ fn theme_lisp_tests_pass(file: &'static str) {
         home::private_home(&mut vm, std::path::Path::new(file).file_stem().unwrap().to_str().unwrap());
         startup::initialize_loadup(&mut vm, startup::Launch::Loadup, None).unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        for file in ["lisp/emacs-lisp/romacs-test.el", file] {
+        for file in ["lisp/elisp/test/romacs-test.el", file] {
             vm.load_file(&root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         }
         printed(&mut vm, "(let ((s (romacs-test-run t))) (format \"%S\" s))")

@@ -18,7 +18,7 @@ fn shortdoc_doc_source_loads_builtin_groups_once() {
     let mut vm = bootstrapped();
     assert!(vm.eval_source("(autoloadp (symbol-function 'define-short-documentation-group))").unwrap().is_t());
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../lisp/emacs-lisp/shortdoc-doc.el")
+        .join("../../lisp/help/shortdoc-doc.el")
         .canonicalize().unwrap();
     let from = vm.load_steps().len();
     vm.load_file(&source).unwrap();
@@ -47,7 +47,7 @@ fn complete_gnu_ert_dependency_closure() {
 #[test]
 fn unicode_character_properties_match_gnu() {
     let mut vm = bootstrapped();
-    vm.eval_source("(load \"international/charprop.el\" nil t t)").unwrap();
+    vm.eval_source("(load \"charprop.el\" nil t t)").unwrap();
     let source = "(prin1-to-string (list (mapcar (lambda (c) (mapcar (lambda (p) (get-char-code-property c p)) '(name general-category decomposition bidi-class old-name canonical-combining-class mirroring uppercase))) '(?a #xE9 #xAC01 #xD7A3 #x4E00 #x1F600 #x5D0 #x558 #xFB01 #x2160 #xE0100 #x300)) (mapcar (lambda (p) (char-code-property-description p (get-char-code-property #x5D0 p))) '(general-category bidi-class canonical-combining-class))))";
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(binary).args(["-Q", "--batch", "--eval", &format!("(princ {source})")]).output().unwrap();
@@ -61,7 +61,7 @@ fn unicode_character_properties_match_gnu() {
 #[test]
 fn charset_coding_systems_match_gnu() {
     let mut vm = bootstrapped();
-    vm.eval_source("(progn (load \"language/european.el\" nil t t) (load \"language/chinese.el\" nil t t))").unwrap();
+    vm.eval_source("(progn (load \"european.el\" nil t t) (load \"chinese.el\" nil t t))").unwrap();
     let source = "(prin1-to-string (list (decode-coding-string \"\\341\" 'iso-8859-15) (decode-coding-string \"a\\244\\341\\r\\nb\" 'iso-8859-15-dos) (encode-coding-string \"a\\u00e1\\u20ac\\u0100\" 'iso-8859-15) (encode-coding-string \"\\u00e1\" 'iso-8859-2) (decode-coding-string \"\\x81 a\\xe9\" 'windows-1252) last-coding-system-used (encode-coding-string (string #x3fff81 ?a) 'latin-1) (decode-coding-string \"\\244\\242\" 'chinese-gbk) (encode-coding-string \"\\u4e00\" 'chinese-gbk) (decode-coding-string \"\\201\" 'chinese-gbk) (decode-coding-string \"a\" 'iso-8859-15) (decode-coding-string \"\\xe9\\xe9\" 'cp437)))";
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(binary).args(["-Q", "--batch", "--eval", &format!("(princ {source})")]).output().unwrap();

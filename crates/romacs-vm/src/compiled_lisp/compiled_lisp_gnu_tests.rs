@@ -6,39 +6,35 @@ use super::*;
 use std::path::{Path, PathBuf};
 
 /// A VM booted as GNU batch from source (`tests/support/gnu_lisp.rs`).
-fn gnu_batch() -> Vm {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn gnu_batch() -> crate::Result<Vm> {
+    let lisp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
+    let path = load_path(&lisp)?;
+    let bootstrap = path.iter().map(|dir| dir.join("romacs-loadup-bootstrap.el")).find(|file| file.is_file())
+        .ok_or_else(|| format!("no romacs-loadup-bootstrap.el on the load path {path:?}"))?;
     let mut vm = Vm::new();
-    vm.eval_source("(setq noninteractive t)").unwrap();
-    vm.set_frame_geometry(80, 25, 1, 1).unwrap();
-    vm.set_load_path(&load_path(&root.join("lisp"))).unwrap();
-    vm.install_lisp_prelude().unwrap();
-    vm.load_file(&root.join("lisp/romacs/session/romacs-loadup-bootstrap.el")).unwrap();
-    vm
+    vm.eval_source("(setq noninteractive t)")?;
+    vm.set_frame_geometry(80, 25, 1, 1)?;
+    vm.set_load_path(&path)?;
+    vm.install_lisp_prelude()?;
+    vm.load_file(&bootstrap)?;
+    Ok(vm)
 }
 
-/// GNU's installed load-path over LISP: the root, its GNU directories in
-/// reverse name order with obsolete last, then Romacs's own directories
-/// and bundled packages (lisp/bundled.json).
-fn load_path(lisp: &Path) -> Vec<PathBuf> {
-    let layout: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(lisp.join("bundled.json")).unwrap()).unwrap();
-    let names_of = |key: &str| layout[key].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let packages = layout["packages"].as_str().unwrap().to_owned();
-    let own: Vec<String> = names_of("directories").into_iter().chain(names_of("off_path")).chain([packages.clone()])
-        .filter_map(|d| d.split('/').find(|part| !part.is_empty()).map(str::to_owned)).collect();
-    let subdirs = |dir: &Path| {
-        let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
-            .filter(|entry| entry.path().is_dir()).filter_map(|entry| entry.file_name().into_string().ok()).collect();
-        names.sort();
-        names
-    };
-    let gnu: Vec<String> = subdirs(lisp).into_iter().rev().filter(|name| !own.contains(name) && name != "term").collect();
-    let (obsolete, rest): (Vec<String>, Vec<String>) = gnu.into_iter().partition(|name| name == "obsolete");
-    std::iter::once(lisp.to_path_buf())
-        .chain(rest.iter().chain(&obsolete).map(|name| lisp.join(name)))
-        .chain(names_of("directories").iter().map(|name| lisp.join(name)).filter(|dir| dir.is_dir()))
-        .chain(subdirs(&lisp.join(&packages)).iter().map(|name| lisp.join(&packages).join(name)))
-        .collect()
+/// The runtime tree's load path over LISP (lisp/bundled.json): LISP, its
+/// directories in order, then each bundled package.
+fn load_path(lisp: &Path) -> crate::Result<Vec<PathBuf>> {
+    let file = lisp.join("bundled.json");
+    let failed = |what: &dyn std::fmt::Display| format!("{}: {what}", file.display());
+    let text = std::fs::read_to_string(&file).map_err(|e| failed(&e))?;
+    let layout: serde_json::Value = serde_json::from_str(&text).map_err(|e| failed(&e))?;
+    let packages = lisp.join(layout["packages"].as_str().ok_or_else(|| failed(&"no packages directory"))?);
+    let directories = layout["directories"].as_array().ok_or_else(|| failed(&"no directories"))?.iter()
+        .map(|name| name.as_str().map(|name| lisp.join(name)).ok_or_else(|| failed(&format!("directory {name} is not a name"))))
+        .collect::<crate::Result<Vec<_>>>()?;
+    let mut bundled: Vec<PathBuf> = std::fs::read_dir(&packages).into_iter().flatten().flatten()
+        .map(|entry| entry.path()).filter(|dir| dir.is_dir()).collect();
+    bundled.sort();
+    Ok(std::iter::once(lisp.to_path_buf()).chain(directories).filter(|dir| dir.is_dir()).chain(bundled).collect())
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
@@ -49,8 +45,8 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 }
 
 #[test]
-fn gnu_lisp_takes_a_units_closures_as_compiled() {
-    let mut vm = gnu_batch();
+fn gnu_lisp_takes_a_units_closures_as_compiled() -> crate::Result<()> {
+    let mut vm = gnu_batch()?;
     super::through_unit(&mut vm, "'(defalias 'gt-f (lambda (n) \"Add one to N.\" (+ n 1)))");
     super::through_unit(&mut vm, "'(defalias 'gt-cmd (let ((spec-var 5)) (lambda (x) (interactive (list spec-var)) x)))");
     eval(&mut vm, "(setq gt (symbol-function 'gt-f))");
@@ -82,4 +78,5 @@ fn gnu_lisp_takes_a_units_closures_as_compiled() {
     // Advice runs its interactive spec where the closure captured it.
     assert_eq!(eval(&mut vm, "(progn (advice-add 'gt-cmd :around (lambda (f &rest args) (apply f args)))
         (call-interactively 'gt-cmd))"), "5");
+    Ok(())
 }

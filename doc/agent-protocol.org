@@ -751,7 +751,7 @@ Served: =send=, =answer=, =interrupt=, =start=, =select=,
 ** Events
 - *Event (normative).*  =agents/event= carries one record unit's events,
   in order.  The schema is =romacs-agent-wire-events=
-  (=lisp/romacs/agents/service/romacs-agent-wire.el=).  Every event has =type=, =seq=
+  (=lisp/agents/service/romacs-agent-wire.el=).  Every event has =type=, =seq=
   (its record's) and =time=, then each field its type names, =null= when
   it has none; a field's name is the driver's, =_= for =-=.  Other types
   and fields are the editor's own and are not sent.  The types:

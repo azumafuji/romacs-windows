@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import time
 
+import lisp_layout
+
 DEFAULT_TOOLS = '/nix/store/klrgwbvpwd7napzdhacw1nhj8xmpbpdc-romacs-gate-headless-tools/bin'
 DEFAULT_SIZE = (1400, 900)
 DEFAULT_TTL = 1800
@@ -240,15 +242,15 @@ def resolve_runtime_root(binary: Path, worktree: Path | None) -> tuple[Path | No
     warnings: list[str] = []
     if worktree is not None:
         root = worktree.expanduser().resolve()
-        if not (root / 'lisp/loadup.el').is_file():
-            raise FileNotFoundError(f'worktree has no lisp/loadup.el: {root}')
+        if not (root / lisp_layout.LAYOUT).is_file():
+            raise FileNotFoundError(f'worktree has no {lisp_layout.LAYOUT}: {root}')
         if _worktree_touches_vm_lisp(root):
             warnings.append('worktree modifies lisp/vm/; installed binary may diverge from VM primitives')
         return root, tuple(warnings)
     for base in (binary.parent, binary.parent.parent):
-        if (base / 'share/romacs/lisp/loadup.el').is_file():
+        if (base / 'share/romacs' / lisp_layout.LAYOUT).is_file():
             return base / 'share/romacs', ()
-        if (base / 'lisp/loadup.el').is_file():
+        if (base / lisp_layout.LAYOUT).is_file():
             return base, ()
     # Local Cargo builds (e.g. target/gate/romacs-vm-gui) resolve their own checkout natively.
     return None, ()

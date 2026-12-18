@@ -4,6 +4,7 @@ use std::path::PathBuf;
 #[path = "support/source_only_bootstrap.rs"]
 mod source_only_bootstrap;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
+use source_only_bootstrap::lisp_path::library;
 
 #[test]
 fn inline_dependency_frontier() {
@@ -12,13 +13,13 @@ fn inline_dependency_frontier() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()]).unwrap();
-    for file in ["emacs-lisp/debug-early.el", "emacs-lisp/byte-run.el", "emacs-lisp/backquote.el", "subr.el", "keymap.el", "emacs-lisp/pcase.el", "emacs-lisp/gv.el", "emacs-lisp/inline.el"] {
-        let result = vm.load_file(&root.join("lisp").join(file)).map(|_| ());
+    vm.set_load_path(&source_only.load_path(&root)).unwrap();
+    for file in ["debug-early.el", "byte-run.el", "backquote.el", "subr.el", "keymap.el", "pcase.el", "gv.el", "inline.el"] {
+        let result = vm.load_file(&library(&root, file)).map(|_| ());
         println!("{file}: {result:?}");
         assert!(result.is_ok(), "GNU dependency must load: {file}: {result:?}");
     }
-    let result = vm.load_file(&root.join("lisp/emacs-lisp/ert.el")).map(|_| ());
+    let result = vm.load_file(&library(&root, "ert.el")).map(|_| ());
     println!("ERT: {result:?}");
     let report = vm.load_report();
     for (name, completed, total, ordinal, head) in [

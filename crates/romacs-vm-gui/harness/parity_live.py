@@ -27,6 +27,8 @@ import private_runtime
 
 HARNESS = Path(__file__).resolve().parent
 ROOT = HARNESS.parents[2]
+sys.path.insert(0, str(ROOT / 'tools/lib'))
+import lisp_layout  # noqa: E402
 PROBE = HARNESS / 'parity_probe.el'
 # The gate's headless tools: labwc, wlr-randr, wtype.
 TOOLS = os.environ.get('ROMACS_HEADLESS_TOOLS', '/nix/store/klrgwbvpwd7napzdhacw1nhj8xmpbpdc-romacs-gate-headless-tools/bin')
@@ -34,12 +36,12 @@ GRID = (120, 33)  # the root window's body columns and lines in both frames
 # Romacs's interactive defaults off (VM2-OOB-DEFAULTS), in an init that GNU
 # also loads; a -Q session never turns them on.
 ROMACS_DEFAULTS_OFF = "(when (fboundp 'romacs-defaults-mode) (romacs-defaults-mode -1))\n"
-# Completion as GNU's engine has it after loading lisp/romacs/completion/romacs-completion-defaults.el,
+# Completion as GNU's engine has it after loading romacs-completion-defaults,
 # which lacks the fzf style and romacs-complete, set in both engines' inits:
 # Romacs's own defaults complete with fzf (ledger/divergences VM2-FZF-DEFAULT) in
 # romacs-complete's layer (VM2-COMPLETE-DEFAULT), and these harnesses compare
 # GNU's completion, displayed by fido-vertical.  Romacs's other interactive
-# defaults (lisp/romacs/session/romacs-defaults.el, VM2-OOB-DEFAULTS) go off with their
+# defaults (romacs-defaults, VM2-OOB-DEFAULTS) go off with their
 # switch, so both engines edit with GNU's values; Romacs shows GNU's mode
 # line in each window (VM2-MODE-LINE).
 GNU_COMPLETION = ("(setq completion-styles '(basic partial-completion emacs22)\n"
@@ -146,6 +148,16 @@ def plist(items):
 
 def lisp_string(text):
     return json.dumps(text, ensure_ascii=False)
+
+
+def gnu_setup():
+    """The settings Romacs's --loadup makes before the user's init, for GNU's
+    init: no chrome Romacs lacks, its scroll-conservatively (romacs-startup)
+    and its completion defaults."""
+    defaults = lisp_layout.library(ROOT, 'romacs-completion-defaults')
+    return ('(menu-bar-mode -1) (tool-bar-mode -1) (scroll-bar-mode -1)\n'
+            '(setq scroll-conservatively 101)\n'
+            f'(load {lisp_string(str(defaults))} nil t)\n')
 
 
 # --- an engine session -------------------------------------------------------

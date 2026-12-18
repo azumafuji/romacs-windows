@@ -469,7 +469,7 @@ fn pending(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
 }
 
 // What the display saw of native key repeat since the last call, for the
-// usage log (lisp/romacs/session/romacs-usage-log.el): (REPEATS AFTER-PRESS
+// usage log (lisp/session/romacs-usage-log.el): (REPEATS AFTER-PRESS
 // LONGEST-HOLD-MS), AFTER-PRESS a vector of counts by the usage log's
 // doubling buckets; nil with no display.
 defsubr! { name = "romacs--take-key-repeats", gnu = "romacs:display", effect = Global,
@@ -516,7 +516,7 @@ fn event_convert_list(cx, event_desc: Value) {
 defsubr! { name = "romacs--take-deferred-escape", gnu = "romacs:keyboard", effect = Global,
 fn take_deferred_escape(cx, id: Value) { cx.take_deferred_escape(id) }}
 
-// lisp/romacs/agents/tools/romacs-agent-budget.el arms one call's deadline.
+// lisp/agents/tools/romacs-agent-budget.el arms one call's deadline.
 // A positive GENERATION starts the clock for MILLISECONDS (nonnegative).
 // Return t when armed. Nil disarms it. Expiry sets quit-flag at the
 // next safepoint, subject to inhibit-quit as for C-g.

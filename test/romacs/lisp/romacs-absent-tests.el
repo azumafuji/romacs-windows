@@ -41,7 +41,7 @@ callers are told; the declared paths list it."
     (let ((text (romacs-dev-guide (symbol-name function))))
       (should (string-match-p "Absent from Romacs by design" text))
       (should (string-match-p "callers are told: absent by design" text))
-      (should (string-match-p "lisp/romacs/compat/romacs-absent\\.el" text))))
+      (should (string-match-p "lisp/elisp/romacs-absent\\.el" text))))
   (should (string-match-p "make-terminal-frame: absent by design" (romacs-dev-guide ""))))
 
 (ert-deftest romacs-absent-positioned-symbols-are-real ()

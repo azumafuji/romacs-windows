@@ -4,6 +4,7 @@ include!("support/eval.rs");
 #[path = "support/source_only_bootstrap.rs"]
 mod source_only_bootstrap;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
+use source_only_bootstrap::lisp_path::library;
 
 #[test]
 fn subrp_distinguishes_subrs_from_other_objects() {
@@ -46,22 +47,22 @@ fn measure_subrp_chain_frontier() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()])
+    vm.set_load_path(&source_only.load_path(&root))
         .unwrap();
     for file in [
-        "emacs-lisp/debug-early.el",
-        "emacs-lisp/byte-run.el",
-        "emacs-lisp/backquote.el",
+        "debug-early.el",
+        "byte-run.el",
+        "backquote.el",
         "subr.el",
         "keymap.el",
-        "emacs-lisp/pcase.el",
-        "emacs-lisp/gv.el",
-        "emacs-lisp/inline.el",
+        "pcase.el",
+        "gv.el",
+        "inline.el",
     ] {
-        vm.load_file(&root.join("lisp").join(file)).unwrap();
+        vm.load_file(&library(&root, file)).unwrap();
     }
     let result = vm
-        .load_file(&root.join("lisp/emacs-lisp/ert.el"))
+        .load_file(&library(&root, "ert.el"))
         .map(|_| ());
     println!("ERT result: {result:?}");
     let report = vm.load_report();

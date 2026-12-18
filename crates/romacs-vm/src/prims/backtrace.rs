@@ -81,7 +81,7 @@ fn backtrace_debug(cx, level: Value, flag: Value; optional base: Value) -> Next 
     cx.backtrace_debug(level, flag, base).map(Step::Done)
 }}
 // Every frame from BASE's outward in one walk, each (EVALD FUNCTION ARGS FLAGS
-// LOCALS), for `backtrace-get-frames' (lisp/emacs-lisp/romacs-backtrace.el), where GNU calls
+// LOCALS), for `backtrace-get-frames' (lisp/elisp/debug/romacs-backtrace.el), where GNU calls
 // `backtrace--locals' per frame.  BASE is nil for the innermost frame, a function for its
 // nearest activation, or (N . FUNCTION) for N frames out from that.  The first frame's
 // LOCALS is nil.  nil when BASE is not on the stack.

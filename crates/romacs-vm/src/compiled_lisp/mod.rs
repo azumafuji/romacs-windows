@@ -9,7 +9,7 @@
 //! `.el` reads source, as GNU's does.
 //!
 //! A compile process is a batch session over the base world that walks
-//! the file by bytecomp's file-compilation rules (lisp/emacs-lisp/romacs-compile.el),
+//! the file by bytecomp's file-compilation rules (lisp/elisp/compiler/romacs-compile.el),
 //! compiles each form the walk emits with Romacs's compiler, and
 //! publishes the artifact in the store (`store`). Compile-time evaluation
 //! happens there, once per compile. Its host reads are recorded

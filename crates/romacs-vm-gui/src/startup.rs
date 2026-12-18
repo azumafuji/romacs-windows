@@ -1,9 +1,8 @@
 //! Choose the standalone workspace or load GNU Lisp. `--loadup` shares
-//! the batch runner's bootstrap (lisp/romacs/session/romacs-loadup-bootstrap.el)
+//! the batch runner's bootstrap (lisp/session/romacs-loadup-bootstrap.el)
 //! and supplies stand-ins for missing commands. `--gnu-lisp` runs GNU's
 //! loadup.el alone.
 use romacs_vm::Vm;
-use crate::lisp_layout::own_lisp;
 use std::fmt::Write as _;
 
 mod arguments;
@@ -20,8 +19,8 @@ pub use commands::{Binding, STAND_INS};
 pub use definitions::install_session_definitions;
 pub use phases::{Phases, begin_phases, mark_phase};
 pub use runtime::{
-    bundled_autoloads, bundled_load_path, cache_dir, lisp_dir, lisp_root, lisp_subdirs_recipe,
-    load_gui_extensions, loadup_bootstrap, runtime_load_path, runtime_of,
+    LOADUP_BOOTSTRAP, bundled_autoloads, bundled_load_path, cache_dir, lisp_dir, lisp_root, lisp_subdirs_recipe,
+    load_gui_extensions, loadup_bootstrap, own_lisp, runtime_load_path, runtime_of,
 };
 
 /// How the GUI starts.
@@ -29,8 +28,8 @@ pub use runtime::{
 pub enum Launch {
     /// `--loadup`: the batch package runner's GNU-loadup chain
     /// ([`drive_loadup`]), the bundled packages' autoloads, the interactive
-    /// session (lisp/romacs/session/romacs-gui-loadup.el), Romacs's completion defaults
-    /// (lisp/romacs/completion/romacs-completion-defaults.el), then a romacs stand-in for each
+    /// session (lisp/session/romacs-gui-loadup.el), Romacs's completion defaults
+    /// (lisp/completion/romacs-completion-defaults.el), then a romacs stand-in for each
     /// journey key whose GNU command the chain did not define, then the Rum
     /// workspace. Not the default: see main.rs.
     Loadup,
@@ -96,9 +95,9 @@ pub fn drive_loadup(vm: &mut Vm, dir: &std::path::Path) -> Result<crate::loadup:
     // GNU preloads in batch (`temacs --batch -l loadup`), and so does the
     // batch runner: files.el, startup.el and others decide by
     // `noninteractive' while they load.  The interactive session begins
-    // after the chain (lisp/romacs/session/romacs-gui-loadup.el).
+    // after the chain (lisp/session/romacs-gui-loadup.el).
     vm.eval_source("(setq noninteractive t)")?;
-    let loadup = crate::loadup::drive_bootstrap(vm, &loadup_bootstrap(dir), &path)?;
+    let loadup = crate::loadup::drive_bootstrap(vm, &loadup_bootstrap(dir)?, &path)?;
     // A file of the chain that signalled, which the chain goes on past
     // where GNU's dump would stop, is noted as one of Romacs's Lisp is.
     for failure in chain_failures(vm, &loadup, &path) {
@@ -216,27 +215,30 @@ pub fn initialize_files_from_sources(vm: &mut Vm, files: &[std::path::PathBuf], 
 /// declares the `default' theme's faces as the faces' own specs. A launch
 /// with Custom enables the theme itself, at the end of its chain
 /// (romacs-loadup-bootstrap.el); `--gnu-lisp' shows GNU's Lisp alone.
-fn declare_stock_theme(vm: &mut Vm, dir: &std::path::Path) -> Result<(), String> {
-    for path in ["romacs/ui/themes/romacs-theme.el", "../etc/themes/romacs-theme-rum.el", "../etc/themes/default-theme.el"] {
-        load_lisp(vm, dir, path)?;
+fn declare_stock_theme(vm: &mut Vm, dir: &std::path::Path, search: &[std::path::PathBuf]) -> Result<(), String> {
+    load_lisp(vm, search, "romacs-theme")?;
+    for theme in ["romacs-theme-rum.el", "default-theme.el"] {
+        load_source(vm, &dir.join("../etc/themes").join(theme))?;
     }
     Ok(())
 }
 
 /// The workspace with its showcase when SHOWCASE, before any file is
-/// visited: Romacs's Lisp and the GNU forms it uses, from the Lisp tree DIR.
+/// visited: Romacs's Lisp and the GNU forms it uses, from the Lisp tree DIR
+/// (its load path, `lisp_layout::own_load_path`).
 fn set_up_workspace(vm: &mut Vm, dir: &std::path::Path, showcase: bool) -> Result<Started, String> {
+    let search = crate::lisp_layout::own_load_path(dir)?;
     // Romacs's own runtime (its Lisp-written primitives), as every GUI path installs.
     vm.install_lisp_prelude()?;
-    load_lisp(vm, dir, "romacs/session/romacs-startup.el")?;
-    declare_stock_theme(vm, dir)?;
-    load_lisp(vm, dir, "romacs/editing/romacs-find-file.el")?;
-    load_lisp(vm, dir, "romacs/completion/romacs-buffer-switch.el")?;
-    initialize_editing(vm, dir)?;
+    load_lisp(vm, &search, "romacs-startup")?;
+    declare_stock_theme(vm, dir, &search)?;
+    load_lisp(vm, &search, "romacs-find-file")?;
+    load_lisp(vm, &search, "romacs-buffer-switch")?;
+    initialize_editing(vm, &search)?;
     // No GNU minibuffer.el here: the workspace's own readers.
-    load_lisp(vm, dir, "romacs/completion/romacs-workspace-completion.el")?;
-    initialize_coding(vm, dir)?;
-    for path in WORKSPACE_LISP { load_lisp(vm, dir, path)?; }
+    load_lisp(vm, &search, "romacs-workspace-completion")?;
+    initialize_coding(vm, &search)?;
+    for name in WORKSPACE_LISP { load_lisp(vm, &search, name)?; }
     crate::eval_last_sexp::define(vm)?;
     let bindings = bind_journey_keys(vm, false)?;
     let started = Started { launch: Launch::Workspace, loadup: None, bindings, gnu_mode_line: false, files: vec![] };
@@ -245,11 +247,10 @@ fn set_up_workspace(vm: &mut Vm, dir: &std::path::Path, showcase: bool) -> Resul
     Ok(started)
 }
 
-/// Romacs's Lisp the workspace takes after its file coding, in order.
-const WORKSPACE_LISP: [&str; 8] = ["romacs/editing/romacs-dired.el", "romacs/ui/romacs-key-hint.el",
-                                   "romacs/terminal/romacs-term.el", "romacs/terminal/romacs-term-events.el",
-                                   "vm/process.el", "romacs/session/romacs-install-command.el",
-                                   "progmodes/romacs-project.el", "romacs/editing/romacs-fontify.el"];
+/// Romacs's Lisp the workspace takes after its file coding, in order, as
+/// `load` names it on the tree's load path.
+const WORKSPACE_LISP: [&str; 8] = ["romacs-dired", "romacs-key-hint", "romacs-term", "romacs-term-events",
+                                   "vm/process", "romacs-install-command", "romacs-project", "romacs-fontify"];
 
 /// `--loadup` and `--gnu-lisp`: run GNU's Lisp (the shared chain, or
 /// loadup.el). `font` is the launch font's native `defface default` source,
@@ -288,16 +289,20 @@ pub fn initialize_chain(vm: &mut Vm, launch: Launch, font: Option<&str>, dir: &s
     // byte-run.el replaces it; the host's paint and quit checks read them.
     vm.eval_source(GUI_SUPPORT)?;
     if launch == Launch::Loadup {
-        for path in CHAIN_LISP { load_lisp(vm, &own_lisp(dir), path)?; }
+        let own = bundled_load_path(dir)?;
+        for name in CHAIN_LISP { load_lisp(vm, &own, name)?; }
         crate::eval_last_sexp::define(vm)?;
     }
     if let Some(font) = font { vm.eval_source(font)?; }
     snapshot_gnu_commands(vm)?;
     let loadup = if launch == Launch::Loadup { drive_loadup(vm, dir)? } else {
-        // loadup.el and GNU's subdirs.el step (done by the drive) compute
-        // GNU's own load-path; the bundled Lisp follows it.
+        // A runtime tree's loadup.el runs on that tree's load path.  GNU's
+        // original tree's loadup.el and subdirs.el step (done by the drive)
+        // compute GNU's own load-path, which the runtime tree's follows.
         let loadup = crate::loadup::drive(vm, dir)?;
-        let bundled: Vec<String> = bundled_load_path(dir)?.iter().map(|p| lisp_string(&p.to_string_lossy())).collect();
+        let bundled: Vec<String> = if crate::lisp_layout::gnu_original(dir) {
+            bundled_load_path(dir)?.iter().map(|p| lisp_string(&p.to_string_lossy())).collect()
+        } else { vec![] };
         if !bundled.is_empty() {
             vm.eval_source(&format!("(setq load-path (append load-path (list {})))", bundled.join(" ")))?;
         }
@@ -346,9 +351,18 @@ const GNU_SESSION_STEPS: &str = r#"(when (fboundp 'normal-top-level)
         eol-mnemonic-mac "(Mac)")
   (set-locale-environment nil))"#;
 
-/// Load PATH of Romacs's Lisp tree DIR ([`own_lisp`] for a launch of GNU's
-/// Lisp; the tree it was given for a workspace, `--batch DIR`), as
-/// `load' does: a world build records
+/// Load the library NAME where `load` finds it on SEARCH, the load path of
+/// Romacs's Lisp tree ([`bundled_load_path`] for a launch of GNU's Lisp;
+/// the tree it was given for a workspace, `--batch DIR`); a library SEARCH
+/// lacks is noted as a file that signals is. See [`load_source`].
+fn load_lisp(vm: &mut Vm, search: &[std::path::PathBuf], name: &str) -> Result<(), String> {
+    match crate::lisp_layout::locate(search, name) {
+        Some(file) => load_source(vm, &file),
+        None => note_lisp_error(vm, &format!("file missing: {name}: no such library on the runtime tree's load path")),
+    }
+}
+
+/// Load FILE of Romacs's Lisp tree as `load' does: a world build records
 /// what it read, so an edited file builds the world again, a source boot
 /// reads the file as it is now, and `load-history' names it, as GNU's
 /// preloaded files are named. A launch never runs a copy of the tree
@@ -356,8 +370,8 @@ const GNU_SESSION_STEPS: &str = r#"(when (fboundp 'normal-top-level)
 /// defined before the error, and the launch goes on, as the chain goes on
 /// past a GNU file that signals: its error, naming the file and line, is
 /// noted for [`report_lisp_errors`].
-fn load_lisp(vm: &mut Vm, dir: &std::path::Path, path: &str) -> Result<(), String> {
-    match vm.load_file(&dir.join(path)) {
+fn load_source(vm: &mut Vm, file: &std::path::Path) -> Result<(), String> {
+    match vm.load_file(file) {
         Ok(_) => Ok(()),
         Err(error) => note_lisp_error(vm, &error),
     }
@@ -497,13 +511,14 @@ pub fn first_noted_from_world(vm: &mut Vm) -> Result<(), String> {
 pub fn start_session(vm: &mut Vm, launch: Launch, loadup: crate::loadup::Loadup, dir: &std::path::Path) -> Result<Started, String> {
     if launch == Launch::Loadup {
         vm.open_display();
+        let own = bundled_load_path(dir)?;
         if vm.eval_source("(fboundp 'romacs-gui-loadup-start)")? == romacs_vm::Fixed::NIL {
-            load_lisp(vm, &own_lisp(dir), "romacs/session/romacs-gui-loadup.el")?;
+            load_lisp(vm, &own, "romacs-gui-loadup")?;
         } else {
             vm.eval_source("(romacs-gui-loadup-start)")?;
         }
         mark_phase("romacs-gui-loadup.el");
-        load_lisp(vm, &own_lisp(dir), "romacs/completion/romacs-completion-defaults.el")?;
+        load_lisp(vm, &own, "romacs-completion-defaults")?;
         mark_phase("romacs-completion-defaults.el");
     }
     // buffer.c's default is "%-" until bindings.el replaces it.
@@ -557,12 +572,12 @@ pub const QUICK_START: &str = "(progn (setq init-file-user nil site-run-file nil
 
 /// What a session that is not -Q takes instead of [`QUICK_START`]: the
 /// system's site-lisp directories before `load-path`, each with its
-/// subdirs.el, as GNU's startup has them (lisp/romacs/session/romacs-site-lisp.el).
+/// subdirs.el, as GNU's startup has them (lisp/session/romacs-site-lisp.el).
 pub const SITE_LISP_START: &str = "(progn (require 'romacs-site-lisp) (romacs-site-lisp-start))";
 
 /// A --loadup session's last steps before the user's init: -Q's settings
 /// ([`QUICK_START`]) or else the site-lisp ([`SITE_LISP_START`]), then the
-/// session's start of lisp/romacs/session/romacs-defaults.el:
+/// session's start of lisp/session/romacs-defaults.el:
 /// its libraries' per-user files, and Romacs's interactive defaults unless
 /// -Q, which keeps GNU's values; the init may override them or turn them
 /// off with `romacs-defaults-mode`.
@@ -585,7 +600,7 @@ pub fn before_init(vm: &mut Vm, launch: Launch, quick: bool) -> Result<(), Strin
 pub const STARTUP_SCREEN: &str = "*Romacs*";
 
 /// --loadup's startup once the user's init has loaded, in startup.el's
-/// order (lisp/romacs/session/romacs-gui-loadup.el): `command-line`'s end with
+/// order (lisp/session/romacs-gui-loadup.el): `command-line`'s end with
 /// `after-init-hook`, `command-line-1` visiting the file arguments,
 /// resolving `initial-buffer-choice`, showing the buffers and then the
 /// startup screen, here [`STARTUP_SCREEN`], and `normal-top-level`'s

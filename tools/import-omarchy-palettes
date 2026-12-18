@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Make Romacs themes of Omarchy's palettes: one etc/themes/omarchy-NAME-theme.el
-per themes/NAME/colors.toml, the bundled family table in lisp/romacs/ui/themes/romacs-theme.el
+per themes/NAME/colors.toml, the bundled family table in the romacs-theme library
 (between its marker comments) and etc/themes/README.md.
 
 Omarchy is not a build input: the files are generated once and committed,
@@ -16,13 +16,15 @@ usage: import-omarchy-palettes [--source DIR] [--version 'X.Y.Z (commit)'] [--re
 --check    write nothing; report every file that would change, exit 1 if any
 """
 import argparse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools/lib'))
+import lisp_layout  # noqa: E402
 
-# Omarchy colors.toml key -> palette slot (lisp/romacs/ui/themes/romacs-theme.el).
+# Omarchy colors.toml key -> palette slot (the romacs-theme library).
 SLOTS = [('accent', 'accent'), ('selection', 'selection'), ('muted', 'muted'),
          ('background', 'bg'), ('dark_background', 'bg-dark'), ('darker_background', 'bg-darker'),
          ('lighter_background', 'bg-alt'), ('foreground', 'fg'), ('dark_foreground', 'fg-dim'),
@@ -81,8 +83,8 @@ def title(name):
     return UPSTREAM.get(name, (' '.join(w.capitalize() for w in name.split('-')),))[0]
 
 
-def theme_file(name, mode, palette, version):
-    """The theme file of Omarchy palette NAME."""
+def theme_file(name, mode, palette, version, engine):
+    """The theme file of Omarchy palette NAME; ENGINE is romacs-theme.el's path from the root."""
     after = UPSTREAM.get(name)
     lines = [f';;; omarchy-{name}-theme.el --- {title(name)} (Omarchy palette)  -*- lexical-binding: t -*-',
              ';; SPDX-License-Identifier: GPL-3.0-or-later',
@@ -94,7 +96,7 @@ def theme_file(name, mode, palette, version):
              '',
              ';;; Commentary:',
              f";; The {title(name)} palette as a Romacs theme: its base colours, from",
-             ";; which lisp/romacs/ui/themes/romacs-theme.el derives every face.",
+             f";; which {engine} derives every face.",
              '',
              ';;; Code:',
              '',
@@ -142,9 +144,10 @@ def with_table(source, table):
     return source[:start] + table + source[end:]
 
 
-def readme(themes, version, ports):
+def readme(themes, version, ports, engine):
+    modus = PurePosixPath(engine).with_name('romacs-theme-modus.el')
     lines = ['# Bundled themes', '',
-             'Romacs themes are palettes (lisp/romacs/ui/themes/romacs-theme.el): each file names a',
+             f'Romacs themes are palettes ({engine}): each file names a',
              "theme's base colours, and every face is derived from them.", '',
              '- `default-theme.el`: the stock look a session starts in.',
              "- `newcomers-presets-theme.el`: GNU's, which sets options rather than colours.",
@@ -179,7 +182,7 @@ def readme(themes, version, ports):
               'for.  The original Monokai is here as `monokai-classic`.', '',
               "GNU's bundled colour themes are not shipped; they load from",
               '`custom-theme-directory` or a package as any other theme.  Modus lends its',
-              'machinery alone (lisp/romacs/ui/themes/romacs-theme-modus.el); Romacs offers no Modus palette.', '']
+              f'machinery alone ({modus}); Romacs offers no Modus palette.', '']
     return '\n'.join(lines)
 
 
@@ -207,12 +210,13 @@ def main():
             themes.append((directory.name, mode, palette))
     if not themes:
         raise SystemExit(f'{args.source}: no themes/NAME/colors.toml')
-    out = {args.repo / 'etc/themes' / f'omarchy-{name}-theme.el': theme_file(name, mode, palette, version)
+    engine = lisp_layout.library(args.repo, 'romacs-theme')
+    named = engine.relative_to(args.repo.absolute()).as_posix()
+    out = {args.repo / 'etc/themes' / f'omarchy-{name}-theme.el': theme_file(name, mode, palette, version, named)
            for name, mode, palette in themes}
     ports = ported(args.repo)
-    out[args.repo / 'etc/themes/README.md'] = readme(themes, version, ports)
-    engine = args.repo / 'lisp/romacs/ui/themes/romacs-theme.el'
-    out[engine] = with_table(engine.read_text(), family_table(themes, ports))
+    out[args.repo / 'etc/themes/README.md'] = readme(themes, version, ports, named)
+    out[args.repo / named] = with_table(engine.read_text(), family_table(themes, ports))
     stale = {p for p in (args.repo / 'etc/themes').glob('omarchy-*-theme.el')} - set(out)
     changed = [p for p, text in out.items() if not p.exists() or p.read_text() != text] + sorted(stale)
     if args.check:

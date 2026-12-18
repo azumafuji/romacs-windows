@@ -399,6 +399,15 @@ signal.pause()
         self.assertFalse(names & {'gnosis-test-db.el', 'gnosis-test-helpers.el',
                                   'gnosis-test-schema-v8.el'})
 
+    def test_the_tree_lisp_follows_the_host_and_other_directories_lead(self):
+        runner = runpy.run_path(str(ROOT / 'tools/test-ert'))
+        bases = runner['directories'](ROOT)
+        external, suite = self.home / 'pkg', ROOT / 'test/packages/gnosis'
+        switches = runner['load_switches']([*bases, external, suite])
+        self.assertEqual(switches[0::2], ['-L'] * (len(bases) + 2))
+        self.assertEqual(switches[1::2], [os.pathsep + str(d) for d in bases] + [str(external), str(suite)])
+        self.assertIn(ROOT / 'lisp/elisp', bases, 'GNU-derived libraries share directories with Romacs\'s')
+
     def recording_host(self, builds):
         """A host that records each run's arguments, ROMACS_WORLD,
         ROMACS_COMPILED_LISP and ROMACS_WORLD_STORE, and on

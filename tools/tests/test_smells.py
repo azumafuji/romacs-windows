@@ -305,6 +305,24 @@ class RatchetTest(unittest.TestCase):
         ])
 
 
+    def test_a_moved_long_lisp_file_is_held_to_its_old_place(self):
+        base = now(long_file_sizes={'lisp/romacs/agents/big.el': 1200, 'lisp/vc/twice.el': 900,
+                                    'crates/a/src/big.rs': 900})
+        moved = {'lisp/agents/big.el': 1200, 'lisp/vc/git/twice.el': 900, 'crates/b/src/big.rs': 900}
+        self.assertEqual([line.split(';')[0] for line in rises(base, now(long_file_sizes=moved))],
+                         ['long_files: crates/b/src/big.rs is 900 lines, over 800'], 'a Rust file is its path')
+        grown = rises(base, now(long_file_sizes={'lisp/agents/big.el': 1201, 'lisp/vc/twice.el': 900,
+                                                 'crates/a/src/big.rs': 900}))
+        self.assertEqual([line.split(';')[0] for line in grown],
+                         ['long_files: lisp/agents/big.el grew to 1201 lines from 1200'])
+
+    def test_a_library_name_pairs_one_move_only(self):
+        moves = smells.long_files.moves
+        self.assertEqual(moves({'lisp/a/x.el': 1, 'lisp/b/x.el': 1}, {'lisp/c/x.el': 1}), {}, 'two left: no pair')
+        self.assertEqual(moves({'lisp/a/x.el': 1}, {'lisp/a/x.el': 1, 'lisp/c/x.el': 1}), {}, 'still there: no move')
+        self.assertEqual(moves({'lisp/leim/quail/t.el': 1}, {'lisp/international/quail/t.el': 1, 'lisp/language/t.el': 1}),
+                         {'lisp/international/quail/t.el': 'lisp/leim/quail/t.el'})
+
 class LongFilesTest(unittest.TestCase):
     def test_rust_non_test_lines_exclude_cfg_test_blocks(self):
         src = 'fn a() {}\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn t1() {}\n    fn t2() {}\n}\n'

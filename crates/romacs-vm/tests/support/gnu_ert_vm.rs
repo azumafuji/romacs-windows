@@ -5,5 +5,5 @@ use romacs_vm::Vm;
 pub mod gnu_lisp;
 
 pub fn bootstrapped() -> Vm {
-    gnu_lisp::gnu_lisp(&["lisp/help-fns.el", "lisp/emacs-lisp/romacs-cl-print.el", "lisp/emacs-lisp/ert.el"])
+    gnu_lisp::gnu_lisp(&["lisp/help/help-fns.el", "lisp/elisp/romacs-cl-print.el", "lisp/elisp/test/ert.el"])
 }

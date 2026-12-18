@@ -1,4 +1,7 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 #[test]
 fn set_match_data_retains_buffer_across_moving_collection() {
@@ -6,9 +9,9 @@ fn set_match_data_retains_buffer_across_moving_collection() {
     // The fixture calls GNU's Lisp-level buffer constructor from subr.el.
     vm.install_lisp_prelude().unwrap();
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
-    for file in ["emacs-lisp/debug-early.el", "emacs-lisp/byte-run.el", "emacs-lisp/backquote.el", "subr.el"] {
-        vm.load_file(&root.join("lisp").join(file)).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
+    for file in ["debug-early.el", "byte-run.el", "backquote.el", "subr.el"] {
+        vm.load_file(&library(&root, file)).unwrap();
     }
     vm.set_collection_floor(usize::MAX);
     // Retire the loads' request code now, so the request below, whose garbage

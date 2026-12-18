@@ -157,7 +157,7 @@ impl Installation {
           (prin1 (list (featurep 'dired-x) (plist-get s :taken) (plist-get s :compiled)
                        (plist-get s :source-on-miss) (plist-get s :misses))
                  (current-buffer)))))";
-        let before = ["/etc/themes/romacs-theme-rum.el", "/lisp/dired-x.el", "/lisp/org/org-romacs-engine.el"]
+        let before = ["/etc/themes/romacs-theme-rum.el", "/lisp/files/dired-x.el", "/lisp/org/org-romacs-engine.el"]
             .map(|file| (file, self.hits(file)));
         let output = self.command().args(["-Q", "--batch", "--eval", form])
             .env("ROMACS_COMPILED_LISP", "on").env("ROMACS_COMPILED_LISP_STORE", &self.store)

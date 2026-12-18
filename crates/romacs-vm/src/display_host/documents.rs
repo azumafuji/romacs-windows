@@ -1,4 +1,4 @@
-//! Document views' events as Lisp reads them (lisp/romacs/documents/documents.el):
+//! Document views' events as Lisp reads them (lisp/documents/documents.el):
 //! the special event `(romacs-document ID TYPE PLIST)`, which
 //! `special-event-map` runs at once, as a model's.
 use crate::{Result, Value, Vm, prim::Leaf};

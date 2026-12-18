@@ -1,6 +1,6 @@
 //! `romacs--scanner-run` (prims/scanner.rs): a table tabulated from a Lisp
 //! step function, run over buffer text. The Lisp side and its tests are
-//! lisp/emacs-lisp/romacs-scanner.el and test/romacs/lisp/romacs-scanner-tests.el.
+//! lisp/languages/parsing/romacs-scanner.el and test/romacs/lisp/romacs-scanner-tests.el.
 use romacs_vm::Vm;
 include!("support/eval_ok.rs");
 

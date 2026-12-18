@@ -1,4 +1,4 @@
-//! Surfaces Lisp holds (lisp/romacs/graphics/romacs-surface.el, prim/leaf/surface.rs):
+//! Surfaces Lisp holds (lisp/graphics/romacs-surface.el, prim/leaf/surface.rs):
 //! freeing one, and feeding one from another process's pictures over a
 //! stream (`surface-frames`, doc/external-surfaces.org).
 use super::Value;

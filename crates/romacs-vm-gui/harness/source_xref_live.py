@@ -64,7 +64,8 @@ def check_definitions(engine, check):
     for word, file, text in (('read-string', 'crates/romacs-vm/src/prims/minibuf.rs', 'name = "read-string"'),
                              ('car', 'crates/romacs-vm/src/legacy_prim/registry.rs', 'Car = "car"'),
                              ('fill-column', 'crates/romacs-vm/src/forwarded/builtins.rs', 'CVariable { name: "fill-column"'),
-                             ('when', 'lisp/subr.el', '(defmacro when ')):
+                             ('when', str(parity_live.lisp_layout.library(parity_live.ROOT, 'subr').relative_to(parity_live.ROOT)),
+                              '(defmacro when ')):
         at(engine, word)
         engine.keys(M('.'))
         where = wait(engine, f'(and (not (equal (buffer-name) "*xref-journey*")) {WHERE})')

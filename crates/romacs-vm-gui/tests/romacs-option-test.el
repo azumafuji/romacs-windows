@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
-;; lisp/romacs/session/romacs-option.el in a `--loadup' session
+;; lisp/config/romacs-option.el in a `--loadup' session
 ;; (gnu_completion.rs `romacs_option_lisp_tests_pass').
 
 (require 'romacs-option)

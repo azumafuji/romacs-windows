@@ -62,16 +62,16 @@ POSTLUDE = '''
 (with-temp-file (expand-file-name "alive" parity-probe-dir) (insert (number-to-string (float-time))))
 '''
 
-SAMPLES = [  # (source relative to the repository, kind)
+SAMPLES = [  # (a library for kind el, else a source relative to the repository; kind)
     ('doc/agent-protocol.org', 'org'), ('doc/gnosis.org', 'org'),
-    ('lisp/romacs/session/restart/warm-restart.el', 'el'), ('lisp/simple.el', 'el'), ('lisp/window.el', 'el'),
-    ('lisp/romacs/session/romacs-gui-loadup.el', 'el'), ('lisp/files.el', 'el'),
+    ('warm-restart', 'el'), ('simple', 'el'), ('window', 'el'),
+    ('romacs-gui-loadup', 'el'), ('files', 'el'),
     ('crates/vendor/tree-sitter/src/parser.c', 'c'), ('crates/vendor/tree-sitter/src/subtree.c', 'c'),
     ('crates/vendor/tree-sitter/src/node.c', 'c'),
     ('AGENTS.md', 'md'), ('ledger/divergences/README.md', 'md'), ('crates/romacs-vm-gui/harness/README.md', 'md'),
     ('crates/romacs-vm-gui/harness/parity_live.py', 'py'), ('crates/romacs-vm-gui/harness/restart_live.py', 'py'),
     ('tools/test-ert', 'py'),
-    ('Cargo.toml', 'toml'), ('README.md', 'md'), ('lisp/subr.el', 'el'), ('lisp/startup.el', 'el'),
+    ('Cargo.toml', 'toml'), ('README.md', 'md'), ('subr', 'el'), ('startup', 'el'),
 ]
 
 
@@ -129,7 +129,7 @@ def place(home, args):
 def files(work):
     out = []
     for i, (relative, kind) in enumerate(SAMPLES):
-        source = ROOT / relative
+        source = parity_live.lisp_layout.library(ROOT, relative) if kind == 'el' else ROOT / relative
         target = work / f'{i:02d}-{source.name}'
         shutil.copy(source, target)
         out.append(target)

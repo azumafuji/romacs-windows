@@ -1,11 +1,17 @@
 use super::*;
 use crate::evaluator::on_evaluator;
 
+/// LIBRARY's file in this checkout's runtime tree, found as `load` finds it.
+fn tree_library(library: &str) -> PathBuf {
+    let dir = crate::startup::lisp_dir();
+    crate::lisp_layout::locate(&crate::lisp_layout::own_load_path(&dir).unwrap(), library).unwrap()
+}
+
 #[test]
 fn a_nested_file_is_named_from_the_lisp_directory() {
     let lisp = Path::new("/usr/share/romacs/lisp");
-    assert_eq!(nested_name("/usr/share/romacs/lisp/emacs-lisp/pcase.el", lisp), "emacs-lisp/pcase.el");
-    assert_eq!(nested_name("/usr/share/romacs/lisp/emacs-lisp/romacs-test.el", lisp), "emacs-lisp/romacs-test.el");
+    assert_eq!(nested_name("/usr/share/romacs/lisp/elisp/pcase.el", lisp), "elisp/pcase.el");
+    assert_eq!(nested_name("/usr/share/romacs/lisp/elisp/test/romacs-test.el", lisp), "elisp/test/romacs-test.el");
     assert_eq!(nested_name("/home/u/.emacs.d/init.el", lisp), "/home/u/.emacs.d/init.el");
 }
 
@@ -68,7 +74,7 @@ fn load_sites_character_escapes_preserve_form_boundaries() {
 
 #[test]
 fn load_sites_scans_unmodified_simple_el() {
-    let source = std::fs::read_to_string(crate::startup::lisp_dir().join("simple.el")).unwrap();
+    let source = std::fs::read_to_string(tree_library("simple")).unwrap();
     let (spans, _) = load_sites(&source).unwrap();
     for name in ["move-beginning-of-line", "move-end-of-line"] {
         let prefix = format!("(defun {name} ");
@@ -189,27 +195,13 @@ fn load_path_of(vm: &mut Vm) -> Vec<String> {
     }).collect()
 }
 
-/// GNU's `lisp/` immediate subdirectories at the pin, in the order GNU's
-/// `build-aux/update-subdirs` writes them into `lisp/subdirs.el`: reverse
-/// glob order, `obsolete` LAST, `term` excluded. Byte-compared against the
-/// script's own output on this tree.
-const GNU_SUBDIRS: [&str; 17] = [
-    "vc", "use-package", "url", "textmodes", "progmodes", "org", "net", "mail",
-    "leim", "language", "international", "image", "gnus", "eshell",
-    "emacs-lisp", "calendar", "obsolete",
-];
-/// loadup.el's own splice (`lisp/loadup.el:57-99`, taken when `dump-mode`
-/// is nil as in `temacs -l loadup`), which `subdirs.el` does not remove.
-const LOADUP_SUBDIRS: [&str; 6] = ["emacs-lisp", "progmodes", "language", "international", "textmodes", "vc"];
-
-/// GNU extends `load-path` beyond loadup's 7 directories in
-/// `normal-top-level` (startup.el:612-638), which loads each load-path
-/// directory's `subdirs.el`; `normal-top-level-add-to-load-path`
-/// (startup.el:472) splices its entries in right after that directory.
-/// The drive does not run `normal-top-level` (deviation 3), so without
-/// its subdirs step Org would not even be findable.
+/// The drive runs a runtime tree's loadup.el on the load path its
+/// layout declares, and leaves it so: GNU's subdirs step is for GNU's
+/// original tree only.  A library is found by name in its directory;
+/// an input method of quail/ only through its parent, as GNU -Q finds
+/// leim/quail/'s.
 #[test]
-fn loadup_load_path_reaches_gnu_subdirectories_in_gnu_order() {
+fn loadup_keeps_the_runtime_trees_declared_load_path() {
     let dir = crate::startup::lisp_dir().canonicalize().unwrap();
     let in_vm = dir.clone();
     let (org, calendar, absent, nested, path) = on_evaluator(move || {
@@ -218,23 +210,18 @@ fn loadup_load_path_reaches_gnu_subdirectories_in_gnu_order() {
         let mut ask = |s: &str| vm.eval_source(s).and_then(romacs_vm::Local::display)
             .unwrap_or_else(|e| format!("lookup error: {e}"));
         let found = (ask("(locate-file-internal \"org\" load-path '(\".elc\" \".el\"))"), ask("(locate-file-internal \"calendar\" load-path '(\".elc\" \".el\"))"),
-                     ask("(list (locate-file-internal \"xterm\" load-path '(\".elc\" \".el\")) (locate-file-internal \"analyze\" load-path '(\".elc\" \".el\")) (locate-file-internal \"latin-pre\" load-path '(\".elc\" \".el\")))"),
+                     ask("(list (locate-file-internal \"xterm\" load-path '(\".elc\" \".el\")) (locate-file-internal \"latin-pre\" load-path '(\".elc\" \".el\")))"),
                      ask("(locate-file-internal \"quail/latin-pre\" load-path '(\".elc\" \".el\"))"));
         (found.0, found.1, found.2, found.3, load_path_of(&mut vm))
     });
     let quoted = |rel: &str| format!("{:?}", dir.join(rel).to_string_lossy());
     assert_eq!(org, quoted("org/org.el"), "Org is not findable after loadup: load-path {path:?}");
     assert_eq!(calendar, quoted("calendar/calendar.el"), "{path:?}");
-    // GNU: term/ is excluded by update-subdirs; leim/ gets no subdirs.el
-    // of its own (SUBDIRS_SUBDIRS, lisp/Makefile.in:131), so leim/quail/
-    // is not searched by bare name, only through its parent (GNU -Q:
-    // nil nil nil, then the file).  Romacs deleted cedet/.
-    assert_eq!(absent, "(nil nil nil)", "{path:?}");
-    assert_eq!(nested, quoted("leim/quail/latin-pre.el"), "{path:?}");
-    let mut expected = vec![dir.to_string_lossy().into_owned()];
-    expected.extend(GNU_SUBDIRS.iter().chain(LOADUP_SUBDIRS.iter()).map(|s| dir.join(s).to_string_lossy().into_owned()));
-    assert_eq!(path.len(), 24, "{path:#?}");
-    assert_eq!(path, expected, "load-path after loadup (a directory outside the GNU pin in lisp/ changes it too)");
+    assert_eq!(absent, "(nil nil)", "{path:?}");
+    assert_eq!(nested, quoted("international/quail/latin-pre.el"), "{path:?}");
+    let declared: Vec<String> = crate::lisp_layout::own_load_path(&dir).unwrap().iter()
+        .map(|p| p.to_string_lossy().into_owned()).collect();
+    assert_eq!(path, declared, "load-path after loadup is the runtime tree's");
 }
 
 /// The text `update-subdirs` writes around its `$subdirs` string.
@@ -267,7 +254,7 @@ fn update_subdirs_uses_c_locale_byte_order() {
     for name in ["Zed", "abc", "a-c", "ab"] {
         std::fs::create_dir_all(dir.join(name)).unwrap();
     }
-    let actual = update_subdirs(&dir, &[]).unwrap();
+    let actual = update_subdirs(&dir).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(actual, SubdirsEl::File {
         list: "\"abc\" \"ab\" \"a-c\" \"Zed\" ".into(),
@@ -278,7 +265,7 @@ fn update_subdirs_uses_c_locale_byte_order() {
 #[test]
 fn update_subdirs_writes_what_gnus_script_writes() {
     let lisp = subdirs_fixture("script");
-    let text = |dir: &Path| match update_subdirs(dir, &[]).unwrap() {
+    let text = |dir: &Path| match update_subdirs(dir).unwrap() {
         SubdirsEl::File { list, .. } => Some(subdirs_el_text(&list)),
         SubdirsEl::None => None,
         other @ SubdirsEl::Unsupported(_) => panic!("{other:?}"),
@@ -289,22 +276,10 @@ fn update_subdirs_writes_what_gnus_script_writes() {
     assert_eq!(text(&lisp.join("b")).map(line3).as_deref(), Some(r#"(normal-top-level-add-to-load-path '("c" ))"#));
     assert_eq!(text(&lisp.join("empty")), None);
     // The script would write one in cedet/, but GNU's Makefile never runs it there.
-    assert_eq!(update_subdirs(&lisp.join("cedet"), &[]).unwrap(), SubdirsEl::File { list: "\"semantic\" ".into(), names: vec!["semantic".into()] });
+    assert_eq!(update_subdirs(&lisp.join("cedet")).unwrap(), SubdirsEl::File { list: "\"semantic\" ".into(), names: vec!["semantic".into()] });
     assert_eq!((gnu_subdirs_el(&lisp, &lisp.join("cedet")), gnu_subdirs_el(&lisp, &lisp.join("leim"))), (SubdirsEl::None, SubdirsEl::None));
     assert_eq!(gnu_subdirs_el(&lisp, &lisp.parent().unwrap().join("elsewhere")), SubdirsEl::None);
     std::fs::remove_dir_all(lisp.parent().unwrap()).unwrap();
-    // This tree's lisp/: GNU's script output on the pin's directories Romacs
-    // keeps, Romacs's own directories left out as gnu_subdirs_el leaves them.
-    let real = crate::startup::lisp_dir().canonicalize().unwrap();
-    let ours = match gnu_subdirs_el(&real, &real) {
-        SubdirsEl::File { list, .. } => subdirs_el_text(&list),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(ours, concat!(
-        ";; In load-path, after this directory should come  -*- lexical-binding: t -*-\n",
-        ";; certain of its subdirectories.  Here we specify them.\n",
-        r#"(normal-top-level-add-to-load-path '("vc" "use-package" "url" "textmodes" "progmodes" "org" "net" "mail" "leim" "language" "international" "image" "gnus" "eshell" "emacs-lisp" "calendar"  "obsolete"))"#, "\n",
-        ";; Local Variables:\n;; version-control: never\n;; no-byte-compile: t\n;; no-update-autoloads: t\n;; End:\n"));
 }
 
 /// GNU 32.0.50's own loop and `normal-top-level-add-to-load-path`, run
@@ -399,7 +374,7 @@ fn apply_subdirs_applies_nothing_outside_its_domain_and_says_so() {
 /// tree's loadup.el, and check every span reads as one whole form.
 #[test]
 fn load_sites_agree_with_the_reader_on_loadup_el() {
-    let text = std::fs::read_to_string(crate::startup::lisp_dir().join("loadup.el")).unwrap();
+    let text = std::fs::read_to_string(tree_library("loadup")).unwrap();
     let (spans, sites) = load_sites(&text).unwrap();
     let counts = on_evaluator(move || {
         let mut vm = Vm::new();
@@ -416,27 +391,6 @@ fn load_sites_agree_with_the_reader_on_loadup_el() {
     let per_form: Vec<usize> = (0..counts.len()).map(|k| sites.iter().filter(|s| s.form == k).count()).collect();
     assert_eq!(per_form, counts);
     assert!(sites.len() > 100, "{}", sites.len());
-}
-
-#[test]
-fn gnu_subdirs_el_excludes_nested_romacs_top_directory() {
-    let root = std::env::temp_dir().join(format!("romacs-subdirs-nested-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let lisp = root.join("lisp");
-    for d in ["alpha", "emacs-lisp", "romacs/ui/themes", "romacs/agents/service", "vm", "packages/gnosis"] {
-        std::fs::create_dir_all(lisp.join(d)).unwrap();
-    }
-    std::fs::write(lisp.join("bundled.json"), r#"{
-        "directories": ["romacs/agents", "romacs/agents/service", "romacs/ui", "romacs/ui/themes"],
-        "off_path": ["vm"],
-        "packages": "packages"
-    }"#).unwrap();
-    let lisp = lisp.canonicalize().unwrap();
-    assert_eq!(gnu_subdirs_el(&lisp, &lisp), SubdirsEl::File {
-        list: "\"emacs-lisp\" \"alpha\" ".into(),
-        names: vec!["emacs-lisp".into(), "alpha".into()],
-    });
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

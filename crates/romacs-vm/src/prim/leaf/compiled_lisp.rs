@@ -1,5 +1,5 @@
 //! Background compiles of compiled Lisp (`crate::compiled_lisp`): what
-//! lisp/romacs/session/romacs-precompile.el's switch asks.
+//! lisp/session/romacs-precompile.el's switch asks.
 use super::{Fault, Leaf, Value};
 
 /// A delay past this (about 31 years, or infinity) is a delay never reached.

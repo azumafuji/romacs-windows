@@ -3,10 +3,10 @@
 
 ;;; Commentary:
 
-;; lisp/romacs/ui/romacs-ui-motion.el's marks, sweeps, beacons and flashes: the
+;; lisp/ui/romacs-ui-motion.el's marks, sweeps, beacons and flashes: the
 ;; still text each inserts, the display element it registers with
-;; lisp/romacs/ui/romacs-animate.el in a root window and in a child frame, a
-;; flash's cleanup, and lisp/romacs/ui/romacs-ui-showcase.el's buffer.
+;; lisp/ui/romacs-animate.el in a root window and in a child frame, a
+;; flash's cleanup, and lisp/ui/romacs-ui-showcase.el's buffer.
 
 ;;; Code:
 

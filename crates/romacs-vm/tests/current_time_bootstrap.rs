@@ -1,4 +1,7 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 #[test]
 fn current_time_unblocks_pristine_gnu_version() {
@@ -6,18 +9,18 @@ fn current_time_unblocks_pristine_gnu_version() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")])
+    vm.set_load_path(&load_path(&root))
         .unwrap();
-    for relative in [
-        "lisp/emacs-lisp/debug-early.el",
-        "lisp/emacs-lisp/byte-run.el",
-        "lisp/emacs-lisp/backquote.el",
-        "lisp/subr.el",
-        "lisp/keymap.el",
+    for name in [
+        "debug-early.el",
+        "byte-run.el",
+        "backquote.el",
+        "subr.el",
+        "keymap.el",
     ] {
-        vm.load_file(&root.join(relative)).unwrap();
+        vm.load_file(&library(&root, name)).unwrap();
     }
-    let path = root.join("lisp/version.el");
+    let path = library(&root, "version.el");
     let result = vm.load_file(&path).map(drop);
     assert!(result.is_ok(), "CURRENT_TIME_VERSION_COMPLETES: {result:?}");
     let canonical = path.canonicalize().unwrap().to_string_lossy().into_owned();

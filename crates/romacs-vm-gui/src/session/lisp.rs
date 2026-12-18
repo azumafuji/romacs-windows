@@ -16,7 +16,7 @@ pub(super) fn initialize(
     let (started, font) = start(vm, launch, carry)?;
     startup::mark_phase("session-lisp");
     if let Err(error) = echo::install(vm) { eprintln!("romacs: echo area: {error}"); }
-    // This process's command log, from before the init (lisp/romacs/session/romacs-usage-log.el).
+    // This process's command log, from before the init (lisp/session/romacs-usage-log.el).
     if launch == startup::Launch::Loadup && let Err(error) = vm.eval_source("(romacs-usage-log-start)") {
         eprintln!("romacs: usage log: {error}");
     }
@@ -133,7 +133,7 @@ fn geometry(vm: &mut Vm, engine: &RefCell<romacs_layout::LayoutEngine>, font: Op
 }
 
 /// A server listens before its first window, which a client asks for
-/// (lisp/romacs/session/romacs-server.el); one that cannot listen ends here.
+/// (lisp/session/romacs-server.el); one that cannot listen ends here.
 pub(super) fn listen(vm: &mut Vm, host: &RefCell<prompt::Shared>, server: &cli::Server, size: (u32, u32)) -> Result<(), String> {
     let Some(name) = &server.name else { return Ok(()) };
     host.borrow_mut().server = Some(prompt::ServerWindow { shown: false, size, title: "romacs".into() });

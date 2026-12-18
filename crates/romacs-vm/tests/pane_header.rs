@@ -265,7 +265,7 @@ fn a_click_finds_the_headers_string() {
 /// `id' finds them.
 fn romacs_headers() -> Vm {
     let mut vm = gnu_session();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/romacs/ui");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/ui");
     for dir in [root.clone(), root.join("icons"), root.join("themes")] {
         eval(&mut vm, &format!("(setq load-path (cons {:?} load-path))", dir.to_str().unwrap()));
     }

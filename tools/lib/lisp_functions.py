@@ -12,9 +12,8 @@ is counted apart (`data`).  `lines` is the form's whole span.
 A deliberately long function is declared in the comment lines directly above
 it: `;; SMELL(long-function): reason`.
 
-Romacs's own Lisp is lisp/bundled.json's: its subsystem directories, its
-off-path halves, explicit `owned' files and `romacs-*' files elsewhere under lisp/, never a bundled
-package.  tools/lib/smells.py holds the count over LONG_FUNCTION_LINES to the
+Romacs's own Lisp is lisp/bundled.json's (tools/lib/lisp_layout.py is_own_lisp): its
+`romacs-*', `runtime' and `owned' libraries and its off-path halves, never a bundled package.  tools/lib/smells.py holds the count over LONG_FUNCTION_LINES to the
 merge-base's, and no function already over it may grow.
 
 usage: lisp_functions.py report [--root ROOT] [--over N]   the functions spanning N lines or more, by code lines
@@ -39,7 +38,7 @@ DEFINERS = frozenset(('defun', 'defmacro', 'defsubst', 'cl-defun', 'cl-defmacro'
                       'define-minor-mode', 'define-globalized-minor-mode', 'define-derived-mode'))
 # Where a definer's docstring is, when not after its argument list (the fourth element).
 DOC_AT = {'define-minor-mode': 2, 'define-globalized-minor-mode': 4, 'define-derived-mode': 4}
-LAYOUT = 'lisp/bundled.json'
+LAYOUT = lisp_layout.LAYOUT
 MARK = re.compile(r'\bSMELL\(long-function\):[ \t]*\S')
 
 # A node of the reader: KIND is 'list' (a vector, record or propertized string
@@ -293,10 +292,13 @@ def census(layout, sources):
     """({key: (path, Function)}, [what could not be read]) of the own files among
     SOURCES, (path, text) pairs.  A key is `PATH NAME', a second definition of
     a name in one file `PATH NAME#2'."""
+    return source_census((path, text) for path, text in sources if own(layout, path))
+
+
+def source_census(sources):
+    """Index the definitions in selected (path, text) pairs and report unreadable files."""
     found, errors = {}, []
     for path, text in sorted(sources):
-        if not own(layout, path):
-            continue
         try:
             for f in functions(text):
                 key, k = f'{path} {f.name}', 1

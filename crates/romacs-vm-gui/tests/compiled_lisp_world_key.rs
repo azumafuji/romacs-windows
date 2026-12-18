@@ -12,26 +12,28 @@ use std::process::Command;
 
 const USER: &str = ";;; -*- lexical-binding: t -*-\n(defun t-key-f () (t-key-macro))\n(provide 't-key-user)\n";
 
-/// A runtime tree under ROOT that is the repository's but for its
-/// `lisp/subr.el`, a copy that ends with `t-key-macro` expanding to VALUE.
-fn tree(root: &Path, value: u8) {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let lisp = root.join("tree/lisp");
-    if !lisp.exists() {
-        std::fs::create_dir_all(&lisp).unwrap();
-        for entry in std::fs::read_dir(&repo).unwrap().flatten() {
-            if entry.file_name() != "lisp" && entry.file_name() != "target" {
-                std::os::unix::fs::symlink(entry.path(), root.join("tree").join(entry.file_name())).unwrap();
-            }
-        }
-        for entry in std::fs::read_dir(repo.join("lisp")).unwrap().flatten() {
-            if entry.file_name() != "subr.el" {
-                std::os::unix::fs::symlink(entry.path(), lisp.join(entry.file_name())).unwrap();
-            }
+/// Links in DEST, made, to each entry of SOURCE but those named in SKIP.
+fn link_all_but(source: &Path, dest: &Path, skip: &[&str]) {
+    std::fs::create_dir_all(dest).unwrap();
+    for entry in std::fs::read_dir(source).unwrap().flatten() {
+        if !skip.iter().any(|name| entry.file_name() == *name) {
+            std::os::unix::fs::symlink(entry.path(), dest.join(entry.file_name())).unwrap();
         }
     }
-    let subr = std::fs::read_to_string(repo.join("lisp/subr.el")).unwrap();
-    std::fs::write(lisp.join("subr.el"), format!("{subr}\n(defmacro t-key-macro () {value})\n")).unwrap();
+}
+
+/// A runtime tree under ROOT that is the repository's but for its
+/// `lisp/elisp/subr.el`, a copy that ends with `t-key-macro` expanding to VALUE.
+fn tree(root: &Path, value: u8) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let elisp = root.join("tree/lisp/elisp");
+    if !elisp.exists() {
+        link_all_but(&repo, &root.join("tree"), &["lisp", "target"]);
+        link_all_but(&repo.join("lisp"), &root.join("tree/lisp"), &["elisp"]);
+        link_all_but(&repo.join("lisp/elisp"), &elisp, &["subr.el"]);
+    }
+    let subr = std::fs::read_to_string(repo.join("lisp/elisp/subr.el")).unwrap();
+    std::fs::write(elisp.join("subr.el"), format!("{subr}\n(defmacro t-key-macro () {value})\n")).unwrap();
 }
 
 /// A batch session in the fresh HOME ROOT/NAME over ROOT's tree and

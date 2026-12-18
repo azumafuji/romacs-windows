@@ -25,6 +25,11 @@ the body of an `unless` when it is false; a later form of an `and` after its
 earlier tests are true; a `cond` clause's body when its test is true and every
 earlier test false.
 
+A listed FILE is the library a record named, wherever the tree keeps it now:
+the path itself while it exists, else the one file of its library name on the
+load-path (a record made before a move names the moved file; one of a file
+gone, or of a name the load-path finds twice, stays as written, and gone).
+
 `check` fails on an unguarded call its gap does not list, on a listed call
 that is gone and on a line of a fragment that is neither; `report` prints
 every gap with its reason and its calls.
@@ -32,13 +37,16 @@ every gap with its reason and its calls.
 usage: gap_callers.py check|report [--root ROOT]
 """
 import argparse
+import functools
 import re
 import sys
 from collections import namedtuple
 from pathlib import Path
+from types import MappingProxyType
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lisp_functions as lf  # noqa: E402
+import lisp_layout  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 GAPS = 'ledger/defun-gaps'
@@ -78,7 +86,8 @@ PURE = frozenset(('fboundp', 'functionp', 'boundp', 'featurep', 'not', 'null', '
 MARKS = re.compile(r"#'|,@|,|'|`")
 ESCAPE = re.compile(r'\\(.)', re.S)
 
-Gap = namedtuple('Gap', 'reason called malformed')
+# RECORDED: {file: the path its record wrote} of each listed file read as moved.
+Gap = namedtuple('Gap', 'reason called malformed recorded', defaults=(MappingProxyType({}),))
 Call = namedtuple('Call', 'name file caller line')
 
 
@@ -98,9 +107,17 @@ def fragment(text):
     return Gap(lines[0].strip() if lines else '', called, malformed)
 
 
+def moved(gap, where):
+    """GAP with each listed file where WHERE, a function of a recorded path, finds it now."""
+    now = {(file, caller): where(file) for file, caller in gap.called}
+    return gap._replace(called={(now[file, caller], caller) for file, caller in gap.called},
+                        recorded=MappingProxyType({now[key]: key[0] for key in now if now[key] != key[0]}))
+
+
 def gaps(root):
-    """{name: Gap} of ROOT's defun gaps."""
-    return {path.name: fragment(path.read_text()) for path in sorted((Path(root) / GAPS).iterdir())}
+    """{name: Gap} of ROOT's defun gaps, each listed file where ROOT keeps its library now."""
+    where = functools.cache(functools.partial(lisp_layout.current_path, root))
+    return {path.name: moved(fragment(path.read_text()), where) for path in sorted((Path(root) / GAPS).iterdir())}
 
 
 def sources(root):
@@ -332,7 +349,7 @@ def problems(found, known):
     for name, gap in sorted(known.items()):
         out += [f'{GAPS}/{name}:{number}: {line!r} is no `{CALLED}FILE FUNCTION`; '
                 f'fix: write it so, or remove it' for number, line in gap.malformed]
-        out += [f'{GAPS}/{name}: lists {file} {caller}, which no longer calls {name} unguarded; '
+        out += [f'{GAPS}/{name}: lists {gap.recorded.get(file, file)} {caller}, which no longer calls {name} unguarded; '
                 f'fix: remove that line' for file, caller in sorted(gap.called) if (name, file, caller) not in sites]
     return out
 

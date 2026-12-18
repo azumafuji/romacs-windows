@@ -1,4 +1,7 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 fn check(source: &str, expected: &str) {
     let mut vm = Vm::new();
@@ -232,32 +235,35 @@ fn completion_preserves_native_predicates_names_and_early_results() {
 fn unmodified_gnu_regexp_opt_uses_native_completion() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
-    let paths = ["lisp", "lisp/emacs-lisp", "lisp/progmodes"]
-        .map(|path| format!("{:?}", root.join(path).to_str().unwrap()))
+    let paths = load_path(&root)
+        .iter()
+        .map(|path| format!("{:?}", path.to_str().unwrap()))
+        .collect::<Vec<_>>()
         .join(" ");
     vm.eval_source(&format!("(setq load-path '({paths}))"))
         .unwrap();
+    let prelude = format!("(load {:?} nil t)", root.join("lisp/vm/prelude.el").to_str().unwrap());
+    vm.eval_source(&prelude).unwrap();
     for file in [
-        "lisp/vm/prelude.el",
-        "lisp/emacs-lisp/debug-early.el",
-        "lisp/emacs-lisp/byte-run.el",
-        "lisp/emacs-lisp/backquote.el",
-        "lisp/subr.el",
-        "lisp/keymap.el",
-        "lisp/emacs-lisp/pcase.el",
-        "lisp/emacs-lisp/gv.el",
-        "lisp/emacs-lisp/inline.el",
-        "lisp/bindings.el",
-        "lisp/emacs-lisp/easy-mmode.el",
-        "lisp/emacs-lisp/cl-lib.el",
-        "lisp/button.el",
-        "lisp/emacs-lisp/derived.el",
-        "lisp/obarray.el",
-        "lisp/emacs-lisp/rx.el",
-        "lisp/abbrev.el",
-        "lisp/emacs-lisp/regexp-opt.el",
+        "debug-early.el",
+        "byte-run.el",
+        "backquote.el",
+        "subr.el",
+        "keymap.el",
+        "pcase.el",
+        "gv.el",
+        "inline.el",
+        "bindings.el",
+        "easy-mmode.el",
+        "cl-lib.el",
+        "button.el",
+        "derived.el",
+        "obarray.el",
+        "rx.el",
+        "abbrev.el",
+        "regexp-opt.el",
     ] {
-        let source = format!("(load {:?} nil t)", root.join(file).to_str().unwrap());
+        let source = format!("(load {:?} nil t)", library(&root, file).to_str().unwrap());
         vm.eval_source(&source)
             .unwrap_or_else(|e| panic!("{file}: {e}"));
     }

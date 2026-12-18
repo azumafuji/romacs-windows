@@ -387,7 +387,7 @@ fn unicode_scalar_character_names_match_gnu() {
 }
 
 // utf-8-emacs source holds characters above U+10FFFF (here #x1A01CA, as in
-// language/ethiopic.el) and decodes an invalid byte to a raw-byte character.
+// lisp/international/locales/ethiopic.el) and decodes an invalid byte to a raw-byte character.
 #[test]
 fn utf_8_emacs_sources_load_gnu_characters() {
     let dir = std::env::temp_dir().join(format!("romacs-utf8-emacs-{}", std::process::id()));

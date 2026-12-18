@@ -30,13 +30,10 @@ class RealRomacs(unittest.TestCase):
         plan = self.home / 'plan.json'
         plan.write_text(json.dumps(dict(file=str(target), forms=[])))
         command = [str(self.binary), '--harness-kind', 'real', '--bootstrap-regime', 'gnu-ert',
-                   '--harness', str(run.ROOT / 'lisp/emacs-lisp/ert.el'),
+                   '--harness', str(run.lisp_layout.library(run.ROOT, 'ert')),
                    '--plan', str(plan), '--selector', selector, '--ert-adapter', 'romacs-batch']
-        for path in run.source_bootstrap_chain(SimpleNamespace(bootstrap='ert', harness='real')):
-            command += ['--preload', str(run.ROOT / path)]
-        for directory in run.load_path() + [str(d) for d in run.lisp_layout.romacs_load_path(run.ROOT)]:
-            command += ['--load-path', directory]
-        return command
+        return (command + run.preload_args(run.source_bootstrap_chain(SimpleNamespace(bootstrap='ert', harness='real')))
+                + run.load_path_args())
 
     def execute(self, source, selector='t'):
         process = subprocess.run(self.command(source, selector), env=self.environment,

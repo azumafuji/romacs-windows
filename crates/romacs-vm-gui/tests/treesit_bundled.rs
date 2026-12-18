@@ -11,6 +11,9 @@ mod evaluator;
 use evaluator::on_evaluator;
 #[path = "support/installed.rs"]
 mod installed;
+#[path = "../../romacs-vm/tests/support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 use romacs_vm_gui::grammars;
 use romacs_vm::Vm;
 use std::path::{Path, PathBuf};
@@ -27,25 +30,9 @@ fn bootstrapped(user: &Path) -> Vm {
     let mut vm = Vm::new();
     vm.eval_source("(setq noninteractive t)").unwrap();
     vm.set_frame_geometry(80, 25, 1, 1).unwrap();
-    let lisp = root.join("lisp");
-    let layout: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(lisp.join("bundled.json")).unwrap()).unwrap();
-    let dirs: Vec<&str> = layout["directories"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-    let mut own: Vec<&str> = dirs.iter().filter_map(|d| d.split('/').next()).collect();
-    own.extend(layout["off_path"].as_array().unwrap().iter().filter_map(|v| v.as_str()).filter_map(|d| d.split('/').next()));
-    if let Some(packages) = layout["packages"].as_str().and_then(|d| d.split('/').next()) {
-        own.push(packages);
-    }
-    let mut names: Vec<String> = std::fs::read_dir(&lisp).unwrap()
-        .filter_map(|entry| entry.ok().filter(|e| e.path().is_dir()).and_then(|e| e.file_name().into_string().ok()))
-        .filter(|name| !own.contains(&name.as_str()) && !["term", "RCS", "CVS", "Old"].contains(&name.as_str()) && !name.starts_with('='))
-        .collect();
-    names.sort();
-    let mut paths = vec![lisp.clone()];
-    paths.extend(names.iter().rev().filter(|n| *n != "obsolete").map(|n| lisp.join(n)));
-    paths.extend(dirs.iter().map(|d| lisp.join(d)).filter(|p| p.is_dir()));
-    vm.set_load_path(&paths).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
     vm.install_lisp_prelude().unwrap();
-    vm.load_file(&root.join("lisp/romacs/session/romacs-loadup-bootstrap.el")).unwrap();
+    vm.load_file(&library(&root, "romacs-loadup-bootstrap.el")).unwrap();
     vm.eval_source(&format!("(setq user-emacs-directory {:?} treesit-extra-load-path nil)", format!("{}/", user.display()))).unwrap();
     vm
 }
@@ -162,14 +149,14 @@ fn bundled_grammars_match_the_install_recipes() {
     let user = scratch("pins");
     let report = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
-        let mut files: Vec<String> = ["progmodes", "textmodes"].iter().flat_map(|dir| {
+        let mut files: Vec<String> = ["languages", "languages/c"].iter().flat_map(|dir| {
             std::fs::read_dir(root().join("lisp").join(dir)).unwrap().filter_map(Result::ok).map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "el")
                     && std::fs::read_to_string(p).is_ok_and(|t| t.contains("'treesit-language-source-alist")))
                 .map(|p| format!("{:?}", p.display().to_string()))
                 .collect::<Vec<_>>()
         }).collect();
-        files.push(format!("{:?}", root().join("lisp/treesit.el").display().to_string()));
+        files.push(format!("{:?}", library(&root(), "treesit.el").display().to_string()));
         printed(&mut vm, &format!("(let (recipes)
             (dolist (file (list {}))
               (with-temp-buffer
@@ -191,7 +178,7 @@ fn bundled_grammars_match_the_install_recipes() {
     assert_eq!(report, "nil");
 }
 
-/// lisp/romacs/editing/treesit/romacs-treesit.el around `after-find-file`: a visit's parse reaches
+/// lisp/languages/treesit/romacs-treesit.el around `after-find-file`: a visit's parse reaches
 /// the mode's parser; a visit that cannot use one (unibyte, NOMODES, a file
 /// whose local mode overrules the guess) neither fails nor leaves one behind.
 #[test]

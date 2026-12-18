@@ -140,7 +140,7 @@ thousandth a stack mark."
             names))
     (nreverse names)))
 
-;;;; User options (lisp/romacs/session/romacs-option.el)
+;;;; User options (romacs-option.el)
 
 (defun scaling--declare-options (prefix n)
   "Declare N integer options named from PREFIX in one group, and name them."
@@ -243,7 +243,7 @@ comment and string syntax, its summaries made by one parse to the end."
 
 ;;;; Input methods (read_char, crates/romacs-vm/src/command_loop/read_char.rs)
 
-;;;; Pane headers (lisp/romacs/ui/romacs-pane-header.el)
+;;;; Pane headers (romacs-pane-header.el)
 
 (defvar scaling-mode-line-hook nil)
 
@@ -357,7 +357,7 @@ comment and string syntax, its summaries made by one parse to the end."
         (romacs-agent-log--on-event session (list :type 'done :duration 1.0 :seq (+ seq 3) :last t))))
     (romacs-agent-log-chat session)))
 
-;;;; Session images (lisp/romacs/session/restart/warm-restart.el)
+;;;; Session images (warm-restart.el)
 
 (defun scaling--session (n)
   "N text buffers, and a private image directory."
@@ -424,7 +424,7 @@ comment and string syntax, its summaries made by one parse to the end."
   (goto-char (point-min))
   (current-buffer))
 
-;;;; Attachments (lisp/romacs/agents/romacs-attach.el)
+;;;; Attachments (romacs-attach.el)
 
 (defun scaling--attach-files (n)
   "N small distinct PNG files in a temporary directory: their names."

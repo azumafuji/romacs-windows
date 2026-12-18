@@ -5,11 +5,11 @@
 ;;; Commentary:
 ;; Org's file links open documents and web pages in Romacs's own viewers
 ;; rather than in another program: a PDF or EPUB in the document viewer
-;; (lisp/romacs/documents/documents.el), at the page a `::42' or `::p42' search
+;; (lisp/documents/documents.el), at the page a `::42' or `::p42' search
 ;; names, and an HTML file in the browser
-;; (lisp/romacs/browser/romacs-browser-mode.el).  `org-romacs-file-apps' routes
+;; (lisp/browser/romacs-browser-mode.el).  `org-romacs-file-apps' routes
 ;; them; it is `org-file-apps' while `romacs-defaults-mode' is on
-;; (lisp/romacs/session/romacs-defaults.el).  Loading this file loads neither Org
+;; (lisp/session/romacs-defaults.el).  Loading this file loads neither Org
 ;; nor a viewer.
 
 ;;; Code:

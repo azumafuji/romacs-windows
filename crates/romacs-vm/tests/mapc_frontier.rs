@@ -3,6 +3,7 @@ use std::path::PathBuf;
 #[path = "support/source_only_bootstrap.rs"]
 mod source_only_bootstrap;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
+use source_only_bootstrap::lisp_path::library;
 
 #[test]
 fn mapc_bootstrap_frontiers() {
@@ -12,11 +13,11 @@ fn mapc_bootstrap_frontiers() {
         let mut vm = Vm::new();
         vm.record_load_steps(true);
         vm.install_lisp_prelude().unwrap();
-        vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()]).unwrap();
-        for file in ["emacs-lisp/debug-early.el", "emacs-lisp/byte-run.el", "emacs-lisp/backquote.el", "subr.el", "keymap.el", "emacs-lisp/pcase.el", "emacs-lisp/gv.el"] {
-            vm.load_file(&root.join("lisp").join(file)).unwrap();
+        vm.set_load_path(&source_only.load_path(&root)).unwrap();
+        for file in ["debug-early.el", "byte-run.el", "backquote.el", "subr.el", "keymap.el", "pcase.el", "gv.el"] {
+            vm.load_file(&library(&root, file)).unwrap();
         }
-        let result = vm.load_file(&root.join("lisp/emacs-lisp").join(target)).map(|_| ());
+        let result = vm.load_file(&library(&root, target)).map(|_| ());
         eprintln!("{target}: {result:?}");
         let report = vm.load_report();
         let steps = report["steps"].as_array().unwrap();

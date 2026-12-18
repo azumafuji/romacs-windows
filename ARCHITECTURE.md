@@ -1,6 +1,6 @@
 # Architecture
 
-Romacs runs Emacs Lisp. Start with [Lisp](lisp/) for commands, modes and
+Romacs runs Emacs Lisp. Start with [Lisp](lisp/README.md) for commands, modes and
 user options. Rust implements the machine they run on. To follow an
 expression from source to a result, [walk through the VM](crates/romacs-vm/README.md).
 
@@ -33,7 +33,7 @@ Follow a row from left to right. Links to tests open the examples.
 | Change | Start here |
 | --- | --- |
 | Window events | [`romacs-vm-gui`](crates/romacs-vm-gui/src/main.rs) → [native events](crates/romacs-vm-gui/src/native.rs) → [keymaps](crates/romacs-vm/src/keymap.rs) and [commands](crates/romacs-vm/src/command.rs) |
-| Key sequences | [Translation order](crates/romacs-vm/src/command_loop/keyremap.rs) → [replay and prefix help](crates/romacs-vm/src/command_loop/keyseq.rs) → [keyboard hooks](lisp/vm/keyboard.el) and [popup cards](lisp/romacs/ui/romacs-popup.el) · [`key_hint_cards`](crates/romacs-vm-gui/tests/menus.rs) |
+| Key sequences | [Translation order](crates/romacs-vm/src/command_loop/keyremap.rs) → [replay and prefix help](crates/romacs-vm/src/command_loop/keyseq.rs) → [keyboard hooks](lisp/vm/keyboard.el) and [popup cards](lisp/ui/romacs-popup.el) · [`key_hint_cards`](crates/romacs-vm-gui/tests/menus.rs) |
 | Windows and bars | [Window tree](crates/romacs-vm/src/window.rs), [frames](crates/romacs-vm/src/frame.rs), [mode line](crates/romacs-vm/src/display/mode_line.rs) |
 | One frame | [`romacs-display-protocol`](crates/romacs-display-protocol/src/lib.rs) → [`romacs-layout-input`](crates/romacs-layout-input/src/lib.rs) → [`romacs-layout`](crates/romacs-layout/src/lib.rs) |
 | Redraw | [Frame reuse](crates/romacs-layout/src/frame.rs) and [bar layout](crates/romacs-layout/src/bars.rs) · [rejected header and fresh layout tests](crates/romacs-layout/src/differential_tests.rs) |
@@ -64,7 +64,7 @@ Follow a row from left to right. Links to tests open the examples.
 | Editor algorithms without Lisp | [`romacs-core`](crates/romacs-core/src/lib.rs) owns turn and wait types, claims and pure algorithms such as [sorting](crates/romacs-core/src/timsort.rs). |
 | Lists and parentheses | [Scanning](crates/romacs-vm/src/syntax_scan.rs), [index](crates/romacs-vm/src/syntax_index.rs) and [edit tests](crates/romacs-vm/src/syntax_index/list_tests.rs) |
 | Word motion | [Forward and backward scans](crates/romacs-vm/src/prim/leaf/word_motion.rs) → [cached gaps in syntax properties](crates/romacs-vm/src/store_val.rs) → [edit generation](crates/romacs-vm/src/text/edit.rs). See `word_motion_rechecks_cached_gaps_after_syntax_property_edits`. |
-| Completion | [Typing interrupts completion](lisp/romacs/completion/romacs-complete.el). The [fzf style](lisp/romacs/completion/romacs-fzf.el) calls [native filtering](crates/romacs-vm/src/prims/fzf.rs) → [ranking](crates/romacs-core/src/fzf.rs) · [`a_stale_pass_stops`](crates/romacs-core/src/fzf/tests.rs) |
+| Completion | [Typing interrupts completion](lisp/completion/romacs-complete.el). The [fzf style](lisp/completion/romacs-fzf.el) calls [native filtering](crates/romacs-vm/src/prims/fzf.rs) → [ranking](crates/romacs-core/src/fzf.rs) · [`a_stale_pass_stops`](crates/romacs-core/src/fzf/tests.rs) |
 | Regular expressions and spelling | [`romacs-regex`](crates/romacs-regex/src/lib.rs), [dictionaries and the spell worker](crates/romacs-vm/src/spell/mod.rs) |
 | Tree-sitter | [VM interface](crates/romacs-vm/src/treesit/mod.rs) and [`romacs-grammars`](crates/romacs-grammars/src/lib.rs) |
 | HTML, XML and JSON | [Markup parsers](crates/romacs-core/src/markup/) → [Lisp conversion](crates/romacs-vm/src/prims/xml.rs), [`romacs-json`](crates/romacs-json/src/lib.rs) |
@@ -74,30 +74,30 @@ Follow a row from left to right. Links to tests open the examples.
 
 | Change | Start here |
 | --- | --- |
-| Startup | [Host](crates/romacs-vm-gui/src/startup.rs) → [loadup](crates/romacs-vm-gui/src/loadup.rs) → [Lisp load order](lisp/romacs/session/romacs-loadup-bootstrap.el) |
+| Startup | [Host](crates/romacs-vm-gui/src/startup.rs) → [loadup](crates/romacs-vm-gui/src/loadup.rs) → [Lisp load order](lisp/session/romacs-loadup-bootstrap.el) |
 | World images | [Building a world](crates/romacs-vm-gui/src/world.rs), [`romacs-snapshot`](crates/romacs-snapshot/src/lib.rs) and [`romacs-snapshot-derive`](crates/romacs-snapshot-derive/src/lib.rs) |
-| Restarting with open files | [Warm restart](lisp/romacs/session/restart/warm-restart.el) → [choosing text to carry](lisp/romacs/session/restart/warm-restart-capture.el) → [visiting and restoring files](lisp/romacs/session/restart/warm-restart-buffer.el) · [modified file and lock test](test/romacs/lisp/warm-restart-tests.el) |
-| Crash recovery | [Writing checkpoints](lisp/romacs/session/restart/romacs-checkpoint-write.el) and [recovering one](lisp/romacs/session/restart/romacs-checkpoint.el) |
+| Restarting with open files | [Warm restart](lisp/session/restart/warm-restart.el) → [choosing text to carry](lisp/session/restart/warm-restart-capture.el) → [visiting and restoring files](lisp/session/restart/warm-restart-buffer.el) · [modified file and lock test](test/romacs/lisp/warm-restart-tests.el) |
+| Crash recovery | [Writing checkpoints](lisp/session/restart/romacs-checkpoint-write.el) and [recovering one](lisp/session/restart/romacs-checkpoint.el) |
 | Child processes and timers | [Process state](crates/romacs-vm/src/subprocess.rs), [timers](crates/romacs-vm-gui/src/timers.rs), [`romacs-keeper`](crates/romacs-keeper/src/lib.rs) for children and descriptors that survive restart |
 | Process output | [Channel state](crates/romacs-vm/src/subprocess/channel.rs) → [reads and EOF](crates/romacs-vm/src/prim/leaf/process/io.rs) → [UTF-16 decoding and split surrogate tests](crates/romacs-vm/src/prim/leaf/coding_safe.rs) → [filters and sentinels](lisp/vm/subprocess.el) · [`process-read-carries-an-unfinished-character`](test/romacs/lisp/process-read-tests.el) |
-| Process boundaries | [`romacs-record`](crates/romacs-record/src/lib.rs) for binary records. External services use the [registry](lisp/romacs/services/romacs-service-core.el), [client](lisp/romacs/services/romacs-service.el), [socket](lisp/romacs/services/romacs-service-socket.el), [keeper adapter](lisp/romacs/services/romacs-service-keeper.el) and [service UI](lisp/romacs/services/romacs-services-ui.el). |
+| Process boundaries | [`romacs-record`](crates/romacs-record/src/lib.rs) for binary records. External services use the [registry](lisp/services/romacs-service-core.el), [client](lisp/services/romacs-service.el), [socket](lisp/services/romacs-service-socket.el), [keeper adapter](lisp/services/romacs-service-keeper.el) and [service UI](lisp/services/romacs-services-ui.el). |
 
 ### Agents and services
 
 | Change | Start here |
 | --- | --- |
-| Find an agent session | [Session API](lisp/romacs/agents/romacs-agent-api.el) → [lookup](lisp/romacs/agents/session/romacs-agent-state.el) → [request IDs on disk](crates/romacs-vm/src/agent_log/rows.rs) · [reopen by request](test/romacs/lisp/romacs-agent-index-tests.el) · [API tests](test/romacs/lisp/romacs-agent-api-tests.el) · [directory map](lisp/romacs/agents/AGENTS.md) |
-| Agent board | [Startup](lisp/romacs/agents/board/romacs-agent-board.el) → [commands](lisp/romacs/agents/board/romacs-agent-board-mode.el) → [rows and filters](lisp/romacs/agents/board/romacs-agent-board-view.el) · [board tests](test/romacs/lisp/romacs-agent-board-tests.el) |
-| Send a prompt | [Draft](lisp/romacs/agents/chat/romacs-agent-log-draft.el) → [submit](lisp/romacs/agents/session/romacs-agent-submit.el) → [delivery](lisp/romacs/agents/session/romacs-agent-delivery.el) · [admission tests](test/romacs/lisp/romacs-agent-submit-admission-tests.el) |
-| Display a reply | [Driver](lisp/romacs/agents/drivers/romacs-agent-drivers.el) → [session state](lisp/romacs/agents/session/romacs-agent-state.el) → [chat rendering](lisp/romacs/agents/chat/romacs-agent-log-render.el) · [transcript tests](test/romacs/lisp/romacs-agent-log-golden-tests.el) |
-| Reconnect after a restart | [Supervisor](crates/romacs-mcp/src/host.rs) → [attach](lisp/romacs/agents/session/romacs-agent-attach.el) → [replay](lisp/romacs/agents/storage/romacs-agent-fold.el) · [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) · [ring tests](test/romacs/lisp/romacs-agent-ring-tests.el) |
-| Retry a tool call | [Relay](crates/romacs-mcp/src/reconnect/outcome.rs) → [saved results](lisp/romacs/agents/tools/romacs-agent-calls.el) · [outcome tests](test/romacs/lisp/romacs-agent-tools-outcome-tests.el) |
-| Delegated work | [Task completion and wake rules](lisp/romacs/agents/tasks/romacs-agent-wake.el) → [queue order](lisp/romacs/agents/session/romacs-agent-queue.el) → [delivery rules](lisp/romacs/agents/session/romacs-agent-delivery.el) · [busy parent test](test/romacs/lisp/romacs-agent-delegate-tests.el) |
-| Chat attachments | The [draft](lisp/romacs/agents/chat/romacs-agent-log-attach.el) inserts Markdown links. [Files in replies](lisp/romacs/agents/chat/romacs-agent-attachments.el) travel the other way. |
-| File copies | The [attachment tray](lisp/romacs/agents/romacs-attach.el) owns temporary inputs. [Cancelling preparation](lisp/romacs/agents/romacs-attach-storage.el) stops helpers. [`romacs-attach`](crates/romacs-attach/src/store.rs) keeps published copies by content hash · [failed spawn test](test/romacs/lisp/romacs-attach-tests.el) |
+| Find an agent session | [Session API](lisp/agents/romacs-agent-api.el) → [lookup](lisp/agents/session/romacs-agent-state.el) → [request IDs on disk](crates/romacs-vm/src/agent_log/rows.rs) · [reopen by request](test/romacs/lisp/romacs-agent-index-tests.el) · [API tests](test/romacs/lisp/romacs-agent-api-tests.el) · [directory map](lisp/agents/AGENTS.md) |
+| Agent board | [Startup](lisp/agents/board/romacs-agent-board.el) → [commands](lisp/agents/board/romacs-agent-board-mode.el) → [rows and filters](lisp/agents/board/romacs-agent-board-view.el) · [board tests](test/romacs/lisp/romacs-agent-board-tests.el) |
+| Send a prompt | [Draft](lisp/agents/chat/romacs-agent-log-draft.el) → [submit](lisp/agents/session/romacs-agent-submit.el) → [delivery](lisp/agents/session/romacs-agent-delivery.el) · [admission tests](test/romacs/lisp/romacs-agent-submit-admission-tests.el) |
+| Display a reply | [Driver](lisp/agents/drivers/romacs-agent-drivers.el) → [session state](lisp/agents/session/romacs-agent-state.el) → [chat rendering](lisp/agents/chat/romacs-agent-log-render.el) · [transcript tests](test/romacs/lisp/romacs-agent-log-golden-tests.el) |
+| Reconnect after a restart | [Supervisor](crates/romacs-mcp/src/host.rs) → [attach](lisp/agents/session/romacs-agent-attach.el) → [replay](lisp/agents/storage/romacs-agent-fold.el) · [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) · [ring tests](test/romacs/lisp/romacs-agent-ring-tests.el) |
+| Retry a tool call | [Relay](crates/romacs-mcp/src/reconnect/outcome.rs) → [saved results](lisp/agents/tools/romacs-agent-calls.el) · [outcome tests](test/romacs/lisp/romacs-agent-tools-outcome-tests.el) |
+| Delegated work | [Task completion and wake rules](lisp/agents/tasks/romacs-agent-wake.el) → [queue order](lisp/agents/session/romacs-agent-queue.el) → [delivery rules](lisp/agents/session/romacs-agent-delivery.el) · [busy parent test](test/romacs/lisp/romacs-agent-delegate-tests.el) |
+| Chat attachments | The [draft](lisp/agents/chat/romacs-agent-log-attach.el) inserts Markdown links. [Files in replies](lisp/agents/chat/romacs-agent-attachments.el) travel the other way. |
+| File copies | The [attachment tray](lisp/agents/romacs-attach.el) owns temporary inputs. [Cancelling preparation](lisp/agents/romacs-attach-storage.el) stops helpers. [`romacs-attach`](crates/romacs-attach/src/store.rs) keeps published copies by content hash · [failed spawn test](test/romacs/lisp/romacs-attach-tests.el) |
 | [Agent protocol](doc/agent-protocol.org) | [`romacs-mcp`](crates/romacs-mcp/src/main.rs) and [`romacs-relay`](crates/romacs-relay/src/main.rs) over a tailnet |
 | Mail | [`romacs-mail`](crates/romacs-mail/src/lib.rs) indexes, searches, syncs and sends. [Lisp](lisp/mail/) owns the UI. |
-| Remote files | [`romacs-remote-proto`](crates/romacs-remote-proto/src/lib.rs) for names and framing, [`romacs-remote`](crates/romacs-remote/src/lib.rs) for transport and caching, [Lisp](lisp/romacs/remote/) for commands |
+| Remote files | [`romacs-remote-proto`](crates/romacs-remote-proto/src/lib.rs) for names and framing, [`romacs-remote`](crates/romacs-remote/src/lib.rs) for transport and caching, [Lisp](lisp/files/remote/) for commands |
 | Browser | [`romacs-browser`](crates/romacs-browser/src/bin/romacs-browser/main.rs) alone loads libcef. [`romacs-browser-proto`](crates/romacs-browser-proto/src/lib.rs) owns records and runtime staging. |
 
 ### Tests and tools

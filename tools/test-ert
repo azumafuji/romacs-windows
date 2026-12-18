@@ -51,10 +51,19 @@ REAPER = ROOT / 'tools/lib/reaper.py'
 
 
 def directories(root):
-    """The load-path directories of Romacs's own Lisp beyond GNU's (lisp/bundled.json):
-    its subsystem directories, then each bundled package, in runtime_load_path order
-    (crates/romacs-vm-gui/src/startup.rs)."""
-    return lisp_layout.romacs_load_path(root)
+    """ROOT's runtime load-path (lisp/bundled.json, tools/lib/lisp_layout.py load_path): lisp/,
+    its library directories, then each bundled package."""
+    return lisp_layout.load_path(root)
+
+
+def load_switches(directories):
+    """The host's `-L' switches for DIRECTORIES, in order.  This tree's own Lisp goes after
+    the host's load-path (`-L :DIR'): a Romacs host starts on it already, and a GNU host
+    keeps its own libraries rather than this tree's copies of them.  Any other directory, a
+    suite's or an external package's, goes ahead of the host's."""
+    lisp = ROOT / 'lisp'
+    return [arg for d in map(Path, directories)
+            for arg in ('-L', f'{os.pathsep}{d}' if d.is_relative_to(lisp) else str(d))]
 
 
 def is_suite(path):
@@ -67,19 +76,15 @@ def suites_under(directory):
 
 
 def bundled_names(bases):
-    """What a test directory or MODULE may name: bundled packages and the libraries on the
-    load-path (lisp/, its directories, Romacs's and the packages')."""
-    lisp = ROOT / 'lisp'
-    path = {lisp, *bases, *(p for p in lisp.iterdir() if p.is_dir() and lisp_layout.is_gnu_directory(ROOT, p))}
-    return {base.name for base in bases} | {p.stem for d in path for p in d.glob('*.el')}
+    """What a test directory or MODULE may name: a directory of the load-path BASES, a bundled
+    package among them, or a library on it."""
+    return {base.name for base in bases} | {p.stem for d in bases for p in d.glob('*.el')}
 
 
 def packages(bases):
-    """Test directories of bundled code; GNU's own run under test/gnu."""
+    """Test directories named for a directory or a library of the load-path BASES."""
     names = bundled_names(bases)
-    gnu = {p.name for p in (ROOT / 'lisp').iterdir() if p.is_dir() and lisp_layout.is_gnu_directory(ROOT, p)}
-    return sorted(d for tests in SUITES for d in tests.iterdir()
-                  if d.is_dir() and d.name in names and d.name not in gnu)
+    return sorted(d for tests in SUITES for d in tests.iterdir() if d.is_dir() and d.name in names)
 
 
 def module_suites(module, bases):
@@ -227,8 +232,7 @@ def run_suite(path, selector, binary, timeout, load_paths, store, runtime_dir, c
         script.write_text(driver(path, selector))
         env = host_environment(home, runtime_dir, binary, store, compiled)
         command = host_command(binary, store)
-        for directory in load_paths + [path.parent]:
-            command += ['-L', str(directory)]
+        command += load_switches(load_paths + [path.parent])
         started = time.monotonic()
         status = run_host(command + ['-l', str(script)], env, home, home / 'output', timeout, interrupted)
         if interrupted():

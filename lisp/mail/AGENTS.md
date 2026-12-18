@@ -33,7 +33,7 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
 
 - Never block on the daemon: async RPCs; startup is detached `make-process` + retry.
 - Pass `search`'s `from`, `where`, `args` unchanged to `romacs-rows-sql`: no SQL in Lisp.
-- `lisp/romacs/session/romacs-defaults.el`: `C-x m` and `read-mail-command` run `romacs-mail`,
+- `lisp/session/romacs-defaults.el`: `C-x m` and `read-mail-command` run `romacs-mail`,
   `mail-user-agent` is `romacs-mail-user-agent`; accounts are `romacs-mail-account`
   forms in user init.
 - Keys follow notmuch 0.40's maps and meanings; extras sit on keys notmuch

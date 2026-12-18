@@ -3,7 +3,7 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; The pane header's Lisp side (lisp/romacs/ui/romacs-pane-header.el): a failing
+;; The pane header's Lisp side (lisp/ui/romacs-pane-header.el): a failing
 ;; user segment leaves its hook alone (#207), `romacs-pane-header' per
 ;; buffer, column modes, the diagnostics segment, the style's frame
 ;; parameter, clicks, and the derived faces' contrast on every theme

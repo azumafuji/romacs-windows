@@ -22,6 +22,7 @@ import time
 import fileio_live as fio
 import find_file_live as ff
 import live_oracle as live
+from parity_live import lisp_layout
 
 # The visited file fills the frame, as after a GNU init that inhibits the
 # startup screen; without it GNU, and --loadup, show the screen's concise
@@ -75,7 +76,7 @@ def main():
     binary = Path(args.binary).resolve()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    subr = Path(__file__).resolve().parents[3] / 'lisp' / 'subr.el'
+    subr = lisp_layout.library(Path(__file__).resolve().parents[3], 'subr')
     report = {'binary': str(binary), 'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
               'status': 'FAIL', 'captures': [], 'checks': []}
     paths = {}

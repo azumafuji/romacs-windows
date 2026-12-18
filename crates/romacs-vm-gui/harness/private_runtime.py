@@ -6,7 +6,7 @@ keeps a path short enough to bind (a socket address holds 108 bytes); its
 clients are given that path whole as WAYLAND_DISPLAY.  The editor's is
 ROOT/run, apart from HOME and the work directory as /run/user is on a real
 system: a file under the editor's runtime directory is a memory-only file
-to it (lisp/romacs/session/romacs-ram-files.el), with no backup, no auto-save and
+to it (romacs-ram-files.el), with no backup, no auto-save and
 no place in a restart's session image.
 """
 from pathlib import Path

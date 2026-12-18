@@ -11,6 +11,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools/lib'))
+import lisp_layout  # noqa: E402
 COMPLETE = 'ROMACS-TEST-COMPLETE'
 
 
@@ -130,7 +132,7 @@ def main():
     selector = quote(args.match) if args.match is not None else ('(quote ' + args.test + ')' if args.test else 't')
     if args.test and not all(c.isalnum() or c in '-_/:.' for c in args.test):
         parser.error('--test must be a test symbol name')
-    source = f'(setq load-path (cons {quote(ROOT / "lisp/emacs-lisp")} load-path))\n(require \'romacs-test)\n'
+    source = f'(setq load-path (cons {quote(lisp_layout.library(ROOT, "romacs-test").parent)} load-path))\n(require \'romacs-test)\n'
     # Each file must register a test as it loads (a replaced one counts):
     # a file that registers none is an error that names it.
     source += ''.join(f'(let ((before romacs-test--registry)) (load {quote(path)} nil t) (when (eq before romacs-test--registry) (error "%s registered no romacs-test; ERT files run with tools/test-ert" {quote(path)})))\n' for path in files)
