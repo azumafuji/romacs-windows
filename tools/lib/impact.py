@@ -245,13 +245,46 @@ def ert_patterns(module: str) -> list[str]:
 
 
 def ert_suites(paths, lisp, tests, suites=None, *, transitive=False):
-    """Match names, definitions used in tests and literal require/load edges.
-    Always follow test helpers and suite dependents. When SUITES is None,
-    discover suites under TESTS in the same scan. Only --transitive scans
-    other libraries under LISP.
-    """
+    """Follow test fixtures and literal dependencies, optionally through other libraries."""
     import ert_index
-    return ert_index.ert_suites(paths, lisp, tests, suites, transitive=transitive, patterns=ert_patterns)
+    paths = set(paths)
+    if not paths:
+        return {}
+    indexed = {p: info for root in tests
+               for p, info in ert_index.index_root(root, include_symbols=True).items()}
+    if suites is None:
+        suites = {p for p, info in indexed.items() if info.is_suite}
+    helpers = indexed.keys() - suites
+    sources = ert_index.index_root(lisp, include_symbols=False) if transitive else {}
+    for p in paths - indexed.keys() - sources.keys():
+        sources[p] = ert_index.scan_file(p, include_symbols=False)
+    info = {**sources, **indexed}
+    readers, refs = {}, {}
+    for p, entry in info.items():
+        for feature in entry.requires:
+            readers.setdefault(feature, set()).add(p)
+    wanted = {name for p in paths | helpers for name in info[p].definitions}
+    for p, entry in indexed.items():
+        for name in wanted & entry.symbols:
+            refs.setdefault(name, set()).add(p)
+    return {path: related_suites(path, suites, helpers, info, readers, refs) for path in paths}
+
+
+def related_suites(path, suites, helpers, info, readers, refs):
+    seen = set()
+    todo = [path, *(p for pattern in ert_patterns(path.stem) for p in suites if p.match(pattern))]
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        entry = info[current]
+        for feature in entry.provides | {current.stem}:
+            todo.extend(readers.get(feature, ()))
+        if current == path or current in helpers:
+            for name in entry.definitions:
+                todo.extend(refs.get(name, ()))
+    return seen & suites
 
 
 def quick_paths(paths):

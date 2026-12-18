@@ -92,6 +92,10 @@ Check new lint findings with
   definition names. Add `--transitive` to follow literal requires and loads
   through other libraries. These are hints. Dynamic calls and removed
   definitions can be missed, and shared names can add matches.
+- Focused plans reuse parsed test files across worktrees. The cache under
+  `$XDG_CACHE_HOME/romacs/ert-index` (default `~/.cache/romacs/ert-index`)
+  checks source contents on every run. Set `ROMACS_ERT_INDEX_CACHE=off` to
+  bypass it or set the variable to a private cache directory.
 - Focused runs require a non-skipped test in each edited suite and at least
   one in the related suites for each edited library or helper. Missing,
   unmatched and entirely skipped or filtered inputs make the run incomplete

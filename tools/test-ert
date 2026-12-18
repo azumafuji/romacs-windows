@@ -303,7 +303,7 @@ def focused(args):
     if not paths:
         raise ValueError('No changed Lisp files in the ERT roots')
     valid = {p for p in paths if p.suffix == '.el' and p.is_file() and any(p.is_relative_to(r) for r in roots)}
-    matches = impact.ert_suites(valid, ROOT / 'lisp', SUITES, set(all_suites()), transitive=args.transitive)
+    matches = impact.ert_suites(valid, ROOT / 'lisp', SUITES, transitive=args.transitive)
     files = sorted(set().union(*matches.values()))
     # A consumer cannot stand in for the edited suite's own tests.
     coverage = {p: {p} if p in suites else suites for p, suites in matches.items()}

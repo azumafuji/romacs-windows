@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -88,12 +87,6 @@ class FocusERT(unittest.TestCase):
         self.lisp.mkdir()
         self.tests.mkdir()
         self.enterContext(patch.dict(os.environ, {'ROMACS_ERT_INDEX_CACHE': str(self.cache)}))
-
-    def age(self, *paths):
-        """Backdate PATHS past the racy-mtime window so they are eligible for caching."""
-        old = time.time() - 60
-        for path in paths:
-            os.utime(path, (old, old))
 
     def test_feature_alias_cycle_load_and_support(self):
         source = self.lisp / 'core.el'
@@ -202,6 +195,13 @@ class FocusERT(unittest.TestCase):
         self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
                          {source: {code_values, real_hit}})
 
+    def test_commands_in_quoted_key_bindings_are_references(self):
+        source = self.lisp / 'editor.el'
+        source.write_text('(defun bind-me () nil)')
+        suite = self.tests / 'keys-tests.el'
+        suite.write_text("""(ert-deftest keys () (check-bindings '(("DEL" . bind-me))))""")
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests]), {source: {suite}})
+
     def test_common_literal_loads(self):
         files = {name: self.lisp / f'{name}.el' for name in
                  ('plain', 'expanded', 'located', 'concated', 'joined', 'reqfile', 'libload')}
@@ -233,7 +233,6 @@ class FocusERT(unittest.TestCase):
         suite_a.write_text("(require 'alpha)\n(ert-deftest a-ok () (should t))\n")
         suite_b = self.tests / 'b-tests.el'
         suite_b.write_text("(ert-deftest b-ok () (should t))\n")
-        self.age(source, suite_a, suite_b)
 
         # Cold run populates cache.
         self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None), {source: {suite_a}})
@@ -246,11 +245,11 @@ class FocusERT(unittest.TestCase):
             scanned = [call.args[0] for call in spy.call_args_list]
             self.assertEqual(scanned, [source])
 
-        # Edit existing test file -> invalidates immediately (even before aging).
+        # Edit existing test file -> invalidates immediately.
         suite_b.write_text("(require 'alpha)\n(ert-deftest b-ok () (should t))\n")
         self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None), {source: {suite_a, suite_b}})
 
-        # Same-tick, same-byte-length overwrite while racy must not serve stale data.
+        # Same-tick, same-byte-length overwrite must not serve stale data.
         fresh = self.tests / 'fresh-tests.el'
         fresh.write_text("(require 'alpha)\n(ert-deftest f-ok () (should t))\n")
         self.assertIn(fresh, impact.ert_suites([source], self.lisp, [self.tests], None)[source])
@@ -273,11 +272,12 @@ class FocusERT(unittest.TestCase):
                          {source: {suite_a, suite_b}})
 
         # Disabled cache still computes accurate results without writing files.
-        empty_cache = self.root / 'disabled-cache'
+        for cf in cache_files:
+            cf.unlink()
         with patch.dict(os.environ, {'ROMACS_ERT_INDEX_CACHE': 'off'}):
             self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
                              {source: {suite_a, suite_b}})
-        self.assertFalse(empty_cache.exists())
+        self.assertFalse(list(self.cache.iterdir()))
 
 
 class Select(unittest.TestCase):
