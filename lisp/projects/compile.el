@@ -1431,6 +1431,73 @@ POS and RES.")
 	      l2
 	    (setcdr l1 (cons (list ,key) l2)))))))
 
+(defvar compilation--parse-lines nil
+  "The line entries the current `compilation-parse-errors' has walked, or nil.
+A hash table from each FILE-STRUCTURE to (SEEN . CELL): SEEN maps line
+numbers to their entries, and CELL is the last cell walked of the
+structure's descending line list.  The tree only grows during a parse,
+so SEEN never holds a wrong entry; a line added above CELL is missed and
+takes the full path in `compilation-internal-error-properties'.")
+
+(defun compilation--find (key alist)
+  "The element of reverse-ordered ALIST whose car is KEY, or nil.
+Like `compilation-assq', but never inserts."
+  (let ((l2 (cdr alist)))
+    (if (null key)
+        (and l2 (null (caar l2)) (car l2))
+      (while (and l2 (or (null (caar l2)) (< key (caar l2))))
+        (setq l2 (cdr l2)))
+      (and l2 (eq key (caar l2)) (car l2)))))
+
+(defun compilation--walk-lines (index line)
+  "Walk on from INDEX's last cell to LINE, recording each entry passed.
+INDEX is a value of `compilation--parse-lines'.  Return LINE's entry or nil."
+  (let ((cell (cdr index)) found stop)
+    (while (and (not stop) (cdr cell))
+      (setq cell (cdr cell))
+      (let ((key (caar cell)))
+        (when key
+          (puthash key (car cell) (car index))
+          (when (<= key line)
+            (setq stop t found (and (eq key line) (car cell)))))))
+    (setcdr index cell)
+    found))
+
+(defun compilation--known-line (file-struct line)
+  "FILE-STRUCTURE's entry for LINE, found through `compilation--parse-lines'.
+The parse's first lookup in FILE-STRUCTURE walks without recording, so
+a parse of one message costs no more than finding it."
+  (let ((index (gethash file-struct compilation--parse-lines)))
+    (if (not index)
+        (progn
+          (puthash file-struct (cons (make-hash-table) (cdr file-struct))
+                   compilation--parse-lines)
+          (compilation--find line (cdr file-struct)))
+      (or (gethash line (car index))
+          (compilation--walk-lines index line)))))
+
+(defun compilation--known-locs (file-struct line end-line col end-col)
+  "(LOC . END-LOC) when FILE-STRUCTURE already holds both, complete.
+Only during `compilation-parse-errors', and for a fixnum LINE and
+END-LINE (or none).  Nil leaves every other case, and any location still
+missing or unfilled, to `compilation-internal-error-properties'."
+  (let* ((lines (cddr file-struct))
+         (top (or (caar lines) (caadr lines)))) ; The largest line: nil comes first.
+    ;; A line above TOP is new: decide that before any lookup, as a first
+    ;; parse asks for new lines only.
+    (when (and compilation--parse-lines (fixnump line) top (<= line top)
+               (or (null end-line) (and (fixnump end-line) (<= end-line top))))
+      (let* ((entry (compilation--known-line file-struct line))
+             (loc (and entry (compilation--find col entry))))
+        (when (cdr loc)
+          (if (not (or end-line end-col))
+              (cons loc nil)
+            (let* ((end-entry (if end-line
+                                  (compilation--known-line file-struct end-line)
+                                entry))
+                   (end-loc (and end-entry (compilation--find end-col end-entry))))
+              (and (cdr end-loc) (cons loc end-loc)))))))))
+
 (defun compilation--file-known-p ()
   "Say whether the file under point can be found."
   (when-let* ((msg (get-text-property (point) 'compilation-message))
@@ -1593,18 +1660,23 @@ FILE should be (FILENAME) or (RELATIVE-FILENAME . DIRNAME) or (BUFFER) or
 nil.
 FMTS is a list of format specs for transforming the file name.
 RULE is the name (symbol) of the rule used or nil if anonymous.
- (See `compilation-error-regexp-alist'.)"
+ (See `compilation-error-regexp-alist'.)
+During `compilation-parse-errors', locations that already exist are
+reused as found, without computing markers (`compilation--known-locs')."
   (unless file (setq file '("*unknown*")))
   (let* ((file-struct (compilation-get-file-structure file fmts))
+         ;; Locations this parse already holds need no marker and no node.
+         (known (compilation--known-locs file-struct line end-line col end-col))
 	 ;; Get first already existing marker (if any has one, all have one).
 	 ;; Do this first, as the compilation-assq's may create new nodes.
 	 (marker-line	; a line structure
-          (cadr (compilation--file-struct->loc-tree file-struct)))
+          (unless known
+            (cadr (compilation--file-struct->loc-tree file-struct))))
 	 (marker
           (if marker-line (compilation--loc->marker (cadr marker-line))))
 	 (screen-columns compilation-error-screen-columns)
 	 (first-column compilation-first-column)
-	 end-marker loc end-loc)
+	 end-marker (loc (car known)) (end-loc (cdr known)))
     (if (not (and marker (marker-buffer marker)))
 	(setq marker nil)		; no valid marker for this file
       (unless line (setq line 1))       ; normalize no linenumber to line 1
@@ -1648,34 +1720,35 @@ RULE is the name (symbol) of the rule used or nil if anonymous.
 	      (forward-to-indentation 0))
 	    (setq marker (point-marker)))))))
 
-    (setq loc (compilation-assq line (compilation--file-struct->loc-tree
-                                      file-struct)))
-    (setq end-loc
-          (if end-line
-              (compilation-assq
-               end-col (compilation-assq
-                        end-line (compilation--file-struct->loc-tree
-                                  file-struct)))
-            (if end-col			; use same line element
-                (compilation-assq end-col loc))))
-    (setq loc (compilation-assq col loc))
-    ;; If they are new, make the loc(s) reference the file they point to.
-    ;; FIXME-omake: there's a problem with timestamps here: the markers
-    ;; relative to which we computed the current `marker' have a timestamp
-    ;; almost guaranteed to be different from compilation-buffer-modtime, so if
-    ;; we use their timestamp, we'll never use `loc' since the timestamp won't
-    ;; match compilation-buffer-modtime, and if we use
-    ;; compilation-buffer-modtime then we have different timestamps for
-    ;; locations that were computed together, which doesn't make sense either.
-    ;; I think this points to a fundamental problem in our approach to the
-    ;; "omake -P" problem.  --Stef
-    (or (cdr loc)
-        (setcdr loc (compilation--make-cdrloc line file-struct marker)))
-    (if end-loc
-	(or (cdr end-loc)
-	    (setcdr end-loc
-                    (compilation--make-cdrloc (or end-line line) file-struct
-                                              end-marker))))
+    (unless known
+      (setq loc (compilation-assq line (compilation--file-struct->loc-tree
+                                        file-struct)))
+      (setq end-loc
+            (if end-line
+                (compilation-assq
+                 end-col (compilation-assq
+                          end-line (compilation--file-struct->loc-tree
+                                    file-struct)))
+              (if end-col		; use same line element
+                  (compilation-assq end-col loc))))
+      (setq loc (compilation-assq col loc))
+      ;; If they are new, make the loc(s) reference the file they point to.
+      ;; FIXME-omake: there's a problem with timestamps here: the markers
+      ;; relative to which we computed the current `marker' have a timestamp
+      ;; almost guaranteed to be different from compilation-buffer-modtime, so if
+      ;; we use their timestamp, we'll never use `loc' since the timestamp won't
+      ;; match compilation-buffer-modtime, and if we use
+      ;; compilation-buffer-modtime then we have different timestamps for
+      ;; locations that were computed together, which doesn't make sense either.
+      ;; I think this points to a fundamental problem in our approach to the
+      ;; "omake -P" problem.  --Stef
+      (or (cdr loc)
+          (setcdr loc (compilation--make-cdrloc line file-struct marker)))
+      (if end-loc
+          (or (cdr end-loc)
+              (setcdr end-loc
+                      (compilation--make-cdrloc (or end-line line) file-struct
+                                                end-marker)))))
 
     ;; Must start with face
     `(font-lock-face ,compilation-message-face
@@ -1766,7 +1839,8 @@ This updates the appropriate variable used by the mode-line."
 The errors recognized are the ones specified in RULES which default
 to `compilation-error-regexp-alist' if RULES is nil."
   (let ((case-fold-search compilation-error-case-fold-search)
-        (omake-included (memq 'omake compilation-error-regexp-alist)))
+        (omake-included (memq 'omake compilation-error-regexp-alist))
+        (compilation--parse-lines (make-hash-table :test 'eq)))
     (dolist (rule-item (or rules compilation-error-regexp-alist))
       (let* ((item
               (if (symbolp rule-item)
