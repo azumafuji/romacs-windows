@@ -2,6 +2,7 @@
 //! one path update, where a split and two merges walk the tree three times
 //! and leave a node per insert behind (undo's reinsertions, one per line a
 //! filter deleted, cost about 40K instructions each that way).
+use super::seam::append_joined;
 use super::{Piece, PieceData, Text};
 use crate::chunk::{BLOCK_BYTES, Chunk, Encoding};
 use crate::tree::Tree;
@@ -35,8 +36,8 @@ impl Text {
             _ => piece.to_tree(),
         };
         let rest = self.tree.split_off(at);
-        self.tree.append(mid);
-        self.tree.append(rest);
+        append_joined(&mut self.tree, mid);
+        append_joined(&mut self.tree, rest);
     }
 }
 
@@ -91,8 +92,8 @@ mod tests {
     }
 
     /// Keys typed into a full chunk with a snapshot held before each: the
-    /// first splits it, the rest go into the small chunk it left, and no
-    /// snapshot changes.
+    /// first splits it and joins the short piece before it, the rest go
+    /// into that small chunk, and no snapshot changes.
     #[test]
     fn keys_under_held_snapshots_copy_a_small_chunk() {
         let mut text = Text::new(&Piece::from_bytes(vec![b'a'; CHUNK_BYTES], true), true);
@@ -101,7 +102,7 @@ mod tests {
             held.push(text.clone());
             text.insert(100 + i, &Piece::internal(b"k").expect("held"));
         }
-        assert_eq!(text.tree.count(), 3, "one split, then the keys' own chunk");
+        assert_eq!(text.tree.count(), 2, "one split, the keys joined to the piece before them");
         assert_eq!(&text.bytes(98..202)[..], [&b"aa"[..], &[b'k'; 100], b"aa"].concat().as_slice());
         assert!(held.iter().enumerate().all(|(i, t)| t.len_bytes() == CHUNK_BYTES + i));
     }

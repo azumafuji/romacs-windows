@@ -8,6 +8,7 @@
 mod low_ascii_tests;
 mod piece;
 mod remove;
+mod seam;
 mod stream;
 mod within;
 

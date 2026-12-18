@@ -29,8 +29,9 @@ pub const CHUNK_BYTES: usize = 32 * 1024;
 pub(crate) const BLOCK_BYTES: usize = 512;
 
 /// A shared chunk bigger than this splits instead of being copied to
-/// accept an insertion. Held snapshots then cost a small copy per key.
-const COPY_BYTES: usize = 4096;
+/// accept an insertion, and neighbours an edit leaves join up to it.
+/// Held snapshots then cost a small copy per key.
+pub(crate) const COPY_BYTES: usize = 4096;
 
 /// Immutable shared byte backing, always at most [`CHUNK_BYTES`] bytes.
 pub(crate) type SharedBuf = Arc<Vec<u8>>;
@@ -335,17 +336,23 @@ impl Chunk {
         self.blocks.is_none().then(|| self.raw_slice())
     }
 
+    /// Whether ADDED raw bytes of ENC (ASCII or not) fit this chunk with
+    /// no block table: within a chunk, and within a block unless all ASCII.
+    pub(crate) fn can_grow(&self, added: usize, enc: Encoding, ascii: bool) -> bool {
+        let len = self.raw_len() + added;
+        self.enc == enc && self.blocks.is_none() && len <= CHUNK_BYTES
+            && (len <= BLOCK_BYTES || (ascii && self.is_ascii()))
+    }
+
     /// Grow the whole backing in place when unique. Small views and shared
     /// chunks can take the same edit by copying just the visible bytes.
     /// Return the charge retired by combining the two pieces.
     pub(crate) fn try_insert(&mut self, local: usize, bytes: &[u8], enc: Encoding, summary: TextSummary) -> Option<u32> {
         debug_assert!(self.raw_len() > 0 && !bytes.is_empty());
-        let len = self.raw_len() + bytes.len();
-        if self.enc != enc || self.blocks.is_some() || len > CHUNK_BYTES
-            || (len > BLOCK_BYTES && (!self.is_ascii() || summary.non_ascii()))
-        {
+        if !self.can_grow(bytes.len(), enc, !summary.non_ascii()) {
             return None;
         }
+        let len = self.raw_len() + bytes.len();
         let mid = if self.is_expanded_raw() { self.raw_multibyte_pos(local).0 } else { local };
         if self.start == 0 && self.end == self.buf.len() && let Some(buf) = Arc::get_mut(&mut self.buf) {
             buf.splice(mid..mid, bytes.iter().copied());
