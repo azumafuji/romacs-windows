@@ -194,8 +194,10 @@ impl Vm {
     }
     /// Live frames, newest first, read in place: no copy of the list.
     pub(super) fn frame_list(&self) -> impl Iterator<Item = Value> + '_ {
-        let list = self.known_slot_peek(crate::known::Known::FrameList).map_or(Value::NIL, |i| self.var(i));
-        self.list_prefix(list)
+        self.list_prefix(self.frame_list_head())
+    }
+    pub(super) fn frame_list_head(&self) -> Value {
+        self.known_slot_peek(crate::known::Known::FrameList).map_or(Value::NIL, |i| self.var(i))
     }
     fn set_frames(&mut self, frames: &[Value]) {
         let list = self.list_value(frames);

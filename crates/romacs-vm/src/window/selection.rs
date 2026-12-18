@@ -1,7 +1,66 @@
 //! Window buffer assignment, selection, buffer history, horizontal scroll,
 //! minibuffer lookup, and window-list / cycling queries.
-use super::{MINI, Out, SELECTED, Window, Windows, internal};
+use crate::quit::Steps;
+use super::{Out, SELECTED, Window, Windows, internal};
 use crate::{Result, Value, Vm, data::Object, known::Known, prim::Fault};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MiniScope {
+    None,
+    All,
+    Only(Value),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameScope {
+    All,
+    Visible,
+    VisibleOrIconified,
+    Own(Value),
+    Explicit(Value),
+    MiniWindow { window: Value, frame: Value },
+}
+
+#[derive(Clone, Copy)]
+struct WindowQuery {
+    window: Value,
+    own: Value,
+    minibuf: MiniScope,
+    frames: FrameScope,
+}
+
+#[derive(Clone, Copy)]
+enum VisitStep {
+    ExcludedSource,
+    IncludedSource(Value),
+    Other(Value),
+}
+
+#[derive(Default)]
+struct CycleScan {
+    seen_source: bool,
+    first: Option<Value>,
+    before_last: Option<Value>,
+    after_first: Option<Value>,
+    last: Option<Value>,
+}
+
+impl CycleScan {
+    fn visit_candidate(&mut self, window: Value) {
+        if self.seen_source {
+            self.after_first.get_or_insert(window);
+            self.last = Some(window);
+        } else {
+            self.first.get_or_insert(window);
+            self.before_last = Some(window);
+        }
+    }
+
+    fn finish(self, source: Value, next: bool) -> Value {
+        let found = if next { self.after_first.or(self.first) } else { self.before_last.or(self.last) };
+        found.unwrap_or(source)
+    }
+}
 
 impl Vm {
     /// GNU `window_discard_buffer_from_window` (ALL false): BUFFER leaves
@@ -351,8 +410,30 @@ impl Windows<'_> {
     }
 
     pub(super) fn minibuf_level(&mut self) -> i64 {
-        let slot = self.vm.slot("romacs--minibuf-level");
+        let slot = self.vm.known_slot(Known::RomacsMinibufLevel);
         self.vm.variable_value(slot).ok().and_then(Value::integer_value).unwrap_or(0)
+    }
+
+    fn minibuffer_list(&mut self) -> Value {
+        let slot = self.vm.slot("romacs--minibuffer-list");
+        self.vm.variable_value(slot).unwrap_or(Value::NIL)
+    }
+
+    /// GNU `this_minibuffer_depth`: switching frames does not transfer a
+    /// prompt. The displayed buffer must belong to an active depth.
+    fn shows_active_prompt(&mut self, mini: Value) -> std::result::Result<bool, Fault> {
+        let depth = self.minibuf_level();
+        if depth <= 0 || !self.get(mini)?.live() { return Ok(false); }
+        let buffer = self.get(mini)?.buffer;
+        let mut tail = self.minibuffer_list();
+        let mut steps = Steps::default();
+        for _ in 0..depth {
+            if steps.tick() { self.vm.native_poll()?; }
+            let Some((_, rest)) = self.vm.cons_pair_if(tail) else { break };
+            tail = rest;
+            if self.vm.cons_pair_if(tail).is_some_and(|(b, _)| b == buffer) { return Ok(true); }
+        }
+        Ok(false)
     }
 
     /// minibuf.c:215: find the window showing the innermost prompt's buffer.
@@ -362,8 +443,7 @@ impl Windows<'_> {
         if depth <= 0 {
             return Ok(Value::NIL);
         }
-        let slot = self.vm.slot("romacs--minibuffer-list");
-        let list = self.vm.variable_value(slot).unwrap_or(Value::NIL);
+        let list = self.minibuffer_list();
         let Ok((buffer, _)) = (0..depth)
             .try_fold(list, |tail, _| self.vm.cons_pair(tail).map(|(_, rest)| rest))
             .and_then(|entry| self.vm.cons_pair(entry))
@@ -376,134 +456,185 @@ impl Windows<'_> {
             .unwrap_or(Value::NIL))
     }
 
-    /// GNU `window_list`: every frame's windows, frames in `frame-list` order.
-    fn all_windows(&self) -> std::result::Result<Vec<Value>, Fault> {
-        let mut out = vec![];
-        for frame in self.vm.frames() { self.frame_windows(frame, &mut out)?; }
-        Ok(out)
-    }
-
     /// FRAME's leaf windows, then its own mini-window, onto OUT.
-    pub(super) fn frame_windows(&self, frame: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
-        let f = self.vm.frame(frame).map_err(internal)?;
-        let (root, mini) = (f.root, f.minibuffer);
-        self.leaves(root, out)?;
-        if self.get(mini)?.frame == frame { out.push(mini); }
-        Ok(())
+    pub(super) fn frame_windows(&mut self, frame: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
+        self.visit_frame_windows(frame, &mut Steps::default(), &mut |_, w| {
+            out.push(w);
+            Ok(())
+        })
     }
 
-    fn leaves(&self, v: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
-        let w = self.get(v)?;
-        if w.children.is_empty() {
-            out.push(v);
-        } else {
-            for &c in &w.children {
-                self.leaves(c, out)?;
-            }
+    fn visit_frame_windows<F: FnMut(&Self, Value) -> std::result::Result<(), Fault>>(
+        &mut self, frame: Value, steps: &mut Steps, f: &mut F,
+    ) -> std::result::Result<(), Fault> {
+        let info = self.vm.frame(frame).map_err(internal)?;
+        let (root, mini) = (info.root, info.minibuffer);
+        self.visit_leaves(root, steps, f)?;
+        if self.get(mini)?.frame == frame {
+            f(self, mini)?;
         }
         Ok(())
+    }
+
+    fn visit_leaves<F: FnMut(&Self, Value) -> std::result::Result<(), Fault>>(
+        &mut self, v: Value, steps: &mut Steps, f: &mut F,
+    ) -> std::result::Result<(), Fault> {
+        if steps.tick() { self.vm.native_poll()?; }
+        let count = self.get(v)?.children.len();
+        if count == 0 {
+            return f(self, v);
+        }
+        for i in 0..count {
+            let child = self.get(v)?.children[i];
+            self.visit_leaves(child, steps, f)?;
+        }
+        Ok(())
+    }
+
+    /// GNU `decode_next_window_args` (window.c:2827).
+    fn decode_query(&mut self, window: Value, minibuf: Value, all_frames: Value)
+        -> std::result::Result<WindowQuery, Fault>
+    {
+        let window = self.live(window)?;
+        let own = self.get(window)?.frame;
+        let mini = self.vm.frame(own).map_err(internal)?.minibuffer;
+        let minibuf = if minibuf == Value::NIL {
+            if self.shows_active_prompt(mini)? { MiniScope::Only(mini) } else { MiniScope::None }
+        } else if minibuf == Value::TRUE {
+            MiniScope::All
+        } else {
+            MiniScope::None
+        };
+        let visible = self.vm.known_symbol(Known::Visible);
+        let frames = if all_frames == Value::NIL {
+            if minibuf == MiniScope::None {
+                FrameScope::Own(own)
+            } else {
+                FrameScope::MiniWindow { window: mini, frame: self.get(mini)?.frame }
+            }
+        } else if all_frames == Value::TRUE {
+            FrameScope::All
+        } else if all_frames == visible {
+            FrameScope::Visible
+        } else if all_frames.as_integer() == Ok(0) {
+            FrameScope::VisibleOrIconified
+        } else if self.is_frame(all_frames) {
+            FrameScope::Explicit(all_frames)
+        } else {
+            FrameScope::Own(own)
+        };
+        Ok(WindowQuery { window, own, minibuf, frames })
     }
 
     /// GNU `decode_next_window_args` then `candidate_window_p` (window.c).
     pub(super) fn candidates(&mut self, window: Value, minibuf: Value, all_frames: Value)
         -> std::result::Result<(Value, Vec<Value>), Fault>
     {
-        let window = self.live(window)?;
-        let mini = self.vm.window_root_peek(MINI);
-        let level = self.minibuf_level();
-        let lambda = self.vm.intern("lambda");
-        let minibuf = if minibuf == Value::NIL {
-            if level > 0 { mini } else { lambda }
-        } else if minibuf != Value::TRUE {
-            lambda
-        } else {
-            minibuf
-        };
-        let visible = self.vm.intern("visible");
-        let all_frames = if all_frames == Value::NIL {
-            if minibuf == lambda { Value::NIL } else { mini }
-        } else if all_frames == Value::TRUE
-            || all_frames == visible
-            || all_frames.as_integer() == Ok(0)
-            || self.is_frame(all_frames)
-        {
-            all_frames
-        } else {
-            Value::NIL
-        };
-        let mini_buffer = self.get(mini)?.buffer;
-        let filter_window = matches!(self.vm.object_if(all_frames), Some(Object::Window(_)));
-        let own = self.get(window)?.frame;
+        let query = self.decode_query(window, minibuf, all_frames)?;
+        let (out, _) = self.collect_candidates(query)?;
+        Ok((query.window, out))
+    }
+
+    fn collect_candidates(&mut self, query: WindowQuery) -> std::result::Result<(Vec<Value>, Option<usize>), Fault> {
         let mut out = vec![];
-        for w in self.all_windows()? {
-            let (live, frame) = { let x = self.get(w)?; (x.live(), x.frame) };
-            if !live || !self.frame_admits(frame, own, all_frames, mini)? {
-                continue;
+        let mut source_at = None;
+        self.visit_query(query, |step| match step {
+            VisitStep::ExcludedSource => {}
+            VisitStep::IncludedSource(w) => {
+                source_at.get_or_insert(out.len());
+                out.push(w);
             }
-            let x = self.get(w)?;
-            if x.mini && (minibuf == lambda || (minibuf != Value::TRUE && minibuf != w)) {
-                continue;
-            }
-            if filter_window && minibuf != Value::TRUE {
-                let shown = self.get(all_frames)?.buffer;
-                if shown == mini_buffer && level == 0 {
-                    continue;
+            VisitStep::Other(w) => out.push(w),
+        })?;
+        Ok((out, source_at))
+    }
+
+    fn visit_query(
+        &mut self, query: WindowQuery, mut visit: impl FnMut(VisitStep),
+    ) -> std::result::Result<(), Fault> {
+        let mut steps = Steps::default();
+        match query.frames {
+            FrameScope::Own(frame) | FrameScope::Explicit(frame) => {
+                if self.vm.frame(frame).map_err(internal)?.live {
+                    self.visit_frame_candidates(frame, query, &mut steps, &mut visit)?;
                 }
             }
-            out.push(w);
-        }
-        Ok((window, out))
-    }
-
-    fn frame_admits(&mut self, frame: Value, own: Value, all_frames: Value, mini: Value) -> std::result::Result<bool, Fault> {
-        let visible = self.vm.intern("visible");
-        let is_frame = self.is_frame(all_frames);
-        let f = self.vm.frame(frame).map_err(internal)?;
-        Ok(if all_frames == Value::TRUE { true }
-           else if all_frames == visible || all_frames.as_integer() == Ok(0) { f.visible }
-           else if is_frame { frame == all_frames }
-           // A frame sharing the active minibuffer window counts while its
-           // focus is redirected to that window's frame (Bug#24500).
-           else if all_frames == mini {
-               let mini_frame = self.get(mini)?.frame;
-               frame == mini_frame || (f.minibuffer == mini && f.focus == mini_frame)
-           }
-           else { frame == own })
-    }
-
-    /// window.c:2941/2980 `next_window`.
-    pub(crate) fn next_window(&mut self, window: Value, minibuf: Value, all_frames: Value, next: bool) -> Out {
-        let (window, candidates) = self.candidates(window, minibuf, all_frames)?;
-        let all = self.all_windows()?;
-        let is = |w: &Value| candidates.contains(w);
-        let at = all.iter().position(|w| *w == window);
-        if next {
-            if let Some(at) = at
-                && let Some(&w) = all[at + 1..].iter().find(|w| is(w))
-            {
-                return Ok(w);
-            }
-            let stop = at.unwrap_or(all.len());
-            Ok(all[..stop].iter().copied().find(|w| is(w)).unwrap_or(window))
-        } else {
-            let mut candidate = None;
-            for &w in &all {
-                if w == window {
-                    if candidate.is_some() {
-                        break;
+            _ => {
+                let mut tail = self.vm.frame_list_head();
+                for _ in 0..self.vm.list_limit() {
+                    let Some((frame, rest)) = self.vm.cons_pair_if(tail) else { break };
+                    tail = rest;
+                    if steps.tick() { self.vm.native_poll()?; }
+                    if self.frame_admits(frame, query.frames)? {
+                        self.visit_frame_candidates(frame, query, &mut steps, &mut visit)?;
+                    } else if frame == query.own {
+                        visit(VisitStep::ExcludedSource);
                     }
-                } else if is(&w) {
-                    candidate = Some(w);
                 }
             }
-            Ok(candidate.unwrap_or(window))
         }
+        Ok(())
+    }
+
+    fn visit_frame_candidates(
+        &mut self, frame: Value, query: WindowQuery, steps: &mut Steps, visit: &mut impl FnMut(VisitStep),
+    ) -> std::result::Result<(), Fault> {
+        self.visit_frame_windows(frame, steps, &mut |this, w| {
+            let keep = this.window_admitted(w, query.minibuf)?;
+            if w == query.window {
+                visit(if keep { VisitStep::IncludedSource(w) } else { VisitStep::ExcludedSource });
+            } else if keep {
+                visit(VisitStep::Other(w));
+            }
+            Ok(())
+        })
+    }
+
+    fn frame_admits(&self, frame: Value, scope: FrameScope) -> std::result::Result<bool, Fault> {
+        let f = self.vm.frame(frame).map_err(internal)?;
+        Ok(match scope {
+            FrameScope::All => true,
+            FrameScope::Visible => f.visible,
+            FrameScope::VisibleOrIconified => f.visible || f.iconified,
+            FrameScope::Own(target) | FrameScope::Explicit(target) => frame == target,
+            // A frame sharing the active minibuffer window counts while its
+            // focus is redirected to that window's frame (Bug#24500).
+            FrameScope::MiniWindow { window, frame: mini_frame } => {
+                frame == mini_frame || (f.minibuffer == window && f.focus == mini_frame)
+            }
+        })
+    }
+
+    fn window_admitted(&self, w: Value, minibuf: MiniScope) -> std::result::Result<bool, Fault> {
+        let x = self.get(w)?;
+        Ok(x.live() && (!x.mini || match minibuf {
+            MiniScope::All => true,
+            MiniScope::None => false,
+            MiniScope::Only(mini) => w == mini,
+        }))
+    }
+
+    /// window.c:2870/2941/2980 `next_window`.
+    pub(crate) fn next_window(&mut self, window: Value, minibuf: Value, all_frames: Value, next: bool) -> Out {
+        let query = self.decode_query(window, minibuf, all_frames)?;
+        if let FrameScope::Explicit(frame) = query.frames
+            && frame != query.own
+        {
+            return self.frame_first_window(frame);
+        }
+        let mut scan = CycleScan::default();
+        self.visit_query(query, |step| match step {
+            VisitStep::ExcludedSource | VisitStep::IncludedSource(_) => scan.seen_source = true,
+            VisitStep::Other(w) => scan.visit_candidate(w),
+        })?;
+        Ok(scan.finish(query.window, next))
     }
 
     /// window.c:3079 `window_list_1`: the candidates rotated to start at WINDOW.
     pub(crate) fn window_list_1(&mut self, window: Value, minibuf: Value, all_frames: Value) -> Out {
-        let (window, mut list) = self.candidates(window, minibuf, all_frames)?;
-        if let Some(at) = list.iter().position(|w| *w == window) {
+        let query = self.decode_query(window, minibuf, all_frames)?;
+        let (mut list, at) = self.collect_candidates(query)?;
+        if let Some(at) = at {
             list.rotate_left(at);
         }
         Ok(self.vm.list_value(&list))
