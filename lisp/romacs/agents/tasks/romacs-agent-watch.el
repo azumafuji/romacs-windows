@@ -35,6 +35,8 @@
 (require 'seq)
 (require 'romacs-mcp-dev)
 (require 'romacs-agent-task)
+(require 'romacs-agent-idle)
+(require 'romacs-agent-status)
 (require 'romacs-agent-watch-exit)
 (require 'romacs-agent-watch-state)
 
@@ -66,6 +68,7 @@ With PERSIST, write the change before publishing and scheduling it."
 
 (defun romacs-agent-watch-stop (session)
   "Retire SESSION's watches when its user stops or cancels it."
+  (romacs-agent-watch--unschedule (romacs-agent-id session))
   (when (or (gethash (romacs-agent-id session) romacs-agent-watch--watches)
             (and (romacs-agent-dir session) (file-exists-p (romacs-agent-watch--file session))))
     (romacs-agent-watch--set session nil t)))
@@ -321,7 +324,8 @@ interval watches retired, its others kept."
 
 (defun romacs-agent-watch--schedule ()
   "Run the timer while something is watched, and only then."
-  (if (> (hash-table-count romacs-agent-watch--watches) 0)
+  (if (or (> (hash-table-count romacs-agent-watch--watches) 0)
+          (> (hash-table-count romacs-agent-watch--schedules) 0))
       (unless romacs-agent-watch--timer
         (setq romacs-agent-watch--timer
               (run-at-time romacs-agent-watch-interval romacs-agent-watch-interval #'romacs-agent-watch--tick)))
@@ -389,6 +393,7 @@ at once; report what changed."
   (let* ((all (romacs-agent-watch--all))
          (watches (cl-remove-if-not (lambda (pair) (plist-get (cdr pair) :unit)) all)))
     (romacs-agent-watch--schedule)
+    (romacs-agent-watch--run-due (float-time))
     (romacs-agent-watch--check-files all)
     (romacs-agent-watch--check-intervals all (float-time))
     (when (and watches (not (process-live-p romacs-agent-watch--asking)))
@@ -626,6 +631,127 @@ everySeconds (at least 60), prompt (sent to the task on each tick; a busy task's
                        ("stop" . "boolean"))
                      nil)
  #'romacs-agent-watch--watch)
+
+;;; Session-local schedules
+
+(defun romacs-agent-watch--unschedule (id)
+  (when (gethash id romacs-agent-watch--schedules)
+    (remhash id romacs-agent-watch--schedules)
+    (romacs-agent-watch--schedule)))
+
+(defun romacs-agent-watch--current-p (task schedule)
+  "Whether TASK still owns SCHEDULE in its original delegation."
+  (and task (eq task (plist-get schedule :task))
+       (eq schedule (gethash (romacs-agent-id task) romacs-agent-watch--schedules))
+       (not (romacs-agent-watch--stopped-p task))
+       (equal (plist-get schedule :parent) (plist-get (romacs-agent-options task) :parent))
+       (or (null (plist-get schedule :parent))
+           (when-let* ((owner (romacs-agent-loaded (plist-get schedule :parent))))
+             (not (romacs-agent-watch--stopped-p owner))))))
+
+(defun romacs-agent-watch--deliver (task schedule)
+  "Try one prompt now.  Never leave it waiting behind another turn."
+  (let ((item (romacs-agent-item
+               (concat "[Scheduled prompt]\n" (plist-get schedule :prompt)) :kind 'next
+               :valid (lambda () (and (romacs-agent-watch--current-p task schedule)
+                                      (not (romacs-agent--turn-under-way-p task)))))))
+    (when (and (eq (romacs-agent-state task) 'idle)
+               (not (romacs-agent-watch--busy-p task (float-time)))
+               (not (romacs-agent--turn-under-way-p task))
+               (not (romacs-agent-idle--busy-p task))
+               (not (romacs-agent-ui--workers-live-p task))
+               (not (romacs-agent-plan-offer-waits task))
+               (romacs-agent--may-write-p task item))
+      (unwind-protect
+          (progn (romacs-agent--admit task item)
+                 (eq (romacs-agent-item-held item) 'written))
+        (unless (romacs-agent-item-held item)
+          (romacs-agent--dequeue task item))))))
+
+(defun romacs-agent-watch--run (task schedule now)
+  "Advance SCHEDULE before dispatch so a late tick never catches up."
+  (setf (plist-get schedule :next-at) (+ now (plist-get schedule :every)))
+  (setf (plist-get schedule :last)
+        (condition-case err
+            (if (romacs-agent-watch--deliver task schedule)
+                (progn (cl-incf (plist-get schedule :ticks)) "sent")
+              "skipped")
+          (error (message "romacs_task_schedule: %s" (error-message-string err)) "failed"))))
+
+(defun romacs-agent-watch--run-due (now)
+  (dolist (id (hash-table-keys romacs-agent-watch--schedules))
+    (when-let* ((schedule (gethash id romacs-agent-watch--schedules)))
+      (let ((task (romacs-agent-loaded id)))
+        (cond ((not (romacs-agent-watch--current-p task schedule))
+               (romacs-agent-watch--unschedule id))
+              ((>= now (plist-get schedule :next-at))
+               (romacs-agent-watch--run task schedule now)))))))
+
+(defun romacs-agent-watch--status (id schedule)
+  (romacs-mcp--object
+   "taskId" id "scheduled" (if schedule t :false)
+   "everySeconds" (or (plist-get schedule :every) :null)
+   "nextAt" (or (plist-get schedule :next-at) :null)
+   "sent" (or (plist-get schedule :ticks) 0)
+   "last" (or (plist-get schedule :last) :null)))
+
+(defun romacs-agent-watch--create (task arguments old)
+  (let* ((id (romacs-agent-id task))
+         (watch (romacs-agent-watch--described-interval arguments id nil))
+         (new (append (list :task task :parent (plist-get (romacs-agent-options task) :parent)
+                            :last nil) watch)))
+    (when (plist-get watch :max-ticks) (user-error "Use romacs_task_watch for maxTicks"))
+    (cond (old
+           (unless (and (equal (plist-get old :prompt) (plist-get new :prompt))
+                        (= (plist-get old :every) (plist-get new :every)))
+             (user-error "Cancel the existing schedule before changing it")))
+          ((or (romacs-agent-stopped task) (memq (romacs-agent-state task) '(ended detached unstarted history)))
+           (user-error "Resume the task before scheduling prompts"))
+          ((romacs-agent-watch--stopped-p task) (user-error "Task has stopped"))
+          (t (puthash id new romacs-agent-watch--schedules)
+             (romacs-agent-watch--schedule)))))
+
+(defun romacs-agent-watch--manage (task action arguments)
+  (let* ((id (romacs-agent-id task))
+         (old (gethash id romacs-agent-watch--schedules)))
+    (when (and old (not (romacs-agent-watch--current-p task old)))
+      (romacs-agent-watch--unschedule id)
+      (setq old nil))
+    (pcase action
+      ("create" (romacs-agent-watch--create task arguments old))
+      ("cancel" (romacs-agent-watch--unschedule id))
+      ("runNow" (unless old (user-error "No schedule for this task"))
+       (romacs-agent-watch--run task old (float-time)))
+      ("status" nil)
+      (_ (user-error "Expected create, status, list, runNow or cancel")))
+    (romacs-agent-watch--status id (gethash id romacs-agent-watch--schedules))))
+
+(defun romacs-agent-watch--schedule-tool (arguments)
+  (romacs-mcp-check-instance arguments)
+  (let ((caller (or (romacs-agent-tools--caller) (user-error "An agent session is required")))
+        (action (gethash "action" arguments)))
+    (if (equal action "list")
+        (romacs-mcp--object
+         "schedules"
+         (vconcat (cl-loop for id being the hash-keys of romacs-agent-watch--schedules
+                           using (hash-values schedule)
+                           when (and (or (equal id caller) (equal (plist-get schedule :parent) caller))
+                                     (romacs-agent-watch--current-p (romacs-agent-loaded id) schedule))
+                           collect (romacs-agent-watch--status id schedule))))
+      (let ((task (romacs-agent-tools--known (or (gethash "taskId" arguments) caller))))
+        (unless (equal (romacs-agent-id task) caller)
+          (romacs-agent-tools--own task caller "schedule it"))
+        (romacs-agent-watch--manage task action arguments)))))
+
+(romacs-mcp-register-tool
+ "romacs_task_schedule"
+ "Schedule a prompt in your own chat or a direct child (taskId, default self). action: create with prompt and \
+everySeconds (minimum 60, e.g. 1800), status, list, runNow or cancel. One per chat until stop, settlement or \
+restart. Identical creates preserve nextAt (Unix seconds). Busy chats and active workers skip a period. \
+runNow uses the same checks and resets the deadline. Cancel before changing the prompt or interval."
+ (romacs-mcp--schema '(("instance" . "string") ("taskId" . "string") ("action" . "string")
+                       ("prompt" . "string") ("everySeconds" . "integer")) '("action"))
+ #'romacs-agent-watch--schedule-tool)
 
 (provide 'romacs-agent-watch)
 ;;; romacs-agent-watch.el ends here
