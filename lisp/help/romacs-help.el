@@ -371,20 +371,27 @@ GNU's \"C source code\" in batch, as GNU's tests pin it (VM2-HELP-SOURCE)."
   (let ((romacs-help--gnu-wording noninteractive))
     (apply header args)))
 
+(defun romacs-help--rust-site-file (object type)
+  "The Rust file defining OBJECT, whether or not a Lisp file does, else nil.
+OBJECT and TYPE are as `romacs-help--rust-file' takes them."
+  (if (eq type 'defvar)
+      (car (romacs-help--rust-definition object 'defvar))
+    (let ((definition (cond ((not (symbolp type)) type)
+                            ((and (eq type 'defun) (symbolp object)) (indirect-function object)))))
+      (and definition (car (romacs-help--rust-definition definition 'defun))))))
+
 (defun romacs-help--rust-file (object type &optional _also-c-source)
   "The Rust file defining OBJECT where no Lisp file does, else nil.
 As `find-lisp-object-file-name' takes OBJECT and TYPE: a variable for
 TYPE `defvar'; else a function, TYPE its definition or `defun' for
-OBJECT's own, when that is a primitive, advised or not."
-  (cond (romacs-help--gnu-wording nil)
-        ((eq type 'defvar)
-         (and (symbolp object) (not (symbol-file object 'defvar))
-              (car (romacs-help--rust-definition object 'defvar))))
-        ((and (symbolp object) (symbol-file object 'defun)) nil)
-        (t (let* ((definition (cond ((not (symbolp type)) type)
-                                    ((and (eq type 'defun) (symbolp object)) (indirect-function object))))
-                  (primitive (and definition (romacs-help--primitive definition))))
-             (and primitive (car (romacs--rust-definition primitive nil)))))))
+OBJECT's own, when that is a primitive, advised or not.  Only a Rust
+file asks `symbol-file', which walks all of `load-history': without
+one, the advised function searches it anyway."
+  (let ((file (and (not romacs-help--gnu-wording) (romacs-help--rust-site-file object type))))
+    (and file
+         (not (and (symbolp object)
+                   (symbol-file object (if (eq type 'defvar) 'defvar 'defun))))
+         file)))
 
 (defun romacs-help--C-file-name (subr-or-var kind)
   "`help-C-file-name' of a primitive or a variable Rust defines: its file."

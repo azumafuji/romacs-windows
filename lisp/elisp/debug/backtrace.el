@@ -177,6 +177,10 @@ This is commonly used to recompute `backtrace-frames'.")
 (defvar-local backtrace-print-function #'cl-prin1
   "Function used to print values in the current Backtrace buffer.")
 
+(defvar-local backtrace--link-definitions t
+  "Non-nil if the current Backtrace buffer links frame functions to their files.
+`backtrace-to-string' drops the links, so finding the files is no use there.")
+
 (defvar backtrace-goto-source-functions nil
   "Abnormal hook used to jump to the source code for the current frame.
 Each hook function is called with no argument, and should return
@@ -716,10 +720,11 @@ Format it according to VIEW."
          (fun   (backtrace-frame-fun frame))
          (args  (backtrace-frame-args frame))
          (def   (find-function-advised-original fun))
-         (fun-file (or (symbol-file fun 'defun)
-                       (and (subrp def)
-                            (not (special-form-p def))
-                            (find-lisp-object-file-name fun def))))
+         (fun-file (and backtrace--link-definitions
+                        (or (symbol-file fun 'defun)
+                            (and (subrp def)
+                                 (not (special-form-p def))
+                                 (find-lisp-object-file-name fun def)))))
          (fun-beg (point))
          (fun-end nil))
     (cond
@@ -900,15 +905,17 @@ Return the result as a string.  If FRAMES is nil, use all
 function calls currently active."
   (substring-no-properties
    (backtrace--to-string
-    (or frames (backtrace-get-frames 'backtrace-to-string)))))
+    (or frames (backtrace-get-frames 'backtrace-to-string))
+    t)))
 
-(defun backtrace--to-string (frames)
+(defun backtrace--to-string (frames &optional no-links)
   (let ((backtrace-fontify nil))
     (with-temp-buffer
       (backtrace-mode)
       (setq backtrace-view '(:show-flags t)
             backtrace-frames frames
-            backtrace-print-function #'cl-prin1)
+            backtrace-print-function #'cl-prin1
+            backtrace--link-definitions (not no-links))
       (backtrace-print)
       (filter-buffer-substring (point-min) (point-max)))))
 
