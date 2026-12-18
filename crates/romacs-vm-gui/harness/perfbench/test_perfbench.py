@@ -885,15 +885,12 @@ class Markdown(unittest.TestCase):
             self.assertRegex(begin, r'^<!-- perfbench-[a-z]+-begin -->$')
             self.assertRegex(end, r'^<!-- perfbench-[a-z]+-end -->$')
 
-    def test_the_readme_opens_with_its_title_and_comparison_section(self):
+    def test_the_readme_links_to_the_three_editor_comparison(self):
         text = (pb.REPO / 'README.md').read_text()
-        lines = text.splitlines()
-        self.assertEqual(lines[0], '# Romacs')
-        self.assertIn('[Benchmarks](#benchmarks)', text)
-        self.assertIn('\n## Benchmarks\n\n### Romacs vs other Emacsen\n\n| Task', text)
-        self.assertTrue(any(line.endswith('](doc/benchmarks.md)') for line in lines))
+        self.assertEqual(text.splitlines()[0], '# Romacs')
+        self.assertIn('](doc/benchmarks.md)', text)
         page = (pb.REPO / 'doc/benchmarks.md').read_text()
-        self.assertIn('](../README.md#romacs-vs-other-emacsen)', page)
+        self.assertIn('| Whole batch | Romacs | GNU Emacs | Neomacs |', page)
 
     def test_the_lead_goes_to_the_benchmarks_page(self):
         page = 'doc/benchmarks.md'

@@ -1,58 +1,39 @@
 # Romacs
 
-**An agent-native workspace built on an Emacs Lisp machine.**
+**An agent-native computing environment built on an Emacs Lisp machine.**
 
-[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#benchmarks) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
+[Install on Linux](#install) · [First steps](#first-steps) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
 
-Ask Codex to review the changes you haven't saved yet. Keep editing while
-the review streams into the next window. The chat is a buffer too. You and
-the agent can inspect and change either buffer with Emacs Lisp.
+I use Romacs to develop Romacs, manage my email, browse the web and study
+medicine.
 
-Start a chat with `C-x C-a n`. Run Codex, Claude Code or `agy` in separate
-Git worktrees and switch between them on the [agent board](doc/agents.org)
-with `C-x C-a a`. Sessions survive a supervised editor restart.
-[T3Code](https://github.com/pingdotgg/t3code) inspired the workflow.
+You choose the agent harness — Codex, Claude Code or `agy`. Romacs provides
+the tools. Through the Model Context Protocol (MCP), agents can work
+alongside you in the same applications.
+
+## What can your agents do?
+
+- **Study with you.** Open an anatomy atlas, rotate a 3D model, quiz you
+  on the structures and turn the ones you missed into flashcards for
+  spaced repetition with [Gnosis](doc/gnosis.org).
+- **Read documents.** Search a PDF, inspect a figure and leave a note
+  on the passage it illustrates.
+- **Manage email.** Summarize a mailing list thread, read the attachments
+  and draft a reply for you to review.
+- **Browse the web.** Navigate pages, fill in forms and use web applications
+  in the built-in browser.
+- **Develop software.** Review unsaved changes in a buffer, run tests in
+  a terminal and work in separate Git worktrees.
+- **Work together.** Ask Claude Code to implement a change and delegate
+  the review to Codex. Follow both conversations on the agent board.
+- **Extend Romacs.** Inspect the running system, redefine a command or
+  write a new one in Emacs Lisp.
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
 I see no reason why evaluating Lisp should interrupt Mozart.
 
 `C-x o`
-
-## Benchmarks
-
-### Romacs vs other Emacsen
-
-| Task | Romacs | GNU Emacs 32.0.50 |
-| --- | ---: | ---: |
-| `C-x C-f` in a directory of 5,000 files, per key | **34.5 ms** | 88.2 ms |
-| Open `xdisp.c` (40,000 lines) | **23.0 ms** | 423 ms |
-| Type a character in `xdisp.c` | **1.04 ms** | 15.4 ms |
-| Scroll one screen in `xdisp.c` with `C-v` | **1.19 ms** | 1.95 ms |
-
-Medians of three [GUI runs](doc/benchmarks.md#earlier-run-against-pinned-gnu-emacs)
-with Romacs `f97cd95b4503`. Both editors used `fido-vertical` for file
-completion and `c-ts-mode` for C.
-
-In the 9,688 lines of [ORG-NEWS](doc/benchmarks.md#reviewing-agenda-changes-in-org-news), we
-inserted a comment near the top of the file, jumped to an entry and moved
-up to its Agenda heading. We repeated this for two more entries.
-
-| Task | Romacs | GNU Emacs 31.1 | Neomacs 0.0.22 |
-| --- | ---: | ---: | ---: |
-| Three edits and three heading visits | **2.22 ms** | 3.16 ms | 3.43 ms |
-| Revisit the headings without editing | 186 µs | **33 µs** | 98 µs |
-
-One batch pass per row with Romacs `a2bcccb6d1b8`, excluding input and redisplay.
-
-[How we measured, including the five large-input comparisons](doc/benchmarks.md)
-
-### Typing while agents stream
-
-Our [streaming benchmark](crates/romacs-vm-gui/harness/perfbench/headline.py)
-opens two 1 MB chats side by side and types into one while both receive
-replies in 100-byte chunks. The replies are synthetic so we can measure
-the editor independently of the model.
 
 ## Install
 
@@ -101,6 +82,13 @@ screen. Tree-sitter, fuzzy completion, a terminal, and a PDF reader come
 built in. If you're coming from GNU Emacs, some packages and parts of your
 init file may need changes.
 
+### Agents
+
+Press `C-x C-a n` to start a chat and `C-x C-a a` to open the
+[agent board](doc/agents.org). Each chat is a buffer. You can switch
+harnesses mid-task and resume sessions after a supervised restart.
+[T3Code](https://github.com/pingdotgg/t3code) inspired the workflow.
+
 ### Editing style
 
 Romacs starts with **Enlightened (Emacs)**. On the welcome screen, press
@@ -124,8 +112,8 @@ for Hybrid, project shortcuts and custom bindings.
 
 [How Romacs works](ARCHITECTURE.md) covers the Rust runtime, live images,
 worker VMs, and GPU rendering.
-You can also [trace a Lisp form through the VM](crates/romacs-vm/README.md)
-or [run the tests](doc/testing.md).
+You can also [trace a Lisp form through the VM](crates/romacs-vm/README.md),
+[run the tests](doc/testing.md) or [read the benchmarks](doc/benchmarks.md).
 
 `master` is the public development branch. For a stable build, use a
 [tagged release](https://github.com/romacs-org/romacs/releases/latest).

@@ -8,14 +8,13 @@ GNU Emacs 31.1 (native compilation, `-O2`) and Neomacs 0.0.22
 editing operations and pushed the inputs to extremes. We generated the
 logs and notebook. The JavaScript comes from Shiki.
 
-Each row in the [five comparisons](../README.md#romacs-vs-other-emacsen)
-is one timed pass per editor. We rotated the order, used fresh homes and
-`-Q --batch`, and pinned each process to CPU 6 except where noted. We
-prepared the buffer with undo initially disabled, loaded packages and ran
-GC before starting the clock. We timed the Lisp calls, including the loop,
-allocation and any GC, with `current-time`. Input dispatch and redisplay
-are separate below. Afterward we checked the answers, buffer sizes and
-result hashes across editors.
+Each row below is one timed pass per editor. We rotated the order,
+used fresh homes and `-Q --batch`, and pinned each process to CPU 6
+except where noted. We prepared the buffer with undo initially disabled,
+loaded packages and ran GC before starting the clock. We timed the Lisp
+calls, including the loop, allocation and any GC, with `current-time`.
+Input dispatch and redisplay are separate below. Afterward we checked
+the answers, buffer sizes and result hashes across editors.
 
 Here are the elapsed milliseconds before rounding. We divided each peer’s
 time by ours. A single pass leaves small differences uncertain.
