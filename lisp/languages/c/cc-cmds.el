@@ -43,14 +43,15 @@
 (cc-require 'cc-defs)
 (cc-require 'cc-vars)
 (cc-require 'cc-engine)
+(require 'c-ts-compat)
 
 ;; Silence the compiler.
 (cc-bytecomp-defvar filladapt-mode)	; c-fill-paragraph contains a kludge
 					; which looks at this.
 (cc-bytecomp-defun electric-pair-post-self-insert-function)
 (cc-bytecomp-defvar c-indent-to-body-directives)
-(cc-bytecomp-defun c-restore-string-fences)
-(cc-bytecomp-defun c-clear-string-fences)
+(declare-function c-restore-string-fences "cc-mode" ())
+(declare-function c-clear-string-fences "cc-mode" ())
 (defvar c-syntactic-context)
 
 ;; Indentation / Display syntax functions
@@ -66,6 +67,11 @@ point is used to decide where the old indentation is on a lines that
 is otherwise empty (ignoring any line continuation backslash), but
 that's not done if IGNORE-POINT-POS is non-nil.  Returns the amount of
 indentation change \(in columns)."
+  (if (c-ts-compat-buffer-p)
+      (c-ts-compat-indent-line syntax quiet ignore-point-pos)
+    (c--indent-line-cc syntax quiet ignore-point-pos)))
+
+(defun c--indent-line-cc (&optional syntax quiet ignore-point-pos)
   (let ((line-cont-backslash (save-excursion
 			       (end-of-line)
 			       (eq (char-before) ?\\)))
@@ -1883,6 +1889,11 @@ defun."
       (c-region-is-active-p)
       (push-mark))
 
+  (if (c-ts-compat-buffer-p)
+      (c-ts-compat-beginning-of-defun arg)
+    (c--beginning-of-defun-cc arg)))
+
+(defun c--beginning-of-defun-cc (arg)
   (c-with-string-fences
    (c-save-buffer-state
        (beginning-of-defun-function
@@ -2014,6 +2025,11 @@ the open-parenthesis that starts a defun; see `beginning-of-defun'."
       (c-region-is-active-p)
       (push-mark))
 
+  (if (c-ts-compat-buffer-p)
+      (c-ts-compat-end-of-defun arg)
+    (c--end-of-defun-cc arg)))
+
+(defun c--end-of-defun-cc (arg)
   (c-with-string-fences
    (c-save-buffer-state
        (beginning-of-defun-function

@@ -215,6 +215,17 @@ For agenda planning, [SCHEDULED FIRST LAST] limits the candidate days.")
        (null font-lock-keywords-case-fold-search)
        (equal org-emphasis-alist (default-value 'org-emphasis-alist))))
 
+(defun org-romacs-engine-fontify-settings ()
+  "Return display and face settings for comparing Font Lock workers."
+  (list (org-romacs-engine--fontify-flags)
+        (bound-and-true-p org-pretty-entities)
+        (bound-and-true-p org-src-fontify-natively)
+        (bound-and-true-p org-todo-keyword-faces)
+        (bound-and-true-p org-done-keywords)
+        (bound-and-true-p org-faces-easy-properties)
+        (bound-and-true-p org-priority-faces)
+        (bound-and-true-p org-tag-faces)))
+
 (defun org-romacs-engine--fontify-flags ()
   "Pack buffer-local Org fontification booleans into an integer bitmask."
   (logior (if (bound-and-true-p org-hide-leading-stars) 1 0)

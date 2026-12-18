@@ -54,8 +54,10 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
 /// with, among the session's definitions, so a world holds them as its
 /// own: the command loop's native dispatch asks that of
 /// `romacs-delete-selection-before-command` (`command_loop/dispatch.rs`).
-const EDITING_LISP: [&str; 5] = ["romacs-find-file", "romacs-editing", "romacs-project", "romacs-fontify",
-                                 "romacs-treesit"];
+const EDITING_LISP: [&str; 4] = ["romacs-find-file", "romacs-editing", "romacs-project", "romacs-treesit"];
+
+/// The standalone workspace has no GNU load path for transitive requires.
+pub(super) const FONTIFY_LISP: [&str; 3] = ["romacs-fontify-setup", "romacs-fontify-worker", "romacs-fontify"];
 
 /// Every file of Romacs's Lisp a `--loadup` launch loads from its tree but
 /// the session's own (`start_session`), which a test's scratch tree stands
@@ -63,7 +65,7 @@ const EDITING_LISP: [&str; 5] = ["romacs-find-file", "romacs-editing", "romacs-p
 #[cfg(test)]
 pub(super) fn launch_lisp() -> impl Iterator<Item = &'static str> {
     CHAIN_LISP.into_iter().chain(SESSION_DEFINITIONS.into_iter().flat_map(|(_, paths)| paths.iter().copied()))
-        .chain(EDITING_LISP)
+        .chain(EDITING_LISP).chain(FONTIFY_LISP)
 }
 
 /// Romacs's layers after the chain that only define ([`SESSION_DEFINITIONS`]),
@@ -86,7 +88,7 @@ pub fn install_session_definitions(vm: &mut Vm, launch: Launch, dir: &std::path:
             for name in names { load_lisp(vm, &own, name)?; }
         }
     }
-    for name in EDITING_LISP { load_lisp(vm, &own, name)?; }
+    for name in EDITING_LISP.into_iter().chain(FONTIFY_LISP) { load_lisp(vm, &own, name)?; }
     // A chain that stopped short leaves GNU editing functions romacs-editing.el
     // calls undefined: each comes from the GNU file on the session's load
     // path that defines it, GNU's original tree's first.

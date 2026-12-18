@@ -81,6 +81,7 @@
 
 (require 'treesit)
 (require 'c-ts-common)
+(require 'c-ts-compat)
 (eval-when-compile (require 'rx))
 (treesit-declare-unavailable-functions)
 
@@ -1474,6 +1475,7 @@ BEG and END are described in `treesit-range-rules'."
   (when (eq c-ts-mode-indent-style 'linux)
     (setq-local indent-tabs-mode t))
   (setq-local c-ts-common-indent-offset 'c-ts-indent-offset)
+  (add-hook 'hack-local-variables-hook #'c-ts-compat--sync-basic-offset nil t)
   ;; This setup is not needed anymore, but we might find uses for it
   ;; later, so I'm keeping it.
   (setq-local c-ts-common-indent-type-regexp-alist
@@ -1758,6 +1760,11 @@ the code is C or C++, and based on that chooses whether to enable
                '(c++-mode . c++-ts-mode))
   (add-to-list 'treesit-major-mode-remap-alist
                '(c-or-c++-mode . c-or-c++-ts-mode)))
+
+(add-hook 'c-ts-mode-hook #'c-ts-compat-run-legacy-hooks 85)
+(add-hook 'c++-ts-mode-hook #'c-ts-compat-run-legacy-hooks 85)
+(add-hook 'c-ts-mode-hook #'c-ts-compat--sync-basic-offset 95)
+(add-hook 'c++-ts-mode-hook #'c-ts-compat--sync-basic-offset 95)
 
 (provide 'c-ts-mode)
 (provide 'c++-ts-mode)

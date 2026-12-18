@@ -238,7 +238,7 @@ fn set_up_workspace(vm: &mut Vm, dir: &std::path::Path, showcase: bool) -> Resul
     // No GNU minibuffer.el here: the workspace's own readers.
     load_lisp(vm, &search, "romacs-workspace-completion")?;
     initialize_coding(vm, &search)?;
-    for name in WORKSPACE_LISP { load_lisp(vm, &search, name)?; }
+    for name in WORKSPACE_LISP.into_iter().chain(definitions::FONTIFY_LISP) { load_lisp(vm, &search, name)?; }
     crate::eval_last_sexp::define(vm)?;
     let bindings = bind_journey_keys(vm, false)?;
     let started = Started { launch: Launch::Workspace, loadup: None, bindings, gnu_mode_line: false, files: vec![] };
@@ -249,8 +249,8 @@ fn set_up_workspace(vm: &mut Vm, dir: &std::path::Path, showcase: bool) -> Resul
 
 /// Romacs's Lisp the workspace takes after its file coding, in order, as
 /// `load` names it on the tree's load path.
-const WORKSPACE_LISP: [&str; 8] = ["romacs-dired", "romacs-key-hint", "romacs-term", "romacs-term-events",
-                                   "vm/process", "romacs-install-command", "romacs-project", "romacs-fontify"];
+const WORKSPACE_LISP: [&str; 7] = ["romacs-dired", "romacs-key-hint", "romacs-term", "romacs-term-events",
+                                   "vm/process", "romacs-install-command", "romacs-project"];
 
 /// `--loadup` and `--gnu-lisp`: run GNU's Lisp (the shared chain, or
 /// loadup.el). `font` is the launch font's native `defface default` source,
