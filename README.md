@@ -1,8 +1,17 @@
 # Romacs
 
-**An Emacs Lisp machine. Scales to infinity and beyond.**
+**An agent-native workspace built on an Emacs Lisp machine.**
 
 [Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#benchmarks) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
+
+Ask Codex to review the changes you haven't saved yet. Keep editing while
+the review streams into the next window. The chat is a buffer too. You and
+the agent can inspect and change either buffer with Emacs Lisp.
+
+Start a chat with `C-x C-a n`. Run Codex, Claude Code or `agy` in separate
+Git worktrees and switch between them on the [agent board](doc/agents.org)
+with `C-x C-a a`. Sessions survive a supervised editor restart.
+[T3Code](https://github.com/pingdotgg/t3code) inspired the workflow.
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
@@ -14,18 +23,36 @@ I see no reason why evaluating Lisp should interrupt Mozart.
 
 ### Romacs vs other Emacsen
 
+| Task | Romacs | GNU Emacs 32.0.50 |
+| --- | ---: | ---: |
+| `C-x C-f` in a directory of 5,000 files, per key | **34.5 ms** | 88.2 ms |
+| Open `xdisp.c` (40,000 lines) | **23.0 ms** | 423 ms |
+| Type a character in `xdisp.c` | **1.04 ms** | 15.4 ms |
+| Scroll one screen in `xdisp.c` with `C-v` | **1.19 ms** | 1.95 ms |
+
+Medians of three [GUI runs](doc/benchmarks.md#earlier-run-against-pinned-gnu-emacs)
+with Romacs `f97cd95b4503`. Both editors used `fido-vertical` for file
+completion and `c-ts-mode` for C.
+
+In the 9,688 lines of [ORG-NEWS](doc/benchmarks.md#reviewing-agenda-changes-in-org-news), we
+inserted a comment near the top of the file, jumped to an entry and moved
+up to its Agenda heading. We repeated this for two more entries.
+
 | Task | Romacs | GNU Emacs 31.1 | Neomacs 0.0.22 |
 | --- | ---: | ---: | ---: |
-| 48 jumps over folds of 250,000 highlighted lines | **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
-| Build a 10-symbol outline for 19 MB of minified JS | **396 µs** | 2.65 s · **6,698×** | 4.43 s · **11,171×** |
-| 64 link jumps across 100,000 highlighted log lines | **457 µs** | 2.68 s · **5,861×** | 4.11 s · **8,980×** |
-| 3 edits and lookups in 180,000 Org paragraphs | **957 µs** | 8.03 s · **8,384×** | 8.06 s · **8,419×** |
-| 64 column reads on 16 MiB JSON lines under load | **148 µs** | 1.44 s · **9,774×** | 9.59 s · **65,002×** |
+| Three edits and three heading visits | **2.22 ms** | 3.16 ms | 3.43 ms |
+| Revisit the headings without editing | 186 µs | **33 µs** | 98 µs |
 
-One batch run per editor, excluding setup and redisplay. The language
-server had already replied. Org had a warm cache and no headings.
+One batch pass per row with Romacs `a2bcccb6d1b8`, excluding input and redisplay.
 
-[How we measured, and where we lost (for now)](doc/benchmarks.md)
+[How we measured, including the five large-input comparisons](doc/benchmarks.md)
+
+### Typing while agents stream
+
+Our [streaming benchmark](crates/romacs-vm-gui/harness/perfbench/headline.py)
+opens two 1 MB chats side by side and types into one while both receive
+replies in 100-byte chunks. The replies are synthetic so we can measure
+the editor independently of the model.
 
 ## Install
 
@@ -89,10 +116,6 @@ for Hybrid, project shortcuts and custom bindings.
 
 - **Change Romacs while it runs.** Evaluate Emacs Lisp in a buffer, redefine
   a command, or call a shared library directly with `libffi`.
-- **Put agents to work.** Run Claude Code, Codex, or `agy` in separate Git
-  worktrees. They can inspect buffers, run Lisp, and keep working across
-  supervised restarts. [T3Code](https://github.com/pingdotgg/t3code) inspired
-  the workflow.
 - **[Run Doom in a buffer](https://github.com/romacs-org/romacs-doom).**
   One Emacs Lisp file connects the game to Romacs through the
   [external surface protocol](doc/external-surfaces.org).
