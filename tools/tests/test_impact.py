@@ -74,6 +74,55 @@ def workspace(root):
     return impact.metadata_of(root)
 
 
+class FocusERT(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.lisp = self.root / 'lisp'
+        self.tests = self.root / 'test'
+        self.lisp.mkdir()
+        self.tests.mkdir()
+
+    def test_feature_alias_cycle_load_and_support(self):
+        source = self.lisp / 'core.el'
+        source.write_text("(provide 'alias)")
+        (self.lisp / 'api.el').write_text("(require 'cycle) (require 'alias) (provide 'public)")
+        (self.lisp / 'cycle.el').write_text("(require 'public)")
+        helper = self.tests / 'helper.el'
+        helper.write_text('(load "dir/api.el")')
+        suite = self.tests / 'client-tests.el'
+        suite.write_text("(require 'helper)")
+        other = self.tests / 'other-tests.el'
+        other.write_text("(require 'unrelated)")
+        mapping = impact.ert_suites([source, helper, other], self.lisp, [self.tests], {suite, other}, transitive=True)
+        self.assertEqual(mapping, {source: {suite}, helper: {suite}, other: {other}})
+
+    def test_direct_uses_definitions_and_helpers_but_not_indirect_libraries(self):
+        source = self.lisp / 'core.el'
+        source.write_text("(defun answer () 42) (provide 'alias)")
+        (self.lisp / 'api.el').write_text("(require 'alias)")
+        (self.tests / 'helper.el').write_text("(require 'alias)")
+        direct, via_helper, indirect = [self.tests / f'{name}.el' for name in ('one', 'two', 'three')]
+        direct.write_text("(should (= (answer) 42))")
+        via_helper.write_text("(require 'helper)")
+        indirect.write_text("(require 'api)")
+        suites = {direct, via_helper, indirect}
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], suites),
+                         {source: {direct, via_helper}})
+
+    def test_unmatched_and_conventional_names(self):
+        source = self.lisp / 'package-thing.el'
+        source.touch()
+        orphan = self.lisp / 'orphan.el'
+        orphan.touch()
+        suites = {self.tests / name for name in ('package-thing-tests.el', 'package-test-thing-more.el')}
+        for suite in suites:
+            suite.touch()
+        self.assertEqual(impact.ert_suites([source, orphan], self.lisp, [self.tests], suites),
+                         {source: suites, orphan: set()})
+
+
 class Select(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

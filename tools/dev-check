@@ -540,6 +540,22 @@ def quick_rust(root, names, threads):
     return 'ok', f'{len(runs)} package(s) ({spent})', []
 
 
+def quick_ert(root, paths, binary):
+    """Run the edit loop on this exact set of Lisp inputs."""
+    command = [sys.executable, '-B', str(root / 'tools/test-ert')]
+    if binary:
+        command.extend(['--binary', binary])
+    for path in sorted(paths):
+        command.extend(['--related', path])
+    env = {k: v for k, v in os.environ.items() if k not in ('MODULE', 'TEST_FILES', 'SELECTOR')}
+    code = subprocess.run(command, cwd=root, env=env).returncode
+    if code == 2:
+        return 'SKIP', 'ERT selection or setup incomplete', []
+    if code:
+        return 'FAIL', f'ERT exited {code}', []
+    return 'ok', 'focused suites', []
+
+
 def quick(root, names, trunk, binary, threads):
     """Report only checks actually run. Never turn an empty selection into a pass."""
     stages = []
@@ -548,10 +564,12 @@ def quick(root, names, trunk, binary, threads):
     if files:
         print('quick:', *files, flush=True)
         stages.append(('python', *python_stage(root, files)))
-    lisp = {path for path in names if path.startswith('lisp/') and path.endswith('.el')}
-    if lisp:
-        stages.append(('lint', *lint(root, lisp, trunk, binary, required=True)))
-    other = set(names) - lisp - impact.QUICK_TOOLS.keys()
+    ert = impact.quick_ert(names)
+    if ert:
+        if lisp_files(ert, root):
+            stages.append(('lint', *lint(root, ert, trunk, binary, required=True)))
+        stages.append(('ert', *quick_ert(root, ert, binary)))
+    other = set(names) - ert - impact.QUICK_TOOLS.keys()
     if impact.rust_needed(other):
         stages.append(('tests', *tests(root, other, threads, focused=True)))
     if not stages:
@@ -584,7 +602,7 @@ def main():
     mode.add_argument('--quick', action='store_true', help='run focused checks only')
     mode.add_argument('--no-tests', action='store_true', help='leave the tests out: they build test targets')
     parser.add_argument('--threads', type=int, default=8, help='test workers of the tests stage')
-    parser.add_argument('--binary', help='the Romacs the lint runs; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
+    parser.add_argument('--binary', help='the Romacs for lint and focused ERT; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
     args = parser.parse_args()
     load_gate().prepare_shell()
     trunk = git_changes.trunk(ROOT, args.trunk)

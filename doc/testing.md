@@ -9,12 +9,12 @@ working on a branch and landing it.
 | Change | While editing | Final combined tree |
 | --- | --- | --- |
 | Rust | A named test, then `make gate-small` | `make gate-full` |
-| Lisp | `make check-MODULE` or a named test | `make check` |
+| Lisp | `make quick`, `make check-MODULE` or a named test | `make check` |
 | Source rules and Python | The affected test module | `python3 tools/check-derived` |
 | Documentation only | Check references and examples | `python3 tools/lib/agents_md.py check` for instructions |
 
 `make quick` selects changed-crate unit targets, affected test files, Python
-suites and runtime Lisp lint. For a stacked branch pass `BASE=REV` to quick
+suites, runtime Lisp lint and focused ERT suites. For a stacked branch pass `BASE=REV` to quick
 or gate-small. [The impact map](../tools/lib/impact.py) decides what a path
 can reach. An unmapped path can require the full gate. No matches give no
 evidence.
@@ -77,6 +77,19 @@ Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
 `python3 tools/romacs-lint FILE ...`. Use `--all` for existing findings or
 `--binary` to choose a host.
 
+- For the Lisp diff since the merge base with `beta`, use `make quick` or
+  `python3 tools/test-ert --changed` for ERT alone. The latter accepts
+  `--base REV`. Both include untracked files. To focus on one source, use
+  `python3 tools/test-ert --related lisp/agents/chat/romacs-agent-log-attach.el`.
+  Repeat `--related` to combine inputs. Add `--plan` to print the files without
+  starting a host.
+- A suite edit runs that suite. For libraries, focused ERT looks for matching
+  suite names, literal requires and loads, test helpers and references to
+  definition names. Add `--transitive` to follow literal requires and loads
+  through other libraries. These are hints. Dynamic calls and removed
+  definitions can be missed, and comments can add matches. If any input is
+  missing or unmatched, selection stops. Choose explicit suites or broaden
+  to `make check`. Keep the full check for acceptance.
 - For `romacs-deftest` files in [the Romacs suite](../test/romacs/romacs-test/)
   use `python3 tools/test-elisp` with file arguments, `--test` or `--match`.
   Use `--core` for the bare VM.

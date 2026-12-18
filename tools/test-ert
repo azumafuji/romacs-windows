@@ -37,11 +37,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'test/gnu'))
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 from ert_report import PREFIX, ReportError, parse_report
+import impact
 import lisp_layout
 
 SELECTOR_DEFAULT = '(not (or (tag :expensive-test) (tag :unstable)))'
 TIMEOUT_DEFAULT = 600.0
-SUITES = (ROOT / 'test/packages', ROOT / 'test/romacs/lisp')
+SUITES = tuple(ROOT / path for path in impact.ERT_ROOTS)
 SCRUBBED = ('DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'EMACSLOADPATH',
             'EMACS_TEST_JUNIT_REPORT', 'MAIL', 'MAILDIR', 'NOTMUCH_CONFIG', 'NOTMUCH_DATABASE')
 EMPTY_SELECTION = 'empty or invalid selection inventory'
@@ -95,11 +96,8 @@ def module_suites(module, bases):
     for directory in packages(bases):
         if directory.name == module:
             return suites_under(directory)
-    patterns = [module + '-tests.el', module + '-*-tests.el']
-    package, _, rest = module.partition('-')
-    if rest:
-        patterns += [f'{package}-test-{rest}.el', f'{package}-test-{rest}-*.el']
-    return sorted({p for tests in SUITES for pattern in patterns for p in tests.rglob(pattern) if is_suite(p)})
+    return sorted({p for tests in SUITES for pattern in impact.ert_patterns(module)
+                   for p in tests.rglob(pattern) if is_suite(p)})
 
 
 def all_suites():
@@ -262,8 +260,34 @@ def report(result, logs):
             print(f"ERT incomplete: {shown(path)}: {result['reason']}", file=sys.stderr, flush=True)
 
 
+def focused(args):
+    roots = (ROOT / 'lisp', *SUITES)
+    if args.changed:
+        paths = [ROOT / name for name in impact.changed(ROOT, args.base) if name.endswith('.el')]
+    else:
+        paths = [p.resolve() for p in args.related]
+    if not paths:
+        raise ValueError('No changed Lisp files')
+    for path in paths:
+        if path.suffix != '.el' or not path.is_file() or not any(path.is_relative_to(r) for r in roots):
+            raise ValueError(f'Cannot map {shown(path)} to ERT suites. Select tests explicitly with --file')
+    if not args.transitive and all(not p.is_relative_to(ROOT / 'lisp') and is_suite(p) for p in paths):
+        return sorted(set(paths))
+    matches = impact.ert_suites(paths, ROOT / 'lisp', SUITES, set(all_suites()), transitive=args.transitive)
+    missing = [str(shown(p)) for p, suites in matches.items() if not suites]
+    if missing:
+        raise ValueError('No related ERT suites for ' + ', '.join(missing) + '. Use --file or make check')
+    return sorted(set().union(*matches.values()))
+
+
 def selection(args, bases):
     files = args.file or [Path(p) for p in shlex.split(os.environ.get('TEST_FILES', ''))]
+    if args.related or args.changed:
+        if files or args.module:
+            raise ValueError('Focused selection cannot be combined with --file, TEST_FILES or a module')
+        return focused(args)
+    if args.transitive:
+        raise ValueError('--transitive needs --related or --changed')
     if files:
         return sorted({p.resolve() for p in files})
     if args.module:
@@ -307,6 +331,12 @@ def run_files(args, files, binary, load_paths, interrupted):
 def main(interrupted):
     started = time.monotonic()
     parser = argparse.ArgumentParser(description=__doc__)
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument('--related', action='append', type=Path, metavar='FILE', help='Suites related to FILE')
+    focus.add_argument('--changed', action='store_true', help='Suites related to changed Lisp files')
+    parser.add_argument('--base', default=os.environ.get('ROMACS_BASE', 'beta'), help='Base for --changed')
+    parser.add_argument('--transitive', action='store_true', help='Include indirect library dependents')
+    parser.add_argument('--plan', action='store_true', help='Print selected suite files without running')
     parser.add_argument('--module', default=os.environ.get('MODULE', ''))
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--binary', default=os.environ.get('ROMACS_TEST_BINARY'))
@@ -332,18 +362,29 @@ def main(interrupted):
         parser.error('timeout must be positive and finite')
     if args.jobs < 1:
         parser.error('jobs must be positive')
-    files = selection(args, bases)
+    try:
+        files = selection(args, bases)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not files:
         parser.error('No suites selected; make check-list names the modules')
     if any(not p.is_file() or p.suffix != '.el' for p in files):
         parser.error('Every selected suite must be an existing .el file')
+    if args.plan:
+        for path in files:
+            print(shown(path))
+        return 0
+    if args.related or args.changed:
+        # A reused host may have its own installed Lisp. Test this checkout.
+        os.environ.update(ROMACS_RUNTIME_ROOT=str(ROOT), ROMACS_LISP_DIR=str(ROOT / 'lisp'))
     target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))
     binary = Path(args.binary or target / 'gate/romacs-vm-gui').expanduser().resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error('Prebuilt host missing; set ROMACS_TEST_BINARY to its executable')
     if args.logs:
         args.logs.mkdir(parents=True, exist_ok=True)
-    print(f'ERT module={args.module or "all"} files={len(files)} selector={args.selector} '
+    scope = 'focused' if args.related or args.changed else args.module or 'all'
+    print(f'ERT module={scope} files={len(files)} selector={args.selector} '
           f'jobs={args.jobs} timeout={args.timeout:g}s host={binary}', flush=True)
     results = run_files(args, files, binary, bases, interrupted)
     if interrupted():

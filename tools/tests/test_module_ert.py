@@ -193,6 +193,19 @@ print("ORPHAN", "gone" if not state.exists() else "left", flush=True)
         self.assertIn('ORPHAN gone', result.stdout)
         self.assertNotIn('ORPHAN left', result.stdout)
 
+    def test_focused_plan_needs_no_host_and_refuses_partial_selection(self):
+        suite = 'test/romacs/lisp/line-move-tests.el'
+        command = [sys.executable, '-IB', 'tools/test-ert', '--plan', '--related', suite,
+                   '--binary', str(self.home / 'absent')]
+        env = dict(os.environ, MODULE='', TEST_FILES='')
+        def plan(*extra):
+            return subprocess.run([*command, *extra], cwd=ROOT, env=env, capture_output=True, text=True)
+        result = plan()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), suite)
+        self.assertEqual(plan('--related', 'lisp/missing.el').returncode, 2)
+        self.assertEqual(plan('--file', suite).returncode, 2)
+
     def test_unknown_module_and_budget_refuse(self):
         select = runpy.run_path(str(ROOT / 'tools/test-ert'))
         self.assertEqual(select['module_suites']('unknown-module', select['directories'](ROOT)), [])

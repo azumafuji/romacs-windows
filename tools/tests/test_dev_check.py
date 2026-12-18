@@ -460,6 +460,22 @@ class Quick(unittest.TestCase):
         self.assertEqual(self.quick('README.md'), 2)
         self.assertEqual(self.quick('lisp/deleted.el'), 2)
 
+    def test_suite_edit_runs_ert_without_rust(self):
+        path = 'test/romacs/lisp/line-move-tests.el'
+        with patch.object(check, 'tests', side_effect=AssertionError), patch.object(check, 'quick_ert') as stage:
+            for status, code in [('ok', 0), ('SKIP', 2), ('FAIL', 1)]:
+                stage.return_value = (status, 'ert', [])
+                self.assertEqual(self.quick(path), code)
+                stage.assert_called_with(ROOT, {path}, None)
+
+    def test_source_edit_keeps_lint_and_runs_ert(self):
+        path = 'lisp/editing/romacs-editing.el'
+        with patch.object(check, 'lint', return_value=('ok', '', [])) as lint, \
+             patch.object(check, 'quick_ert', return_value=('FAIL', '', [])) as ert:
+            self.assertEqual(self.quick(path), 1)
+            lint.assert_called_once()
+            ert.assert_called_once_with(ROOT, {path}, None)
+
     def test_desktop_checks_propagate_results_without_rust(self):
         with patch.object(check, 'tests', side_effect=AssertionError), patch.object(check, 'python_stage') as stage:
             for status, code in [('ok', 0), ('SKIP', 2), ('FAIL', 1)]:

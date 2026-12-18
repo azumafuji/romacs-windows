@@ -215,6 +215,7 @@ PYTHON_ONLY = {
 # These paths still reach everything for acceptance.
 QUICK_TOOLS = {
     'Makefile': ('test_module_ert', 'test_gate_changed'),
+    'tools/test-ert': ('test_module_ert', 'test_impact'),
     'tools/romacs-lint': ('test_romacs_lint',),
     'tools/dev-check': ('test_dev_check',),
     'tools/gate': ('gate_test', 'gate_vm_test', 'test_gate_changed', 'test_gate_features'),
@@ -224,6 +225,76 @@ QUICK_TOOLS = {
     'tools/lib/python_tests.py': ('test_python_tests',),
     'tools/lib/test_modules.py': ('test_test_modules', 'test_impact'),
 }
+
+
+ERT_ROOTS = ('test/packages/', 'test/romacs/lisp/')
+
+
+def quick_ert(paths):
+    return {p for p in paths if p.endswith('.el') and p.startswith(('lisp/', *ERT_ROOTS))}
+
+
+def ert_patterns(module: str) -> list[str]:
+    """Suite names used by both module and source selection."""
+    patterns = [module + '-tests.el', module + '-*-tests.el']
+    package, _, rest = module.partition('-')
+    if rest:
+        patterns += [f'{package}-test-{rest}.el', f'{package}-test-{rest}-*.el']
+    return patterns
+
+
+# Hints for the edit loop only. Dynamic loading still needs the full check.
+FEATURE = re.compile(rb"\((provide|require)\s+'([^\s()]+)")
+LOAD = re.compile(rb'\(load(?:-file|-library)?\s+"([^"]+)"')
+DEFINITION = re.compile(rb"\((?:cl-)?def(?:un|macro|subst|var(?:-local)?|const|custom|generic)\s+([^\s()]+)")
+SYMBOL = re.compile(rb"[^\s()\[\]'\"\x60,;#]+")
+
+
+def ert_edges(paths, roots, suites):
+    readers, provides, references = {}, {}, {}
+    definitions = {p: set(DEFINITION.findall(p.read_bytes())) for p in paths}
+    symbols = set().union(*definitions.values())
+    files = set(paths)
+    for root in roots:
+        files.update(p for p in root.rglob('*.el') if p.is_file())
+    for path in files:
+        text = path.read_bytes()
+        provides[path] = {path.stem}
+        for form, feature in FEATURE.findall(text):
+            name = feature.decode(errors='replace')
+            if form == b'provide':
+                provides[path].add(name)
+            else:
+                readers.setdefault(name, set()).add(path)
+        for literal in LOAD.findall(text):
+            name = pathlib.PurePosixPath(literal.decode(errors='replace')).name
+            readers.setdefault(name.removesuffix('.el'), set()).add(path)
+        if path in suites and symbols:
+            for symbol in symbols.intersection(SYMBOL.findall(text)):
+                references.setdefault(symbol, set()).add(path)
+    direct = {p: {q for name in names for q in references.get(name, ())} for p, names in definitions.items()}
+    return readers, provides, direct
+
+
+def ert_suites(paths, lisp, tests, suites, *, transitive=False):
+    """Match names, definitions used in suites and literal require/load edges.
+    Always follow test helpers. Only --transitive scans other libraries.
+    """
+    roots = [lisp, *tests] if transitive else tests
+    readers, provides, direct = ert_edges(paths, roots, suites)
+    result = {}
+    for path in paths:
+        seen, todo = set(), [path]
+        while todo:
+            current = todo.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            for feature in provides.get(current, ()):
+                todo.extend(readers.get(feature, ()))
+        named = {p for pattern in ert_patterns(path.stem) for p in suites if p.match(pattern)}
+        result[path] = named | direct[path] | (seen & suites)
+    return result
 
 
 def quick_paths(paths):
