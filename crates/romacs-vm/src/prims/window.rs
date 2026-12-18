@@ -113,12 +113,12 @@ fn window_dedicated_p(cx; optional window: Value) {
 
 defsubr! { name = "next-window", gnu = "window.c:2941", effect = Reads,
 fn next_window(cx; optional window: Value, minibuf: Value, all_frames: Value) {
-    cx.windows().next_window(window, minibuf, all_frames, true)
+    cx.quittable(|cx| cx.windows().next_window(window, minibuf, all_frames, true))
 }}
 
 defsubr! { name = "window-list-1", gnu = "window.c:3079", effect = Reads,
 fn window_list_1(cx; optional window: Value, minibuf: Value, all_frames: Value) {
-    cx.windows().window_list_1(window, minibuf, all_frames)
+    cx.quittable(|cx| cx.windows().window_list_1(window, minibuf, all_frames))
 }}
 
 defsubr! { name = "delete-other-windows-internal", gnu = "window.c:3467", effect = Global,
@@ -606,7 +606,7 @@ fn window_end(cx; optional window: Value, update: Value) {
 
 defsubr! { name = "previous-window", gnu = "window.c:2980", effect = Reads,
 fn previous_window(cx; optional window: Value, minibuf: Value, all_frames: Value) {
-    cx.windows().next_window(window, minibuf, all_frames, false)
+    cx.quittable(|cx| cx.windows().next_window(window, minibuf, all_frames, false))
 }}
 
 defsubr! { name = "redraw-frame", gnu = "dispnew.c:3243", effect = Global,

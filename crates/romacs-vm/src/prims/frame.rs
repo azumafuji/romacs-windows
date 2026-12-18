@@ -72,11 +72,11 @@ defsubr! { name = "tty-top-frame", gnu = "term.c:2517", effect = Reads,
 fn tty_top_frame(cx; optional terminal: Value) { cx.windows().tty_top_frame(terminal) }}
 defsubr! { name = "window-list", gnu = "window.c:3056", effect = Reads,
 fn window_list(cx; optional frame: Value, minibuf: Value, window: Value) {
-    cx.windows().window_list(frame, minibuf, window)
+    cx.quittable(|cx| cx.windows().window_list(frame, minibuf, window))
 }}
 defsubr! { name = "get-buffer-window", gnu = "window.c:3309", effect = Reads,
 fn get_buffer_window(cx; optional buffer: Value, all_frames: Value) {
-    cx.windows().get_buffer_window(buffer, all_frames)
+    cx.quittable(|cx| cx.windows().get_buffer_window(buffer, all_frames))
 }}
 defsubr! { name = "window-combination-limit", gnu = "window.c:731", effect = Reads,
 fn window_combination_limit(cx, window: Value) { cx.windows().window_combination_limit(window) }}

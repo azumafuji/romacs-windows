@@ -31,8 +31,10 @@ fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value
     // A window met again with COUNT unchanged since: every window left is
     // one not to select, so stop there selecting none (the Lisp's throw).
     let mut first_refused: Option<(Value, i64)> = None;
+    let mut steps = crate::quit::Steps::default();
     while count != 0 {
-        window = cx.windows().next_window(window, Value::NIL, all_frames, count > 0)?;
+        if steps.tick() { cx.quittable(Leaf::native_poll)?; }
+        window = cx.quittable(|cx| cx.windows().next_window(window, Value::NIL, all_frames, count > 0))?;
         if let Some((refused, at)) = first_refused && refused == window {
             if count == at { return Ok(Step::Done(Value::NIL)); }
         } else if heard && cx.windows().parameter(window, no_other)? != Value::NIL {
@@ -69,7 +71,7 @@ fn other_window_for_scrolling(cx) -> Next {
     }
     let buffer = known_or_nil(cx, Known::OtherWindowScrollBuffer)?;
     if cx.lifecycle_live_p(buffer) {
-        let window = cx.windows().get_buffer_window(buffer, Value::NIL)?;
+        let window = cx.quittable(|cx| cx.windows().get_buffer_window(buffer, Value::NIL))?;
         if window != Value::NIL { return scrolled(cx, window, &[]); }
         let f = cx.known_symbol(Known::DisplayBuffer);
         return Ok(Step::Call { f, args: vec![buffer, Value::TRUE, Value::NIL], then: scrolled, saved: vec![] });
@@ -79,10 +81,10 @@ fn other_window_for_scrolling(cx) -> Next {
         return Ok(Step::Call { f: default, args: vec![], then: scrolled, saved: vec![] });
     }
     let lambda = cx.known_symbol(Known::Lambda);
-    let mut window = cx.windows().next_window(selected, lambda, Value::NIL, true)?;
+    let mut window = cx.quittable(|cx| cx.windows().next_window(selected, lambda, Value::NIL, true))?;
     if window == selected {
         let visible = cx.known_symbol(Known::Visible);
-        window = cx.windows().next_window(window, lambda, visible, true)?;
+        window = cx.quittable(|cx| cx.windows().next_window(window, lambda, visible, true))?;
     }
     scrolled(cx, window, &[])
 }}

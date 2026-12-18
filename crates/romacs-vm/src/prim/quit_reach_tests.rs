@@ -583,3 +583,14 @@ fn rows_insertion_quits_at_each_poll() {
         assert_eq!(state(&mut vm), after, "inserted after a stop at poll {at}");
     }
 }
+
+#[test]
+fn window_navigation_quits_during_frame_scans_and_repeated_moves() {
+    let setup = "(progn
+                   (setq start-window (selected-window))
+                   (let ((n 520) (args (list (cons 'parent-frame (selected-frame)))))
+                     (while (> n 0) (romacs--create-frame args) (setq n (1- n)))))";
+    let unchanged = "(eq start-window (selected-window))";
+    reaches("window-list-1", setup, "(list nil t t)", unchanged);
+    reaches("other-window", "(setq start-window (selected-window))", "(list 2048)", unchanged);
+}

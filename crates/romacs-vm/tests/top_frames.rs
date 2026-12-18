@@ -416,3 +416,73 @@ fn title_counts_visible_and_iconified_peers_only() {
     vm.eval_source("(delete-frame G)").unwrap();
     assert_eq!(title(&mut vm, 1), "one");
 }
+
+#[test]
+fn window_navigation_distinguishes_explicit_frames_and_excluded_minibuffers() {
+    let mut vm = session(true);
+    let result = eval(&mut vm,
+        "(let* ((origin (selected-window))
+                (away (romacs--create-frame '((width . 30) (height . 8))))
+                (first (frame-first-window away))
+                (mini (minibuffer-window away)))
+           (list (eq (next-window origin t away) first)
+                 (eq (previous-window origin t away) first)
+                 (eq (previous-window first t away) mini)
+                 (eq (next-window mini 'lambda away) first)
+                 (eq (previous-window mini 'lambda away) first)
+                 (equal (window-list away t mini) (list mini first))
+                 (eq (previous-window origin nil t) first)
+                 (eq (next-window first nil t) origin)))");
+    assert_eq!(result, "(t t t t t t t t)");
+}
+
+#[test]
+fn visible_neighbors_keep_the_position_of_a_hidden_frame() {
+    let mut vm = session(true);
+    let result = eval(&mut vm,
+        "(let* ((oldest (selected-window))
+                (hidden (romacs--create-frame nil))
+                (middle (frame-first-window hidden))
+                (newest (frame-first-window (romacs--create-frame nil))))
+           (make-frame-invisible hidden)
+           (list (eq (next-window middle nil 'visible) oldest)
+                 (eq (previous-window middle nil 'visible) newest)
+                 (eq (next-window middle) middle)
+                 (eq (previous-window middle nil t) newest)))");
+    assert_eq!(result, "(t t t t)");
+}
+
+#[test]
+fn navigation_uses_the_starting_minibuffer_group_and_zero_includes_icons() {
+    let mut vm = session(true);
+    let result = eval(&mut vm,
+        "(let* ((origin (selected-window))
+                (away (romacs--create-frame nil))
+                (first (frame-first-window away))
+                (mini (minibuffer-window away))
+                (borrower (romacs--create-frame (list (cons 'minibuffer mini)))))
+           (list (eq (next-window first t) mini)
+                 (eq (previous-window first t) mini)
+                 (eq (next-window (frame-first-window borrower) t) first)
+                 (progn (iconify-frame away)
+                        (eq (previous-window origin nil 0) first))
+                 (eq (previous-window origin nil 'visible) (frame-first-window borrower))))");
+    assert_eq!(result, "(t t t t t)");
+}
+
+#[test]
+fn active_minibuffer_follows_the_prompt_during_a_temporary_frame_switch() {
+    let (mut vm, _) = roots();
+    let result = eval(&mut vm,
+        "(let ((minibuffer-setup-hook
+                (list (lambda ()
+                        (select-frame G)
+                        (setq probe-order
+                              (list (eq (next-window (frame-first-window F)) (minibuffer-window F))
+                                    (eq (next-window (frame-first-window G)) (frame-first-window G))))
+                        (select-frame F))))
+               (executing-kbd-macro t) (unread-command-events (list 13)))
+           (read-from-minibuffer \"P: \")
+           probe-order)");
+    assert_eq!(result, "(t t)");
+}
