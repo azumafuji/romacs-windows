@@ -1996,6 +1996,11 @@ and corresponding effects.
 (register-definition-prefixes "c-ts-common" '("c-ts-"))
 
 
+;;; Generated autoloads from ../languages/c/c-ts-compat.el
+
+(register-definition-prefixes "c-ts-compat" '("c-ts-compat-"))
+
+
 ;;; Generated autoloads from ../languages/c/c-ts-mode.el
 
 (autoload 'c-ts-mode "c-ts-mode"
@@ -18425,7 +18430,7 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks.
 Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp.
 
 (fn FUNC GRANULARITY RESTRICT-ELEMENTS NEXT-RE FAIL-RE FROM-POS TO-POS AFTER-ELEMENT LIMIT-COUNT NARROW)")
-(register-definition-prefixes "org-romacs-engine" '("org-romacs-engine--"))
+(register-definition-prefixes "org-romacs-engine" '("org-romacs-engine-"))
 
 
 ;;; Generated autoloads from ../org/org-src.el
