@@ -23,9 +23,11 @@ found on `load-path' now and loaded from that file afterwards: a load of
 the GNU file under a `load-path' without its directory still gets
 Romacs's definition, and cannot fail for want of it.  Signals when no
 directory of `load-path' holds ROMACS-LIBRARY."
-  (let ((file (or (locate-file-internal romacs-library load-path '(".el"))
-                  (error "No library %s on load-path to follow %s" romacs-library library))))
-    (eval-after-load library (lambda () (load file nil t t)))))
+  (let* ((file (or (locate-file-internal romacs-library load-path '(".el"))
+                   (error "No library %s on load-path to follow %s" romacs-library library)))
+         ;; Keep the resolved directory, but let load choose compiled Lisp.
+         (name (substring file 0 -3)))
+    (eval-after-load library (lambda () (load name nil t)))))
 
 (provide 'romacs-follow)
 ;;; romacs-follow.el ends here
