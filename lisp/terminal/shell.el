@@ -1618,35 +1618,26 @@ Returns t if successful."
   "Eval COMMAND in the current shell process and return the result."
   (let* ((proc (get-buffer-process (current-buffer)))
          (old-filter (process-filter proc))
-         (result "")
-         prev)
+         ;; The output, newest chunk first, joined once at the end.
+         (chunks nil))
     (unwind-protect
         (progn
           (set-process-filter
            proc
            (lambda (_proc string)
-             (setq result (concat result string))))
+             (unless (equal string "") (push string chunks))))
           (process-send-string proc command)
           ;; Wait until we get a prompt (which will be a line without
           ;; a newline).  This is far from fool-proof -- if something
           ;; outputs incomplete data and then sleeps, we'll think
-          ;; we've received the prompt.
-          (while (not (let* ((lines (string-lines result nil t))
-                             (last (car (last lines)))
-                             (last-end (if (equal last "")
-                                           last
-                                         (substring last -1))))
-                        (and (length> lines 0)
-                             (not (member last '("" "\n")))
-                             (not (equal last-end "\n"))
-                             (or (not prev)
-                                 (not (equal last prev)))
-                             (setq prev last))))
+          ;; we've received the prompt.  The newest chunk's end tells.
+          (while (or (null chunks) (string-suffix-p "\n" (car chunks)))
             (accept-process-output proc 0 100)))
       ;; Restore old filter.
       (set-process-filter proc old-filter))
     ;; Remove the prompt.
-    (replace-regexp-in-string "\n.*\\'" "\n" result)))
+    (replace-regexp-in-string "\n.*\\'" "\n"
+                              (mapconcat #'identity (nreverse chunks)))))
 
 ;;; Highlight undefined commands
 ;;
