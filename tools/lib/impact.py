@@ -267,7 +267,9 @@ def ert_suites(paths, lisp, tests, suites=None, *, transitive=False):
         sources[p] = ert_index.scan_file(p, include_symbols=False)
     info = {**sources, **indexed}
     readers, refs = {}, {}
-    for p, entry in info.items():
+    # In direct mode a second edited library is a query, never a bridge.
+    consumers = info if transitive else indexed
+    for p, entry in consumers.items():
         for feature in entry.requires:
             readers.setdefault(feature, set()).add(p)
     wanted = {name for p in paths | helpers for name in info[p].definitions}

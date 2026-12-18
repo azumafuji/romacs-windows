@@ -115,6 +115,17 @@ class FocusERT(unittest.TestCase):
         self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], suites),
                          {source: {direct, via_helper}})
 
+    def test_other_inputs_do_not_turn_on_transitive_selection(self):
+        core = self.lisp / 'core.el'
+        core.write_text("(provide 'core)")
+        api = self.lisp / 'api.el'
+        api.write_text("(require 'core) (provide 'api)")
+        suite = self.tests / 'consumer-tests.el'
+        suite.write_text("(require 'api) (ert-deftest consumer () t)")
+        args = ([core, api], self.lisp, [self.tests])
+        self.assertEqual(impact.ert_suites(*args), {core: set(), api: {suite}})
+        self.assertEqual(impact.ert_suites(*args, transitive=True), {core: {suite}, api: {suite}})
+
     def test_unmatched_and_conventional_names(self):
         source = self.lisp / 'package-thing.el'
         source.touch()
