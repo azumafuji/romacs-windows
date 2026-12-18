@@ -29,7 +29,7 @@ alongside you in the same applications.
 - **Extend Romacs.** Inspect the running system, redefine a command or
   write a new one in Emacs Lisp.
 
-![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
+![A retinal photograph in Org beside a Romacs agent quizzing the student on the optic disc, fovea and blind spot](https://romacs.org/screenshots/romacs-ophthalmology.webp)
 
 ## Install
 
