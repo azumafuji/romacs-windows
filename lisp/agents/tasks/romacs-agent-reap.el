@@ -17,6 +17,7 @@
 (require 'romacs-agent-pools)
 (require 'romacs-agent-index)
 (require 'romacs-agent-wake)
+(require 'romacs-agent-watch-state)
 
 ;;; Reaping finished tasks
 ;;
@@ -153,6 +154,8 @@ record, and no shell of its at work."
   (and (or (romacs-agent--per-turn-p session) (romacs-agent-caught-up session)
            (not (process-live-p (romacs-agent-connection session))))
        (romacs-agent-tools--idle-p session)
+       ;; A volatile schedule only writes to a ready harness.
+       (not (gethash (romacs-agent-id session) romacs-agent-watch--schedules))
        (or (romacs-agent-settled-p session)
            (when-let* ((delay (romacs-agent-tools--reap-delay session)))
              (>= (- (float-time) (or (romacs-agent-last-time session) 0)) delay)))
