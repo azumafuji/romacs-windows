@@ -112,7 +112,7 @@ def covered(root, passed, metadata, answer):
             missing.append(file)
     for crate, module in sorted(impact.CRATE_TEST_MODULES.items()):
         rule = re.compile(rf'{re.escape(crate)}::[\w-]+\$(?:\S*::)?{re.escape(module)}::')
-        if crate in packages and not any(rule.match(n) for n in passed):
+        if (crate in packages or (answer['everything'] and crate in targets)) and not any(rule.match(n) for n in passed):
             missing.append(f'{crate} {module}')
     for package in sorted(runs):
         wanted = (package + '::',) if package in packages else tuple(prefixes[package])

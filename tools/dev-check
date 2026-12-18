@@ -607,9 +607,9 @@ def verified_receipt(root, args):
     """Ask the gate to check exactly the bytes we use for coverage."""
     data = (args.gate_run / 'receipt.json').read_bytes()
     command = [sys.executable, '-B', 'tools/gate']
-    if args.gate_group:
+    if args.gate_group is not None:
         command.extend(['--group', args.gate_group])
-    if args.oracle:
+    if args.oracle is not None:
         command.extend(['--oracle', args.oracle])
     with tempfile.TemporaryDirectory() as snapshot:
         (Path(snapshot) / 'receipt.json').write_bytes(data)
@@ -659,6 +659,8 @@ def main():
     parser.add_argument('--oracle', help='explicit oracle used by --gate-run (default: gate pin)')
     parser.add_argument('--binary', help='the Romacs for lint and focused ERT; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
     args = parser.parse_args()
+    if '' in (args.gate_group, args.oracle):
+        parser.error('--gate-group and --oracle cannot be empty')
     if (args.gate_group or args.oracle) and not args.gate_run:
         parser.error('--gate-group and --oracle require --gate-run')
     gate().prepare_shell()

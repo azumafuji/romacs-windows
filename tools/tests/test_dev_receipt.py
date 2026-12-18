@@ -71,10 +71,12 @@ class Receipt(unittest.TestCase):
 
     def test_incompatible_options(self):
         for args in (['--gate-run', '.', '--quick'], ['--no-tests', '--gate-run', '.'],
-                     ['--gate-group', 'g'], ['--oracle', '/emacs']):
+                     ['--gate-group', 'g'], ['--oracle', '/emacs'], ['--gate-group', ''], ['--oracle', ''],
+                     ['--gate-run', '.', '--gate-group', ''], ['--gate-run', '.', '--oracle', '']):
             with self.subTest(args=args), patch.object(sys, 'argv', ['dev-check', *args]), \
                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                check.main()
+                with patch.object(check, 'gate', side_effect=AssertionError('accepted invalid options')):
+                    check.main()
             self.assertEqual(error.exception.code, 2)
 
 

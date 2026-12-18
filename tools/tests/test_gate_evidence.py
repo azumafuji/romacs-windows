@@ -147,6 +147,9 @@ class Validate(unittest.TestCase):
                 (['Cargo.toml'], 'romacs-vm::all$rules::holds', 'romacs-vm::rules'),
                 (['crates/romacs-json/tests/compact.rs'], 'romacs-vm::all$rules::holds', 'romacs-vm::rules'),
                 (['crates/romacs-json/tests/compact.rs'], 'romacs-json::compact$compacts', 'romacs-json::compact'),
+                (['Cargo.toml'],
+                 'romacs-display-runtime::romacs_display_runtime$render_thread::time_discipline_test::justified',
+                 'romacs-display-runtime time_discipline_test'),
                 (['crates/romacs-display-runtime/src/lib.rs'],
                  'romacs-display-runtime::romacs_display_runtime$render_thread::time_discipline_test::justified',
                  'romacs-display-runtime time_discipline_test')):
