@@ -43,6 +43,7 @@
 (cc-require 'cc-defs)
 (cc-require 'cc-vars)
 (cc-require 'cc-align)
+(require 'c-ts-compat)
 ;; cc-align is only indirectly required: Styles added with
 ;; `c-add-style' often contains references to functions defined there.
 
@@ -384,6 +385,18 @@ a null operation."
 	   (completing-read prompt c-style-alist nil t nil
 			    'c-set-style-history
 			    c-indentation-style))))
+  (if (c-ts-compat-buffer-p)
+      (progn
+	(or (stringp stylename)
+	    (error "Argument to c-set-style was not a string"))
+	(c-initialize-builtin-style)
+	(c-ts-compat-set-style stylename
+			       (c-get-style-variables stylename nil)
+			       c-style-alist dont-override)
+	(c-keep-region-active))
+    (c--set-style-cc stylename dont-override)))
+
+(defun c--set-style-cc (stylename dont-override)
   (or c-buffer-is-cc-mode
       (error "Buffer %s is not a CC Mode buffer (c-set-style)" (buffer-name)))
   (or (stringp stylename)

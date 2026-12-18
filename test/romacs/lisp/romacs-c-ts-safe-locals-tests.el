@@ -3,6 +3,21 @@
 (require 'ert)
 (require 'cl-lib)
 
+(defvar c-mode-hook)
+(defvar c-ts-indent-offset)
+(defvar c-basic-offset)
+
+(ert-deftest romacs-c-ts-legacy-offset-without-cc-vars ()
+  (should-not (featurep 'cc-vars))
+  (let ((before (bound-and-true-p c-basic-offset))
+        (c-mode-hook (list (lambda () (setq c-basic-offset 4)))))
+    (with-temp-buffer
+      (c-mode)
+      (should (local-variable-p 'c-basic-offset))
+      (should (= c-ts-indent-offset 4)))
+    (should (equal before (bound-and-true-p c-basic-offset))))
+  (should-not (featurep 'cc-vars)))
+
 (ert-deftest romacs-c-noise-macro-safe-local-variable-without-cc-vars ()
   "CC Mode noise-macro vars are safe without loading `cc-vars'."
   (should-not (featurep 'cc-vars))
