@@ -116,7 +116,9 @@ def selected_nonincremental(entries, answer):
 # A rule that scans one crate's sources, kept as a unit test of that crate:
 # its package, and the nextest filter of the rule. It runs when the crate
 # changes, so a small gate does not build every such crate's tests.
-CRATE_RULES = {'romacs-display-runtime': 'package(romacs-display-runtime) & test(/(^|::)time_discipline_test::/)'}
+CRATE_TEST_MODULES = {'romacs-display-runtime': 'time_discipline_test'}
+CRATE_RULES = {crate: f'package({crate}) & test(/(^|::){module}::/)'
+               for crate, module in CRATE_TEST_MODULES.items()}
 
 # Tests too costly for every change that reaches their package, each with
 # the paths that call for it beside its own file and fixtures: it runs for
@@ -218,12 +220,13 @@ QUICK_TOOLS = {
     'Makefile': ('test_module_ert', 'test_gate_changed'),
     'tools/test-ert': ('test_module_ert', 'test_impact'),
     'tools/romacs-lint': ('test_romacs_lint',),
-    'tools/dev-check': ('test_dev_check',),
+    'tools/dev-check': ('test_dev_check', 'test_dev_receipt'),
+    'tools/lib/gate_evidence.py': ('test_gate_evidence', 'test_dev_receipt'),
     'tools/gate': ('gate_test', 'gate_vm_test', 'test_gate_changed', 'test_gate_features'),
     'tools/lib/agents_md.py': ('test_agents_md',),
     'tools/lib/ert_index.py': ('test_impact', 'test_module_ert'),
     'tools/lib/git_changes.py': ('test_gate_changed', 'test_dev_check', 'test_agents_md', 'test_impact'),
-    'tools/lib/impact.py': ('test_impact', 'test_gate_changed', 'test_dev_check'),
+    'tools/lib/impact.py': ('test_impact', 'test_gate_changed', 'test_dev_check', 'test_gate_evidence'),
     'tools/lib/python_tests.py': ('test_python_tests',),
     'tools/lib/test_modules.py': ('test_test_modules', 'test_impact'),
 }

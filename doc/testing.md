@@ -132,6 +132,33 @@ jobs and each test's internal workers as well as outer concurrency. Check
 selection and cost before a broad run. Separate build time, bootstrap and
 body execution before raising limits or adding workers or caches.
 
+In `tools/dev-check`, `--threads` controls VM and support tests (default 8).
+Display packages run one test at a time, including in `--quick`. Use
+`--threads 1` to serialize every package. The batch scaling test still has
+its own internal workers.
+
+For a clean, committed candidate needing full acceptance, run the full gate
+first and pass its printed run directory to the development check.
+
+```sh
+python3 tools/gate --display-threads 1 full
+python3 tools/dev-check --gate-run DIR
+```
+
+Keep the same checkout and environment. If the gate used `--group NAME`
+or `--oracle PATH`, pass `--gate-group NAME` or `--oracle PATH` respectively.
+For example, `make gate-full` normally forwards a set `ROMACS_GNU_ORACLE`
+as an explicit override and exports `EMACS_TEST_TIMEOUT` even when empty.
+Preserve those settings. For lint use `--binary HOST` to avoid changing
+`ROMACS_TEST_BINARY` between commands.
+
+Reuse covers the Rust stage only. The full workspace build unifies dependency
+features across packages, which can differ from building one package alone.
+Use ordinary `dev-check` to exercise individual package builds. A missing,
+incompatible or insufficient receipt leaves the stage incomplete (exit 2)
+without starting a fallback build. Source checks and selected Python tests
+still run. Check ERT and required live harnesses separately.
+
 For scaling run
 `python3 crates/romacs-vm-gui/harness/scaling_live.py --binary BINARY --output OUTPUT`.
 Choose `--mode batch` or `--mode gui` and `--only NAME ...`. With a frame-pointer

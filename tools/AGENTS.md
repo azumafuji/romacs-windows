@@ -49,9 +49,9 @@ Checks and runners for branches and builds.
 - `make quick` uses the same map for focused checks. Only the edit loop
   omits dependent crates and automatic structural checks. A standalone tool
   in `PYTHON_ONLY` reaches its Python suite in the small gate and dev-check.
-- `tools/dev-check` runs what `impact.py` selects but `SLOW_RULES` (they run the compiler). For
-  everything it runs the structural and non-incremental tests only, then exits 2 naming
-  `python3 tools/gate full`: the whole workspace is the gate's, under its memory cap.
+- `tools/dev-check` runs selected tests except `SLOW_RULES`. For everything it runs
+  structural and non-incremental tests and exits 2 pending a full gate. On clean HEAD
+  `--gate-run DIR` can verify a full gate in place of the Rust stage (see `doc/testing.md`).
 - `tools/lib/nonincremental_tests.txt` lists Nextest cases that need non-incremental codegen.
 - `tools/lib/nonincremental_harnesses.txt` lists live harnesses with instruction budgets.
   `tools/gate` runs them on a `CARGO_INCREMENTAL=0` editor build.

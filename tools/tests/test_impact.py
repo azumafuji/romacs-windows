@@ -586,10 +586,12 @@ class Select(unittest.TestCase):
                 self.assertEqual(impact.runs(found, self.root), [])
 
     def test_what_cannot_be_mapped_runs_everything(self):
-        for path in ('Cargo.lock', 'tools/gate', 'tools/lib/impact.py', 'tools/lib/ert_index.py', 'rust-toolchain.toml'):
+        for path in ('Cargo.lock', 'tools/gate', 'tools/lib/gate_evidence.py', 'tools/lib/impact.py', 'tools/lib/ert_index.py', 'rust-toolchain.toml'):
             with self.subTest(path):
                 found = self.select('crates/romacs-vm/tests/quit_async.rs', path)
                 self.assertEqual((found['everything'], found['filter'], found['reasons']), (True, None, [path]))
+        self.assertEqual(impact.python_files(['tools/lib/gate_evidence.py'], quick=True),
+                         ['tools/tests/test_dev_receipt.py', 'tools/tests/test_gate_evidence.py'])
         self.assertEqual(impact.python_files(['tools/lib/ert_index.py'], quick=True),
                          ['tools/tests/test_impact.py', 'tools/tests/test_module_ert.py'])
 
