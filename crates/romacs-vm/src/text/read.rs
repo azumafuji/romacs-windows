@@ -16,6 +16,41 @@ use romacs_store::Typed;
 /// shortcut so short lines incur no tree descent or cache churn.
 const COLUMN_PREFIX_MIN_BYTES: usize = 256;
 
+/// Count BYTES scanned by `TextBody::column_range` (test builds only).
+#[inline]
+fn note_column_scanned_bytes(bytes: usize) {
+    #[cfg(test)]
+    super::COLUMN_SCANNED_BYTES.with(|c| c.set(c.get() + bytes));
+    #[cfg(not(test))]
+    let _ = bytes;
+}
+
+/// Outcome of attempting to reuse `TextBody::column_prefix` for a range.
+enum PrefixReuse {
+    Stopped,
+    Done(usize),
+    Continue(usize, usize),
+}
+
+/// Sum column widths across UTF-8 suffix R when no tab or raw/verbatim chunk
+/// appears; `Ok(None)` asks the caller to fall back to a forward scan.
+fn utf8_suffix_columns(
+    text: &romacs_store::Text,
+    r: Range<usize>,
+    rule: &crate::width_rule::WidthRule,
+) -> Result<Option<usize>> {
+    let mut delta = 0;
+    for (slice, _) in text.chunks(r).map_err(|_| "index out of range")? {
+        let Slice::Utf8(s) = slice else { return Ok(None); };
+        if s.as_bytes().contains(&b'\t') {
+            return Ok(None);
+        }
+        note_column_scanned_bytes(s.len());
+        delta += rule.advance(0, s);
+    }
+    Ok(Some(delta))
+}
+
 /// Advance COLUMN across one store chunk SLICE under RULE, returning the new
 /// column and GNU byte length consumed.
 fn advance_slice(mut column: usize, slice: Slice<'_>, rule: &crate::width_rule::WidthRule) -> (usize, usize) {
@@ -170,6 +205,42 @@ impl TextBody {
         let bytes = self.store.text().bytes(r.start.0..r.end.0);
         Ok(Cow::Owned(internal_with_stand_ins(&bytes, stand_ins)))
     }
+    /// Reuse a matching `column_prefix` for `prefix.start..r_end` by exact hit,
+    /// forward extension, or nearby UTF-8 backwards subtraction.
+    fn reuse_column_prefix(
+        &self,
+        prefix: ColumnPrefix,
+        r_end: usize,
+        rule: &crate::width_rule::WidthRule,
+        stop: Option<&crate::quit::NativeStop>,
+    ) -> Result<PrefixReuse> {
+        if prefix.end <= r_end {
+            if stop.is_some_and(crate::quit::NativeStop::due) {
+                return Ok(PrefixReuse::Stopped);
+            }
+            if prefix.end == r_end {
+                return Ok(PrefixReuse::Done(prefix.column));
+            }
+            if r_end - prefix.end > COLUMN_PREFIX_MIN_BYTES && self.store.text().printable_ascii(prefix.end..r_end) {
+                let total = prefix.column + (r_end - prefix.end);
+                self.column_prefix.set(Some(ColumnPrefix { end: r_end, column: total, ..prefix }));
+                return Ok(PrefixReuse::Done(total));
+            }
+            return Ok(PrefixReuse::Continue(prefix.end, prefix.column));
+        }
+        if prefix.end - r_end <= COLUMN_PREFIX_MIN_BYTES {
+            if stop.is_some_and(crate::quit::NativeStop::due) {
+                return Ok(PrefixReuse::Stopped);
+            }
+            if let Some(delta) = utf8_suffix_columns(self.store.text(), r_end..prefix.end, rule)?
+                && let Some(total) = prefix.column.checked_sub(delta)
+            {
+                self.column_prefix.set(Some(ColumnPrefix { end: r_end, column: total, ..prefix }));
+                return Ok(PrefixReuse::Done(total));
+            }
+        }
+        Ok(PrefixReuse::Continue(prefix.start, 0))
+    }
     /// Fold GNU display columns across byte range R using RULE, polling STOP
     /// between chunks (None when STOP fires).
     pub(crate) fn column_range(
@@ -186,23 +257,19 @@ impl TextBody {
         let (mut end, mut column) = (r.start, 0);
         if let Some(id) = identity
             && let Some(prefix) = self.column_prefix.get()
-            && prefix.rule == id && prefix.start == r.start && prefix.end <= r.end
+            && prefix.rule == id && prefix.start == r.start
         {
-            if stop.is_some_and(crate::quit::NativeStop::due) { return Ok(None); }
-            if prefix.end == r.end { return Ok(Some(prefix.column)); }
-            (end, column) = (prefix.end, prefix.column);
-            if r.end - end > COLUMN_PREFIX_MIN_BYTES && self.store.text().printable_ascii(end..r.end) {
-                let total = column + (r.end - end);
-                self.column_prefix.set(Some(ColumnPrefix { end: r.end, column: total, ..prefix }));
-                return Ok(Some(total));
+            match self.reuse_column_prefix(prefix, r.end, rule, stop)? {
+                PrefixReuse::Stopped => return Ok(None),
+                PrefixReuse::Done(total) => return Ok(Some(total)),
+                PrefixReuse::Continue(next_end, next_col) => (end, column) = (next_end, next_col),
             }
         }
         let chunks = self.store.text().non_printable_chunks(end..r.end).map_err(|_| "index out of range")?;
         for (slice, at) in chunks {
             column += at - end;
             let (next_col, width) = advance_slice(column, slice, rule);
-            #[cfg(test)]
-            super::COLUMN_SCANNED_BYTES.with(|c| c.set(c.get() + width));
+            note_column_scanned_bytes(width);
             column = next_col;
             end = at + width;
             if end < r.end && stop.is_some_and(crate::quit::NativeStop::due) {

@@ -754,3 +754,31 @@ fn column_prefix_requires_the_same_line_start_after_narrowing() {
         assert_eq!(text.body().column_range(range, &rule, None).unwrap(), Some(512 - start / 2));
     }
 }
+
+#[test]
+fn column_prefix_retreats_by_suffix_width_until_a_tab() {
+    let source = "λ".repeat(513) + "\t界\u{301}\x01λ";
+    let text = crate::text::Text::new(source.as_bytes()).unwrap();
+    let mut table = crate::char_table::CharTable::new(Value::NIL);
+    table.set('界' as usize, Value::expect_fixnum(2)).unwrap();
+    table.set(0x301, Value::expect_fixnum(0)).unwrap();
+    let rule = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::TRUE, [&table].into_iter());
+    let body = text.body();
+    let mut end = source.len();
+    assert_eq!(body.column_range(0..end, &rule, None).unwrap(), Some(525));
+    let saved = body.column_prefix.get();
+    let stop = crate::quit::NativeStop::never();
+    let (result, polls) = crate::quit::query_polls::count(Some(1), || body.column_range(0..end - 2, &rule, Some(&stop)));
+    assert_eq!((result.unwrap(), polls), (None, 1));
+    assert_eq!(body.column_prefix.get(), saved);
+
+    for (bytes, expected) in [(2, 524), (1, 522), (2, 522), (3, 520)] {
+        let before = column_scanned_bytes();
+        end -= bytes;
+        assert_eq!(body.column_range(0..end, &rule, None).unwrap(), Some(expected));
+        assert_eq!(column_scanned_bytes() - before, bytes);
+    }
+    // A tab at column 513 occupies seven columns, not its width at zero.
+    assert_eq!(body.column_range(0..end - 1, &rule, None).unwrap(), Some(513));
+    assert_eq!(body.column_range(0..source.len(), &rule, None).unwrap(), Some(525));
+}
