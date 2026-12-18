@@ -217,7 +217,9 @@ class FocusERT(unittest.TestCase):
 
     def test_pcase_patterns_are_not_calls_or_definitions(self):
         facts = ert_index.scan_source("""
+          (elisp-scope-define-macro-analyzer (defun ert-deftest) nil)
           (pcase head
+            ('quote (provide 'from-branch))
             ('cl-defstruct (let* ((x nil)) x))
             ('load "loaded")
             ('ert-deftest 'example))
@@ -227,7 +229,7 @@ class FocusERT(unittest.TestCase):
         self.assertFalse(facts.is_suite)
         self.assertFalse(facts.definitions)
         self.assertFalse(facts.requires)
-        self.assertEqual(facts.provides, {'real-feature'})
+        self.assertEqual(facts.provides, {'real-feature', 'from-branch'})
 
     def test_commands_in_quoted_key_bindings_are_references(self):
         source = self.lisp / 'editor.el'

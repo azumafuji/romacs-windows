@@ -72,13 +72,15 @@ def load_name(node):
 
 
 def definition(head, kids):
+    # Forward declarations and analyzer patterns like (defun ert-deftest)
+    # name symbols without defining them. A slotless structure is valid.
+    if len(kids) < 3 and head != 'cl-defstruct':
+        return None
     arg = kids[1]
     if head in QUOTED_NAME_DEFINERS:
         return quoted(arg)
     if head == 'cl-defstruct' and arg.kids:
         arg = arg.kids[0]
-    if head in FORWARD_VAR_DEFINERS and len(kids) == 2:
-        return None
     if arg.kind == 'atom' and not arg.prefix:
         return arg.text
 
@@ -100,13 +102,15 @@ def scan_source(text, *, include_symbols=True):
     symbols = frozenset(symbols_in(todo)) if include_symbols else frozenset()
     while todo:
         node = todo.pop()
-        if not node.kids or node.prefix.startswith('`') or el.literal(node):
+        if node.text != '(' or node.prefix not in ('', "#'"):
+            continue
+        head = call_head(node)
+        if head == 'quote':
             continue
         kids = node.kids
         todo.extend(kids)
         if len(kids) < 2:
             continue
-        head = call_head(node)
         if head == 'ert-deftest':
             is_suite = True
         elif head in ('require', 'provide'):
