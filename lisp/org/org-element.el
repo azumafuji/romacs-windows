@@ -1594,6 +1594,37 @@ CONTENTS is the contents of the element."
 
 ;;;; org-data
 
+(defvar-local org-element--category-keyword-memo nil
+  "Last `org-element--category-keyword' result in this buffer, as (KEY . VALUE).
+KEY holds what the scan reads besides Org syntax: the buffer, since
+copies such as `clone-buffer' and export take its locals, the text's
+change tick, `point-max' (the scan widens but starts there),
+`case-fold-search' and the multibyte flag.
+Native lookups build a fresh `org-data' per call, so without it every
+inherited property lookup would scan the whole buffer again.")
+
+(defun org-element--category-keyword ()
+  "Return the value of the last #+CATEGORY keyword before `point-max'.
+Return nil when there is none."
+  (org-with-point-at (point-max)
+    (let (category)
+      (while (and (not category)
+                  (re-search-backward "^[ \t]*#\\+CATEGORY:" (point-min) t))
+        (let ((element (org-element-at-point-no-context)))
+          (when (org-element-type-p element 'keyword)
+            (setq category (org-element-property :value element)))))
+      category)))
+
+(defun org-element--category-keyword-memoized ()
+  "Return a fresh copy of `org-element--category-keyword'.
+Scan again only when what the scan reads has changed."
+  (let ((key (list (current-buffer) (buffer-chars-modified-tick) (point-max)
+                   case-fold-search enable-multibyte-characters)))
+    (unless (equal key (car org-element--category-keyword-memo))
+      (setq org-element--category-keyword-memo
+            (cons key (org-element--category-keyword))))
+    (copy-sequence (cdr org-element--category-keyword-memo))))
+
 (defun org-element--get-category ()
   "Return category in current buffer."
   (let ((default-category
@@ -1606,14 +1637,7 @@ CONTENTS is the contents of the element."
                       buffer-file-name)))))
 	       ((symbolp org-category) (symbol-name org-category))
 	       (t org-category)))
-        category)
-    ;; Search for #+CATEGORY keywords.
-    (org-with-point-at (point-max)
-      (while (and (not category)
-                  (re-search-backward "^[ \t]*#\\+CATEGORY:" (point-min) t))
-	(let ((element (org-element-at-point-no-context)))
-	  (when (org-element-type-p element 'keyword)
-            (setq category (org-element-property :value element))))))
+        (category (org-element--category-keyword-memoized)))
     ;; Return.
     (or category default-category)))
 
