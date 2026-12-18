@@ -479,6 +479,15 @@ if {builds!r} and '--world-build' in sys.argv:
         self.assertEqual(run_store, store, 'a Romacs the test starts inherits the world store')
         self.assertEqual(compiled, 'on', 'files load compiled Lisp through the store')
 
+    def test_runtime_root_is_implicit_for_local_builds_and_explicit_for_reused_hosts(self):
+        runner = runpy.run_path(str(ROOT / 'tools/test-ert'))
+        for binary, expected in [(ROOT / 'target/gate/romacs-vm-gui', None),
+                                 (self.home / 'external', str(ROOT))]:
+            with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {}, clear=True):
+                env = runner['host_environment'](Path(home), home, binary, self.home)
+                self.assertEqual(env.get('ROMACS_RUNTIME_ROOT'), expected)
+                self.assertEqual(env['ROMACS_LISP_DIR'], str(ROOT / 'lisp'))
+
     def test_the_store_persists_for_the_next_run(self):
         # Artifacts are keyed by what they are computed from, so a later run,
         # or another build of the same sources, reuses what this one compiled.

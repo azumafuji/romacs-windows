@@ -148,6 +148,10 @@ def host_environment(home, runtime_dir, binary, store, compiled=False):
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
     runtime = binary.parent / 'lisp'
     env.setdefault('ROMACS_LISP_DIR', str(runtime if runtime.is_dir() else ROOT / 'lisp'))
+    # A local build finds its own root. Setting the variable unnecessarily
+    # changes the batch world's inputs when switching between test selections.
+    if env['ROMACS_LISP_DIR'] == str(ROOT / 'lisp') and not binary.is_relative_to(ROOT / 'target'):
+        env.setdefault('ROMACS_RUNTIME_ROOT', str(ROOT))
     env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=runtime_dir,
                ROMACS_TEST_RUNTIME_ROOT=runtime_dir,
                ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
@@ -394,13 +398,14 @@ def main(interrupted):
         for path in files:
             print(shown(path))
         return 2 if missing else 0
-    if args.related or args.changed:
-        # A reused host may have its own installed Lisp. Test this checkout.
-        os.environ.update(ROMACS_RUNTIME_ROOT=str(ROOT), ROMACS_LISP_DIR=str(ROOT / 'lisp'))
     target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))
     binary = Path(args.binary or target / 'gate/romacs-vm-gui').expanduser().resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error('Prebuilt host missing; set ROMACS_TEST_BINARY to its executable')
+    if args.related or args.changed:
+        os.environ['ROMACS_LISP_DIR'] = str(ROOT / 'lisp')
+        if 'ROMACS_RUNTIME_ROOT' in os.environ:
+            os.environ['ROMACS_RUNTIME_ROOT'] = str(ROOT)
     if args.logs:
         args.logs.mkdir(parents=True, exist_ok=True)
     scope = 'focused' if args.related or args.changed else args.module or 'all'
