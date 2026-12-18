@@ -55,6 +55,7 @@ covers dependent packages and the standard harnesses. Unmapped paths still
 return everything for the caller to handle.
 """
 import argparse
+import fnmatch
 import functools
 import json
 import pathlib
@@ -244,6 +245,12 @@ def ert_patterns(module: str) -> list[str]:
     return patterns
 
 
+def ert_names(module, filenames):
+    """Match the basename inventory once per pattern, preserving duplicate suite paths."""
+    for pattern in ert_patterns(module):
+        yield from fnmatch.filter(filenames, pattern)
+
+
 def ert_suites(paths, lisp, tests, suites=None, *, transitive=False):
     """Follow test fixtures and literal dependencies, optionally through other libraries."""
     import ert_index
@@ -267,12 +274,19 @@ def ert_suites(paths, lisp, tests, suites=None, *, transitive=False):
     for p, entry in indexed.items():
         for name in wanted & entry.symbols:
             refs.setdefault(name, set()).add(p)
-    return {path: related_suites(path, suites, helpers, info, readers, refs) for path in paths}
+    by_name = {}
+    for suite in suites:
+        by_name.setdefault(suite.name, []).append(suite)
+    result = {}
+    for path in paths:
+        named = [p for name in ert_names(path.stem, by_name) for p in by_name[name]]
+        result[path] = related_suites(path, named, helpers, info, readers, refs) & suites
+    return result
 
 
-def related_suites(path, suites, helpers, info, readers, refs):
+def related_suites(path, named, helpers, info, readers, refs):
     seen = set()
-    todo = [path, *(p for pattern in ert_patterns(path.stem) for p in suites if p.match(pattern))]
+    todo = [path, *named]
     while todo:
         current = todo.pop()
         if current in seen:
@@ -284,7 +298,7 @@ def related_suites(path, suites, helpers, info, readers, refs):
         if current == path or current in helpers:
             for name in entry.definitions:
                 todo.extend(refs.get(name, ()))
-    return seen & suites
+    return seen
 
 
 def quick_paths(paths):

@@ -126,6 +126,15 @@ class FocusERT(unittest.TestCase):
         self.assertEqual(impact.ert_suites([source, orphan], self.lisp, [self.tests], suites),
                          {source: suites, orphan: set()})
 
+    def test_named_suites_with_the_same_basename_are_both_selected(self):
+        source = self.lisp / 'widget.el'
+        source.touch()
+        files = {self.tests / folder / 'widget-tests.el' for folder in ('nested', 'other')}
+        for suite in files:
+            suite.parent.mkdir()
+            suite.write_text(f'(ert-deftest {suite.parent.name} () t)')
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests]), {source: files})
+
     def test_discovers_suites_when_suites_is_none(self):
         source = self.lisp / 'widget.el'
         source.write_text("(defun widget-go () 1)\n(provide 'widget)\n")

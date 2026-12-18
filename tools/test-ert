@@ -22,7 +22,6 @@ it files load source: a fresh store compiles inside the suites' own time.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import fnmatch
 import json
 import math
 import os
@@ -110,7 +109,7 @@ def listed_modules(bases):
     filenames = {p.name for p in all_suites()}
     names = {d.name for d in packages(bases)}
     for module in bundled_names(bases) - names:
-        if any(fnmatch.filter(filenames, pattern) for pattern in impact.ert_patterns(module)):
+        if any(impact.ert_names(module, filenames)):
             names.add(module)
     return sorted(names)
 
