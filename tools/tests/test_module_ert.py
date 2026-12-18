@@ -267,6 +267,31 @@ print("ORPHAN", "gone" if not state.exists() else "left", flush=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn('selected=2 started=2 completed=2 passed=2', result.stdout)
 
+    def test_an_imported_failure_counts_once_in_its_defining_file(self):
+        dependency = self.home / 'dependency.el'
+        dependency.write_text("(require 'ert)\n(ert-deftest imported-fail () (should nil))\n")
+        other = self.home / 'other.el'
+        other.write_text("(require 'ert)\n(ert-deftest other-pass () (should t))\n")
+        self.fixture.write_text(f"""(load {json.dumps(str(dependency))} nil t t)
+(ert-deftest local-test () (should t))
+""")
+        result = self.invoke('--file', str(dependency), '--file', str(other))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('files=3 selected=3 started=3 completed=3 passed=2 failed=1', result.stdout)
+        self.assertRegex(result.stdout, r'FAIL +\S*dependency\.el  0/1')
+        self.assertRegex(result.stdout, r'PASS +\S*tests\.el  1/1')
+
+    def test_every_file_shares_one_selector_and_inventory(self):
+        runner = runpy.run_path(str(ROOT / 'tools/test-ert'))
+        files = [self.home / f'{n}-tests.el' for n in range(600)]
+        self.assertIsNone(runner['write_inventory'](files[:1], self.home))
+        self.assertEqual(runner['suite_selector']('t', None), "'t")
+        inventory = runner['write_inventory'](files, self.home)
+        selector = runner['suite_selector']('t', inventory)
+        self.assertNotIn(str(files[0]), selector)
+        sizes = {len(runner['driver'](p, selector, inventory)) for p in files[:10]}
+        self.assertEqual(len(sizes), 1)
+
     def test_run_has_a_short_private_runtime_directory_even_on_failure(self):
         deep = self.home / ('deep-' * 16)
         deep.mkdir()
