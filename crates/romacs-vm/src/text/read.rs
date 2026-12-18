@@ -32,21 +32,51 @@ enum PrefixReuse {
     Continue(usize, usize),
 }
 
-/// Sum column widths across UTF-8 suffix R when no tab or raw/verbatim chunk
-/// appears; `Ok(None)` asks the caller to fall back to a forward scan.
+/// Width from the preceding tab stop to END, if that tab is nearby.
+/// Only long prefixes reach here, so the lookback stays inside the line
+/// even after narrowing. Skip any partial character at the left edge.
+fn width_since_tab(
+    text: &romacs_store::Text,
+    end: usize,
+    rule: &crate::width_rule::WidthRule,
+) -> Option<usize> {
+    let mut start = end.checked_sub(COLUMN_PREFIX_MIN_BYTES)?;
+    while start < end && !text.is_boundary(start) {
+        start += 1;
+    }
+    let mut width = None;
+    for (slice, _) in text.chunks(start..end).ok()? {
+        let Slice::Utf8(s) = slice else { return None };
+        note_column_scanned_bytes(s.len());
+        if let Some((_, tail)) = s.rsplit_once('\t') {
+            width = Some(rule.advance(0, tail));
+        } else if let Some(column) = width {
+            width = Some(rule.advance(column, s));
+        }
+    }
+    width
+}
+
+/// The width removed by a short retreat. Until the first tab all widths
+/// are additive. At a tab we need the starting column only modulo tab
+/// width, since shifting by a whole tab stop preserves every advance.
 fn utf8_suffix_columns(
     text: &romacs_store::Text,
     r: Range<usize>,
     rule: &crate::width_rule::WidthRule,
 ) -> Result<Option<usize>> {
+    let end = r.start;
+    let mut origin = None;
     let mut delta = 0;
     for (slice, _) in text.chunks(r).map_err(|_| "index out of range")? {
         let Slice::Utf8(s) = slice else { return Ok(None); };
-        if s.as_bytes().contains(&b'\t') {
-            return Ok(None);
+        if origin.is_none() && s.as_bytes().contains(&b'\t') {
+            let Some(width) = width_since_tab(text, end, rule) else { return Ok(None) };
+            origin = Some(width);
         }
         note_column_scanned_bytes(s.len());
-        delta += rule.advance(0, s);
+        let start = origin.unwrap_or(0);
+        delta = rule.advance(start + delta, s) - start;
     }
     Ok(Some(delta))
 }

@@ -782,3 +782,5 @@ fn column_prefix_retreats_by_suffix_width_until_a_tab() {
     assert_eq!(body.column_range(0..end - 1, &rule, None).unwrap(), Some(513));
     assert_eq!(body.column_range(0..source.len(), &rule, None).unwrap(), Some(525));
 }
+
+mod tab_retreat_tests;
