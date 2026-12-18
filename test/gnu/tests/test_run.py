@@ -579,16 +579,12 @@ class Pin(unittest.TestCase):
         from types import SimpleNamespace
         self.assertIs(run.source_bootstrap_chain(SimpleNamespace()), run.BOOTSTRAP_CHAIN)
         ordered = run.source_bootstrap_chain(SimpleNamespace(bootstrap='ordered'))
-        self.assertIn('bindings', ordered, 'MEASUREMENT REGIME: bindings prefix missing')
-        self.assertLess(ordered.index('bindings'), ordered.index('emacs-lisp/easy-mmode'),
-                        'MEASUREMENT REGIME: bindings macro must precede easy-mmode compilation')
-        self.assertEqual(ordered[5:12], [
-            'emacs-lisp/pcase', 'emacs-lisp/gv', 'emacs-lisp/inline',
-            'custom', 'bindings', 'emacs-lisp/easy-mmode', 'emacs-lisp/cl-lib'])
-        self.assertEqual(ordered[12:], [
-            'faces', 'cus-face', 'button',
-            'emacs-lisp/debug', 'emacs-lisp/backtrace', 'emacs-lisp/ewoc',
-            'emacs-lisp/find-func', 'emacs-lisp/pp', 'emacs-lisp/map', 'help-mode'])
+        self.assertEqual(ordered, [
+            'debug-early', 'byte-run', 'backquote', 'subr', 'keymap',
+            'pcase', 'gv', 'inline', 'custom', 'bindings', 'easy-mmode', 'cl-lib',
+            'faces', 'cus-face', 'button', 'debug', 'backtrace', 'ewoc',
+            'find-func', 'pp', 'map', 'help-mode'],
+            'MEASUREMENT REGIME: bindings must precede easy-mmode in the ordered chain')
         for harness, engine, fidelity in [('mini', 'romacs', False),
                                           ('real', 'gnu', False),
                                           ('real', 'romacs', True)]:
