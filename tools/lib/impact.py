@@ -55,6 +55,7 @@ covers dependent packages and the standard harnesses. Unmapped paths still
 return everything for the caller to handle.
 """
 import argparse
+import fnmatch
 import functools
 import json
 import pathlib
@@ -220,6 +221,7 @@ QUICK_TOOLS = {
     'tools/dev-check': ('test_dev_check',),
     'tools/gate': ('gate_test', 'gate_vm_test', 'test_gate_changed', 'test_gate_features'),
     'tools/lib/agents_md.py': ('test_agents_md',),
+    'tools/lib/ert_index.py': ('test_impact', 'test_module_ert'),
     'tools/lib/git_changes.py': ('test_gate_changed', 'test_dev_check', 'test_agents_md', 'test_impact'),
     'tools/lib/impact.py': ('test_impact', 'test_gate_changed', 'test_dev_check'),
     'tools/lib/python_tests.py': ('test_python_tests',),
@@ -243,58 +245,62 @@ def ert_patterns(module: str) -> list[str]:
     return patterns
 
 
-# Hints for the edit loop only. Dynamic loading still needs the full check.
-FEATURE = re.compile(rb"\((provide|require)\s+'([^\s()]+)")
-LOAD = re.compile(rb'\(load(?:-file|-library)?\s+"([^"]+)"')
-DEFINITION = re.compile(rb"\((?:cl-)?def(?:un|macro|subst|var(?:-local)?|const|custom|generic)\s+([^\s()]+)")
-SYMBOL = re.compile(rb"[^\s()\[\]'\"\x60,;#]+")
+def ert_names(module, filenames):
+    """Match the basename inventory once per pattern, preserving duplicate suite paths."""
+    for pattern in ert_patterns(module):
+        yield from fnmatch.filter(filenames, pattern)
 
 
-def ert_edges(paths, roots, suites):
-    readers, provides, references = {}, {}, {}
-    definitions = {p: set(DEFINITION.findall(p.read_bytes())) for p in paths}
-    symbols = set().union(*definitions.values())
-    files = set(paths)
-    for root in roots:
-        files.update(p for p in root.rglob('*.el') if p.is_file())
-    for path in files:
-        text = path.read_bytes()
-        provides[path] = {path.stem}
-        for form, feature in FEATURE.findall(text):
-            name = feature.decode(errors='replace')
-            if form == b'provide':
-                provides[path].add(name)
-            else:
-                readers.setdefault(name, set()).add(path)
-        for literal in LOAD.findall(text):
-            name = pathlib.PurePosixPath(literal.decode(errors='replace')).name
-            readers.setdefault(name.removesuffix('.el'), set()).add(path)
-        if path in suites and symbols:
-            for symbol in symbols.intersection(SYMBOL.findall(text)):
-                references.setdefault(symbol, set()).add(path)
-    direct = {p: {q for name in names for q in references.get(name, ())} for p, names in definitions.items()}
-    return readers, provides, direct
-
-
-def ert_suites(paths, lisp, tests, suites, *, transitive=False):
-    """Match names, definitions used in suites and literal require/load edges.
-    Always follow test helpers. Only --transitive scans other libraries.
-    """
-    roots = [lisp, *tests] if transitive else tests
-    readers, provides, direct = ert_edges(paths, roots, suites)
+def ert_suites(paths, lisp, tests, suites=None, *, transitive=False):
+    """Follow test fixtures and literal dependencies, optionally through other libraries."""
+    import ert_index
+    paths = set(paths)
+    if not paths:
+        return {}
+    indexed = {p: info for root in tests
+               for p, info in ert_index.index_root(root, include_symbols=True).items()}
+    if suites is None:
+        suites = {p for p, info in indexed.items() if info.is_suite}
+    helpers = indexed.keys() - suites
+    sources = ert_index.index_root(lisp, include_symbols=False) if transitive else {}
+    for p in paths - indexed.keys() - sources.keys():
+        sources[p] = ert_index.scan_file(p, include_symbols=False)
+    info = {**sources, **indexed}
+    readers, refs = {}, {}
+    # In direct mode a second edited library is a query, never a bridge.
+    consumers = info if transitive else indexed
+    for p, entry in consumers.items():
+        for feature in entry.requires:
+            readers.setdefault(feature, set()).add(p)
+    wanted = {name for p in paths | helpers for name in info[p].definitions}
+    for p, entry in indexed.items():
+        for name in wanted & entry.symbols:
+            refs.setdefault(name, set()).add(p)
+    by_name = {}
+    for suite in suites:
+        by_name.setdefault(suite.name, []).append(suite)
     result = {}
     for path in paths:
-        seen, todo = set(), [path]
-        while todo:
-            current = todo.pop()
-            if current in seen:
-                continue
-            seen.add(current)
-            for feature in provides.get(current, ()):
-                todo.extend(readers.get(feature, ()))
-        named = {p for pattern in ert_patterns(path.stem) for p in suites if p.match(pattern)}
-        result[path] = named | direct[path] | (seen & suites)
+        named = [p for name in ert_names(path.stem, by_name) for p in by_name[name]]
+        result[path] = related_suites(path, named, helpers, info, readers, refs) & suites
     return result
+
+
+def related_suites(path, named, helpers, info, readers, refs):
+    seen = set()
+    todo = [path, *named]
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        entry = info[current]
+        for feature in entry.provides | {current.stem}:
+            todo.extend(readers.get(feature, ()))
+        if current == path or current in helpers:
+            for name in entry.definitions:
+                todo.extend(refs.get(name, ()))
+    return seen
 
 
 def quick_paths(paths):

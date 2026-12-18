@@ -209,6 +209,72 @@ print("ORPHAN", "gone" if not state.exists() else "left", flush=True)
         self.assertIn('lisp/missing.el', partial.stderr)
         self.assertEqual(plan('--file', suite).returncode, 2)
 
+    def test_focused_pass_does_not_cover_a_skipped_or_filtered_suite(self):
+        native = 'test/packages/keymap-popup/keymap-popup-native-tests.el'
+        batch = 'test/romacs/lisp/frame-batch-tests.el'
+        command = [sys.executable, '-IB', 'tools/test-ert', '--related', native,
+                   '--related', batch, '--binary', str(self.binary), '--store', str(self.home)]
+        env = dict(os.environ, MODULE='', TEST_FILES='')
+        for selector in ('t', '"^frame-batch-"'):
+            with self.subTest(selector=selector):
+                result = subprocess.run([*command, '--selector', selector], cwd=ROOT, env=env,
+                                        capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('passed=1', result.stdout)
+                self.assertIn(native, result.stderr)
+
+    def test_only_imported_results_do_not_cover_an_edited_suite(self):
+        suite = 'test/romacs/lisp/romacs-buffer-switch-parity-tests.el'
+        command = [sys.executable, '-IB', 'tools/test-ert', '--binary', str(self.binary),
+                   '--store', str(self.home), '--selector', 'romacs-buffer-switch-dedicated-nil']
+        for mode, status in [('--file', 0), ('--related', 2)]:
+            with self.subTest(mode=mode):
+                result = subprocess.run([*command, mode, suite], cwd=ROOT, timeout=120,
+                                        env=dict(os.environ, MODULE='', TEST_FILES=''),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertIn('passed=1', result.stdout)
+                if status:
+                    self.assertIn(suite, result.stderr)
+
+    def test_focused_suite_follows_fixture_users(self):
+        command = [sys.executable, '-IB', 'tools/test-ert', '--plan', '--related',
+                   'test/romacs/lisp/romacs-agent-log-tests.el']
+        result = subprocess.run(command, cwd=ROOT, env=dict(os.environ, MODULE='', TEST_FILES=''),
+                                capture_output=True, text=True, check=True)
+        self.assertIn('test/romacs/lisp/romacs-agent-log-width-tests.el', result.stdout.splitlines())
+
+    def test_changed_uses_the_same_ert_roots_as_quick(self):
+        runner = runpy.run_path(str(ROOT / 'tools/test-ert'))
+        suite = 'test/romacs/lisp/line-move-tests.el'
+        paths = [suite, 'test/romacs/romacs-test/other.el', 'test/gnu/helper.el']
+        args = unittest.mock.Mock(changed=True, base='beta', transitive=False)
+        with patch.object(runner['impact'], 'changed', return_value=paths):
+            files, coverage = runner['focused'](args)
+        self.assertEqual(files, [ROOT / suite])
+        self.assertEqual(coverage, {ROOT / suite: {ROOT / suite}})
+
+    def test_cli_prepares_and_runs_the_checkout_despite_an_outer_runtime(self):
+        fake = self.home / 'host'
+        record = self.home / 'roots'
+        fake.write_text(f'''#!{sys.executable}
+import json, os
+with open({str(record)!r}, 'a') as runs:
+    runs.write(json.dumps([os.environ.get(k) for k in ('ROMACS_RUNTIME_ROOT', 'ROMACS_LISP_DIR')]) + '\\n')
+''')
+        fake.chmod(0o700)
+        with patch.dict(os.environ, ROMACS_LISP_DIR='/outer/lisp', ROMACS_RUNTIME_ROOT='/outer'):
+            self.invoke(binary=fake)
+        self.assertEqual([json.loads(line) for line in record.read_text().splitlines()],
+                         [[str(ROOT), str(ROOT / 'lisp')]] * 2)
+
+    def test_list_finds_packages_and_library_patterns(self):
+        result = subprocess.run([sys.executable, '-IB', 'tools/test-ert', '--list'], cwd=ROOT,
+                                capture_output=True, text=True, check=True)
+        names = result.stdout.splitlines()
+        self.assertEqual(names, sorted(set(names)))
+        self.assertTrue({'gnosis', 'romacs-agent-log-attach'} <= set(names))
+
     def test_unknown_module_and_budget_refuse(self):
         select = runpy.run_path(str(ROOT / 'tools/test-ert'))
         self.assertEqual(select['module_suites']('unknown-module', select['directories'](ROOT)), [])

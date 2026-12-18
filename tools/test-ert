@@ -104,6 +104,16 @@ def all_suites():
     return [p for root in SUITES for p in suites_under(root)]
 
 
+def listed_modules(bases):
+    """Match module names against one inventory instead of walking the tree per library."""
+    filenames = {p.name for p in all_suites()}
+    names = {d.name for d in packages(bases)}
+    for module in bundled_names(bases) - names:
+        if any(impact.ert_names(module, filenames)):
+            names.add(module)
+    return sorted(names)
+
+
 ELSEWHERE = 'romacs-test-ert--elsewhere'
 
 
@@ -135,8 +145,8 @@ def driver(path, selector, inventory=None):
         f"(with-temp-buffer (insert-file-contents {json.dumps(str(inventory), ensure_ascii=False)})\n"
         f"  (dolist (file (read (current-buffer))) (puthash file t {ELSEWHERE})))\n"
         f"(remhash {quote} {ELSEWHERE})\n")
-    return (f"(setq load-prefer-newer t)\n(require 'ert)\n(load {quote} nil t t)\n{elsewhere}"
-            f"(setq ert-scoreboard-selector {selector})\n(kill-emacs (progn {reporter}))\n")
+    return (f"(setq load-prefer-newer t)\n(require 'ert)\n{elsewhere}(load {quote} nil t t)\n"
+            f"(setq ert-scoreboard--suite-file {quote} ert-scoreboard-selector {selector})\n(kill-emacs (progn {reporter}))\n")
 
 
 def host_environment(home, runtime_dir, binary, store, compiled=False):
@@ -148,8 +158,8 @@ def host_environment(home, runtime_dir, binary, store, compiled=False):
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
     runtime = binary.parent / 'lisp'
     env.setdefault('ROMACS_LISP_DIR', str(runtime if runtime.is_dir() else ROOT / 'lisp'))
-    # A local build finds its own root. Setting the variable unnecessarily
-    # changes the batch world's inputs when switching between test selections.
+    # The CLI pins both paths for every selection. Direct compatibility
+    # callers can use a host's installed Lisp or a local build's implicit root.
     if env['ROMACS_LISP_DIR'] == str(ROOT / 'lisp') and not binary.is_relative_to(ROOT / 'target'):
         env.setdefault('ROMACS_RUNTIME_ROOT', str(ROOT))
     env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=runtime_dir,
@@ -237,7 +247,8 @@ def verdict(output, status):
         empty = str(error) == EMPTY_SELECTION
         return dict(NOTHING, status='empty' if empty else 'incomplete', reason=None if empty else str(error))
     counts, execution = report['summary'], report['execution']
-    return dict(status='pass' if status == 0 else 'fail', reason=None,
+    local = any(row.get('defined_here') and row['outcome'] != 'skipped' for row in report['results'].values())
+    return dict(status='pass' if status == 0 else 'fail', reason=None, local=local,
                 selected=execution['selected'], started=execution['started'],
                 completed=execution['terminal'], passed=counts['passed'],
                 failed=counts['failed'], skipped=counts['skipped'])
@@ -286,18 +297,18 @@ def report(result, logs):
 def focused(args):
     roots = (ROOT / 'lisp', *SUITES)
     if args.changed:
-        paths = [ROOT / name for name in impact.changed(ROOT, args.base) if name.endswith('.el')]
+        paths = [ROOT / name for name in impact.quick_ert(impact.changed(ROOT, args.base))]
     else:
         paths = [p.resolve() for p in args.related]
     if not paths:
-        raise ValueError('No changed Lisp files')
+        raise ValueError('No changed Lisp files in the ERT roots')
     valid = {p for p in paths if p.suffix == '.el' and p.is_file() and any(p.is_relative_to(r) for r in roots)}
-    missing = set(paths) - valid
-    if not args.transitive and all(not p.is_relative_to(ROOT / 'lisp') and is_suite(p) for p in valid):
-        return sorted(valid), missing
-    matches = impact.ert_suites(valid, ROOT / 'lisp', SUITES, set(all_suites()), transitive=args.transitive)
-    missing.update(p for p, suites in matches.items() if not suites)
-    return sorted(set().union(*matches.values())), missing
+    matches = impact.ert_suites(valid, ROOT / 'lisp', SUITES, transitive=args.transitive)
+    files = sorted(set().union(*matches.values()))
+    # A consumer cannot stand in for the edited suite's own tests.
+    coverage = {p: {p} if p in suites else suites for p, suites in matches.items()}
+    coverage.update((p, set()) for p in set(paths) - valid)
+    return files, coverage
 
 
 def selection(args, bases):
@@ -309,10 +320,10 @@ def selection(args, bases):
     if args.transitive:
         raise ValueError('--transitive needs --related or --changed')
     if files:
-        return sorted({p.resolve() for p in files}), set()
+        return sorted({p.resolve() for p in files}), {}
     if args.module:
-        return module_suites(args.module, bases), set()
-    return all_suites(), set()
+        return module_suites(args.module, bases), {}
+    return all_suites(), {}
 
 
 def runtime_directory():
@@ -350,8 +361,7 @@ def run_files(args, files, binary, load_paths, interrupted):
     return results
 
 
-def main(interrupted):
-    started = time.monotonic()
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     focus = parser.add_mutually_exclusive_group()
     focus.add_argument('--related', action='append', type=Path, metavar='FILE', help='Suites related to FILE')
@@ -374,20 +384,25 @@ def main(interrupted):
     parser.add_argument('--compiled', action='store_true', default=os.environ.get('ROMACS_TEST_COMPILED') == '1',
                         help='Load libraries compiled, through the store (ROMACS_TEST_COMPILED=1)')
     args = parser.parse_args()
-    bases = directories(ROOT)
-    if args.list:
-        names = {d.name for d in packages(bases)}
-        names |= {name for name in bundled_names(bases) if module_suites(name, bases)}
-        print('\n'.join(sorted(names)))
-        return 0
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('timeout must be positive and finite')
     if args.jobs < 1:
         parser.error('jobs must be positive')
+    return parser, args
+
+
+def main(interrupted):
+    started = time.monotonic()
+    parser, args = arguments()
+    bases = directories(ROOT)
+    if args.list:
+        print('\n'.join(listed_modules(bases)))
+        return 0
     try:
-        files, missing = selection(args, bases)
-    except ValueError as exc:
+        files, coverage = selection(args, bases)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
+    missing = {p for p, suites in coverage.items() if not suites}
     for path in sorted(missing):
         print(f'ERT incomplete: no related suites for {shown(path)}. Use --file or make check', file=sys.stderr)
     if not files:
@@ -402,10 +417,9 @@ def main(interrupted):
     binary = Path(args.binary or target / 'gate/romacs-vm-gui').expanduser().resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error('Prebuilt host missing; set ROMACS_TEST_BINARY to its executable')
-    if args.related or args.changed:
-        os.environ['ROMACS_LISP_DIR'] = str(ROOT / 'lisp')
-        if 'ROMACS_RUNTIME_ROOT' in os.environ:
-            os.environ['ROMACS_RUNTIME_ROOT'] = str(ROOT)
+    # The CLI tests this checkout even when launched inside a different Romacs.
+    # compat_ert calls run_files directly to exercise an installed runtime.
+    os.environ.update(ROMACS_LISP_DIR=str(ROOT / 'lisp'), ROMACS_RUNTIME_ROOT=str(ROOT))
     if args.logs:
         args.logs.mkdir(parents=True, exist_ok=True)
     scope = 'focused' if args.related or args.changed else args.module or 'all'
@@ -414,6 +428,10 @@ def main(interrupted):
     results = run_files(args, files, binary, bases, interrupted)
     if interrupted():
         return 1
+    return summarize(results, coverage, started)
+
+
+def summarize(results, coverage, started):
     total = {key: sum(r[key] for r in results) for key in ('selected', 'started', 'completed', 'passed', 'failed', 'skipped')}
     classes = {name: sum(r['status'] == name for r in results) for name in ('fail', 'timeout', 'incomplete')}
     print(f"ERT complete: files={len(results)} selected={total['selected']} started={total['started']} "
@@ -422,10 +440,14 @@ def main(interrupted):
           f"incomplete={classes['incomplete']} elapsed={time.monotonic() - started:.2f}s")
     if any(classes.values()):
         return 1
+    ran = {r['path'] for r in results if r.get('local')}
+    uncovered = {p for p, suites in coverage.items() if suites and suites.isdisjoint(ran)}
+    for path in sorted(uncovered):
+        print(f'ERT incomplete: no related test bodies completed for {shown(path)}', file=sys.stderr)
     if total['selected'] == total['skipped']:
         print('ERT incomplete: All selected tests skipped; no test bodies completed', file=sys.stderr)
         return 2
-    return 2 if missing else 0
+    return 2 if uncovered or not all(coverage.values()) else 0
 
 
 def cli():
