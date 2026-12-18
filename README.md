@@ -31,10 +31,6 @@ alongside you in the same applications.
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
-I see no reason why evaluating Lisp should interrupt Mozart.
-
-`C-x o`
-
 ## Install
 
 You'll need Linux (x86_64 or aarch64), glibc 2.39 or newer, a Vulkan driver,
@@ -77,19 +73,24 @@ curl -fsSL https://romacs.org/install.sh | bash -s -- --uninstall
 
 ## First steps
 
-Open a project, start an agent, or pick an editing style on the welcome
-screen. Tree-sitter, fuzzy completion, a terminal, and a PDF reader come
-built in. If you're coming from GNU Emacs, some packages and parts of your
-init file may need changes.
+Press `C-x C-a a` to open the [agent board](doc/agents.org), then `c` to
+start a session with your preferred harness. If you're new to Emacs,
+`C-x C-a a` means `Ctrl+x`, `Ctrl+a`, then `a` on its own.
 
-### Agents
+Try this as your first message.
 
-Press `C-x C-a n` to start a chat and `C-x C-a a` to open the
-[agent board](doc/agents.org). Each chat is a buffer. You can switch
-harnesses mid-task and resume sessions after a supervised restart.
-[T3Code](https://github.com/pingdotgg/t3code) inspired the workflow.
+> I'm new to Romacs. Show me around, explain what you can do and help me
+> configure Romacs for the way I work.
 
-### Editing style
+Your agent can inspect your configuration, demonstrate features and
+customize the running system with you. Press `C-x C-a a` to return to the
+board and pick up any conversation. You can switch harnesses mid-task
+and resume sessions after a supervised restart.
+
+[T3Code](https://github.com/pingdotgg/t3code) inspired the agent workflow.
+
+<details>
+<summary>Editing styles (Emacs, Evil and Hybrid)</summary>
 
 Romacs starts with **Enlightened (Emacs)**. On the welcome screen, press
 `V` for **Evil (Vim)**, `H` for **Hybrid**, or `E` to return to Emacs. Clicking a
@@ -99,6 +100,11 @@ the leader menu. In an agent chat,
 press `i` to write and Escape twice to return to the transcript. Evil ships with
 Romacs and works offline. See [editing styles and keymaps](doc/ui.org#vim-editing-with-evil)
 for Hybrid, project shortcuts and custom bindings.
+
+If you're coming from GNU Emacs, some packages and parts of your init file
+may need changes.
+
+</details>
 
 ### A few things to try
 
