@@ -513,28 +513,21 @@ non-nil means return old filename."
             (setq changes t)
             (if (not file-new)		;empty filename!
                 (push file-old files-deleted)
-	      (when wdired-keep-marker-rename
-		(let ((mark (cond ((integerp wdired-keep-marker-rename)
-				   wdired-keep-marker-rename)
-				  (wdired-keep-marker-rename
-				   (cdr (assoc file-old wdired--old-marks)))
-				  (t nil))))
-		  (when mark
-		    (push (cons (substitute-in-file-name file-new) mark)
-			  wdired--old-marks))))
               (push (cons file-old (substitute-in-file-name file-new))
                     files-renamed))))
 	(forward-line -1)))
     (when files-renamed
+      (setq wdired--old-marks
+            (nconc (wdired--carried-marks wdired-keep-marker-rename
+                                          files-renamed wdired--old-marks)
+                   wdired--old-marks))
       (pcase-let ((`(,errs . ,successful-renames)
                    (wdired-do-renames files-renamed)))
         (incf errors errs)
         ;; Some of the renames may fail -- in that case, don't mark an
         ;; already-existing file with the same name as renamed.
-        (pcase-dolist (`(,file . _) wdired--old-marks)
-          (unless (member file successful-renames)
-            (setq wdired--old-marks
-                  (assoc-delete-all file wdired--old-marks #'equal))))))
+        (setq wdired--old-marks
+              (wdired--renamed-marks wdired--old-marks successful-renames))))
     ;; We have to be in wdired-mode when wdired-do-renames is executed
     ;; so that wdired--restore-properties runs, but we have to change
     ;; back to dired-mode before reverting the buffer to avoid using
@@ -561,9 +554,10 @@ non-nil means return old filename."
                         ;; Replace in `dired-directory' files that have
                         ;; been modified with their new name keeping
                         ;; the ones that are unmodified at the same place.
-                        (cl-loop for f in (cdr dired-directory)
+                        (cl-loop with new-names = (wdired--table files-renamed)
+                                 for f in (cdr dired-directory)
                                  collect
-                                 (or (assoc-default f files-renamed)
+                                 (or (gethash f new-names)
                                      ;; F could be relative or
                                      ;; abbreviated, whereas
                                      ;; files-renamed always consists
@@ -571,8 +565,8 @@ non-nil means return old filename."
                                      (let ((relative
                                             (not (file-name-absolute-p f)))
                                            (match
-                                            (assoc-default (expand-file-name f)
-                                                           files-renamed)))
+                                            (gethash (expand-file-name f)
+                                                     new-names)))
                                        (cond
                                         ;; If it was relative, convert
                                         ;; the new name back to relative.
@@ -601,74 +595,143 @@ non-nil means return old filename."
   (set-buffer-modified-p nil)
   (setq buffer-undo-list nil))
 
+(defun wdired--table (alist)
+  "A hash table from each key of ALIST to the value `assoc' finds."
+  (let ((table (make-hash-table :test #'equal :size (length alist))))
+    (dolist (entry (reverse alist) table)
+      (puthash (car entry) (cdr entry) table))))
+
+(defun wdired--name-set (names)
+  "A hash table with each of NAMES as a key."
+  (let ((set (make-hash-table :test #'equal :size (length names))))
+    (dolist (name names set)
+      (puthash name t set))))
+
+(defun wdired--carried-marks (keep renamed marks)
+  "Return the (NEW . MARK) entries RENAMED carries over, newest first.
+KEEP is `wdired-keep-marker-rename': a mark for every new name, t to
+carry each file's own mark, or nil for none.  RENAMED is a list of
+(OLD . NEW) from the top of the buffer and MARKS the remembered alist
+of (FILE . MARK).  Renames carry from the bottom up, so an OLD that a
+lower rename's NEW names takes that NEW's mark."
+  (when keep
+    (let ((table (wdired--table marks))
+          (carried nil))
+      (dolist (rename (reverse renamed) carried)
+        (let ((mark (if (integerp keep) keep (gethash (car rename) table))))
+          (when mark
+            (puthash (cdr rename) mark table)
+            (push (cons (cdr rename) mark) carried)))))))
+
+(defun wdired--renamed-marks (marks renamed)
+  "The entries of MARKS, in order, whose file is one of RENAMED."
+  (let ((names (wdired--name-set renamed))
+        (kept nil))
+    (dolist (entry marks (nreverse kept))
+      (when (gethash (car entry) names)
+        (push entry kept)))))
+
+(defun wdired--round (renames)
+  "Pair each of RENAMES with why it waits for a later one in its round.
+Return a list of (RENAME . WAIT) in order.  WAIT is `clash' when a
+later rename has the same target, `source' when a later rename moves
+the target away, and nil otherwise."
+  (when renames
+    (let ((sources (make-hash-table :test #'equal))
+          (targets (make-hash-table :test #'equal))
+          (round nil))
+      (dolist (rename (reverse renames) round)
+        (push (cons rename (cond ((gethash (cdr rename) targets) 'clash)
+                                 ((gethash (cdr rename) sources) 'source)))
+              round)
+        (puthash (car rename) t sources)
+        (puthash (cdr rename) t targets)))))
+
+(defun wdired--defer (rename deferred)
+  "Return RENAME, its source noted in the DEFERRED table."
+  (puthash (car rename) t deferred)
+  rename)
+
 (defun wdired-do-renames (renames)
   "Perform RENAMES in parallel."
-  (let* ((residue ())
+  (let* ((round (wdired--round renames))
+         (left (length renames))
+         (residue ())
+         (deferred (make-hash-table :test #'equal))
          (progress nil)
          (errors 0)
-         (total (1- (length renames)))
+         (total (1- left))
          (prep (make-progress-reporter "Renaming" 0 total))
          (overwrite (or (not wdired-confirm-overwrite) 1))
          (successful-renames nil))
-    (while (or renames
+    (while (or round
                ;; We've done one round through the renames, we have found
                ;; some residue, but we also made some progress, so maybe
                ;; some of the residue were resolved: try again.
-               (prog1 (setq renames residue)
+               (prog1 (setq round (wdired--round residue))
+                 (setq left (length residue))
                  (setq progress nil)
-                 (setq residue nil)))
-      (progress-reporter-update prep (- total (length renames)))
-      (let* ((rename (pop renames))
-             (file-new (cdr rename)))
+                 (setq residue nil)
+                 (clrhash deferred)))
+      (progress-reporter-update prep (- total left))
+      (setq left (1- left))
+      (pcase-let* ((`(,rename . ,wait) (pop round))
+                   (file-new (cdr rename)))
         (cond
-         ((rassoc file-new renames)
+         ((eq wait 'clash)
           (error "Trying to rename 2 files to the same name"))
-         ((assoc file-new renames)
+         (wait
           ;; Renaming to a file name that already exists but will itself be
           ;; renamed as well.  Let's wait until that one gets renamed.
-          (push rename residue))
-         ((and (assoc file-new residue)
+          (push (wdired--defer rename deferred) residue))
+         ((and (gethash file-new deferred)
                ;; Make sure the file really exists: if it doesn't it's
                ;; not really a conflict.  It might be a temp-file generated
                ;; specifically to break a circular renaming.
                (file-exists-p file-new))
           ;; Renaming to a file name that already exists, needed to be renamed,
           ;; but whose renaming could not be performed right away.
-          (if (or progress renames)
+          (if (or progress round)
               ;; There's still a chance the conflict will be resolved.
-              (push rename residue)
+              (push (wdired--defer rename deferred) residue)
             ;; We have not made any progress and we've reached the end of
             ;; the renames, so we really have a circular conflict, and we
             ;; have to forcefully break the cycle.
             (message "Circular renaming: using temporary file name")
             (let ((tmp (make-temp-name file-new)))
-              (push (cons (car rename) tmp) renames)
-              (push (cons tmp file-new) residue))))
+              ;; Its WAIT is nil: nothing follows it in this round.
+              (push (list (cons (car rename) tmp)) round)
+              (setq left (1+ left))
+              (push (wdired--defer (cons tmp file-new) deferred) residue))))
          (t
           (setq progress t)
-          (let ((file-ori (car rename)))
-            (if wdired-use-interactive-rename
-                (wdired-search-and-rename file-ori file-new)
-              ;; If dired-rename-file autoloads dired-aux while
-              ;; dired-backup-overwrite is locally bound,
-              ;; dired-backup-overwrite won't be initialized.
-              ;; So we must ensure dired-aux is loaded.
-              (require 'dired-aux)
-              (condition-case err
-                  (dlet ((dired-backup-overwrite nil))
-                    (and wdired-create-parent-directories
-                         (wdired-create-parentdirs file-new))
-                    (dired-rename-file file-ori file-new
-                                       overwrite))
-                (:success
-                 (push file-new successful-renames))
-                (error
-                 (setq errors (1+ errors))
-                 (dired-log "Rename `%s' to `%s' failed:\n%s\n"
-                            file-ori file-new
-                            err)))))))))
+          (pcase (wdired--rename (car rename) file-new overwrite)
+            ('renamed (push file-new successful-renames))
+            ('failed (setq errors (1+ errors))))))))
     (progress-reporter-done prep)
     (cons errors successful-renames)))
+
+(defun wdired--rename (file-ori file-new overwrite)
+  "Rename FILE-ORI to FILE-NEW, passing OVERWRITE to `dired-rename-file'.
+Return `renamed', or `failed' once the error is logged, or nil when
+`wdired-use-interactive-rename' leaves the rename to the user."
+  (if wdired-use-interactive-rename
+      (progn (wdired-search-and-rename file-ori file-new) nil)
+    ;; If dired-rename-file autoloads dired-aux while
+    ;; dired-backup-overwrite is locally bound,
+    ;; dired-backup-overwrite won't be initialized.
+    ;; So we must ensure dired-aux is loaded.
+    (require 'dired-aux)
+    (condition-case err
+        (dlet ((dired-backup-overwrite nil))
+          (and wdired-create-parent-directories
+               (wdired-create-parentdirs file-new))
+          (dired-rename-file file-ori file-new overwrite)
+          'renamed)
+      (error
+       (dired-log "Rename `%s' to `%s' failed:\n%s\n"
+                  file-ori file-new err)
+       'failed))))
 
 (defun wdired-create-parentdirs (file-new)
   "Create parent directories for FILE-NEW if they don't exist."
@@ -723,12 +786,13 @@ and proceed depending on the answer."
 
 ;; marks a list of files for deletion
 (defun wdired-flag-for-deletion (filenames-ori)
-  (save-excursion
-    (goto-char (point-min))
-    (while (not (eobp))
-      (if (member (dired-get-filename nil t) filenames-ori)
-          (dired-flag-file-deletion 1)
-	(forward-line)))))
+  (let ((names (wdired--name-set filenames-ori)))
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (if (gethash (dired-get-filename nil t) names)
+            (dired-flag-file-deletion 1)
+	  (forward-line))))))
 
 (defun wdired-customize ()
   "Customize WDired options."
