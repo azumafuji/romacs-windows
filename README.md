@@ -31,10 +31,6 @@ alongside you in the same applications.
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
 
-I see no reason why evaluating Lisp should interrupt Mozart.
-
-`C-x o`
-
 ## Install
 
 You'll need Linux (x86_64 or aarch64), glibc 2.39 or newer, a Vulkan driver,
