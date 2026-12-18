@@ -287,16 +287,13 @@ def focused(args):
         paths = [p.resolve() for p in args.related]
     if not paths:
         raise ValueError('No changed Lisp files')
-    for path in paths:
-        if path.suffix != '.el' or not path.is_file() or not any(path.is_relative_to(r) for r in roots):
-            raise ValueError(f'Cannot map {shown(path)} to ERT suites. Select tests explicitly with --file')
-    if not args.transitive and all(not p.is_relative_to(ROOT / 'lisp') and is_suite(p) for p in paths):
-        return sorted(set(paths))
-    matches = impact.ert_suites(paths, ROOT / 'lisp', SUITES, set(all_suites()), transitive=args.transitive)
-    missing = [str(shown(p)) for p, suites in matches.items() if not suites]
-    if missing:
-        raise ValueError('No related ERT suites for ' + ', '.join(missing) + '. Use --file or make check')
-    return sorted(set().union(*matches.values()))
+    valid = {p for p in paths if p.suffix == '.el' and p.is_file() and any(p.is_relative_to(r) for r in roots)}
+    missing = set(paths) - valid
+    if not args.transitive and all(not p.is_relative_to(ROOT / 'lisp') and is_suite(p) for p in valid):
+        return sorted(valid), missing
+    matches = impact.ert_suites(valid, ROOT / 'lisp', SUITES, set(all_suites()), transitive=args.transitive)
+    missing.update(p for p, suites in matches.items() if not suites)
+    return sorted(set().union(*matches.values())), missing
 
 
 def selection(args, bases):
@@ -308,10 +305,10 @@ def selection(args, bases):
     if args.transitive:
         raise ValueError('--transitive needs --related or --changed')
     if files:
-        return sorted({p.resolve() for p in files})
+        return sorted({p.resolve() for p in files}), set()
     if args.module:
-        return module_suites(args.module, bases)
-    return all_suites()
+        return module_suites(args.module, bases), set()
+    return all_suites(), set()
 
 
 def runtime_directory():
@@ -384,9 +381,11 @@ def main(interrupted):
     if args.jobs < 1:
         parser.error('jobs must be positive')
     try:
-        files = selection(args, bases)
+        files, missing = selection(args, bases)
     except ValueError as exc:
         parser.error(str(exc))
+    for path in sorted(missing):
+        print(f'ERT incomplete: no related suites for {shown(path)}. Use --file or make check', file=sys.stderr)
     if not files:
         parser.error('No suites selected; make check-list names the modules')
     if any(not p.is_file() or p.suffix != '.el' for p in files):
@@ -394,7 +393,7 @@ def main(interrupted):
     if args.plan:
         for path in files:
             print(shown(path))
-        return 0
+        return 2 if missing else 0
     if args.related or args.changed:
         # A reused host may have its own installed Lisp. Test this checkout.
         os.environ.update(ROMACS_RUNTIME_ROOT=str(ROOT), ROMACS_LISP_DIR=str(ROOT / 'lisp'))
@@ -420,8 +419,8 @@ def main(interrupted):
         return 1
     if total['selected'] == total['skipped']:
         print('ERT incomplete: All selected tests skipped; no test bodies completed', file=sys.stderr)
-        return 1
-    return 0
+        return 2
+    return 2 if missing else 0
 
 
 def cli():

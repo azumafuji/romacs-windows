@@ -66,7 +66,7 @@ class ModuleERT(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('passed=1 failed=2 skipped=1', result.stdout)
         result = self.invoke('--selector', 'fixture-skip')
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 2)
         self.assertIn('All selected tests skipped', result.stderr)
 
     def test_empty_invalid_selectors_and_load_errors(self):
@@ -203,7 +203,10 @@ print("ORPHAN", "gone" if not state.exists() else "left", flush=True)
         result = plan()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), suite)
-        self.assertEqual(plan('--related', 'lisp/missing.el').returncode, 2)
+        partial = plan('--related', 'lisp/missing.el')
+        self.assertEqual(partial.returncode, 2)
+        self.assertEqual(partial.stdout.strip(), suite)
+        self.assertIn('lisp/missing.el', partial.stderr)
         self.assertEqual(plan('--file', suite).returncode, 2)
 
     def test_unknown_module_and_budget_refuse(self):

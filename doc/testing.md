@@ -88,7 +88,8 @@ Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
   definition names. Add `--transitive` to follow literal requires and loads
   through other libraries. These are hints. Dynamic calls and removed
   definitions can be missed, and comments can add matches. If any input is
-  missing or unmatched, selection stops. Choose explicit suites or broaden
+  missing or unmatched, mapped suites still run and the check is incomplete
+  (exit 2) unless a test fails (exit 1). Choose explicit suites or broaden
   to `make check`. Keep the full check for acceptance.
 - For `romacs-deftest` files in [the Romacs suite](../test/romacs/romacs-test/)
   use `python3 tools/test-elisp` with file arguments, `--test` or `--match`.
