@@ -3,16 +3,19 @@
 and everything when it cannot be mapped."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
+import ert_index  # noqa: E402
 import impact  # noqa: E402
 
 
@@ -81,8 +84,16 @@ class FocusERT(unittest.TestCase):
         self.root = Path(temp.name)
         self.lisp = self.root / 'lisp'
         self.tests = self.root / 'test'
+        self.cache = self.root / 'cache'
         self.lisp.mkdir()
         self.tests.mkdir()
+        self.enterContext(patch.dict(os.environ, {'ROMACS_ERT_INDEX_CACHE': str(self.cache)}))
+
+    def age(self, *paths):
+        """Backdate PATHS past the racy-mtime window so they are eligible for caching."""
+        old = time.time() - 60
+        for path in paths:
+            os.utime(path, (old, old))
 
     def test_feature_alias_cycle_load_and_support(self):
         source = self.lisp / 'core.el'
@@ -121,6 +132,152 @@ class FocusERT(unittest.TestCase):
             suite.touch()
         self.assertEqual(impact.ert_suites([source, orphan], self.lisp, [self.tests], suites),
                          {source: suites, orphan: set()})
+
+    def test_discovers_suites_when_suites_is_none(self):
+        source = self.lisp / 'widget.el'
+        source.write_text("(defun widget-go () 1)\n(provide 'widget)\n")
+        real_suite = self.tests / 'real-tests.el'
+        real_suite.write_text("(require 'widget)\n(ert-deftest widget-ok () (should (widget-go)))\n")
+        fake_comment = self.tests / 'fake-comment.el'
+        fake_comment.write_text("; (ert-deftest fake () t)\n(require 'widget)\n")
+        fake_string = self.tests / 'fake-string.el'
+        fake_string.write_text('(defconst doc "(ert-deftest fake () t)")\n(require \'widget)\n')
+        fake_quote = self.tests / 'fake-quote.el'
+        fake_quote.write_text("(defconst form '(ert-deftest fake () t))\n(require 'widget)\n")
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
+                         {source: {real_suite}})
+
+    def test_references_flow_through_test_helpers(self):
+        core = self.lisp / 'evil-core.el'
+        core.write_text("(defun evil-change-state () t)\n(provide 'evil-core)\n")
+        helper = self.tests / 'evil-test-helpers.el'
+        helper.write_text("(require 'evil)\n(defun evil-test-buffer () (evil-change-state))\n(provide 'evil-test-helpers)\n")
+        suite = self.tests / 'evil-editing-tests.el'
+        suite.write_text("(require 'evil-test-helpers)\n(ert-deftest evil-edit () (evil-test-buffer))\n")
+        unrelated = self.tests / 'other-tests.el'
+        unrelated.write_text("(ert-deftest other () (should t))\n")
+        self.assertEqual(impact.ert_suites([core], self.lisp, [self.tests], None),
+                         {core: {suite}})
+
+    def test_suite_to_suite_dependents_and_exported_helpers(self):
+        base = self.tests / 'base-tests.el'
+        base.write_text("(defun base-tests--fixture () 1)\n(ert-deftest base-one () (should t))\n(provide 'base-tests)\n")
+        via_req = self.tests / 'via-req-tests.el'
+        via_req.write_text("(require 'base-tests)\n(ert-deftest req-one () (should t))\n(provide 'via-req-tests)\n")
+        downstream = self.tests / 'downstream-tests.el'
+        downstream.write_text('(load "via-req-tests" nil t)\n(ert-deftest down-one () (should t))\n')
+        via_helper = self.tests / 'via-helper-tests.el'
+        via_helper.write_text("(ert-deftest helper-user () (should (= (base-tests--fixture) 1)))\n(provide 'via-helper-tests)\n")
+        downstream_helper = self.tests / 'downstream-helper-tests.el'
+        downstream_helper.write_text("(require 'via-helper-tests)\n(ert-deftest dh () (should t))\n")
+        unrelated = self.tests / 'unrelated-tests.el'
+        unrelated.write_text("(ert-deftest u () (should t))\n")
+        self.assertEqual(impact.ert_suites([base], self.lisp, [self.tests], None),
+                         {base: {base, via_req, downstream, via_helper, downstream_helper}})
+
+    def test_avoids_false_definitions_and_prose_references(self):
+        source = self.lisp / 'checker.el'
+        source.write_text('\n'.join([
+            "(defvar forward-only-var)",
+            "(defconst forms '(defun t () nil))",
+            "(defconst more (quote (defun quoted-fn () nil)))",
+            "(defmacro tmpl (name) `(defun ,name () nil) `(defun backquoted-fn () nil))",
+            ";; example: (defun comment-fn () nil)",
+            '(defconst msg "bad (defvar string-var 1)")',
+            "(evil-define-command nil () nil)",
+            "(defvar values nil)",
+            "(defun real-checker-fn () 1)",
+        ]) + '\n')
+        false_hit = self.tests / 'false-hit-tests.el'
+        false_hit.write_text('\n'.join([
+            ";; mentions values and comment-fn in comments",
+            '(ert-deftest prose-only ()',
+            '  "Checks values and string-var in docstring."',
+            '  (should (list t nil \'quoted-fn \'backquoted-fn \'comment-fn \'string-var \'forward-only-var)))',
+        ]) + '\n')
+        code_values = self.tests / 'code-values-tests.el'
+        code_values.write_text("(ert-deftest uses-values () (should (null values)))\n")
+        real_hit = self.tests / 'real-hit-tests.el'
+        real_hit.write_text("(ert-deftest uses-real () (should (= (real-checker-fn) 1)))\n")
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
+                         {source: {code_values, real_hit}})
+
+    def test_common_literal_loads(self):
+        files = {name: self.lisp / f'{name}.el' for name in
+                 ('plain', 'expanded', 'located', 'concated', 'joined', 'reqfile', 'libload')}
+        for p in files.values():
+            p.write_text(";; library\n")
+        cases = {
+            'plain': '(load "dir/plain.el" nil t)',
+            'expanded': '(load (expand-file-name "sub/expanded.el" dir) nil t)',
+            'located': '(load (locate-library "located.el") nil t t)',
+            'concated': '(load (concat dir "/concated.el") nil t)',
+            'joined': '(load (file-name-concat dir "sub" "joined.el") nil t)',
+            'reqfile': '(require \'some-alias "dir/reqfile.el")',
+            'libload': '(load-library "libload")',
+        }
+        expected = {}
+        for name, form in cases.items():
+            suite = self.tests / f's-{name}.el'
+            suite.write_text(f"{form}\n(ert-deftest t-{name} () (should t))\n")
+            expected[files[name]] = {suite}
+        # Dynamic suffix-only concat must not match an empty stem.
+        dyn = self.tests / 's-dyn.el'
+        dyn.write_text('(load (concat base ".el") nil t)\n(ert-deftest t-dyn () (should t))\n')
+        self.assertEqual(impact.ert_suites(files.values(), self.lisp, [self.tests], None), expected)
+
+    def test_cache_warm_reuse_and_invalidation(self):
+        source = self.lisp / 'alpha.el'
+        source.write_text("(defun alpha-fn () 1)\n(provide 'alpha)\n")
+        suite_a = self.tests / 'a-tests.el'
+        suite_a.write_text("(require 'alpha)\n(ert-deftest a-ok () (should t))\n")
+        suite_b = self.tests / 'b-tests.el'
+        suite_b.write_text("(ert-deftest b-ok () (should t))\n")
+        self.age(source, suite_a, suite_b)
+
+        # Cold run populates cache.
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None), {source: {suite_a}})
+        cache_files = list(self.cache.glob('*.json'))
+        self.assertTrue(cache_files)
+
+        # Warm run reuses cached test entries without re-scanning test files.
+        with patch.object(ert_index, 'scan_file', wraps=ert_index.scan_file) as spy:
+            self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None), {source: {suite_a}})
+            scanned = [call.args[0] for call in spy.call_args_list]
+            self.assertEqual(scanned, [source])
+
+        # Edit existing test file -> invalidates immediately (even before aging).
+        suite_b.write_text("(require 'alpha)\n(ert-deftest b-ok () (should t))\n")
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None), {source: {suite_a, suite_b}})
+
+        # Same-tick, same-byte-length overwrite while racy must not serve stale data.
+        fresh = self.tests / 'fresh-tests.el'
+        fresh.write_text("(require 'alpha)\n(ert-deftest f-ok () (should t))\n")
+        self.assertIn(fresh, impact.ert_suites([source], self.lisp, [self.tests], None)[source])
+        fresh.write_text("(require 'other)\n(ert-deftest f-ok () (should t))\n")
+        self.assertNotIn(fresh, impact.ert_suites([source], self.lisp, [self.tests], None)[source])
+
+        # Addition and deletion of test files are reflected immediately.
+        added = self.tests / 'added-tests.el'
+        added.write_text("(ert-deftest added-ok () (should (alpha-fn)))\n")
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
+                         {source: {suite_a, suite_b, added}})
+        added.unlink()
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
+                         {source: {suite_a, suite_b}})
+
+        # Corrupt cache file falls back cleanly and rebuilds.
+        for cf in self.cache.glob('*.json'):
+            cf.write_text('{not valid json')
+        self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
+                         {source: {suite_a, suite_b}})
+
+        # Disabled cache still computes accurate results without writing files.
+        empty_cache = self.root / 'disabled-cache'
+        with patch.dict(os.environ, {'ROMACS_ERT_INDEX_CACHE': 'off'}):
+            self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
+                             {source: {suite_a, suite_b}})
+        self.assertFalse(empty_cache.exists())
 
 
 class Select(unittest.TestCase):
@@ -393,10 +550,12 @@ class Select(unittest.TestCase):
                 self.assertEqual(impact.runs(found, self.root), [])
 
     def test_what_cannot_be_mapped_runs_everything(self):
-        for path in ('Cargo.lock', 'tools/gate', 'tools/lib/impact.py', 'rust-toolchain.toml'):
+        for path in ('Cargo.lock', 'tools/gate', 'tools/lib/impact.py', 'tools/lib/ert_index.py', 'rust-toolchain.toml'):
             with self.subTest(path):
                 found = self.select('crates/romacs-vm/tests/quit_async.rs', path)
                 self.assertEqual((found['everything'], found['filter'], found['reasons']), (True, None, [path]))
+        self.assertEqual(impact.python_files(['tools/lib/ert_index.py'], quick=True),
+                         ['tools/tests/test_impact.py', 'tools/tests/test_module_ert.py'])
 
     def test_the_command_prints_the_same_answer(self):
         found = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/lib/impact.py'), 'select', '--root',
