@@ -73,7 +73,9 @@ cargo clippy --locked --offline --workspace --all-targets -- -W clippy::pedantic
 ## Lisp
 
 Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
-`CARGO_TARGET_DIR`. Reuse it for Lisp edits. Check new lint findings with
+`CARGO_TARGET_DIR`. Reuse it for Lisp edits. The ERT command uses the current
+checkout's Lisp and runtime files even when launched from another installation.
+Check new lint findings with
 `python3 tools/romacs-lint FILE ...`. Use `--all` for existing findings or
 `--binary` to choose a host.
 
@@ -82,15 +84,19 @@ Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
   `--base REV`. Both include untracked files. To focus on one source, use
   `python3 tools/test-ert --related lisp/agents/chat/romacs-agent-log-attach.el`.
   Repeat `--related` to combine inputs. Add `--plan` to print the files without
-  starting a host.
-- A suite edit runs that suite. For libraries, focused ERT looks for matching
+  starting a host. The ERT diff covers `lisp/`, `test/packages/` and
+  `test/romacs/lisp/`.
+- A suite edit runs its tests and suites that load it as a fixture. For just
+  one file, use `--file`. For libraries, focused ERT looks for matching
   suite names, literal requires and loads, test helpers and references to
   definition names. Add `--transitive` to follow literal requires and loads
   through other libraries. These are hints. Dynamic calls and removed
-  definitions can be missed, and comments can add matches. If any input is
-  missing or unmatched, mapped suites still run and the check is incomplete
-  (exit 2) unless a test fails (exit 1). Choose explicit suites or broaden
-  to `make check`. Keep the full check for acceptance.
+  definitions can be missed, and shared names can add matches.
+- Focused runs require a non-skipped test in each edited suite and at least
+  one in the related suites for each edited library or helper. Missing,
+  unmatched and entirely skipped or filtered inputs make the run incomplete
+  (runner exit 2). Other suites still run and failures take precedence (exit 1).
+  Keep `make check` for acceptance.
 - For `romacs-deftest` files in [the Romacs suite](../test/romacs/romacs-test/)
   use `python3 tools/test-elisp` with file arguments, `--test` or `--match`.
   Use `--core` for the bare VM.
