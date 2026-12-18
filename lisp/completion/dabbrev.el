@@ -301,6 +301,13 @@ this list."
 ;; Table of expansions seen so far
 (defvar dabbrev--last-table nil)
 
+(defvar dabbrev--seen nil
+  "Nil, or (TABLE . SET) while `dabbrev--find-all-expansions' runs.
+SET is an `equal' hash table of the strings of TABLE, a value of
+`dabbrev--last-table', so each match is checked for a duplicate in
+constant time.  Once `dabbrev--last-table' is no longer TABLE, as
+after a reset or a rebinding, the search scans the list instead.")
+
 ;; Last string we tried to expand.
 (defvar dabbrev--last-abbreviation nil)
 
@@ -753,6 +760,7 @@ of the expansion in `dabbrev--last-expansion-location'."
   "Return a list of all possible expansions of ABBREV.
 If IGNORE-CASE is non-nil, accept matches which differ in case."
   (let ((all-expansions nil)
+        (dabbrev--seen (dabbrev--seen-of dabbrev--last-table))
 	expansion)
     (save-excursion
       (goto-char (point-min))
@@ -1016,6 +1024,31 @@ to record whether we upcased the expansion, downcased it, or did neither."
 ;;; Search function used by dabbrevs library.
 
 
+(defun dabbrev--seen-of (table)
+  "A value for `dabbrev--seen' describing TABLE."
+  (let ((set (make-hash-table :test #'equal)))
+    (dolist (string table)
+      (puthash string t set))
+    (cons table set)))
+
+(defun dabbrev--seen-current-p ()
+  "Non-nil if `dabbrev--seen' describes `dabbrev--last-table'."
+  (and dabbrev--seen (eq (car dabbrev--seen) dabbrev--last-table)))
+
+(defun dabbrev--seen-p (string)
+  "Non-nil if STRING is already in `dabbrev--last-table'."
+  (if (dabbrev--seen-current-p)
+      (gethash string (cdr dabbrev--seen))
+    (member string dabbrev--last-table)))
+
+(defun dabbrev--remember (string)
+  "Add STRING to `dabbrev--last-table' and to `dabbrev--seen' describing it."
+  (let ((current (dabbrev--seen-current-p)))
+    (push string dabbrev--last-table)
+    (when current
+      (puthash string t (cdr dabbrev--seen))
+      (setcar dabbrev--seen dabbrev--last-table))))
+
 (defun dabbrev--search (abbrev reverse ignore-case)
   "Search for something that could be used to expand ABBREV.
 
@@ -1065,9 +1098,7 @@ Leaves point at the location of the start of the expansion."
 	    (setq result found-string)
 	    (and ignore-case (setq found-string (downcase found-string)))
 	    ;; Ignore this match if it's already in the table.
-	    (if (dabbrev-filter-elements
-		 table-string dabbrev--last-table
-		 (string= found-string table-string))
+	    (if (dabbrev--seen-p found-string)
 		(setq found-string nil)))
 	  ;; Prepare to continue searching.
 	  (goto-char (if reverse (match-beginning 0) (match-end 0))))
@@ -1075,8 +1106,7 @@ Leaves point at the location of the start of the expansion."
 	(when found-string
 	  ;; Put it into `dabbrev--last-table'
 	  ;; and return it (either downcased, or as is).
-	  (setq dabbrev--last-table
-		(cons found-string dabbrev--last-table))
+	  (dabbrev--remember found-string)
 	  result)))))
 
 (provide 'dabbrev)
