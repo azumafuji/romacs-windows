@@ -53,10 +53,12 @@
 
 (defun romacs-bundled-autoloads--root (file)
   "The runtime root holding `lisp/bundled.json' above FILE."
-  (or (locate-dominating-file
-       (file-name-directory file)
-       (lambda (parent) (file-exists-p (expand-file-name "lisp/bundled.json" parent))))
-      (error "No lisp/bundled.json above %s" file)))
+  ;; locate-dominating-file abbreviates paths against HOME, which would
+  ;; make the world depend on the home directory of its builder.
+  (let ((dir (file-name-directory (expand-file-name file))))
+    (while (and dir (not (file-exists-p (expand-file-name "lisp/bundled.json" dir))))
+      (setq dir (file-name-parent-directory dir)))
+    (or dir (error "No lisp/bundled.json above %s" file))))
 
 (defun romacs-bundled-autoloads--path (root layout)
   "The load-path directories under ROOT, the runtime root, in order: lisp/,
