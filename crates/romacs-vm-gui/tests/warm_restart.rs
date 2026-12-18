@@ -1,4 +1,4 @@
-//! Session images (lisp/session/warm-restart.el) across processes: one batch
+//! Session images (lisp/romacs/session/restart/warm-restart.el) across processes: one batch
 //! session builds a session (tests/fixtures/warm-restart-session.el) and
 //! writes its image; a fresh process restores it and must observe the same
 //! buffers (text, point, mark, mark ring, narrowing, modified flag, mode,
@@ -7,7 +7,7 @@
 //! What is not carried is named in the image; a blocked buffer refuses
 //! the image; a damaged image or a buffer that cannot come back keeps the
 //! image and never loses its text. A session's idle checkpoint of its
-//! unsaved buffers (lisp/session/romacs-checkpoint.el) comes back in the
+//! unsaved buffers (lisp/romacs/session/restart/romacs-checkpoint.el) comes back in the
 //! next session after a SIGKILL, never while that session lives, beside a
 //! file changed on disk since, and is gone after a clean exit.
 #[path = "support/installed.rs"]
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/warm-restart-session.el");
-const ROMACS_LISP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lisp/session");
+const ROMACS_LISP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lisp/romacs/session/restart");
 
 fn dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("romacs-warm-restart-{name}-{}", std::process::id()));
@@ -181,7 +181,7 @@ fn a_restored_unsaved_file_is_locked_and_another_editors_lock_asks_at_the_next_e
 
 #[test]
 fn an_agent_chat_comes_back_on_its_session_with_its_draft() {
-    // Agent sessions outlive the editor (lisp/agents/romacs-agent.el); a restored
+    // Agent sessions outlive the editor (lisp/romacs/agents/romacs-agent.el); a restored
     // chat is the session's view, made from its journal, never a copy.
     let dir = dir("agent");
     let session = dir.join("state/romacs/agents/0a1b2c3d-test");

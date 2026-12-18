@@ -1,7 +1,7 @@
 //! A tool call the server took and then went away with is asked of the
 //! next server: `romacs_call_outcome` under its wire id, which the
 //! session's call log keys by this relay's incarnation
-//! (lisp/agents/tools/romacs-agent-calls.el). The log has a call `running` before
+//! (lisp/romacs/agents/tools/romacs-agent-calls.el). The log has a call `running` before
 //! it runs, so `not executed` means it never started: the call is held and
 //! sent again as written, its fence (`instance`) and all. `done` and
 //! `unknown` are the call's answer, said so; anything else, or no answer

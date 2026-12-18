@@ -1,4 +1,4 @@
-//! Native 3D models drawn by the GPU renderer (lisp/graphics/romacs-model.el,
+//! Native 3D models drawn by the GPU renderer (lisp/romacs/graphics/romacs-model.el,
 //! prim/leaf/model.rs) and pure Rust scene validation / camera visibility
 //! shared via `romacs_model`.
 use std::collections::{BTreeMap, HashMap};

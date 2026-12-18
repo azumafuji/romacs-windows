@@ -3,7 +3,7 @@ use super::screen::{rgb, wrapped};
 use romacs_layout_input::FaceHandle;
 
 /// The screen's face in the default face's font, 14 points of Iosevka
-/// (lisp/session/romacs-startup.el; `world::LaunchFont` without a launch
+/// (lisp/romacs/session/romacs-startup.el; `world::LaunchFont` without a launch
 /// font), with Romacs's fonts registered as the GUI registers them.
 fn face() -> Face {
     static REGISTERED: std::sync::Once = std::sync::Once::new();
@@ -135,18 +135,18 @@ fn a_failed_startup_says_where_and_why_and_its_bar_stops() {
     let first = report.now();
     std::thread::sleep(Duration::from_millis(20));
     assert!(report.now().filled > first.filled, "a first launch's bar moves with the clock");
-    report.fail("lisp/session/romacs-loadup-bootstrap.el: No such file or directory", None);
+    report.fail("lisp/romacs/session/romacs-loadup-bootstrap.el: No such file or directory", None);
     let failed = report.now();
     assert_eq!(failed.label, FAILED);
     assert_eq!(failed.steps, [Step { stage: FAILED_STAGE.into(), label: "Starting Lisp".into(), count: None, failed: true }]);
-    assert_eq!(failed.error.as_deref(), Some("lisp/session/romacs-loadup-bootstrap.el: No such file or directory"));
+    assert_eq!(failed.error.as_deref(), Some("lisp/romacs/session/romacs-loadup-bootstrap.el: No such file or directory"));
     std::thread::sleep(Duration::from_millis(20));
     assert_eq!(report.now(), failed, "nothing moves once startup failed");
     let face = face();
     let (frame, _) = snapshot(&face, (800, 600), (20, 10), &Shown { reduced: false, scale: 1.0, label: &failed.label, filled: failed.filled,
                                                                steps: &failed.steps, error: failed.error.as_deref() });
     let text = &frame.windows[0].snapshot.text.utf8;
-    let (failed_at, error_at) = (text.find("✗ Starting Lisp").expect("the failed step"), text.find("lisp/session/").expect("the error"));
+    let (failed_at, error_at) = (text.find("✗ Starting Lisp").expect("the failed step"), text.find("lisp/romacs/session/").expect("the error"));
     assert!(text.contains(FAILED) && failed_at < error_at, "{text}");
     let red = frame.windows[0].snapshot.faces.iter().position(|f| f.foreground == rgb(FAILED_COLOUR)).expect("a red face");
     let red = FaceHandle(u32::try_from(red).expect("a face index"));
@@ -157,9 +157,9 @@ fn a_failed_startup_says_where_and_why_and_its_bar_stops() {
 #[test]
 fn a_failure_after_a_noted_lisp_error_shows_that_error_first() {
     let mut report = Report::new(Profile::default());
-    report.fail("void-function romacs-gui-split", Some("session/romacs-startup.el: line 1 form 1: broken on purpose"));
+    report.fail("void-function romacs-gui-split", Some("romacs/session/romacs-startup.el: line 1 form 1: broken on purpose"));
     assert_eq!(report.now().error.as_deref(),
-               Some("session/romacs-startup.el: line 1 form 1: broken on purpose\n\nThen: void-function romacs-gui-split"));
+               Some("romacs/session/romacs-startup.el: line 1 form 1: broken on purpose\n\nThen: void-function romacs-gui-split"));
     let mut alone = Report::new(Profile::default());
     alone.fail("x.el: line 1 form 1: gone", Some("x.el: line 1 form 1: gone"));
     assert_eq!(alone.now().error.as_deref(), Some("x.el: line 1 form 1: gone"), "a failure that is the noted error says it once");

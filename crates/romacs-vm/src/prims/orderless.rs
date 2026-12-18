@@ -1,4 +1,4 @@
-//! Orderless matching (lisp/completion/romacs-orderless.el) and minibuffer.el's
+//! Orderless matching (lisp/romacs/completion/romacs-orderless.el) and minibuffer.el's
 //! candidate sorts, each over a whole candidate list in one call.
 use super::{Fault, Leaf, Value};
 use crate::prim::leaf::{NativeSpec, OrderlessPass, OrderlessSpec};

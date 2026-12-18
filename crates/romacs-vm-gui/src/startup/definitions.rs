@@ -5,26 +5,27 @@ use romacs_vm::Vm;
 /// Romacs's Lisp a `--loadup` launch takes from its runtime tree before the
 /// chain, on the VM's own `defun`: the session's startup steps and its
 /// install command.
-pub(super) const CHAIN_LISP: [&str; 2] = ["session/romacs-startup.el", "session/romacs-install-command.el"];
+pub(super) const CHAIN_LISP: [&str; 2] = ["romacs/session/romacs-startup.el", "romacs/session/romacs-install-command.el"];
 
 /// Romacs's layers after the chain that only define, in order, each group
 /// where its Lisp test holds (None: always): icomplete, which its completion
 /// defaults build on, and the session's command libraries.
 const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
-    // GNU's icomplete, which lisp/completion/romacs-completion-defaults.el
+    // GNU's icomplete, which lisp/romacs/completion/romacs-completion-defaults.el
     // requires and whose own require signals when a runtime lacks it. The
     // orderless and fzf completion styles, matched natively; styles any
     // init can name in `completion-styles', where the runtime has GNU's
     // completion.
-    (Some("(require 'icomplete nil t)"), &["completion/romacs-completion-candidates.el",
-                                           "completion/romacs-orderless.el", "completion/romacs-fzf.el"]),
+    (Some("(require 'icomplete nil t)"), &["romacs/completion/romacs-completion-candidates.el",
+                                           "romacs/completion/romacs-orderless.el", "romacs/completion/romacs-fzf.el"]),
     // The session's command log is one each interactive process starts
     // itself (`romacs-usage-log-start').
-    (None, &["completion/romacs-buffer-switch.el", "ui/romacs-key-hint.el", "terminal/romacs-term.el",
-             "terminal/romacs-term-events.el", "vm/process.el", "session/romacs-usage-log.el"]),
+    (None, &["romacs/completion/romacs-buffer-switch.el", "romacs/ui/romacs-key-hint.el",
+             "romacs/terminal/romacs-term.el", "romacs/terminal/romacs-term-events.el",
+             "vm/process.el", "romacs/session/romacs-usage-log.el"]),
     // Compiled Lisp made ahead while the session is idle, so a first
     // `require' finds its artifact (`romacs-precompile-start').
-    (Some("(fboundp 'add-hook)"), &["session/romacs-precompile.el"]),
+    (Some("(fboundp 'add-hook)"), &["romacs/session/romacs-precompile.el"]),
     // Layers are child frames, which GNU's frame.el makes. Pane chrome,
     // applied to the frame once the session is on its display
     // (romacs-gui-loadup.el), and the chrome colours layers use; the
@@ -33,31 +34,33 @@ const SESSION_DEFINITIONS: [(Option<&str>, &[&str]); 7] = [
     // (one look, motion and keyboard model); its icons, in dired and
     // ibuffer too, and each pane's header, off until
     // `romacs-pane-header-mode' is enabled.
-    (Some("(fboundp 'make-frame)"), &["ui/romacs-chrome.el", "ui/romacs-effects.el", "ui/romacs-cursor.el",
-                                      "ui/romacs-layer.el", "ui/romacs-popup.el", "ui/romacs-icons.el",
-                                      "ui/romacs-icons-surfaces.el", "ui/romacs-pane-header.el"]),
+    (Some("(fboundp 'make-frame)"), &["romacs/ui/romacs-chrome.el", "romacs/ui/romacs-effects.el",
+                                      "romacs/ui/romacs-cursor.el", "romacs/ui/romacs-layer.el",
+                                      "romacs/ui/romacs-popup.el", "romacs/ui/icons/romacs-icons.el",
+                                      "romacs/ui/icons/romacs-icons-surfaces.el", "romacs/ui/romacs-pane-header.el"]),
     // Vertical completion with the minibuffer in a layer, off until
     // `romacs-complete-mode' is enabled; evaluation results in a chip after
     // the sexp, off until `romacs-eval-chip-mode' is enabled.
-    (Some("(and (fboundp 'make-frame) (featurep 'minibuffer))"), &["completion/romacs-complete.el",
-                                                                   "ui/romacs-eval-chip.el"]),
+    (Some("(and (fboundp 'make-frame) (featurep 'minibuffer))"), &["romacs/completion/romacs-complete.el",
+                                                                   "romacs/ui/romacs-eval-chip.el"]),
     // The scheduler for animations drawn in buffer text, and the startup
     // screen's logo, its first client, where the chain gave them the GNU
     // Lisp they use (simple.el, nadvice.el, timer.el).
     (Some("(and (fboundp 'buffer-disable-undo) (fboundp 'add-function) (fboundp 'run-at-time) (fboundp 'make-composed-keymap))"),
-     &["ui/romacs-animate.el", "ui/romacs-landing.el"]),
+     &["romacs/ui/romacs-animate.el", "romacs/ui/romacs-landing.el"]),
     // Romacs's interactive defaults and the GNU libraries they set, which
     // [`super::before_init`] turns on, where the chain's tree has those libraries
     // (elec-pair, the first, standing for them; a test's scratch tree may not).
-    (Some("(require 'elec-pair nil t)"), &["session/romacs-defaults.el"]),
+    (Some("(require 'elec-pair nil t)"), &["romacs/session/romacs-defaults.el"]),
 ];
 
 /// Romacs's editing commands and the libraries they visit and fontify
 /// with, among the session's definitions, so a world holds them as its
 /// own: the command loop's native dispatch asks that of
 /// `romacs-delete-selection-before-command` (`command_loop/dispatch.rs`).
-const EDITING_LISP: [&str; 5] = ["romacs-find-file.el", "romacs-editing.el", "progmodes/romacs-project.el",
-                                 "romacs-fontify.el", "romacs-treesit.el"];
+const EDITING_LISP: [&str; 5] = ["romacs/editing/romacs-find-file.el", "romacs/editing/romacs-editing.el",
+                                 "progmodes/romacs-project.el", "romacs/editing/romacs-fontify.el",
+                                 "romacs/editing/treesit/romacs-treesit.el"];
 
 /// Every file of Romacs's Lisp a `--loadup` launch loads from its tree but
 /// the session's own (`start_session`), which a test's scratch tree stands
@@ -94,7 +97,7 @@ pub fn install_session_definitions(vm: &mut Vm, launch: Launch, dir: &std::path:
     // Preload GUI startup definitions into the world (`romacs--dumping' skips
     // running `romacs-gui-loadup-start') so restored launches skip parsing them.
     if vm.eval_source("(and (fboundp 'romacs--dumping) (romacs--dumping) (fboundp 'normal-top-level))")? != romacs_vm::Fixed::NIL {
-        load_lisp(vm, &own_lisp(dir), "session/romacs-gui-loadup.el")?;
+        load_lisp(vm, &own_lisp(dir), "romacs/session/romacs-gui-loadup.el")?;
     }
     mark_phase("session-definitions");
     Ok(())
@@ -103,7 +106,7 @@ pub fn install_session_definitions(vm: &mut Vm, launch: Launch, dir: &std::path:
 /// The workspace's editing commands, and the GNU functions they call from
 /// the tree DIR's GNU files, which the workspace runs none of.
 pub(super) fn initialize_editing(vm: &mut Vm, dir: &std::path::Path) -> Result<(), String> {
-    load_lisp(vm, dir, "romacs-editing.el")?;
+    load_lisp(vm, dir, "romacs/editing/romacs-editing.el")?;
     define_gnu_editing(vm, dir)
 }
 

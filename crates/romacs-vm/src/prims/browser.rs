@@ -1,6 +1,6 @@
 //! Web pages through the session's browser helper (Romacs only), over
 //! `prim/leaf/browser.rs` and `prim/leaf/browser_wait.rs`.
-//! lisp/browser/romacs-browser.el is what uses them.
+//! lisp/romacs/browser/romacs-browser.el is what uses them.
 use super::Value;
 
 // Open a page at URL, WIDTH x HEIGHT device pixels at SCALE, painting

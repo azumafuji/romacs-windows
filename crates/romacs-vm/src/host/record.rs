@@ -221,7 +221,7 @@ pub(crate) fn reseed_output() -> Option<&'static str> {
 
 /// The sites that may switch the startup phase, in order: the chain's batch
 /// steps, then an interactive session's, which supersede them.
-const STARTUP: [&str; 2] = ["/lisp/session/romacs-loadup-bootstrap.el", "/lisp/session/romacs-gui-loadup.el"];
+const STARTUP: [&str; 2] = ["/lisp/romacs/session/romacs-loadup-bootstrap.el", "/lisp/romacs/session/romacs-gui-loadup.el"];
 
 // HOST(pure): the world build's recorder: thread-local state, no host access
 #[must_use]

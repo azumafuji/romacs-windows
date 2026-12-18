@@ -15,7 +15,7 @@ many buffers per grammar, and fontification by visible region.
   external scanners, and the query language `treesit` modes ship.
 - Callers are `crates/romacs-vm/src/treesit/` (`native.rs`, `ahead.rs`) and
   the grammars in `crates/romacs-grammars`; the Lisp face of it is GNU's
-  `treesit` API plus `lisp/romacs-treesit-font-lock.el`.
+  `treesit` API plus `lisp/romacs/editing/treesit/romacs-treesit-font-lock.el`.
 
 ## Contracts
 - On error-free input, trees equal the published runtime's (E1), and a

@@ -606,7 +606,7 @@ fn a_theme_switch_recomputes_the_background_mode() {
         r##"(nil light "#7f7f7f" t)"##]);
 }
 
-/// lisp/ui/romacs-theme.el's themes under Custom (tests/romacs-theme-custom-test.el):
+/// lisp/romacs/ui/themes/romacs-theme.el's themes under Custom (tests/romacs-theme-custom-test.el):
 /// the session starts in the stock theme `default`;
 /// defining a theme changes no face; a colour scheme replaces the stock
 /// theme once; disabling it gives GNU's faces.

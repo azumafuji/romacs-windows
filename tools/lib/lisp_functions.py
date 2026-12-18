@@ -26,7 +26,11 @@ import re
 import subprocess
 import sys
 from collections import namedtuple
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lisp_layout  # noqa: E402
 
 LONG_FUNCTION_LINES = 40
 KIND = 'long_functions'
@@ -282,14 +286,7 @@ def functions(text):
 
 def own(layout, path):
     """Whether PATH, from the root, is Romacs's own Lisp by LAYOUT (lisp/bundled.json's data)."""
-    p = PurePosixPath(path)
-    if p.suffix != '.el' or p.parts[:1] != ('lisp',) or len(p.parts) < 2:
-        return False
-    top = p.parts[1] if len(p.parts) > 2 else None
-    if top == layout['packages'] or str(p) in layout.get('files', ()):
-        return False
-    return (top in {*layout['directories'], *layout['off_path']} or p.name.startswith('romacs-')
-            or str(p) in layout.get('owned', ()))
+    return lisp_layout.is_own_lisp(layout, path)
 
 
 def census(layout, sources):

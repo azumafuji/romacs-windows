@@ -38,7 +38,7 @@ pub fn load(vm: &mut Vm, path: &Path) -> Result<bool, String> {
         Ok(_) => {},
     }
     identify(vm, path)?;
-    // Through Lisp where the session has it (lisp/session/romacs-init-load.el):
+    // Through Lisp where the session has it (lisp/romacs/session/romacs-init-load.el):
     // an error's backtrace is kept as it happens, for the warning that says
     // so.  Its answer is nil, or the error worded as the loader words one.
     let file = romacs_vm_gui::startup::lisp_string(path.to_str().ok_or("init path is not UTF-8")?);
@@ -64,7 +64,7 @@ pub(super) fn configure(vm: &mut Vm) {
     let Some(path) = path() else { return };
     // `load-path' before the packages and the init add to it: a
     // directory they add may shadow a library loaded already
-    // (lisp/session/romacs-user-shadows.el).
+    // (lisp/romacs/session/romacs-user-shadows.el).
     if let Err(error) = vm.eval_source("(setq romacs--load-path-at-start load-path)") {
         eprintln!("romacs: user shadows: {error}");
     }
@@ -81,7 +81,7 @@ pub(super) fn configure(vm: &mut Vm) {
         // As GNU's startup says it (startup.el `startup--load-user-init-file'):
         // a *Warnings* buffer the first frame shows, with the
         // backtrace a button away, and the launch screen's init
-        // stage failed (lisp/session/romacs-init-load.el).
+        // stage failed (lisp/romacs/session/romacs-init-load.el).
         let warned = vm.eval_source(&format!("(romacs-init-failed {})", startup::lisp_string(&error)));
         if warned.is_err() { let _ = echo::show(vm, "Error loading init.el; see stderr for details"); }
     }

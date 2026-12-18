@@ -17,7 +17,7 @@ question or collect an answer.
 
 Transient interaction (key menus, completion palettes, inline eval chips,
 key-hint strips, side drawers, and window-anchored inputs) lives in child-frame
-layers (=lisp/ui/romacs-layer.el=).  Showing, growing, collapsing, or
+layers (=lisp/romacs/ui/romacs-layer.el=).  Showing, growing, collapsing, or
 dismissing a layer never splits, resizes, or shifts root-frame windows, and
 never perturbs a terminal PTY's dimensions.
 
@@ -169,11 +169,11 @@ also drives the preview and navigation in Dired and VC status.
 
 * The 7+1 floating surface taxonomy
 
-All floating layers share =lisp/ui/romacs-layer.el= for child-frame lifecycle,
+All floating layers share =lisp/romacs/ui/romacs-layer.el= for child-frame lifecycle,
 root-frame clamping, glass parameters, and display tables.  Floating surfaces
 are classified into seven non-focusing menu kinds plus one window-anchored,
 focusable =input= kind owned by =romacs-input= directly over =romacs-layer.el=.
-All eight are data in =romacs-floater-kinds= (=lisp/ui/romacs-floater.el=,
+All eight are data in =romacs-floater-kinds= (=lisp/romacs/ui/romacs-floater.el=,
 aliased as =romacs-popup-look=), each with an interaction from
 =romacs-floater-interactions= (=passive=, =transient= while a menu takes keys,
 =focusable=).  Every layer frame carries =romacs-popup-kind=,
@@ -192,8 +192,8 @@ uniform introspection (=romacs-layers=, =romacs-floater-info=):
 | =input=   | Window-anchored text prompt or composer (+ pill) | =(window-bottom-center WINDOW)= | 10 / 10 (8)  | Yes when open; no when collapsed pill |
 
 Frame-level chrome sits outside the 7+1 table: pane gaps, rounded corners,
-focus edge, and inactive dimming (=lisp/ui/romacs-chrome.el=), each pane's
-header (=lisp/ui/romacs-pane-header.el=), and top-right message toasts
+focus edge, and inactive dimming (=lisp/romacs/ui/romacs-chrome.el=), each pane's
+header (=lisp/romacs/ui/romacs-pane-header.el=), and top-right message toasts
 (=romacs-layer-toast=).
 
 ** Unified pane headers (=romacs-pane-header=)
@@ -302,7 +302,7 @@ Every Romacs UI surface holds to seven invariants:
    never assuming =romacs-popup='s darker glass background.
 2. *Live key hints only.*  UI text names commands, never literal keys.
    Headers, footers, empty states, and pills resolve keys live from the active
-   keymaps via =romacs-key-hints= or =romacs-key-hint= (=lisp/ui/romacs-key-hint.el=),
+   keymaps via =romacs-key-hints= or =romacs-key-hint= (=lisp/romacs/ui/romacs-key-hint.el=),
    dropping unbound commands gracefully and normalising =<escape>= to =ESC=.
    Keys on input glass use =romacs-input-key=; labels use =romacs-input-hint=.
    Mode-only commands declare =(interactive nil MODE)=.
@@ -346,10 +346,10 @@ Every Romacs UI surface holds to seven invariants:
 
 * Shared floating input primitive (=romacs-input=)
 
-=lisp/ui/romacs-input.el= is the single owner for window-anchored floating
-inputs.  It builds directly on =lisp/ui/romacs-layer.el= and requires only
+=lisp/romacs/ui/romacs-input.el= is the single owner for window-anchored floating
+inputs.  It builds directly on =lisp/romacs/ui/romacs-layer.el= and requires only
 three minimal, general improvements there (and *zero* additions to
-=lisp/ui/romacs-popup.el=):
+=lisp/romacs/ui/romacs-popup.el=):
 
 - *Anchor-root authority:* =romacs-layer-show= accepts optional =:root= and
   derives it automatically from =WINDOW='s top-level ancestor for every
@@ -558,7 +558,7 @@ Operations on a =romacs-input-session= struct:
   =gnosis-agent-eval--read= may attach its disposable response buffer to a
   =romacs-input-session= on graphic glass displays, keeping the question
   unsplit above it.
-- *Agent composer (=lisp/agents/chat/romacs-agent-composer.el=):* delegates surface
+- *Agent composer (=lisp/romacs/agents/chat/romacs-agent-composer.el=):* delegates surface
   face derivation, child-frame parameters, window-clamped wrapping geometry,
   header alignment, placeholder overlays, pill lifecycle (including pending
   draft/action pills across window switches), multi-frame window tracking, and
@@ -568,9 +568,9 @@ Operations on a =romacs-input-session= struct:
 
 * In-buffer UI kit (=romacs-ui=)
 
-=lisp/ui/romacs-ui.el= holds the pure formatters every view shares; each
+=lisp/romacs/ui/romacs-ui.el= holds the pure formatters every view shares; each
 returns a propertized string in theme-derived faces
-(=lisp/ui/romacs-ui-faces.el=) and never requires a domain package.
+(=lisp/romacs/ui/romacs-ui-faces.el=) and never requires a domain package.
 
 | Formatter                   | Draws                                                                |
 |-----------------------------+----------------------------------------------------------------------|
@@ -646,7 +646,7 @@ red.
 
 * Reusable GPU motion (=romacs-ui-motion=)
 
-=lisp/ui/romacs-ui-motion.el= registers lisp/ui/romacs-animate.el's overlaid
+=lisp/romacs/ui/romacs-ui-motion.el= registers lisp/romacs/ui/romacs-animate.el's overlaid
 kinds over text it inserts; the render thread moves them, no Lisp runs per
 frame, and they draw in root windows and visible child frames alike.
 

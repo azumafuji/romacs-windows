@@ -382,9 +382,10 @@ counts, a command's \\=\\[...] and a bundled package's strings are not."
                        "(message \"3 files · 2 dirs\")\n"
                        "(message \"\\\\[romacs-mail-search] search · \\\\[quit-window] quit\")\n"
                        ";; C-c compose · q quit\n")))
-    (should (equal (mapcar #'car (romacs-lint--key-hints
-                                  text (expand-file-name "lisp/mail/romacs-lint-tests-ui.el" root) root))
-                   '(2)))
+    (dolist (path '("lisp/mail/romacs-lint-tests-ui.el" "lisp/romacs/ui/romacs-lint-tests-ui.el"
+                    "lisp/romacs/search/romacs-lint-tests-ui.el"))
+      (should (equal (mapcar #'car (romacs-lint--key-hints text (expand-file-name path root) root))
+                     '(2))))
     (should-not (romacs-lint--key-hints
                  text (expand-file-name "lisp/packages/p/romacs-lint-tests-ui.el" root) root))))
 
@@ -394,7 +395,7 @@ it loads into a machine already booted.  It runs in a machine of its own:
 loading that file leaves the one that loads it changed."
   (let* ((root romacs-lint-tests--root)
          (host (expand-file-name invocation-name invocation-directory))
-         (file (expand-file-name "lisp/session/romacs-loadup-bootstrap.el" root))
+         (file (expand-file-name "lisp/romacs/session/romacs-loadup-bootstrap.el" root))
          (status nil))
     (skip-unless (and root (file-exists-p file)))
     (with-temp-buffer
@@ -643,6 +644,56 @@ the same text, so only the new one counts."
                          '("in romacs-panel-state: reaches `romacs-agent--state', internal to lisp/agents/romacs-agent-core.el of subsystem agents"))))
       (delete-directory root t)
       (delete-directory copy t))))
+
+(ert-deftest romacs-lint-tests-modules-nested-romacs ()
+  "Under `lisp/romacs/<domain>/', sibling subdirectories share a subsystem,
+foreign domains and non-`romacs-' namespaces are still caught, and unlisted
+or missing directories are not treated as owned."
+  (let ((root (file-name-as-directory (make-temp-file "romacs-lint-nested-" t))))
+    (unwind-protect
+        (let ((files
+               '(("lisp/romacs/agents/chat/romacs-agent-core.el"
+                  ";;; romacs-agent-core.el --- x  -*- lexical-binding: t -*-"
+                  "(defun romacs-agent--secret () \"Secret.\" 1)"
+                  "(provide 'romacs-agent-core)")
+                 ("lisp/romacs/lean/lean-mode.el"
+                  ";;; lean-mode.el --- x  -*- lexical-binding: t -*-"
+                  "(defun lean--internal () \"Internal.\" 1)"
+                  "(provide 'lean-mode)")
+                 ("lisp/romacs/ui/themes/romacs-theme.el"
+                  ";;; romacs-theme.el --- x  -*- lexical-binding: t -*-"
+                  "(defun romacs-theme--stock () \"Stock.\" 1)"
+                  "(provide 'romacs-theme)")
+                 ("lisp/romacs/ui/romacs-panel.el"
+                  ";;; romacs-panel.el --- x  -*- lexical-binding: t -*-"
+                  "(require 'romacs-theme)"
+                  "(defun romacs-panel-show () \"Show.\" (romacs-theme--stock) (romacs-agent--secret) (lean--internal))"
+                  "(provide 'romacs-panel)")
+                 ("lisp/romacs/unlisted/stray.el"
+                  ";;; stray.el --- x  -*- lexical-binding: t -*-"
+                  "(defun stray--secret () \"Secret.\" 1)"))))
+          (with-temp-file (expand-file-name "Cargo.lock" root))
+          (make-directory (expand-file-name "lisp" root))
+          (with-temp-file (expand-file-name "lisp/bundled.json" root)
+            (insert "{\"directories\": [\"romacs/agents\", \"romacs/agents/chat\", \"romacs/ui\","
+                    " \"romacs/ui/themes\", \"romacs/lean\", \"romacs/missing\"],"
+                    " \"packages\": \"packages\", \"off_path\": [\"vm\"], \"owned\": [], \"files\": []}"))
+          (pcase-dolist (`(,path . ,lines) files)
+            (let ((file (expand-file-name path root)))
+              (make-directory (file-name-directory file) t)
+              (with-temp-file file (insert (string-join lines "\n") "\n"))))
+          (let* ((layout (romacs-lint-modules--layout root))
+                 (panel (expand-file-name "lisp/romacs/ui/romacs-panel.el" root))
+                 (findings (mapcar #'romacs-lint-tests--what
+                                   (romacs-lint-modules-findings
+                                    panel (car (romacs-lint-modules-read (romacs-lint--file-text panel))) root))))
+            (should (romacs-lint-modules--own-p "lisp/romacs/ui/themes/romacs-theme.el" layout))
+            (should-not (romacs-lint-modules--own-p "lisp/romacs/unlisted/stray.el" layout))
+            (should-not (romacs-lint-modules--own-p "lisp/romacs/ui/deep/unlisted.el" layout))
+            (should (equal findings
+                           '("3 warning: in romacs-panel-show: reaches `romacs-agent--secret', internal to lisp/romacs/agents/chat/romacs-agent-core.el of subsystem agents"
+                             "3 warning: in romacs-panel-show: reaches `lean--internal', internal to lisp/romacs/lean/lean-mode.el of subsystem lean")))))
+      (delete-directory root t))))
 
 (provide 'romacs-lint-tests)
 ;;; romacs-lint-tests.el ends here

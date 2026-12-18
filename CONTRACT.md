@@ -1,9 +1,9 @@
 # The service boundary contract
 
 Status: **active contract.** The generic NDJSON / JSON-RPC external service
-registry and client live in `lisp/session/romacs-service.el` (pure core in
-`lisp/session/romacs-service-core.el`, status view `M-x romacs-services` in
-`lisp/session/romacs-services-ui.el`). The rules below generalize three
+registry and client live in `lisp/romacs/services/romacs-service.el` (pure core in
+`lisp/romacs/services/romacs-service-core.el`, status view `M-x romacs-services` in
+`lisp/romacs/services/romacs-services-ui.el`). The rules below generalize three
 processes Romacs already runs in production: the browser helper
 (`crates/romacs-browser`), the agent host (`romacs-agent-host`,
 `crates/romacs-mcp/src/host.rs`) and the keeper (`crates/romacs-keeper`).
@@ -23,7 +23,7 @@ its checks without any service present.
 
 | Boundary | For | Mechanism |
 |---|---|---|
-| In-process C ABI | Synchronous, pure library calls behind a stable C ABI (a codec, a math or parsing library) | libffi: `crates/romacs-vm/src/foreign/`, used from Lisp through `lisp/romacs-foreign.el` |
+| In-process C ABI | Synchronous, pure library calls behind a stable C ABI (a codec, a math or parsing library) | libffi: `crates/romacs-vm/src/foreign/`, used from Lisp through `lisp/emacs-lisp/romacs-foreign.el` |
 | Out-of-process service | Anything with its own runtime, state, threads, crashes or long calls | A Romacs Service: a process speaking records over a unix socket (below) |
 
 Pick the C ABI only when the call is short, cannot block, holds no state
@@ -159,12 +159,12 @@ must be present on every install, or needs to read Lisp state directly.
 
 ## Shared client & registry
 
-- **Pure state & protocol core** (`lisp/session/romacs-service-core.el`):
+- **Pure state & protocol core** (`lisp/romacs/services/romacs-service-core.el`):
   service specs, private socket/program discovery, bounded NDJSON/JSON-RPC
   2.0 framing, `hello` protocol-range and `max_line` negotiation,
   exponential backoff, actionable missing-service messages, and the pure
   connection state machine.
-- **Registry, transport & supervision** (`lisp/session/romacs-service.el`):
+- **Registry, transport & supervision** (`lisp/romacs/services/romacs-service.el`):
   `romacs-service-register`, `romacs-service-connect`,
   `romacs-service-request`, `romacs-service-handshake-request` (for async
   `:on-hello` gates), `romacs-service-notify`, `romacs-service-close`,
@@ -176,10 +176,10 @@ must be present on every install, or needs to read Lisp state directly.
   restarts), `child` (non-blocking, owned by this editor process) and
   `keeper`. A mode's library adds it to `romacs-service-supervisors`;
   a `keeper` service's library requires `romacs-service-keeper`.
-- **Private socket directory** (`lisp/session/romacs-service-socket.el`):
+- **Private socket directory** (`lisp/romacs/services/romacs-service-socket.el`):
   the verified mode `0700` socket directory, every component a real
   directory.
-- **Keeper supervision** (`lisp/session/romacs-service-keeper.el`): a
+- **Keeper supervision** (`lisp/romacs/services/romacs-service-keeper.el`): a
   `keeper` service's daemon is a kept `romacs-keeper` handle of kind
   `"service"` whose note is the service's name and socket. A restarted
   editor adopts the running handle its predecessor left instead of
@@ -203,7 +203,7 @@ must be present on every install, or needs to read Lisp state directly.
   reconciled with the keeper's rows: descriptors of handles or slots the
   keeper closed meanwhile are let go, and lost exits are reported again,
   never one Lisp was already told of.
-- **Status view** (`lisp/session/romacs-services-ui.el`): `M-x romacs-services`
+- **Status view** (`lisp/romacs/services/romacs-services-ui.el`): `M-x romacs-services`
   on `romacs-list-mode` showing live phase, version/epoch, pending/queued
   counts, and connect/close/restart commands; below them, read-only
   `built-in` rows for the daemons Romacs runs itself

@@ -1,6 +1,6 @@
 //! The working thread: one row of braille cells, a thread whose motion
 //! says how a piece of work goes, drawn frame after frame by the render
-//! thread while the evaluator may be busy (lisp/ui/romacs-working.el).
+//! thread while the evaluator may be busy (lisp/romacs/ui/romacs-working.el).
 //!
 //! Idle, the thread lies slack and still; running, a wave travels along
 //! it, and a knot rides it, a step for each piece of progress the work

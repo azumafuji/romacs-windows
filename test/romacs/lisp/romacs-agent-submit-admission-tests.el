@@ -1392,10 +1392,10 @@ newest first."
     romacs-agent-directory-functions
     ;; A composer's own buffer-local hook, run with its own edit.
     romacs-agent-log-draft-replaced-hook)
-  "The hooks of lisp/agents/ run directly, not through `romacs-agent--run-hook'.")
+  "The hooks of lisp/romacs/agents/ run directly, not through `romacs-agent--run-hook'.")
 
 (ert-deftest romacs-agent-submit-admission-every-hook-goes-through-the-runner ()
-  ;; Every hook lisp/agents/ runs goes through the one runner, which holds
+  ;; Every hook lisp/romacs/agents/ runs goes through the one runner, which holds
   ;; while drafts are admitted, but those named as run directly.
   (let* ((dir (file-name-directory (locate-library "romacs-agent.el")))
          (stray nil))

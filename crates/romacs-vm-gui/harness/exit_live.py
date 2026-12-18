@@ -62,9 +62,9 @@ import time
 import parity_live
 from parity_live import C, K, M, T, Engine, lisp_string, plist, prepare_world, private_tree, wait
 
-# The GNU chain's first file (lisp/session/): without it no Lisp starts.
+# The GNU chain's first file (lisp/romacs/session/): without it no Lisp starts.
 BOOTSTRAP = 'romacs-loadup-bootstrap.el'
-# Romacs's first startup file (lisp/session/), and what a broken one signals.
+# Romacs's first startup file (lisp/romacs/session/), and what a broken one signals.
 STARTUP = 'romacs-startup.el'
 BROKEN = 'broken on purpose'
 # A launch font size a launch refuses before its startup steps (6..72 points).
@@ -137,15 +137,18 @@ def start_failed(args, base, name, serve=(), breaks=('bootstrap',), world=False)
     world it builds first when WORLD.  Nothing waits for an init."""
     root, _home, env = private_tree('romacs', base, args.tools, prefix=f'exit-{name}-')
     lisp = root / 'lisp'
-    (lisp / 'session').mkdir(parents=True)
+    (lisp / 'romacs/session').mkdir(parents=True)
     for entry in (parity_live.ROOT / 'lisp').iterdir():
-        if entry.name != 'session':
+        if entry.name != 'romacs':
             (lisp / entry.name).symlink_to(entry)
-    for entry in (parity_live.ROOT / 'lisp/session').iterdir():
+    for entry in (parity_live.ROOT / 'lisp/romacs').iterdir():
+        if entry.name != 'session':
+            (lisp / 'romacs' / entry.name).symlink_to(entry)
+    for entry in (parity_live.ROOT / 'lisp/romacs/session').iterdir():
         if entry.name == STARTUP and 'startup' in breaks:
-            (lisp / 'session' / STARTUP).write_text(f'(error "{BROKEN}")\n' + entry.read_text())
+            (lisp / 'romacs/session' / STARTUP).write_text(f'(error "{BROKEN}")\n' + entry.read_text())
         elif entry.name != BOOTSTRAP or 'bootstrap' not in breaks:
-            (lisp / 'session' / entry.name).symlink_to(entry)
+            (lisp / 'romacs/session' / entry.name).symlink_to(entry)
     env.update(ROMACS_LISP_DIR=str(lisp), ROMACS_GUI_FONT='Iosevka', ROMACS_GUI_FONT_SIZE='14')
     # A binary copied out of its build (a check's) finds its tree by name.
     if 'ROMACS_RUNTIME_ROOT' in os.environ:

@@ -7,7 +7,7 @@
 
 ;;; Commentary:
 ;; The Matte Black palette as a Romacs theme: its base colours, from
-;; which lisp/ui/romacs-theme.el derives every face.
+;; which lisp/romacs/ui/themes/romacs-theme.el derives every face.
 
 ;;; Code:
 

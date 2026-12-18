@@ -162,7 +162,7 @@ pub struct FrameChrome {
 }
 
 /// The material a frame's layers are drawn in, from its `romacs-style`
-/// parameter (lisp/ui/romacs-chrome.el); the default is the `flat` style.
+/// parameter (lisp/romacs/ui/romacs-chrome.el); the default is the `flat` style.
 /// `LAYER_RADIUS` is the corners of a layer that names none, `BAND_RADIUS` of a
 /// picker's selected row; SHADOW is a layer's (reach, drop, opacity), GLOW
 /// its (reach, opacity), in pixels.

@@ -63,7 +63,7 @@ fn sorted_subdirectories(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf
 /// beside the GNU Lisp directory `dir`.
 #[must_use]
 pub fn loadup_bootstrap(dir: &std::path::Path) -> std::path::PathBuf {
-    runtime_of(dir).unwrap_or(dir).join("lisp/session/romacs-loadup-bootstrap.el")
+    runtime_of(dir).unwrap_or(dir).join("lisp/romacs/session/romacs-loadup-bootstrap.el")
 }
 
 /// Romacs's own directories of the Lisp tree `dir`, on top of GNU's: its
@@ -146,7 +146,7 @@ pub fn lisp_root(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
 
 /// Evaluate sorted `.el` command modules beside GNU's runtime Lisp directory.
 /// Both checkouts and installed `share/romacs` use
-/// `lisp/session/romacs-gui-extensions`; a missing directory is optional.
+/// `lisp/romacs/session/romacs-gui-extensions`; a missing directory is optional.
 /// Modules call `romacs-gui-install-command` with a key and quoted definition.
 /// Errors abort startup with the module path; GNU-only startup does not load them.
 ///
@@ -155,7 +155,7 @@ pub fn lisp_root(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
 pub fn load_gui_extensions(vm: &mut Vm, dir: &std::path::Path) -> Result<(), String> {
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     let root = runtime_of(&dir).ok_or("Lisp directory is not in a runtime tree")?
-        .join("lisp/session/romacs-gui-extensions");
+        .join("lisp/romacs/session/romacs-gui-extensions");
     let entries = match std::fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

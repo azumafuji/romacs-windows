@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent sessions (lisp/agents/romacs-agent.el, romacs-agent-host, the
+"""Agent sessions (lisp/romacs/agents/romacs-agent.el, romacs-agent-host, the
 reconnecting romacs-mcp relay) in a private headless labwc, HOME, XDG and
 TMPDIR, with fake_harness.py speaking Claude Code's stream-json in place of
 `claude' (no model is called).
@@ -4870,7 +4870,7 @@ def png(path, width, height, hue):
 
 
 def chat_images(args, base):
-    """Images in the chat as links to their files (lisp/agents/chat/romacs-agent-log-images.el),
+    """Images in the chat as links to their files (lisp/romacs/agents/chat/romacs-agent-log-images.el),
     by real keys: C-c C-a with a screenshot in the clipboard links the saved
     file, copying nothing; with an image of no file, saves it once in the
     screenshots directory; a link pasted in shows its image too.  The

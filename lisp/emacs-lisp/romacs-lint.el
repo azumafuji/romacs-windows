@@ -514,7 +514,8 @@ The (fn ...) line and a line that is one long word are as they must be."
   "\\(?:[CMs]-[^ \"\\\n]\\|RET\\|TAB\\|SPC\\|DEL\\|ESC\\|[^[:digit:][:space:]\"\\]\\)"
   "A key as a hand-written hint spells it: a chord, a named key or one character.")
 
-(defconst romacs-lint--hint-directories '("lisp/ui/" "lisp/mail/" "lisp/agents/" "lisp/completion/")
+(defconst romacs-lint--hint-directories
+  '("lisp/romacs/ui/" "lisp/romacs/search/" "lisp/mail/" "lisp/romacs/agents/" "lisp/romacs/completion/")
   "Where UI Lisp lives, whose strings must not spell keys.")
 
 (defun romacs-lint--key-hints (text file root)
@@ -711,12 +712,20 @@ FILES' source tree come first on `load-path' meanwhile."
 
 (defun romacs-lint--source-directories (root)
   "The Lisp directories of the tree at ROOT that stand for `load-path''s:
-each directory this machine loads from under a lisp/, where ROOT has it."
-  (delete-dups
-   (cl-loop for directory in load-path
-            for mine = (and (string-match "/lisp/\\(.*\\)\\'" (directory-file-name directory))
-                            (expand-file-name (concat "lisp/" (match-string 1 (directory-file-name directory))) root))
-            when (and mine (file-directory-p mine)) collect mine)))
+each directory this machine loads from under a lisp/, plus the subsystem
+directories declared by ROOT's `lisp/bundled.json', where ROOT has them."
+  (let* ((lisp (expand-file-name "lisp" root))
+         (layout (romacs-lint-modules--layout root))
+         (mapped (cl-loop for directory in load-path
+                          for clean = (directory-file-name directory)
+                          for mine = (cond ((string-suffix-p "/lisp" clean) lisp)
+                                           ((string-match "/lisp/\\(.*\\)\\'" clean)
+                                            (expand-file-name (match-string 1 clean) lisp)))
+                          when (and mine (file-directory-p mine)) collect mine))
+         (bundled (cl-loop for dir in (alist-get 'directories layout)
+                           for full = (expand-file-name dir lisp)
+                           when (file-directory-p full) collect full)))
+    (delete-dups (append mapped bundled))))
 
 (defun romacs-lint--print (results)
   "Print RESULTS, one finding a line and a count; return the count that fails."

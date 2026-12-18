@@ -11,7 +11,10 @@
   (require 'romacs-agent-log))
 
 (unless (fboundp 'romacs--run-window-change-functions)
-  (load (expand-file-name "../vm/window-change.el" (file-name-directory (locate-library "romacs-agent.el"))) nil t))
+  (let* ((agent (locate-library "romacs-agent.el"))
+         (lisp (or (locate-dominating-file (file-name-directory agent) "bundled.json")
+                   (error "No bundled.json above %s" agent))))
+    (load (expand-file-name "vm/window-change.el" lisp) nil t)))
 
 ;;; Golden transcripts: what the chat drew before its refactor
 

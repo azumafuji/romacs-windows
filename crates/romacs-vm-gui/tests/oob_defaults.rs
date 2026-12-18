@@ -1,4 +1,4 @@
-//! Romacs's interactive defaults (lisp/session/romacs-defaults.el, ledger/divergences
+//! Romacs's interactive defaults (lisp/romacs/session/romacs-defaults.el, ledger/divergences
 //! VM2-OOB-DEFAULTS) on the real --loadup chain with a window system: a
 //! session turns them on before the user's init, as standard values, the
 //! modes the first frame does not need before its first command (whose
@@ -7,7 +7,7 @@
 //! off); `romacs-defaults-mode' off
 //! gives every option GNU's standard value back but one the init set
 //! itself; -Q never turns them on. Unsaved buffers are checkpointed when
-//! idle instead of auto-saved (lisp/session/romacs-checkpoint.el): no
+//! idle instead of auto-saved (lisp/romacs/session/restart/romacs-checkpoint.el): no
 //! `#NAME#` file and no auto-save directory, until a buffer turns
 //! `auto-save-mode' on.
 #[path = "support/output.rs"]

@@ -13,7 +13,7 @@ fn gnu_batch() -> Vm {
     vm.set_frame_geometry(80, 25, 1, 1).unwrap();
     vm.set_load_path(&load_path(&root.join("lisp"))).unwrap();
     vm.install_lisp_prelude().unwrap();
-    vm.load_file(&root.join("lisp/session/romacs-loadup-bootstrap.el")).unwrap();
+    vm.load_file(&root.join("lisp/romacs/session/romacs-loadup-bootstrap.el")).unwrap();
     vm
 }
 
@@ -24,7 +24,8 @@ fn load_path(lisp: &Path) -> Vec<PathBuf> {
     let layout: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(lisp.join("bundled.json")).unwrap()).unwrap();
     let names_of = |key: &str| layout[key].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let packages = layout["packages"].as_str().unwrap().to_owned();
-    let own: Vec<String> = names_of("directories").into_iter().chain(names_of("off_path")).chain([packages.clone()]).collect();
+    let own: Vec<String> = names_of("directories").into_iter().chain(names_of("off_path")).chain([packages.clone()])
+        .filter_map(|d| d.split('/').find(|part| !part.is_empty()).map(str::to_owned)).collect();
     let subdirs = |dir: &Path| {
         let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
             .filter(|entry| entry.path().is_dir()).filter_map(|entry| entry.file_name().into_string().ok()).collect();

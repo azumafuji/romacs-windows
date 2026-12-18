@@ -265,9 +265,11 @@ fn a_click_finds_the_headers_string() {
 /// `id' finds them.
 fn romacs_headers() -> Vm {
     let mut vm = gnu_session();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/ui");
-    eval(&mut vm, &format!("(setq load-path (cons {:?} load-path))", root.to_str().unwrap()));
-    for file in ["romacs-layer.el", "romacs-chrome.el", "romacs-icons.el", "romacs-theme.el", "romacs-pane-header.el"] {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/romacs/ui");
+    for dir in [root.clone(), root.join("icons"), root.join("themes")] {
+        eval(&mut vm, &format!("(setq load-path (cons {:?} load-path))", dir.to_str().unwrap()));
+    }
+    for file in ["romacs-layer.el", "romacs-chrome.el", "icons/romacs-icons.el", "themes/romacs-theme.el", "romacs-pane-header.el"] {
         vm.load_file(&root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     }
     eval(&mut vm, "(progn (setq romacs-icons--font t romacs-pane-gap 0) (romacs-pane-header-mode 1))");

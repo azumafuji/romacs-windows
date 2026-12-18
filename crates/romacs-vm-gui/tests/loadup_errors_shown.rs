@@ -10,9 +10,9 @@ use std::process::Command;
 /// A file the bootstrap loads through a load site of its own.
 const SITE: &str = "lisp/frame.el";
 /// A file the bootstrap loads from inside one of its forms, after `simple`.
-const FOLLOWED: &str = "lisp/completion/romacs-commands.el";
+const FOLLOWED: &str = "lisp/romacs/completion/romacs-commands.el";
 /// The bootstrap the chain drives.
-const BOOTSTRAP: &str = "lisp/session/romacs-loadup-bootstrap.el";
+const BOOTSTRAP: &str = "lisp/romacs/session/romacs-loadup-bootstrap.el";
 
 /// The Lisp and data of this checkout, copied (reflinked where the file
 /// system can) into ROOT/tree, by its true name.
@@ -139,7 +139,7 @@ fn the_error_that_escaped_is_said_not_one_caught_before_it() {
     let root = std::env::temp_dir().join(format!("romacs-loadup-errors-caught-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let tree = tree_copy(&root);
-    let dependency = tree.join("lisp/completion/romacs-planted-dependency.el");
+    let dependency = tree.join("lisp/romacs/completion/romacs-planted-dependency.el");
     std::fs::write(&dependency, "(error \"the caught failure\")\n").unwrap();
     plant(&tree.join(FOLLOWED), &format!("\n(condition-case nil (load {:?} nil t) (error nil))\n\
                                          (error \"the escaped failure\")\n", dependency.to_str().unwrap()));
@@ -162,7 +162,7 @@ fn an_isolate_worker_restored_from_a_world_says_its_noted_errors() {
     let _ = std::fs::remove_dir_all(&root);
     let tree = tree_copy(&root);
     // Romacs's Lisp of the GUI's world, loaded after the chain.
-    let file = tree.join("lisp/ui/romacs-popup.el");
+    let file = tree.join("lisp/romacs/ui/romacs-popup.el");
     plant(&file, "\n(error \"planted on purpose\")\n");
     let store = root.join("worlds");
     let store = store.to_str().unwrap();

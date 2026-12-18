@@ -233,7 +233,7 @@ the selected window's buffer.
 
 ** =romacs-surface-view-mode=
 
-A major mode (lisp/graphics/romacs-surface.el), from =special-mode=, for
+A major mode (lisp/romacs/graphics/romacs-surface.el), from =special-mode=, for
 a buffer that is a surface: no cursor, fringes, scroll bars or line
 numbers, lines truncated and never scrolled sideways.  Derive a game's
 or a player's mode from it.  A press of the first button only selects

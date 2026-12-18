@@ -159,7 +159,7 @@ the first few."
 with find them."
   (let ((api '(romacs-agent-list romacs-agent-find romacs-agent-info romacs-agent-parent)))
     (dolist (function api)
-      (should (string-match-p "lisp/agents/romacs-agent-api\\.el" (romacs-dev-guide (symbol-name function)))))
+      (should (string-match-p "lisp/romacs/agents/romacs-agent-api\\.el" (romacs-dev-guide (symbol-name function)))))
     (should (string-match-p "romacs-agent-info" (romacs-dev-guide-search "native id" nil api)))
     (should (string-match-p "romacs-agent-find" (romacs-dev-guide-search "session title prefix" nil api)))))
 

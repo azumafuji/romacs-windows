@@ -395,7 +395,7 @@ impl romacs_vm::LayoutHost for Cells {
     }
 }
 
-/// While a visit's first parse runs on its thread (lisp/romacs-treesit.el),
+/// While a visit's first parse runs on its thread (lisp/romacs/editing/treesit/romacs-treesit.el),
 /// a frame leaves the tree alone: `treesit--pre-redisplay` would wait for the
 /// parse, and the window shows its text plain meanwhile. The first frame after
 /// the parse lands runs it, and marks the whole text for its faces. The parse

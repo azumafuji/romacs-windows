@@ -1,4 +1,4 @@
-//! lisp/session/romacs-usage-log.el's ERT tests (fixtures/usage-log-test.el) in
+//! lisp/romacs/session/romacs-usage-log.el's ERT tests (fixtures/usage-log-test.el) in
 //! Romacs's `--batch` session and in pinned GNU's: the library is GNU Lisp
 //! on GNU's API, so both run every test and pass it.
 #[path = "support/installed.rs"]
@@ -8,7 +8,7 @@ use std::process::Command;
 fn run(binary: &str, dir: &std::path::Path) -> (Option<i32>, String) {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let output = Command::new(binary)
-        .args(["-Q", "--batch", "-l", &format!("{root}/lisp/session/romacs-usage-log.el"),
+        .args(["-Q", "--batch", "-l", &format!("{root}/lisp/romacs/session/romacs-usage-log.el"),
                "-l", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/usage-log-test.el"),
                "-f", "ert-run-tests-batch-and-exit"])
         .current_dir(dir).env("HOME", dir).env("TMPDIR", dir).env("XDG_CACHE_HOME", dir.join("cache"))

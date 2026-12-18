@@ -1,5 +1,5 @@
 //! Background compiles of compiled Lisp (`crate::compiled_lisp`), the
-//! switch lisp/session/romacs-precompile.el turns, and what the loads of
+//! switch lisp/romacs/session/romacs-precompile.el turns, and what the loads of
 //! compiled Lisp took. Not in GNU, whose `.elc` files an installation
 //! compiles ahead (ledger/divergences VM2-LOADPRECOMPILE).
 use super::{Leaf, Value};

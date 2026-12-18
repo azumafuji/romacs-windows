@@ -106,7 +106,7 @@ impl Leaf<'_> {
     /// with `coding-category-list` updated as coding.c updates it.  It
     /// gives back an order `coding-category-list` recorded, which
     /// `set-coding-system-priority` cannot for a category with no coding
-    /// system set up (startup's locale replay, lisp/session/romacs-loadup-bootstrap.el).
+    /// system set up (startup's locale replay, lisp/romacs/session/romacs-loadup-bootstrap.el).
     pub(crate) fn set_coding_category_order(&mut self, categories: &[Value]) -> Out {
         self.coding_init()?;
         let priorities = self.coding_category_state(PRIORITIES);

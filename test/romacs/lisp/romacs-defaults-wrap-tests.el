@@ -1,7 +1,7 @@
 ;;; romacs-defaults-wrap-tests.el --- Long lines wrap at words by default -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
-;; `romacs-defaults-mode' (lisp/session/romacs-defaults.el) wraps long
+;; `romacs-defaults-mode' (lisp/romacs/session/romacs-defaults.el) wraps long
 ;; lines at words in every buffer, while tables and lists keep truncating
 ;; (ledger/divergences VM2-WRAP-DEFAULT).
 (require 'ert)

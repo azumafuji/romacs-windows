@@ -73,16 +73,37 @@ before a form that does not read."
       (file-relative-name file root)
     (and (string-match "/\\(lisp/.*\\)\\'" file) (match-string 1 file))))
 
+(defun romacs-lint-modules--dir-parts (dir)
+  "Path components of directory DIR, dropping empty segments."
+  (and dir (split-string dir "/" t)))
+
+(defun romacs-lint-modules--under-dir-p (file-dir dir)
+  "Non-nil when FILE-DIR parts lie in or under directory DIR."
+  (let ((prefix (romacs-lint-modules--dir-parts dir)))
+    (and prefix
+         (>= (length file-dir) (length prefix))
+         (equal (cl-subseq file-dir 0 (length prefix)) prefix))))
+
+(defun romacs-lint-modules--exact-directory-p (relative directories)
+  "Non-nil when RELATIVE (under `lisp/') sits directly in one of DIRECTORIES."
+  (let ((file-dir (butlast (cdr (split-string relative "/")))))
+    (cl-some (lambda (dir) (equal file-dir (romacs-lint-modules--dir-parts dir))) directories)))
+
+(defun romacs-lint-modules--in-directories-p (relative directories)
+  "Non-nil when RELATIVE (under `lisp/') lies in or under one of DIRECTORIES."
+  (let ((file-dir (butlast (cdr (split-string relative "/")))))
+    (cl-some (lambda (dir) (romacs-lint-modules--under-dir-p file-dir dir)) directories)))
+
 (defun romacs-lint-modules--own-p (relative layout)
   "Non-nil when RELATIVE, a path from the tree's root, is Romacs's own Lisp
 by LAYOUT, the tree's lisp/bundled.json (see `romacs-lint-modules-own-file-p')."
   (and relative layout (string-prefix-p "lisp/" relative)
-       (let ((top (cadr (split-string relative "/"))))
-         (and (not (member relative (alist-get 'files layout)))
-              (not (equal top (alist-get 'packages layout)))
-              (or (member relative (alist-get 'owned layout))
-                  (member top (append (alist-get 'directories layout) (alist-get 'off_path layout)))
-                  (string-prefix-p "romacs-" (file-name-nondirectory relative)))))))
+       (not (member relative (alist-get 'files layout)))
+       (not (romacs-lint-modules--in-directories-p relative (list (alist-get 'packages layout))))
+       (or (member relative (alist-get 'owned layout))
+           (romacs-lint-modules--exact-directory-p relative (alist-get 'directories layout))
+           (romacs-lint-modules--in-directories-p relative (alist-get 'off_path layout))
+           (string-prefix-p "romacs-" (file-name-nondirectory relative)))))
 
 (defun romacs-lint-modules-own-file-p (file root)
   "Non-nil when FILE is Romacs's own Lisp, which documents every public
@@ -95,17 +116,20 @@ FILE may be a base's copy outside ROOT, at its path under a lisp/."
                               (romacs-lint-modules--layout root)))
 
 (defun romacs-lint-modules--subsystem (relative)
-  "The subsystem of own file RELATIVE: the directory under lisp/ it is
-in, `lisp' for a file directly there."
+  "The subsystem of own file RELATIVE: the domain under `lisp/romacs/' for
+standalone Romacs subsystems, else the directory under `lisp/' it is in,
+or `lisp' for a file directly there."
   (let ((parts (split-string relative "/")))
-    (if (cddr parts) (cadr parts) "lisp")))
+    (cond ((and (equal (cadr parts) "romacs") (cdddr parts)) (caddr parts))
+          ((cddr parts) (cadr parts))
+          (t "lisp"))))
 
 (defun romacs-lint-modules--namespaces (relative layout)
   "The name prefixes own file RELATIVE owns: `romacs', and for explicit
 owners and subsystem files in LAYOUT the first word of the file name."
   (delete-dups
    (cons "romacs" (and (or (member relative (alist-get 'owned layout))
-                           (member (romacs-lint-modules--subsystem relative) (alist-get 'directories layout)))
+                           (romacs-lint-modules--exact-directory-p relative (alist-get 'directories layout)))
                        (list (car (split-string (file-name-base relative) "-")))))))
 
 (defun romacs-lint-modules--owns-p (name namespaces)

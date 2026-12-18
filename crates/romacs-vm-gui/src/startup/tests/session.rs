@@ -132,7 +132,7 @@ fn a_boot_under_home_keeps_nothing_of_the_builders_session() {
 }
 
 /// `--loadup` on this tree: it runs the batch package runner's chain,
-/// every load site of lisp/session/romacs-loadup-bootstrap.el in order and each
+/// every load site of lisp/romacs/session/romacs-loadup-bootstrap.el in order and each
 /// complete, then the interactive session; the window keeps a mode line
 /// and a cursor, and GNU's commands run the journey keys.
 #[test]

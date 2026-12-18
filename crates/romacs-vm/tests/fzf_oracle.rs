@@ -1,4 +1,4 @@
-//! lisp/completion/romacs-fzf.el's completion semantics against pinned GNU.  GNU has
+//! lisp/romacs/completion/romacs-fzf.el's completion semantics against pinned GNU.  GNU has
 //! no fzf style, so each case is answered there by GNU's own machinery:
 //! a single fuzzy term by GNU's `flex' style, which matches the same
 //! subsequences, and an extended query by its terms' meaning over the
@@ -195,7 +195,7 @@ fn run_gnu(binary: &str, program: &str) -> String {
 
 fn run_romacs(program: String) -> String {
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
-        let mut vm = gnu_lisp(&["lisp/completion/romacs-fzf.el"]);
+        let mut vm = gnu_lisp(&["lisp/romacs/completion/romacs-fzf.el"]);
         eval_printed(&mut vm, &program)
     }).unwrap().join().unwrap().unwrap()
 }

@@ -8,7 +8,7 @@
 ;; header block with ref chips, section headings with diffstat totals,
 ;; log-style commit and stash rows, and worktree rows.  Faces inherit
 ;; theme faces and icons flow through `romacs-icon' on the `vc' surface;
-;; chips, their fitting and the rule under the header are lisp/ui/romacs-ui.el's.
+;; chips, their fitting and the rule under the header are lisp/romacs/ui/romacs-ui.el's.
 
 ;;; Code:
 

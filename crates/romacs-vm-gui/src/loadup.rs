@@ -30,7 +30,7 @@
 //! 3. **The drive ends at `(eval top-level t)`; its `subdirs.el` step is
 //!    done in Rust.** loadup.el's last form calls `normal-top-level`
 //!    (startup.el), which starts the session: the session's own startup
-//!    (lisp/session/romacs-gui-loadup.el) takes those steps, so the drive
+//!    (lisp/romacs/session/romacs-gui-loadup.el) takes those steps, so the drive
 //!    does not evaluate the form, and the built world holds the runtime
 //!    alone, nothing of a session's HOME or command line. Of
 //!    `normal-top-level` it keeps one step: loading `subdirs.el` from each
@@ -221,7 +221,7 @@ pub fn installed_load_path(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(path.into_iter().map(PathBuf::from).collect())
 }
 
-/// Run `bootstrap` (lisp/session/romacs-loadup-bootstrap.el, the chain the batch
+/// Run `bootstrap` (lisp/romacs/session/romacs-loadup-bootstrap.el, the chain the batch
 /// package runner preloads) on `load_path`, as that runner does: the path is
 /// already GNU's installed one, so the drive adds no subdirs step and no
 /// adaptation of its own; the file's adaptations are its forms. Deviation 1

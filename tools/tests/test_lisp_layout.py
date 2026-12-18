@@ -30,36 +30,36 @@ DERIVED_LISP = {
     'lisp/emacs-lisp/romacs-ert-batch.el': (
         ((';; Copyright (C) 2007-2026 Free Software Foundation, Inc.', 'lisp/emacs-lisp/ert.el'),),
         ('Adapted from GNU ert.el',)),
-    'lisp/ui/romacs-frame.el': (
+    'lisp/romacs/compat/romacs-frame.el': (
         ((';; Copyright (C) 1993-1994, 1996-1997, 2000-2026 Free Software\n;; Foundation, Inc.', 'lisp/frame.el'),
          (';; Copyright (C) 1992-2026 Free Software Foundation, Inc.', 'lisp/faces.el')),
         ('Adapted from GNU frame.el',)),
-    'lisp/ui/romacs-custom.el': (
+    'lisp/romacs/ui/themes/romacs-custom.el': (
         ((';; Copyright (C) 1996-1997, 1999, 2001-2026 Free Software Foundation,', 'lisp/custom.el'),),
         ('Adapted from GNU custom.el',)),
-    'lisp/completion/romacs-commands.el': (
+    'lisp/romacs/completion/romacs-commands.el': (
         ((';; Copyright (C) 1985-1987, 1993-2026 Free Software Foundation, Inc.', 'lisp/simple.el'),),
         ('Adapted from GNU simple.el',)),
-    'lisp/completion/romacs-help-completion.el': (
+    'lisp/romacs/completion/romacs-help-completion.el': (
         ((';; Copyright (C) 1985-1986, 1993-1994, 1998-2026 Free Software\n;; Foundation, Inc.', 'lisp/help-fns.el'),),
         ('Adapted from GNU help-fns.el',)),
-    'lisp/romacs-keymap.el': (
+    'lisp/romacs/compat/romacs-keymap.el': (
         ((';; Copyright (C) 1985-1989, 1993-1997, 1999-2026 Free Software Foundation,', None),),
         ('Adapted from GNU src/keyboard.c',)),
     'lisp/international/romacs-unidata.el': (
         ((';; Copyright (C) 2008-2026 Free Software Foundation, Inc.', None),),
         ('National Institute of Advanced Industrial Science and Technology (AIST)',
          'Adapted from GNU admin/unidata/unidata-gen.el')),
-    'lisp/completion/romacs-orderless.el': (
+    'lisp/romacs/completion/romacs-orderless.el': (
         ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
         ('derived from orderless.el by', 'orderless commit e271a8e')),
-    'lisp/completion/romacs-complete.el': VERTICO_SOURCE,
-    'lisp/completion/romacs-complete-state.el': VERTICO_SOURCE,
-    'lisp/completion/romacs-complete-panel.el': VERTICO_SOURCE,
-    'lisp/ui/romacs-theme.el': (
+    'lisp/romacs/completion/romacs-complete.el': VERTICO_SOURCE,
+    'lisp/romacs/completion/romacs-complete-state.el': VERTICO_SOURCE,
+    'lisp/romacs/completion/romacs-complete-panel.el': VERTICO_SOURCE,
+    'lisp/romacs/ui/themes/romacs-theme.el': (
         ((';; Portions Copyright (C) 2010-2026 Free Software Foundation, Inc., from\n;; GNU Emacs lisp/color.el', None),),
         ()),
-    'lisp/ui/romacs-theme-modus.el': (
+    'lisp/romacs/ui/themes/romacs-theme-modus.el': (
         ((';; Copyright (C) 2019-2026  Free Software Foundation, Inc.', None),),
         (';; Adapted from modus-themes.el 5.3.0 by Protesilaos Stavrou',)),
 }
@@ -80,7 +80,7 @@ class LispLayoutTests(unittest.TestCase):
             if not lisp.own(layout, path.relative_to(ROOT)):
                 continue
             # A subsystem owns all its subdirectories, as in romacs-lint-modules.
-            subsystem = path.parent.relative_to(ROOT).parts[:2]
+            subsystem = lisp_layout.subsystem(path.relative_to(ROOT))
             for form in lisp.definitions(lisp.read(lisp.read_file(path))):
                 if lisp.head(form) not in ('defun', 'cl-defun', 'defsubst') or '--' not in lisp.name_of(form):
                     continue
@@ -97,10 +97,44 @@ class LispLayoutTests(unittest.TestCase):
 
     def test_runtime_roots_are_explicit(self):
         layout = lisp_layout.layout(ROOT)
-        for name in ('lisp', 'lisp/vm', 'lisp/' + layout['packages'], *('lisp/' + d for d in layout['directories'])):
+        for name in ('lisp', 'lisp/romacs', 'lisp/vm', 'lisp/' + layout['packages'],
+                     *('lisp/' + d for d in layout['directories'])):
             self.assertTrue((ROOT / name).is_dir(), f'MISSING_LISP_ROOT: {name}')
-        for name in ('lisp/gnu', 'lisp/romacs', 'gnu-lisp', 'rlisp', 'lisp-bundled', 'vendor-lisp'):
+        retired = ('lisp/gnu', 'lisp/agents', 'lisp/browser', 'lisp/completion', 'lisp/documents',
+                   'lisp/graphics', 'lisp/lean', 'lisp/remote', 'lisp/session', 'lisp/terminal', 'lisp/ui',
+                   'gnu-lisp', 'rlisp', 'lisp-bundled', 'vendor-lisp')
+        for name in retired:
             self.assertFalse((ROOT / name).exists(), f'RETIRED_LISP_ROOT: {name}')
+
+    def test_no_loose_root_romacs_files_or_unlisted_romacs_dirs(self):
+        layout = lisp_layout.layout(ROOT)
+        loose_root = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / 'lisp').glob('romacs-*.el'))
+        self.assertEqual(loose_root, [], f'LOOSE_ROOT_ROMACS_LISP: {loose_root}')
+        loose_romacs = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / 'lisp/romacs').glob('*.el'))
+        self.assertEqual(loose_romacs, [], f'LOOSE_LISP_ROMACS_FILE: {loose_romacs}')
+        listed = set(layout['directories'])
+        actual = sorted({p.parent.relative_to(ROOT / 'lisp').as_posix()
+                         for p in (ROOT / 'lisp/romacs').rglob('*.el')})
+        self.assertEqual(set(actual), listed, f'UNLISTED_OR_EMPTY_ROMACS_DIRS: actual={actual} listed={sorted(listed)}')
+
+    def test_nested_layout_semantics_and_missing_or_foreign_paths(self):
+        self.assertEqual(lisp_layout.own_directories(ROOT), frozenset({'romacs', 'vm', 'packages'}))
+        self.assertTrue(lisp_layout.is_gnu_directory(ROOT, ROOT / 'lisp/emacs-lisp'))
+        self.assertFalse(lisp_layout.is_gnu_directory(ROOT, ROOT / 'lisp/romacs'))
+        self.assertEqual(lisp_layout.subsystem('lisp/romacs/ui/themes/romacs-theme.el'), 'ui')
+        self.assertEqual(lisp_layout.subsystem('lisp/romacs/agents/chat/romacs-agent-diff.el'), 'agents')
+        self.assertEqual(lisp_layout.subsystem('lisp/org/romacs-org-motion.el'), 'org')
+        self.assertEqual(lisp_layout.subsystem('lisp/romacs/loose.el'), 'romacs')
+        self.assertTrue(lisp_layout.is_scanned(ROOT, ROOT / 'lisp/romacs/ui/themes/romacs-theme.el'))
+        self.assertFalse(lisp_layout.is_scanned(ROOT, ROOT / 'lisp/romacs/unlisted/romacs-stray.el'))
+        self.assertFalse(lisp_layout.is_scanned(ROOT, ROOT / 'lisp/romacs/loose.el'))
+        self.assertFalse(lisp_layout.is_scanned(ROOT, ROOT / 'crates/foreign/romacs-x.el'))
+        from unittest.mock import patch
+        for fn in (lisp_layout.scanned_files, lisp_layout.census_files):
+            with patch.object(lisp_layout, 'layout', wraps=lisp_layout.layout) as spy:
+                found = fn(ROOT)
+                self.assertGreater(len(found), 100)
+                self.assertEqual(spy.call_count, 1, f'{fn.__name__} must read bundled.json once')
 
     def test_explicit_owners_keep_loaddefs_autoloads(self):
         layout = lisp_layout.layout(ROOT)
@@ -127,8 +161,8 @@ class LispLayoutTests(unittest.TestCase):
             self.assertFalse((ROOT / 'crates/romacs-vm/src/prims' / f'{name}.el').exists(), name)
 
     def test_development_consumers_name_no_retired_tree(self):
-        # One tree: lisp/gnu and lisp/romacs are gone.
-        stale = re.compile(r'''(?:\}/lisp|\$(?:root|ROOT)/lisp|(?:ROOT|root)\s*/\s*['"]lisp)/(?:gnu|romacs)(?![\w-])''')
+        # One tree: lisp/gnu is gone.
+        stale = re.compile(r'''(?:\}/lisp|\$(?:root|ROOT)/lisp|(?:ROOT|root)\s*/\s*['"]lisp)/gnu(?![\w-])''')
         for directory in ('tools', 'crates', 'test/gnu/tests'):
             for parent, children, files in os.walk(ROOT / directory):
                 children[:] = [name for name in children if name not in ('target', '__pycache__')]

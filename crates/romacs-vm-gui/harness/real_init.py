@@ -113,7 +113,7 @@ def gnu_settings():
     GNU's init, as the parity harnesses' GNU takes them."""
     return ('(menu-bar-mode -1) (tool-bar-mode -1) (scroll-bar-mode -1)\n'
             '(setq scroll-conservatively 101)\n'
-            f'(load {lisp_string(str(ROOT / "lisp/completion/romacs-completion-defaults.el"))} nil t)\n'
+            f'(load {lisp_string(str(ROOT / "lisp/romacs/completion/romacs-completion-defaults.el"))} nil t)\n'
             + GNU_COMPLETION_STYLES)
 
 
@@ -143,8 +143,8 @@ def init_source(engine, lisp, port_file, token, profile, config):
 {f"(setq load-path (cons {lisp_string(str(lisp))} load-path))" if real else ""}
 {setup}(setq inhibit-startup-screen t)
 {blocks}
-(load {lisp_string(str(ROOT / 'lisp/agents/romacs-mcp.el'))} nil t)
-(load {lisp_string(str(ROOT / 'lisp/agents/romacs-mcp-session.el'))} nil t)
+(load {lisp_string(str(ROOT / 'lisp/romacs/agents/romacs-mcp.el'))} nil t)
+(load {lisp_string(str(ROOT / 'lisp/romacs/agents/romacs-mcp-session.el'))} nil t)
 (romacs-mcp-enable-session-tools)
 (cd "~/")
 ;; The endpoint starts here, not from `emacs-startup-hook': a session whose

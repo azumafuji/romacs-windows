@@ -4,7 +4,7 @@
 
 ;;; Commentary:
 
-;; lisp/lean/: where a Lean project is and which toolchain serves it (elan
+;; lisp/romacs/lean/: where a Lean project is and which toolchain serves it (elan
 ;; stubbed by its parsed state), what an agent session in one gets, how a
 ;; Lean buffer reads (comments, colours, indentation, the input method),
 ;; and the goal window's text.  The last test drives a real Lean server,

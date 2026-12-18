@@ -5,7 +5,7 @@ Keep the upstream license and attribution with each import. Record the
 revision and any local changes in the package's `VENDOR` file.
 
 Evil and goto-chg ship together for the Vim and hybrid editing styles.
-Keep Romacs's style selection and leader maps in `lisp/session/` so that
+Keep Romacs's style selection and leader maps in `lisp/romacs/evil/` so that
 the packages can be updated directly from upstream.
 
 ## Temporary Lisp dependencies

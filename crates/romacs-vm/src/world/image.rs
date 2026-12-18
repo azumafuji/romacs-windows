@@ -79,7 +79,7 @@ impl Vm {
             ("reads", self.reads.idle()), // no key read in progress (command_loop)
             ("ui_key", self.ui.detached()),
             // Restored as the renderer's default, which the options in the
-            // image must then also hold (lisp/ui/romacs-effects.el).
+            // image must then also hold (lisp/romacs/ui/romacs-effects.el).
             ("visual", *self.ui.visual == romacs_display_protocol::VisualConfig::default()),
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),

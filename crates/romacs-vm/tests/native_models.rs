@@ -1,4 +1,4 @@
-//! Native models (lisp/graphics/romacs-model.el, `src/display_host/models.rs`): the primitives
+//! Native models (lisp/romacs/graphics/romacs-model.el, `src/display_host/models.rs`): the primitives
 //! check Lisp's arguments and send the display exactly the protocol values,
 //! a `(surface :id ...)` display spec lays out as a surface glyph only while
 //! its surface lives, and the renderer's events reach Lisp as the special

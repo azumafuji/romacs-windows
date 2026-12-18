@@ -98,12 +98,14 @@ pub fn world_preloads(preload: &[PathBuf]) -> usize {
     preload.iter().take_while(|p| p.starts_with(root)).count()
 }
 
-/// The tree the world's preloads are in: the runtime root of the bootstrap
-/// preload, `<root>/lisp/session/romacs-loadup-bootstrap.el`.
+/// The tree the world's preloads are in: the runtime root holding `lisp/`
+/// above the bootstrap preload (`<root>/lisp/.../romacs-loadup-bootstrap.el`).
 fn world_root(preload: &[PathBuf]) -> Option<&Path> {
-    preload.first()
-        .filter(|p| p.file_name().is_some_and(|n| n == "romacs-loadup-bootstrap.el"))
-        .and_then(|p| p.parent()?.parent()?.parent())
+    let bootstrap = preload.first()
+        .filter(|p| p.file_name().is_some_and(|n| n == "romacs-loadup-bootstrap.el"))?;
+    bootstrap.ancestors().skip(1)
+        .find(|dir| dir.file_name().is_some_and(|n| n == "lisp"))
+        .and_then(Path::parent)
 }
 
 /// The load path the world is built with and keyed on: the run's entries in
@@ -260,22 +262,26 @@ mod tests {
     #[test]
     fn the_world_holds_the_bootstrap_and_its_tree() {
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let tree = paths(&["/r/lisp/session/romacs-loadup-bootstrap.el", "/r/lisp/help-fns.el", "/r/lisp/emacs-lisp/romacs-cl-print.el", "/case/setup.el", "/r/lisp/session/x.el"]);
+        let tree = paths(&["/r/lisp/romacs/session/romacs-loadup-bootstrap.el", "/r/lisp/help-fns.el", "/r/lisp/emacs-lisp/romacs-cl-print.el", "/case/setup.el", "/r/lisp/romacs/session/x.el"]);
         assert_eq!(world_preloads(&tree), 3);
-        assert_eq!(world_preloads(&paths(&["/r/lisp/session/x.el"])), 0);
+        assert_eq!(world_preloads(&paths(&["/r/lisp/romacs/session/x.el"])), 0);
         assert_eq!(world_preloads(&[]), 0);
+        // Any depth under lisp/ resolves to the tree root above lisp/.
+        let deep = paths(&["/r/lisp/romacs/session/nested/romacs-loadup-bootstrap.el", "/r/lisp/simple.el"]);
+        assert_eq!(world_preloads(&deep), 2);
+        assert_eq!(world_root(&paths(&["/r/no-lisp-ancestor/romacs-loadup-bootstrap.el"])), None);
     }
 
     #[test]
     fn the_world_keys_on_its_trees_load_path_only_before_the_runs_own() {
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let preload = paths(&["/r/lisp/session/romacs-loadup-bootstrap.el"]);
+        let preload = paths(&["/r/lisp/romacs/session/romacs-loadup-bootstrap.el"]);
         // run.py's layout: the tree's entries, then the test's directory.
-        assert_eq!(world_load_path(&paths(&["/r/lisp", "/r/lisp/session", "/t/run-1"]), &preload), paths(&["/r/lisp", "/r/lisp/session"]));
+        assert_eq!(world_load_path(&paths(&["/r/lisp", "/r/lisp/romacs/session", "/t/run-1"]), &preload), paths(&["/r/lisp", "/r/lisp/romacs/session"]));
         // Another layout keys on the whole path, whose order a restore keeps.
-        let before = paths(&["/t/run-1", "/r/lisp", "/r/lisp/session"]);
+        let before = paths(&["/t/run-1", "/r/lisp", "/r/lisp/romacs/session"]);
         assert_eq!(world_load_path(&before, &preload), before);
-        let between = paths(&["/r/lisp", "/t/run-1", "/r/lisp/session"]);
+        let between = paths(&["/r/lisp", "/t/run-1", "/r/lisp/romacs/session"]);
         assert_eq!(world_load_path(&between, &preload), between);
         // A tree entry given twice: where the run's own go is unclear.
         let twice = paths(&["/r/a", "/r/b", "/r/a", "/t/run-1"]);

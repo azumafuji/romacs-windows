@@ -160,7 +160,7 @@ class Select(unittest.TestCase):
 
     def test_display_and_render_stages_are_selected_together(self):
         stages = {'display_stages', 'render_stages'}
-        for path in ('lisp/agents/romacs-agent-chat.el', 'lisp/ui/romacs-list.el',
+        for path in ('lisp/romacs/agents/romacs-agent-chat.el', 'lisp/romacs/ui/romacs-list.el',
                      'crates/romacs-display-runtime/src/lib.rs', 'Cargo.lock',
                      'crates/romacs-vm-gui/harness/display_stages_live.py',
                      'crates/romacs-vm-gui/harness/render_stages_live.py'):
@@ -290,21 +290,21 @@ class Select(unittest.TestCase):
                 self.assertNotIn(install, self.select(path)['leave'])
         self.assertEqual(self.select('crates/romacs-vm/src/compiled_lisp/tree.rs')['leave'], [])
         self.assertEqual(self.select('lisp/emacs-lisp/macroexp.el')['leave'], [install])
-        self.assertEqual(self.select('lisp/session/x.el', 'Cargo.lock')['leave'], [], 'everything runs it')
+        self.assertEqual(self.select('lisp/romacs/session/x.el', 'Cargo.lock')['leave'], [], 'everything runs it')
         # The paths are read once: a generator of them gates as a list does.
-        once = impact.select((p for p in ['lisp/session/x.el', 'crates/romacs-vm/src/request_code.rs']), self.root, self.metadata)
+        once = impact.select((p for p in ['lisp/romacs/session/x.el', 'crates/romacs-vm/src/request_code.rs']), self.root, self.metadata)
         self.assertEqual(once['leave'], [install])
-        self.assertEqual(impact.select((p for p in ['lisp/session/x.el']), self.root, self.metadata)['leave'], [install, gated])
+        self.assertEqual(impact.select((p for p in ['lisp/romacs/session/x.el']), self.root, self.metadata)['leave'], [install, gated])
 
     def test_a_rule_adds_its_harness(self):
         self.assertIn('agent', self.select('crates/romacs-vm-gui/harness/agent_live.py')['harnesses'])
         self.assertIn('startup_failed', self.select('crates/romacs-vm-gui/src/loading.rs')['harnesses'])
         self.assertIn('startup_failed', self.select('crates/romacs-vm-gui/harness/exit_live.py')['harnesses'])
         self.assertNotIn('startup_failed', self.select('crates/romacs-vm-gui/src/fonts.rs')['harnesses'])
-        self.assertIn('live_update', self.select('lisp/session/romacs-live.el')['harnesses'])
+        self.assertIn('live_update', self.select('lisp/romacs/session/live/romacs-live.el')['harnesses'])
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
-        self.assertIn('agent', self.select('lisp/agents/service/romacs-agent-service-peer.el')['harnesses'])
-        self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
+        self.assertIn('agent', self.select('lisp/romacs/agents/service/romacs-agent-service-peer.el')['harnesses'])
+        self.assertIn('agent', self.select('lisp/romacs/ui/romacs-list.el')['harnesses'])
         headless = self.select('tools/lib/headless.py')
         self.assertFalse(headless['everything'])
         self.assertIn('agent', headless['harnesses'])
@@ -406,7 +406,7 @@ class Select(unittest.TestCase):
         self.assertEqual(runs['romacs-vm-gui'], both)
 
     def test_landing_everything_keeps_the_original_answer(self):
-        paths = ('Cargo.toml', 'lisp/ui/romacs-list.el')
+        paths = ('Cargo.toml', 'lisp/romacs/ui/romacs-list.el')
         found = self.select(*paths, landing=True)
         self.assertTrue(found['everything'])
         self.assertEqual(found['reasons'], ['Cargo.toml'])

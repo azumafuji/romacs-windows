@@ -17098,7 +17098,7 @@ disabled.
 (push '(nadvice 1 0) package--builtin-versions)
 
 
-;;; Generated autoloads from ui/nerd-icons.el
+;;; Generated autoloads from romacs/ui/icons/nerd-icons.el
 
 (push '(nerd-icons 0 1 0) package--builtin-versions)
 

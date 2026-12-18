@@ -179,8 +179,8 @@ profiles give GNU the settings Romacs's `--loadup` makes by design, as the
 parity harnesses do, and Romacs GNU's completion: fido-vertical, not its
 own completion layer (`romacs-complete-mode`), which takes the root
 window's last line, and the completion styles without fzf.  Each engine serves
-`lisp/agents/romacs-mcp.el` with the session tools from
-`lisp/agents/romacs-mcp-session.el`.  The same Lisp runs in both engines, so both
+`lisp/romacs/agents/romacs-mcp.el` with the session tools from
+`lisp/romacs/agents/romacs-mcp-session.el`.  The same Lisp runs in both engines, so both
 expose the same tools with the same result shapes:
 
 * `romacs_send_keys`: `kbd` keys or literal text, fed through
@@ -665,7 +665,7 @@ python3 -B crates/romacs-vm-gui/harness/render_stages_live.py --binary BIN --out
 
 `agentbench/agentbench.py` gives one task set to three browser MCP servers
 and compares what an agent spends to solve each task: the Romacs
-`browser_*` tools (lisp/agents/tools/romacs-agent-browser.el), Playwright MCP
+`browser_*` tools (lisp/romacs/agents/tools/romacs-agent-browser.el), Playwright MCP
 and Chrome DevTools MCP.  Each task runs as its own `claude -p` session
 per arm, model and run: built-in tools off, `--strict-mcp-config` with that
 arm's server alone, no settings or CLAUDE.md, `--effort high` (recorded),

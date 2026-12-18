@@ -419,6 +419,27 @@ fn load_sites_agree_with_the_reader_on_loadup_el() {
 }
 
 #[test]
+fn gnu_subdirs_el_excludes_nested_romacs_top_directory() {
+    let root = std::env::temp_dir().join(format!("romacs-subdirs-nested-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let lisp = root.join("lisp");
+    for d in ["alpha", "emacs-lisp", "romacs/ui/themes", "romacs/agents/service", "vm", "packages/gnosis"] {
+        std::fs::create_dir_all(lisp.join(d)).unwrap();
+    }
+    std::fs::write(lisp.join("bundled.json"), r#"{
+        "directories": ["romacs/agents", "romacs/agents/service", "romacs/ui", "romacs/ui/themes"],
+        "off_path": ["vm"],
+        "packages": "packages"
+    }"#).unwrap();
+    let lisp = lisp.canonicalize().unwrap();
+    assert_eq!(gnu_subdirs_el(&lisp, &lisp), SubdirsEl::File {
+        list: "\"emacs-lisp\" \"alpha\" ".into(),
+        names: vec!["emacs-lisp".into(), "alpha".into()],
+    });
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn malformed_loadup_reports_the_scanner_position() {
     for (source, message) in [
         ("(progn\n (load file))", "loadup.el line 2: load site without a literal file name"),

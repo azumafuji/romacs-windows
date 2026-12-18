@@ -20,7 +20,7 @@
 //!
 //! The world ends after the chain and Romacs's definitions
 //! (`startup::install_session_definitions`), before the session's own
-//! startup steps (lisp/session/romacs-gui-loadup.el): those read and write the
+//! startup steps (lisp/romacs/session/romacs-gui-loadup.el): those read and write the
 //! delayed variables and the inputs of this process, which a world build
 //! does not capture, so a restored launch takes them itself. The user's
 //! init loads after it, its libraries from the compiled-Lisp store.
@@ -128,7 +128,7 @@ pub struct LaunchFont {
     pub points: u16,
 }
 
-/// The default face's font (lisp/session/romacs-startup.el), which a launch
+/// The default face's font (lisp/romacs/session/romacs-startup.el), which a launch
 /// font naming only a family or only a size keeps the rest of.
 const DEFAULT_FAMILY: &str = "Iosevka";
 const DEFAULT_POINTS: u16 = 14;
@@ -465,7 +465,7 @@ mod tests {
     }
 
     /// Without a launch font, the launch screen's font is the one the
-    /// session's default face realizes (lisp/session/romacs-startup.el).
+    /// session's default face realizes (lisp/romacs/session/romacs-startup.el).
     #[test]
     fn without_a_launch_font_the_screen_has_the_session_default_faces_font() {
         let mut vm = Vm::new();

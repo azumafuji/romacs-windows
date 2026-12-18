@@ -4,8 +4,10 @@
 
 (defun romacs-dired-tests--workspace (form)
   "Return the result of FORM in a fresh workspace."
-  (let ((host (expand-file-name invocation-name invocation-directory))
-        (lisp (file-name-directory (locate-library "romacs-dired.el" t))))
+  (let* ((host (expand-file-name invocation-name invocation-directory))
+         (dired (locate-library "romacs-dired.el" t))
+         (lisp (or (locate-dominating-file (file-name-directory dired) "bundled.json")
+                   (error "No bundled.json above %s" dired))))
     (with-temp-buffer
       (prin1 form (current-buffer))
       (should (zerop (call-process-region (point-min) (point-max) host

@@ -3,7 +3,7 @@
 
 ;;; Commentary:
 
-;; lisp/ui/romacs-ui.el's formatters and lisp/ui/romacs-ui-faces.el's
+;; lisp/romacs/ui/romacs-ui.el's formatters and lisp/romacs/ui/romacs-ui-faces.el's
 ;; theme derivation: GPU rule specs, pills, chips, fitting, key-value
 ;; blocks, headings, callouts, and contrast floors across themes.
 

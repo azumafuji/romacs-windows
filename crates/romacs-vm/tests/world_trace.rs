@@ -112,7 +112,7 @@ fn a_buffer_shown_in_the_recipe_reads_no_clock() {
 #[test]
 fn startup_reads_p_facts_and_only_the_bootstrap_switches() {
     let dir = scratch("startup");
-    let bootstrap = write(&dir.join("lisp/session/romacs-loadup-bootstrap.el"), "(unwind-protect\n    (progn (romacs--startup-phase t) (setq s1 (getenv-internal \"TMPDIR\")) (setq s2 (emacs-pid)))\n  (romacs--startup-phase nil))\n(setq s3 (getenv-internal \"TERM\"))\n(unwind-protect (romacs--startup-phase t) (romacs--startup-phase nil))\n");
+    let bootstrap = write(&dir.join("lisp/romacs/session/romacs-loadup-bootstrap.el"), "(unwind-protect\n    (progn (romacs--startup-phase t) (setq s1 (getenv-internal \"TMPDIR\")) (setq s2 (emacs-pid)))\n  (romacs--startup-phase nil))\n(setq s3 (getenv-internal \"TERM\"))\n(unwind-protect (romacs--startup-phase t) (romacs--startup-phase nil))\n");
     let other = write(&dir.join("other.el"), "(romacs--startup-phase t)\n(setq s4 (getenv-internal \"PATH\"))\n");
     let (_, trace) = build(&[bootstrap, other]);
     let allowed: Vec<_> = items(&trace, "records", "p-read").iter().map(|r| (r["what"].as_str().unwrap(), r["allowed"].as_str().unwrap())).collect();
@@ -150,7 +150,7 @@ fn a_reseed_form_reads_its_fact_and_tracks_its_variable() {
 #[test]
 fn reseed_forms_restate_their_gnu_sources() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bootstrap = std::fs::read_to_string(root.join("lisp/session/romacs-loadup-bootstrap.el")).unwrap();
+    let bootstrap = std::fs::read_to_string(root.join("lisp/romacs/session/romacs-loadup-bootstrap.el")).unwrap();
     for (file, source, restated) in [
         ("emacs-lisp/cl-extra.el", "(defvar cl--random-state (cl--make-random-state (cl--random-time)))",
          "(setq cl--random-state (cl--make-random-state (cl--random-time)))"),

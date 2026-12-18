@@ -36,6 +36,45 @@ fn run(scratch: &Path, store: &Path, dir: &str) -> (Value, bool, Output) {
     run_in(&root(), &[], scratch, store, dir)
 }
 
+fn bundled_directories(lisp: &Path) -> (Vec<String>, Vec<PathBuf>) {
+    let layout: Value = serde_json::from_str(&fs::read_to_string(lisp.join("bundled.json")).unwrap()).unwrap();
+    let names = |key: &str| -> Vec<String> {
+        layout[key].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect()
+    };
+    let dirs = names("directories");
+    let packages = layout["packages"].as_str().unwrap().to_owned();
+    let mut own: Vec<String> = dirs.iter().chain(&names("off_path")).chain(std::iter::once(&packages))
+        .filter_map(|d| d.split('/').find(|part| !part.is_empty()).map(str::to_owned)).collect();
+    own.sort();
+    own.dedup();
+    let paths = dirs.into_iter().map(|d| lisp.join(d)).filter(|p| p.is_dir()).collect();
+    (own, paths)
+}
+
+fn gnu_and_bundled_load_path(lisp: &Path) -> Vec<PathBuf> {
+    // GNU's and Romacs's directories; the VM's halves and the packages are on no such path.
+    let (own, bundled) = bundled_directories(lisp);
+    let mut subdirs: Vec<PathBuf> = fs::read_dir(lisp).unwrap().filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| own.iter().any(|o| n == o.as_str()))).collect();
+    subdirs.sort();
+    subdirs.extend(bundled);
+    subdirs
+}
+
+fn symlink_tree_branch(source: &Path, dest: &Path, branch: &[&str]) {
+    fs::create_dir_all(dest).unwrap();
+    let Some((head, tail)) = branch.split_first() else {
+        for entry in fs::read_dir(source).unwrap().flatten() {
+            std::os::unix::fs::symlink(entry.path(), dest.join(entry.file_name())).unwrap();
+        }
+        return;
+    };
+    for entry in fs::read_dir(source).unwrap().flatten().filter(|e| e.file_name() != *head) {
+        std::os::unix::fs::symlink(entry.path(), dest.join(entry.file_name())).unwrap();
+    }
+    symlink_tree_branch(&source.join(head), &dest.join(head), tail);
+}
+
 /// `run` with the tree at TREE and its PRELOADS after the bootstrap.
 fn run_in(tree: &Path, preloads: &[PathBuf], scratch: &Path, store: &Path, dir: &str) -> (Value, bool, Output) {
     let dir = scratch.join(dir);
@@ -58,16 +97,12 @@ fn run_in(tree: &Path, preloads: &[PathBuf], scratch: &Path, store: &Path, dir: 
     let mut command = Command::new(env!("CARGO_BIN_EXE_romacs-gnu-ert"));
     command.args(["--harness-kind", "real", "--harness"]).arg(&harness).arg("--plan").arg(&plan)
         .arg("--reporter").arg(&reporter)
-        .arg("--preload").arg(tree.join("lisp/session/romacs-loadup-bootstrap.el"));
+        .arg("--preload").arg(tree.join("lisp/romacs/session/romacs-loadup-bootstrap.el"));
     for preload in preloads {
         command.arg("--preload").arg(preload);
     }
     command.arg("--load-path").arg(&lisp);
-    // GNU's and Romacs's directories; the VM's halves and the packages are on no such path.
-    let mut subdirs: Vec<PathBuf> = fs::read_dir(&lisp).unwrap().filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir() && !p.ends_with("vm") && !p.ends_with("packages")).collect();
-    subdirs.sort();
-    for subdir in subdirs {
+    for subdir in gnu_and_bundled_load_path(&lisp) {
         command.arg("--load-path").arg(subdir);
     }
     command.arg("--load-path").arg(&dir).arg("--world-store").arg(store);
@@ -111,15 +146,9 @@ fn a_batch_world_store_build_restores_for_a_test_elsewhere() {
 fn a_world_whose_preloads_change_load_path_is_not_published() {
     let scratch = scratch("pushing");
     let tree = scratch.join("tree");
-    // The checkout's tree, with one more file of Romacs's own in session/.
-    fs::create_dir_all(tree.join("lisp/session")).unwrap();
-    for entry in fs::read_dir(root().join("lisp")).unwrap().flatten().filter(|e| e.file_name() != "session") {
-        std::os::unix::fs::symlink(entry.path(), tree.join("lisp").join(entry.file_name())).unwrap();
-    }
-    for entry in fs::read_dir(root().join("lisp/session")).unwrap().flatten() {
-        std::os::unix::fs::symlink(entry.path(), tree.join("lisp/session").join(entry.file_name())).unwrap();
-    }
-    let push = tree.join("lisp/session/wr-push.el");
+    // The checkout's tree, with one more file of Romacs's own in romacs/session/.
+    symlink_tree_branch(&root().join("lisp"), &tree.join("lisp"), &["romacs", "session"]);
+    let push = tree.join("lisp/romacs/session/wr-push.el");
     fs::write(&push, format!("(unless after-init-time (error \"Preload before startup\"))\n(push {:?} load-path)\n",
                              tree.join("lisp").display().to_string())).unwrap();
     let store = scratch.join("store");
@@ -143,4 +172,33 @@ fn a_world_whose_preloads_change_load_path_is_not_published() {
     assert_eq!(second["mode"], "source", "{second}");
     assert!(loaded, "{}", String::from_utf8_lossy(&output.stdout));
     let _ = fs::remove_dir_all(&scratch);
+}
+
+#[test]
+fn bundled_directories_excludes_off_path_packages_and_romacs_top_from_gnu_load_path() {
+    let lisp = root().join("lisp");
+    let (own, bundled) = bundled_directories(&lisp);
+    assert_eq!(own, vec!["packages", "romacs", "vm"]);
+    assert!(bundled.contains(&lisp.join("romacs/session")));
+    let path = gnu_and_bundled_load_path(&lisp);
+    assert!(!path.contains(&lisp.join("vm")), "vm must stay off load-path: {path:?}");
+    assert!(!path.contains(&lisp.join("packages")), "packages must stay off GNU load-path: {path:?}");
+    assert!(!path.contains(&lisp.join("romacs")), "romacs root must stay off GNU load-path: {path:?}");
+    assert!(path.contains(&lisp.join("emacs-lisp")), "GNU dirs stay on load-path: {path:?}");
+    assert!(path.contains(&lisp.join("romacs/session")), "bundled subdirs stay on load-path: {path:?}");
+
+    // Regression sensitivity: multiple array entries in off_path (including nested ones) are excluded.
+    let dir = scratch("off-path-array");
+    let fake_lisp = dir.join("lisp");
+    for d in ["emacs-lisp", "vm", "extra-off/nested", "packages/p", "romacs/session"] {
+        fs::create_dir_all(fake_lisp.join(d)).unwrap();
+    }
+    fs::write(fake_lisp.join("bundled.json"), json!({
+        "directories": ["romacs/session"],
+        "off_path": ["vm", "extra-off/nested"],
+        "packages": "packages"
+    }).to_string()).unwrap();
+    let fake_path = gnu_and_bundled_load_path(&fake_lisp);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(fake_path, vec![fake_lisp.join("emacs-lisp"), fake_lisp.join("romacs/session")]);
 }

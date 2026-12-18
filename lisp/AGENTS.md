@@ -1,6 +1,8 @@
 # lisp
 GNU and Romacs Lisp share one runtime tree. GNU files keep their upstream
-paths. `lisp/bundled.json` describes Romacs's directories and packages.
+paths. Standalone Romacs subsystems live under `lisp/romacs/` (see
+`lisp/romacs/AGENTS.md`); `lisp/bundled.json` describes Romacs's directories
+and packages.
 
 ## Boundary
 - Ask `romacs_dev_guide` or evaluate `(romacs-dev-guide "QUERY")` before
@@ -17,7 +19,7 @@ paths. `lisp/bundled.json` describes Romacs's directories and packages.
 - Use named faces inheriting theme faces for status and mode-line text.
   Name commands in hints, messages and popups. Resolve keys live from the
   showing buffer's maps in `help-key-binding`. Use `romacs-key-hints` from
-  `lisp/ui/romacs-key-hint.el` for command rows with keymap-popup labels.
+  `lisp/romacs/ui/romacs-key-hint.el` for command rows with keymap-popup labels.
   In sentences use `romacs-key-hint` or `substitute-command-keys` with a
   bare `\\[COMMAND]`. Use `\\<MAP>` only for an active transient or property
   map. Declare mode-specific commands with `(interactive nil some-mode)`.

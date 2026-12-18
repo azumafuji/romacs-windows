@@ -64,8 +64,8 @@ POSTLUDE = '''
 
 SAMPLES = [  # (source relative to the repository, kind)
     ('doc/agent-protocol.org', 'org'), ('doc/gnosis.org', 'org'),
-    ('lisp/session/warm-restart.el', 'el'), ('lisp/simple.el', 'el'), ('lisp/window.el', 'el'),
-    ('lisp/session/romacs-gui-loadup.el', 'el'), ('lisp/files.el', 'el'),
+    ('lisp/romacs/session/restart/warm-restart.el', 'el'), ('lisp/simple.el', 'el'), ('lisp/window.el', 'el'),
+    ('lisp/romacs/session/romacs-gui-loadup.el', 'el'), ('lisp/files.el', 'el'),
     ('crates/vendor/tree-sitter/src/parser.c', 'c'), ('crates/vendor/tree-sitter/src/subtree.c', 'c'),
     ('crates/vendor/tree-sitter/src/node.c', 'c'),
     ('AGENTS.md', 'md'), ('ledger/divergences/README.md', 'md'), ('crates/romacs-vm-gui/harness/README.md', 'md'),

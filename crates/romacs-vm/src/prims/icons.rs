@@ -1,6 +1,6 @@
 //! Romacs Icons' glyph names (crates/romacs-icon-font): Nerd Fonts' name
-//! for each of the font's glyphs, which lisp/ui/romacs-icons.el and the
-//! nerd-icons layer (lisp/ui/nerd-icons.el) ask for one at a time.  The
+//! for each of the font's glyphs, which lisp/romacs/ui/icons/romacs-icons.el and the
+//! nerd-icons layer (lisp/romacs/ui/icons/nerd-icons.el) ask for one at a time.  The
 //! table, about 10,700 names, stays in Rust.
 use super::{Fault, Leaf, Value};
 

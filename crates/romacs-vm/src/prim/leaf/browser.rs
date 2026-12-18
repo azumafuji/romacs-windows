@@ -1,4 +1,4 @@
-//! Browser primitives (lisp/browser/romacs-browser.el) that never wait:
+//! Browser primitives (lisp/romacs/browser/romacs-browser.el) that never wait:
 //! Lisp's values checked and turned into the host's (`crate::browser_host`),
 //! and the host's answers made plain lists. The waits are in
 //! `browser_wait.rs`.

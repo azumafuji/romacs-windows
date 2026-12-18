@@ -197,7 +197,7 @@ fn classic_session() -> Vm {
     let mut vm = gnu_session();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     eval(&mut vm, "(defface romacs-layer-glow '((t :foreground \"#d48a20\")) \"\")");
-    vm.load_file(&root.join("lisp/ui/romacs-chrome.el")).unwrap();
+    vm.load_file(&root.join("lisp/romacs/ui/romacs-chrome.el")).unwrap();
     eval(&mut vm, "(romacs-chrome-apply)");
     assert_eq!(eval(&mut vm, "(list (frame-internal-border-width) (frame-right-divider-width) (window-pixel-width))"), "(6 6 1204)");
     eval(&mut vm, "(romacs-classic-chrome 1)");
@@ -349,8 +349,8 @@ fn themed_session() -> Vm {
     let mut vm = gnu_session();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     // Debug keeps the path literals quoted and escaped for Lisp.
-    eval(&mut vm, &format!("(progn (push {:?} load-path) (push {:?} custom-theme-load-path) (require 'romacs-chrome) (romacs-chrome-refresh))",
-                           root.join("lisp/ui").display(), root.join("etc/themes").display()));
+    eval(&mut vm, &format!("(progn (push {:?} load-path) (push {:?} load-path) (push {:?} custom-theme-load-path) (require 'romacs-chrome) (romacs-chrome-refresh))",
+                           root.join("lisp/romacs/ui/themes").display(), root.join("lisp/romacs/ui").display(), root.join("etc/themes").display()));
     vm
 }
 

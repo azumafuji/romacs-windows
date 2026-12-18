@@ -138,11 +138,16 @@ SHOWING says FORM is inside a call that shows its arguments."
         (end-of-file nil)))
     found))
 
+(defun romacs-idioms-test--lisp-dir ()
+  "The runtime `lisp/' directory holding `bundled.json'."
+  (let* ((term (or (locate-library "romacs-term") (error "romacs-term not found")))
+         (lisp (locate-dominating-file (file-name-directory term) "bundled.json")))
+    (unless lisp (error "No bundled.json above %s" term))
+    (expand-file-name lisp)))
+
 (defun romacs-idioms-test--sources ()
   "Romacs's romacs-*.el files: every one under lisp/, whichever subsystem holds it."
-  (directory-files-recursively
-   (file-name-directory (directory-file-name (file-name-directory (locate-library "romacs-term"))))
-   "\\`romacs-.*\\.el\\'"))
+  (directory-files-recursively (romacs-idioms-test--lisp-dir) "\\`romacs-.*\\.el\\'"))
 
 ;;;; The lints
 
@@ -170,6 +175,11 @@ SHOWING says FORM is inside a call that shows its arguments."
   "Text shown to the user holds no key's name it spelled out itself."
   (let ((sources (romacs-idioms-test--sources)) (found nil))
     (romacs-should (> (length sources) 60))
+    ;; Cover both standalone subsystems under lisp/romacs/ and GNU-adjacent Romacs files.
+    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/romacs/terminal/romacs-term.el" f)) sources))
+    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/mail/romacs-mail.el" f)) sources))
+    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/org/romacs-org-motion.el" f)) sources))
+    (romacs-should (cl-some (lambda (f) (string-suffix-p "/lisp/emacs-lisp/romacs-lint.el" f)) sources))
     (dolist (file sources)
       (dolist (text (romacs-idioms-test--file-keys file))
         (push (list (file-name-nondirectory file) text) found)))

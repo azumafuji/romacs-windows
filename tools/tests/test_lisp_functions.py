@@ -98,6 +98,30 @@ class ScopeTest(unittest.TestCase):
                            'crates/a/romacs-t.el') if lf.own(LAYOUT, p)]
         self.assertEqual(own, ['lisp/agents/x.el', 'lisp/vm/y.el', 'lisp/romacs-z.el', 'lisp/net/romacs-w.el'])
 
+    def test_own_lisp_handles_nested_directories_and_rejects_unlisted_subdirs(self):
+        nested = {
+            'directories': ['romacs/agents', 'romacs/ui', 'romacs/ui/themes'],
+            'off_path': ['vm'],
+            'packages': 'packages',
+            'owned': ['lisp/org/org-ours.el'],
+            'files': ['lisp/textmodes/romacs-borrowed.el'],
+        }
+        cases = [
+            'lisp/romacs/agents/a.el',
+            'lisp/romacs/ui/b.el',
+            'lisp/romacs/ui/themes/c.el',
+            'lisp/romacs/ui/deep/unlisted.el',
+            'lisp/romacs/unlisted/stray.el',
+            'lisp/romacs/loose.el',
+            'lisp/org/org-ours.el',
+            'lisp/textmodes/romacs-borrowed.el',
+            'lisp/packages/p/romacs-p.el',
+        ]
+        self.assertEqual(
+            [p for p in cases if lf.own(nested, p)],
+            ['lisp/romacs/agents/a.el', 'lisp/romacs/ui/b.el', 'lisp/romacs/ui/themes/c.el', 'lisp/org/org-ours.el'],
+        )
+
     def test_a_name_defined_twice_is_kept_twice(self):
         found, errors = lf.census(LAYOUT, [('lisp/ui/a.el', '(defun f () 1)\n'), ('lisp/vm/b.el', '(defun f () 2)\n'),
                                            ('lisp/ui/c.el', '(defun g (')])

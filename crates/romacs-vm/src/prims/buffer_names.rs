@@ -128,7 +128,7 @@ fn bury_buffer_internal(cx, buffer: Value) -> Next {
 
 // Romacs: the buffer list ordered with BUFFERS first, then the others in
 // their order, as one change with one `buffer-list-update-hook': a session
-// image's restore (lisp/session/warm-restart.el) puts back a whole order, which
+// image's restore (lisp/romacs/session/restart/warm-restart.el) puts back a whole order, which
 // `bury-buffer-internal' would rebuild once per buffer.
 defsubr! { name = "romacs--lead-buffer-list", gnu = "romacs:session-image", effect = Global,
 fn lead_buffer_list(cx, buffers: Value) -> Next {

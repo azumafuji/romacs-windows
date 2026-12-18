@@ -8,7 +8,7 @@ reads files, and asks the system whether an agent host's process runs. Claude Co
 
 - It selects which lines a page shows, in the file's order, and the seams
   between them. What a line says stays the harness's Lisp adapter's to
-  read (`lisp/agents/drivers/romacs-agent-claude-history.el`).
+  read (`lisp/romacs/agents/drivers/romacs-agent-claude-history.el`).
 - It never writes. Every read is counted where it happens (`lines.rs`)
   and held to the fill's cap, but `journal::count_turns`'s one whole pass.
 

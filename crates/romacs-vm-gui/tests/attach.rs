@@ -1,4 +1,4 @@
-//! Attachments' Lisp (lisp/agents/romacs-attach.el, attachments.md stage A1) in a
+//! Attachments' Lisp (lisp/romacs/agents/romacs-attach.el, attachments.md stage A1) in a
 //! `--loadup` session with a window system: items sniffed without decoding,
 //! plans, the pure list operations, the tray's cached string and batch
 //! insertion, edit mode, drafts reconciliation and preparation through the

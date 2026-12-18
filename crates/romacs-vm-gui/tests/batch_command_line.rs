@@ -150,6 +150,24 @@ fn a_missing_explicit_init_file_is_an_error() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+fn symlink_tree_branch(source: &Path, dest: &Path, branch: &[&str]) {
+    std::fs::create_dir_all(dest).unwrap();
+    let Some((head, tail)) = branch.split_first() else {
+        for entry in std::fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            std::os::unix::fs::symlink(entry.path(), dest.join(entry.file_name())).unwrap();
+        }
+        return;
+    };
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != *head {
+            std::os::unix::fs::symlink(entry.path(), dest.join(entry.file_name())).unwrap();
+        }
+    }
+    symlink_tree_branch(&source.join(head), &dest.join(head), tail);
+}
+
 /// A file of Romacs's Lisp that signals while a `--batch DIR` workspace is
 /// set up fails the run, naming the file and its line, though a session
 /// goes on past it: DIR's own file, whatever DIR is named.
@@ -161,15 +179,11 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
     let dir = std::env::temp_dir().join(format!("romacs-batch-broken-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let lisp = dir.join("sources");
-    std::fs::create_dir_all(&lisp).unwrap();
-    for entry in std::fs::read_dir(root.join("lisp")).unwrap() {
-        let entry = entry.unwrap();
-        std::os::unix::fs::symlink(entry.path(), lisp.join(entry.file_name())).unwrap();
-    }
+    symlink_tree_branch(&root.join("lisp"), &lisp, &["romacs", "editing"]);
     std::os::unix::fs::symlink(root.join("etc"), dir.join("etc")).unwrap();
-    let dired = std::fs::read_to_string(root.join("lisp/romacs-dired.el")).unwrap() + "\n(error \"broken on purpose\")\n";
-    std::fs::remove_file(lisp.join("romacs-dired.el")).unwrap();
-    std::fs::write(lisp.join("romacs-dired.el"), dired).unwrap();
+    let dired = std::fs::read_to_string(root.join("lisp/romacs/editing/romacs-dired.el")).unwrap() + "\n(error \"broken on purpose\")\n";
+    std::fs::remove_file(lisp.join("romacs/editing/romacs-dired.el")).unwrap();
+    std::fs::write(lisp.join("romacs/editing/romacs-dired.el"), dired).unwrap();
     let mut child = Command::new(romacs)
         .arg("--batch").arg(&lisp)
         .env("HOME", &dir).env("XDG_CONFIG_HOME", &dir).env("ROMACS_LISP_DIR", &lisp)
@@ -183,7 +197,7 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
     // The run's own error, its last line: the noted error, not only the
     // loader's line as it noted it.
     let last = stderr.lines().last().unwrap_or_default();
-    assert!(last.contains("sources/romacs-dired.el: line ") && last.contains("broken on purpose"), "{stderr}");
+    assert!(last.contains("sources/romacs/editing/romacs-dired.el: line ") && last.contains("broken on purpose"), "{stderr}");
 }
 
 /// A batch program writes no settings, as a session writes none (lisp/cus-edit.el,

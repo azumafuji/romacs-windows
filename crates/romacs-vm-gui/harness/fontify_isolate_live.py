@@ -4,7 +4,7 @@
 Each session is a fresh private headless labwc and a fresh `--loadup`
 launch (perkey_live.Session), which visits a private copy of FILE through
 `M-: (find-file COPY)` once the variant is set: `isolate' (`romacs-fontify-isolate' t:
-lisp/romacs-fontify.el snapshots the buffer and a worker fontifies it,
+lisp/romacs/editing/romacs-fontify.el snapshots the buffer and a worker fontifies it,
 streaming its properties) or `session' (nil: jit-lock fontifies each
 shown chunk in the session, as GNU's redisplay does).  After --wait
 seconds the harness types --keys F9 keys --gap seconds apart, each moving

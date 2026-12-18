@@ -90,7 +90,7 @@ pub(super) struct Trigger {
 }
 
 /// A finished collection, for a real pause to name itself in the usage log
-/// (lisp/session/romacs-usage-log.el). MS bounds what a key or command waited.
+/// (lisp/romacs/session/romacs-usage-log.el). MS bounds what a key or command waited.
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(super) struct CollectionRecord {
     pub(super) trigger: Trigger,

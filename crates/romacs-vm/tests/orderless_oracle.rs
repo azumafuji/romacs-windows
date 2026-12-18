@@ -1,4 +1,4 @@
-//! lisp/completion/romacs-orderless.el against orderless itself: pinned GNU loads
+//! lisp/romacs/completion/romacs-orderless.el against orderless itself: pinned GNU loads
 //! orderless.el e271a8e (tests/fixtures/orderless-e271a8e) and Romacs its
 //! native port, and the same program must print the same, case by case:
 //! the candidates `orderless-all-completions` returns, in order, with the
@@ -117,7 +117,7 @@ fn romacs_orderless_matches_orderless_on_pinned_gnu() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
-        let mut vm = gnu_lisp(&["lisp/completion/romacs-orderless.el"]);
+        let mut vm = gnu_lisp(&["lisp/romacs/completion/romacs-orderless.el"]);
         eval_printed(&mut vm, PROGRAM)
     }).unwrap().join().unwrap().unwrap();
     let (expected, actual): (Vec<&str>, Vec<&str>) = (expected.lines().collect(), actual.lines().collect());

@@ -405,7 +405,7 @@ fn a_workers_fontification_is_the_sessions() {
                           results)))))))
         (prin1 (nreverse results))
         (isolate-kill-all)))",
-        module = root.join("lisp/romacs-fontify.el").display().to_string(),
+        module = root.join("lisp/romacs/editing/romacs-fontify.el").display().to_string(),
         el = root.join("lisp/subr.el").display().to_string(),
         c = root.join("test/gnu/test/manual/etags/c-src/emacs/src/keyboard.c").display().to_string());
     let (ok, out, err) = batch(&script, Path::new("/"));
@@ -590,7 +590,7 @@ fn results_wait_for_a_widened_buffer_and_a_changed_setup_refuses_them() {
                                                     (romacs-fontify--covering 1 2000))
                          'refused romacs-fontify--refused)))))
         (isolate-kill-all))",
-        module = root.join("lisp/romacs-fontify.el").display().to_string(),
+        module = root.join("lisp/romacs/editing/romacs-fontify.el").display().to_string(),
         el = root.join("lisp/subr.el").display().to_string());
     let (ok, out, err) = batch(&script, Path::new("/"));
     assert!(ok, "batch failed: {err}");

@@ -89,8 +89,8 @@ ORDERED_BOOTSTRAP_CHAIN = [
     'emacs-lisp/find-func', 'emacs-lisp/pp', 'emacs-lisp/map', 'help-mode',
 ]
 # The gnu-ert regime: GNU's whole preloaded world, as the dumped Emacs the
-# GNU tests assume has it (lisp/session/romacs-loadup-bootstrap.el).
-ERT_SOURCE_BOOTSTRAP = ['lisp/session/romacs-loadup-bootstrap.el']
+# GNU tests assume has it (lisp/romacs/session/romacs-loadup-bootstrap.el).
+ERT_SOURCE_BOOTSTRAP = ['lisp/romacs/session/romacs-loadup-bootstrap.el']
 ERT_REPORT_BOOTSTRAP = ['lisp/help-fns.el', 'lisp/emacs-lisp/romacs-cl-print.el']
 
 

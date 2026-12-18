@@ -13,7 +13,7 @@ fn extent(value: Value) -> Result<u32> {
 impl Vm {
     /// The text animations the display draws over the frame being frozen
     /// (`romacs_display_protocol::text_animation`): `romacs-animate--elements`,
-    /// which lisp/ui/romacs-animate.el keeps, a list of (KEY WINDOW BUFFER
+    /// which lisp/romacs/ui/romacs-animate.el keeps, a list of (KEY WINDOW BUFFER
     /// START COLS ROWS FPS MOVING KIND), each while WINDOW is live and shows
     /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
     /// marker) where the block's first row begins.  MOVING is t, nil (held
@@ -87,7 +87,7 @@ impl Vm {
                 };
                 TextAnimationKind::Logo { cell_aspect, epoch: natural(epoch)?, colours }
             }
-            // (working WORK EPOCH FACE BEATS): lisp/ui/romacs-working.el's
+            // (working WORK EPOCH FACE BEATS): lisp/romacs/ui/romacs-working.el's
             // thread, in FACE's foreground.
             [head, work, epoch, face, beats] if head == working => {
                 use romacs_logo::working::Work;

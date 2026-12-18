@@ -3,7 +3,7 @@
 //! the echo area as GNU's does, through `command-error-function` in the
 //! Lisp command loop (lisp/vm/keyboard.el). Each change runs
 //! `romacs-echo-area-functions` with the message, or nil once cleared,
-//! where a layer shows messages (lisp/completion/romacs-complete.el).
+//! where a layer shows messages (lisp/romacs/completion/romacs-complete.el).
 //! The display's clearing waits for the command's first message, or its
 //! return: a command that leaves the message shown, the same text and
 //! faces again (eldoc's refresh), keeps its display, and one that leaves

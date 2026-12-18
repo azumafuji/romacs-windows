@@ -54,7 +54,7 @@ class KeyTests(unittest.TestCase):
 class PrivateTreeTests(unittest.TestCase):
     def test_home_and_work_are_not_memory_only(self):
         # A file under the runtime directory is a memory-only file to the
-        # editor (lisp/session/romacs-ram-files.el): a restart leaves its
+        # editor (lisp/romacs/session/romacs-ram-files.el): a restart leaves its
         # buffer out.  A journey's files must be ordinary ones.
         with tempfile.TemporaryDirectory() as base:
             root, home, env = parity_live.private_tree('romacs', Path(base), '/nonexistent')

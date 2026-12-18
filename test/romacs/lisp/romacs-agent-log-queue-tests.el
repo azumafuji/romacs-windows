@@ -19,7 +19,10 @@
 
 ;; What runs before a redisplay: a batch session has no host to run it.
 (unless (fboundp 'romacs--run-window-change-functions)
-  (load (expand-file-name "../vm/window-change.el" (file-name-directory (locate-library "romacs-agent.el"))) nil t))
+  (let* ((agent (locate-library "romacs-agent.el"))
+         (lisp (or (locate-dominating-file (file-name-directory agent) "bundled.json")
+                   (error "No bundled.json above %s" agent))))
+    (load (expand-file-name "vm/window-change.el" lisp) nil t)))
 
 ;; A test session's write: each message line caught, from the first.
 (defmacro romacs-agent-log-queue-tests--writing (sent &rest body)

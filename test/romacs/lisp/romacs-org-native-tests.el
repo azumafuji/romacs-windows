@@ -4,7 +4,7 @@
 ;; Org's source blocks edit and fontify in the tree-sitter modes of the
 ;; grammars Romacs ships (lisp/org/org-src.el); its file links open
 ;; documents and web pages in Romacs's viewers (lisp/org/org-romacs.el),
-;; which `romacs-defaults-mode' (lisp/session/romacs-defaults.el) sets up
+;; which `romacs-defaults-mode' (lisp/romacs/session/romacs-defaults.el) sets up
 ;; with its other Org defaults, without loading Org.
 (require 'ert)
 (require 'cl-lib)

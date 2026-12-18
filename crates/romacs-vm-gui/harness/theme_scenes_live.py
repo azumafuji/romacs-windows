@@ -161,9 +161,10 @@ def session(engine, binary, theme, args, out):
         (config / 'rc.xml').write_text(live.RC_XML)
         src = root / 'src'
         src.mkdir()
-        for name in ('session/romacs-defaults.el', 'ui/romacs-theme.el', 'ui/romacs-frame.el', 'ui/romacs-chrome.el'):
+        for name in ('romacs/session/romacs-defaults.el', 'romacs/ui/themes/romacs-theme.el',
+                     'romacs/compat/romacs-frame.el', 'romacs/ui/romacs-chrome.el'):
             shutil.copy(ROOT / 'lisp' / name, src / Path(name).name)
-        diff = subprocess.run(['git', '-C', str(ROOT), 'log', '-1', '-p', '--format=', '--', 'lisp/ui/romacs-theme.el'],
+        diff = subprocess.run(['git', '-C', str(ROOT), 'log', '-1', '-p', '--format=', '--', 'lisp/romacs/ui/themes/romacs-theme.el'],
                               capture_output=True, text=True).stdout or ';; no diff\n'
         (root / 'sample.diff').write_text(diff)
         notmuch = shutil.which('notmuch') and (SITE_LISP / 'notmuch.el').exists()
@@ -189,7 +190,7 @@ def session(engine, binary, theme, args, out):
             # gnosis_parity_live.py gives them.
             bundled = ' '.join(f'"{d}"' for d in lisp_layout.romacs_load_path(ROOT))
             packages = (f'(setq load-path (append (list {bundled}) load-path))\n'
-                        f'(load "{ROOT / "lisp/session/romacs-bundled-autoloads.el"}" nil t)\n') if args.gnosis_db else ''
+                        f'(load "{ROOT / "lisp/romacs/session/romacs-bundled-autoloads.el"}" nil t)\n') if args.gnosis_db else ''
             (home / 'init.el').write_text(GNU_RUM % {'inputs': INPUTS} + packages + SCENES)
             command = [str(binary), '-Q', '-l', str(home / 'init.el')]
             env['GDK_BACKEND'] = 'wayland'

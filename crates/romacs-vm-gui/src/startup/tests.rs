@@ -22,7 +22,7 @@ fn own_mode_line(name: &str) -> String {
                  (prog1 (if (eq mode-line-format 'romacs-test-probe) 'GLOBAL mode-line-format) \
                    (set-default 'mode-line-format old))))", lisp_string(name))
 }
-/// The default face's size (lisp/session/romacs-startup.el), in pixels.
+/// The default face's size (lisp/romacs/session/romacs-startup.el), in pixels.
 const FOURTEEN_POINTS: f32 = 14.0 * 96.0 / 72.0;
 fn workspace(floor: usize) -> Vm {
     let mut vm = Vm::new();
@@ -308,14 +308,14 @@ fn scratch_lisp(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 }
 
 /// A runtime root for `--loadup`: `lisp/` holding FILES, and in it
-/// `session/` holding BOOTSTRAP as the shared chain and an interactive
+/// `romacs/session/` holding BOOTSTRAP as the shared chain and an interactive
 /// session file that clears `noninteractive` and stands in for the
 /// startup sequence. Returns `lisp/`.
 fn scratch_runtime(name: &str, bootstrap: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let root = scratch_lisp(name, &[]);
     let gnu = root.join("lisp");
     std::fs::create_dir_all(&gnu).unwrap();
-    for directory in ["lisp/session", "lisp/completion"] {
+    for directory in ["lisp/romacs/session", "lisp/romacs/completion"] {
         std::fs::create_dir_all(root.join(directory)).unwrap();
     }
     // Romacs's own Lisp, which the launch loads from its tree, its
@@ -336,7 +336,8 @@ fn scratch_runtime(name: &str, bootstrap: &str, files: &[(&str, &str)]) -> std::
     // A scratch chain has no startup.el: its session file clears
     // `noninteractive', stands in for the screen's directory and
     // keymap, and always shows the full startup screen.
-    std::fs::write(root.join("lisp/session/romacs-gui-loadup.el"), "(setq noninteractive nil)
+    let _ = std::fs::remove_file(root.join("lisp/romacs/session/romacs-gui-loadup.el"));
+    std::fs::write(root.join("lisp/romacs/session/romacs-gui-loadup.el"), "(setq noninteractive nil)
 (setq command-line-default-directory default-directory romacs-startup-screen-map (make-sparse-keymap))
 (defun romacs-gui-loadup-after-init () nil)
 (defun romacs-gui-loadup-command-line-1 () 'full)
@@ -353,7 +354,8 @@ fn scratch_runtime(name: &str, bootstrap: &str, files: &[(&str, &str)]) -> std::
 (defun romacs-gui-loadup-startup-screen (buffer concise) (set-window-buffer nil buffer) (set-buffer buffer))
 (defun romacs-gui-loadup-normal-top-level () nil)\n").unwrap();
     // A scratch chain has no minibuffer.el or icomplete.el to configure.
-    std::fs::write(root.join("lisp/completion/romacs-completion-defaults.el"), "(provide 'romacs-completion-defaults)\n").unwrap();
+    let _ = std::fs::remove_file(root.join("lisp/romacs/completion/romacs-completion-defaults.el"));
+    std::fs::write(root.join("lisp/romacs/completion/romacs-completion-defaults.el"), "(provide 'romacs-completion-defaults)\n").unwrap();
     gnu
 }
 

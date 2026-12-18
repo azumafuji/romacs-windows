@@ -1,6 +1,6 @@
 """A live harness's tree keeps HOME and its work directory out of the
 editor's runtime directory, where every file is memory-only to the editor
-(lisp/session/romacs-ram-files.el): no backup, no auto-save, no place in a
+(lisp/romacs/session/romacs-ram-files.el): no backup, no auto-save, no place in a
 restart's session image (romacs#371)."""
 import importlib
 from pathlib import Path

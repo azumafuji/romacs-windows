@@ -97,7 +97,7 @@ fn install_command_module_activates_during_initialize() {
             .arg(root.join(dir)).status().unwrap();
         assert!(linked.success(), "a tree of links to the checkout's {dir}");
     }
-    let modules = root.join("lisp/session/romacs-gui-extensions");
+    let modules = root.join("lisp/romacs/session/romacs-gui-extensions");
     std::fs::create_dir_all(&modules).unwrap();
     std::fs::write(modules.join("10-setup.el"), "(setq romacs-gui-module-text \"module\")").unwrap();
     std::fs::write(modules.join("20-probe.el"), "(romacs-gui-install-command [24 57345] '(defun romacs-gui-module-probe () (interactive) (insert romacs-gui-module-text)))").unwrap();

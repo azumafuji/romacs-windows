@@ -1,4 +1,4 @@
-//! Surfaces as Lisp holds them (lisp/graphics/romacs-surface.el): freed
+//! Surfaces as Lisp holds them (lisp/romacs/graphics/romacs-surface.el): freed
 //! at once, and fed by other processes' pictures over a stream
 //! (`surface-frames`, `doc/external-surfaces.org`). The display side owns
 //! the streams (`romacs_display_runtime::paint_host::PaintSender`); Lisp

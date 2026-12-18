@@ -69,7 +69,7 @@ May either be a string or a list of strings.")
 (put 'epa-file-encrypt-to 'permanent-local t)
 
 ;; Romacs: decrypted text never reaches a session image or a checkpoint
-;; (lisp/session/warm-restart-kept-out.el), whatever the buffer's mode
+;; (lisp/romacs/session/restart/warm-restart-kept-out.el), whatever the buffer's mode
 ;; or `auto-encryption-mode' become.
 (defvar-local epa-file--decrypted nil
   "Non-nil once EPA decrypted text into this buffer.")
