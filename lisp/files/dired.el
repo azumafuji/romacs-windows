@@ -915,6 +915,23 @@ Set it to nil for remote directories, which suffer from a slow connection."
 
 ;; Macros must be defined before they are used, for the byte compiler.
 
+(defvar dired--subdir-pass nil
+  "Holder of the running pass's index of `dired-subdir-alist', or nil.
+`dired-mark-if' and `dired-map-over-marks' bind it to a new
+`dired--new-subdir-pass' and `dired--subdir-index' keeps the index in
+its car, so their lookups over a recursive listing find each line's
+directory in logarithmic rather than linear time.")
+
+(defvar dired--subdir-alist-changes 0
+  "How many times a `dired-subdir-alist' was changed in place.
+Code that changes the alist's links, names or markers, rather than
+setting the variable to a new list, calls `dired--subdir-alist-changed'
+so that no pass answers from an index of the old alist.")
+
+(defun dired--subdir-alist-changed ()
+  "Note an in-place change to `dired-subdir-alist', retiring pass indexes."
+  (setq dired--subdir-alist-changes (1+ dired--subdir-alist-changes)))
+
 (defmacro dired-mark-if (predicate msg)
   "Mark files for PREDICATE, according to `dired-marker-char'.
 PREDICATE is evaluated on each line, with point at beginning of line.
@@ -928,6 +945,7 @@ on the whole buffer.
 Return value is the number of files marked, or nil if none were marked."
   `(let ((msg ,msg)
          (inhibit-read-only t) count
+         (dired--subdir-pass (dired--new-subdir-pass))
          (use-region-p (dired-mark--region-use-p))
          (beg (dired-mark--region-beginning))
          (end (dired-mark--region-end)))
@@ -1005,6 +1023,7 @@ on the single marked file's line."
   `(prog1
        (inhibit-auto-revert
          (let ((inhibit-read-only t)
+               (dired--subdir-pass (dired--new-subdir-pass))
                case-fold-search found results)
 	   (if (and ,arg (not (eq ,arg 'marked)))
 	       (if (integerp ,arg)
@@ -3811,8 +3830,7 @@ As a side effect, killed Dired buffers for DIR are removed from
     (let ((cur-dir (dired-current-directory)))
       (beginning-of-line)		; alist stores b-o-l positions
       (and (zerop (- (point)
-                     (cdr (assoc cur-dir
-                                 dired-subdir-alist))))
+                     (cdr (dired--subdir-named cur-dir))))
            cur-dir))))
 
 (define-obsolete-function-alias 'dired-get-subdir-min 'cdr "27.1")
@@ -4067,6 +4085,94 @@ Runs the hook `dired-initial-position-hook'."
 ;; They are in this file because other parts of dired need to call them.
 ;; But they don't call the rest of tree dired unless there are subdirs loaded.
 
+;; A pass over a recursive listing asks for the subdirectory of every
+;; line.  While `dired--subdir-pass' is bound those lookups share one
+;; index of `dired-subdir-alist' instead of scanning it each time.
+
+(defun dired--new-subdir-pass ()
+  "A holder for a new pass's subdirectory index, as `dired--subdir-pass'.
+Nil when the buffer shows a single directory: its scan is as cheap."
+  (and (cdr dired-subdir-alist) (list nil)))
+
+(cl-defstruct (dired--subdir-index
+               (:constructor dired--subdir-index-create)
+               (:copier nil))
+  "An index of one `dired-subdir-alist' for one pass.
+It answers while the alist is still ALIST, unchanged in place since
+`dired--subdir-alist-changes' was CHANGES.  Edits of the text need no
+check: they keep the order of the alist's markers, which the index reads
+live.  ELEMENTS holds the alist's elements in buffer order and NAMES
+maps each directory to its first element, as `assoc' finds it; both are
+nil when the alist is not in descending buffer order."
+  alist changes elements names)
+
+(defun dired--subdir-descending-p (alist)
+  "Non-nil if the positions of ALIST never increase.
+Each must be an integer, or a marker that points somewhere and stays
+before text inserted at it, so that edits keep their order."
+  (let ((previous most-positive-fixnum) (ok t))
+    (while (and ok alist)
+      (let ((pos (cdar alist)))
+        (setq ok (and (if (markerp pos)
+                          (and (marker-position pos)
+                               (not (marker-insertion-type pos)))
+                        (integerp pos))
+                      (<= pos previous))
+              previous pos
+              alist (cdr alist))))
+    ok))
+
+(defun dired--subdir-names (alist)
+  "A table from each directory of ALIST to its first element."
+  (let ((names (make-hash-table :test #'equal :size (length alist))))
+    (dolist (elt alist names)
+      (unless (gethash (car elt) names)
+        (puthash (car elt) elt names)))))
+
+(defun dired--subdir-index-build ()
+  "Index this buffer's `dired-subdir-alist' as it is now."
+  (let* ((alist dired-subdir-alist)
+         (sorted (dired--subdir-descending-p alist)))
+    (dired--subdir-index-create
+     :alist alist :changes dired--subdir-alist-changes
+     :elements (and sorted (vconcat (reverse alist)))
+     :names (and sorted (dired--subdir-names alist)))))
+
+(defun dired--subdir-index-current-p (index)
+  "Non-nil if INDEX still answers for this buffer's `dired-subdir-alist'."
+  (and index
+       (eq (dired--subdir-index-alist index) dired-subdir-alist)
+       (= (dired--subdir-index-changes index) dired--subdir-alist-changes)))
+
+(defun dired--subdir-index ()
+  "The running pass's index of `dired-subdir-alist', renewed if stale.
+Return nil outside a pass, for a single directory, or for an alist out
+of buffer order: callers then scan the alist."
+  (when (and dired--subdir-pass (cdr dired-subdir-alist))
+    (let ((index (car dired--subdir-pass)))
+      (unless (dired--subdir-index-current-p index)
+        (setq index (setcar dired--subdir-pass (dired--subdir-index-build))))
+      (and (dired--subdir-index-elements index) index))))
+
+(defun dired--subdir-at (elements here)
+  "The element of ELEMENTS, in buffer order, whose subdirectory holds HERE.
+That is the last one starting at or before HERE, else the first: the
+element the scan in `dired-current-directory' stops at."
+  (let ((low 0) (high (1- (length elements))))
+    (while (< low high)
+      (let ((mid (/ (+ low high 1) 2)))
+        (if (<= (cdr (aref elements mid)) here)
+            (setq low mid)
+          (setq high (1- mid)))))
+    (aref elements low)))
+
+(defun dired--subdir-named (dir)
+  "The first element of `dired-subdir-alist' for DIR, as `assoc' finds it."
+  (let ((index (and dired--subdir-pass (dired--subdir-index))))
+    (if index
+        (gethash dir (dired--subdir-index-names index))
+      (assoc dir dired-subdir-alist))))
+
 ;; This function is called for each retrieved filename.
 ;; It could stand to be faster, though it's mostly function call
 ;; overhead.  Avoiding the function call seems to save about 10% in
@@ -4081,14 +4187,18 @@ is the directory where the file on this line resides."
 	(alist (or dired-subdir-alist
 		   ;; probably because called in a non-dired buffer
 		   (error "No subdir-alist in %s" (current-buffer))))
+	(index (and dired--subdir-pass (dired--subdir-index)))
 	elt dir)
-    (while alist
-      (setq elt (car alist)
-	    dir (car elt)
-	    ;; use `<=' (not `<') as subdir line is part of subdir
-	    alist (if (<= (cdr elt) here)
-		      nil		; found
-		    (cdr alist))))
+    (if index
+        (setq dir (car (dired--subdir-at (dired--subdir-index-elements index)
+                                         here)))
+      (while alist
+        (setq elt (car alist)
+	      dir (car elt)
+	      ;; use `<=' (not `<') as subdir line is part of subdir
+	      alist (if (<= (cdr elt) here)
+		        nil		; found
+		      (cdr alist)))))
     (if localp
 	(dired-make-relative dir default-directory)
       dir)))

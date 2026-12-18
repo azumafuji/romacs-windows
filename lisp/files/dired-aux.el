@@ -2538,6 +2538,7 @@ unless OK-IF-ALREADY-EXISTS is non-nil."
       (let ((cons (assoc-string (car elt) dired-switches-alist))
 	    (cur-dir (dired-normalize-subdir
 		      (replace-regexp-in-string regexp newtext (car elt)))))
+	(dired--subdir-alist-changed)
 	(setcar elt cur-dir)
 	(when cons (setcar cons cur-dir))))))
 
@@ -3592,6 +3593,7 @@ and the related messages for details."))
 
 (defun dired-alist-sort ()
   ;; Keep the alist sorted on buffer position.
+  (dired--subdir-alist-changed)
   (setq dired-subdir-alist
 	(sort dired-subdir-alist
 	      (lambda (elt1 elt2)
@@ -3780,7 +3782,7 @@ The next char is \\n."
      (push-mark))
    dired-mode)
   (setq dir (file-name-as-directory dir))
-  (let ((elt (assoc dir dired-subdir-alist)))
+  (let ((elt (dired--subdir-named dir)))
     (and elt
          (goto-char (cdr elt))
 	 ;; dired-subdir-hidden-p and dired-add-entry depend on point being
@@ -3823,6 +3825,7 @@ Lower levels are unaffected."
 
 (defun dired-unsubdir (dir)
   ;; Remove DIR from the alist
+  (dired--subdir-alist-changed)
   (setq dired-subdir-alist
 	(delq (assoc dir dired-subdir-alist) dired-subdir-alist)))
 
