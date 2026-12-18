@@ -1865,17 +1865,9 @@ a tree with a select tag.  EXCLUDED is a list of tags, as
 strings.  Any headline or inlinetask marked with one of those is
 not exported."
   (cl-case (org-element-type datum)
-    ((comment comment-block)
-     ;; Skip all comments and comment blocks.  Make to keep maximum
-     ;; number of blank lines around the comment so as to preserve
-     ;; local structure of the document upon interpreting it back into
-     ;; Org syntax.
-     (let* ((previous (org-export-get-previous-element datum options))
-	    (before (or (org-element-post-blank previous) 0))
-	    (after (or (org-element-post-blank datum) 0)))
-       (when previous
-	 (org-element-put-property previous :post-blank (max before after 1))))
-     t)
+    ;; Skip all comments and comment blocks.  Pruning keeps their
+    ;; blank lines (see `org-export--prune-removal').
+    ((comment comment-block) t)
     (clock (not (plist-get options :with-clocks)))
     (drawer
      (let ((with-drawers-p (plist-get options :with-drawers)))
@@ -2013,21 +2005,29 @@ spaces."
   ;; become "Foo.Bar" if we do not keep spaces.  Another example: "A
   ;; space@@ascii:*@@ character."  should become "A space character"
   ;; in non-ASCII export.
+  (when-let* ((blank (org-export--object-blank data)))
+    (org-export--spaces-after
+     (org-export-get-previous-element data info) blank)))
+
+(defun org-export--object-blank (data)
+  "Return the number of spaces after object DATA, or nil.
+Return nil when DATA is an element or has no `:post-blank'."
   (let ((post-blank (org-element-post-blank data)))
-    (unless (or (not post-blank)
-                (zerop post-blank)
-                (eq 'element (org-element-class data)))
-      (let ((previous (org-export-get-previous-element data info)))
-	(unless (or (not previous)
-		    (pcase (org-element-type previous)
-		      (`plain-text
-		       (string-match-p
-			(rx (any " \t\r\n") eos) previous))
-		      (_ (org-element-post-blank previous))))
-          ;; When previous element does not have
-          ;; trailing spaces, keep the trailing
-          ;; spaces from DATA.
-	  (make-string post-blank ?\s))))))
+    (and post-blank
+         (not (zerop post-blank))
+         (not (eq 'element (org-element-class data)))
+         post-blank)))
+
+(defun org-export--spaces-after (previous blank)
+  "Return BLANK spaces to keep after PREVIOUS, or nil.
+Return nil when there is no PREVIOUS or it already ends with
+trailing spaces."
+  (unless (or (not previous)
+	      (pcase (org-element-type previous)
+		(`plain-text
+		 (string-match-p (rx (any " \t\r\n") eos) previous))
+		(_ (org-element-post-blank previous))))
+    (make-string blank ?\s)))
 
 ;;;###autoload
 (defun org-export-data (data info)
@@ -2792,6 +2792,82 @@ Narrowing, if any, is ignored."
   "Ephemeral `table -> bool' cache active during `org-export--prune-tree'.
 Cleared whenever pruning mutates any AST node.")
 
+(defun org-export--prune-selected (data info)
+  "Return the trees of DATA with a select tag, per INFO.
+Return them as an `eq' hash table when there are many, for
+`org-export--skip-p'."
+  (let ((sel (org-export--selected-trees data info)))
+    (if (nthcdr 8 sel)
+        (let ((ht (make-hash-table :test #'eq :size (length sel))))
+          (dolist (el sel) (puthash el t ht))
+          ht)
+      sel)))
+
+(defun org-export--prune-removal (datum previous)
+  "Return the string of spaces replacing removed DATUM, or nil.
+PREVIOUS is the previous exportable sibling of DATUM.  Keep spaces
+in place of a removed object when necessary: \"Foo.[10%] Bar\"
+would become \"Foo.Bar\" otherwise.  A removed comment gives
+PREVIOUS the larger number of blank lines around it, at least one,
+so as to preserve local structure of the document upon
+interpreting it back into Org syntax."
+  (if (not (org-element-type-p datum '(comment comment-block)))
+      (when-let* ((blank (org-export--object-blank datum)))
+        (org-export--spaces-after previous blank))
+    (when previous
+      (org-element-put-property
+       previous :post-blank
+       (max (or (org-element-post-blank previous) 0)
+            (or (org-element-post-blank datum) 0)
+            1)))
+    nil))
+
+(defun org-export--prune-children (node stays ignored)
+  "Prune the contents of element or object NODE in one pass.
+STAYS is called with each child and returns non-nil when it stays.
+Any other child goes, replaced as `org-export--prune-removal' says
+given its previous exportable sibling, the one
+`org-export-get-previous-element' finds then.  IGNORED, when
+non-nil, is a predicate true of the siblings that function passes
+over.  The contents change in place, each child in constant time,
+so STAYS always sees the tree up to date."
+  ;; NODE's contents are its `cddr': LINK is the cell before CHILD.
+  (let ((link (cdr node)) previous)
+    (while (cdr link)
+      (let* ((child (cadr link))
+             (kept (if (funcall stays child) child
+                     (prog1 (org-export--prune-removal child previous)
+                       (org-element-put-property child :parent nil)))))
+        (if (not kept)
+            (setcdr link (cddr link))
+          (unless (eq kept child)
+            (setcar (cdr link) (org-element-put-property kept :parent node)))
+          (unless (and ignored (funcall ignored kept))
+            (setq previous kept))
+          (setq link (cdr link)))))))
+
+(defun org-export--prune-from-parent (datum info)
+  "Remove skipped DATUM from the tree through its `:parent'.
+Replace it as `org-export--prune-removal' says, given its previous
+exportable sibling per INFO."
+  (if-let* ((spaces (org-export--prune-removal
+		     datum (org-export-get-previous-element datum info))))
+      (org-element-set datum spaces)
+    (org-element-extract datum)))
+
+(defun org-export--prune-definitions (data)
+  "List footnote definitions and labeled inline footnote references in DATA.
+Pruning collects them first so as to avoid parsing them again if
+they are required."
+  (org-element-map data '(footnote-definition footnote-reference)
+    (lambda (f)
+      (cond
+       ((org-element-type-p f 'footnote-definition) f)
+       ((and (eq 'inline (org-element-property :type f))
+	     (org-element-property :label f))
+	f)
+       (t nil)))))
+
 (defun org-export--prune-tree (data info)
   "Prune non exportable elements from DATA.
 DATA is the parse tree to traverse.  INFO is the plist holding
@@ -2801,60 +2877,54 @@ from tree."
   (let ((org-export--prune-special-col-cache (make-hash-table :test #'eq)))
     (letrec ((ignore nil)
 	     ;; First find trees containing a select tag, if any.
-	     (selected
-              (let ((sel (org-export--selected-trees data info)))
-                (if (nthcdr 8 sel)
-                    (let ((ht (make-hash-table :test #'eq :size (length sel))))
-                      (dolist (el sel) (puthash el t ht))
-                      ht)
-                  sel)))
+	     (selected (org-export--prune-selected data info))
 	     ;; List tags that prevent export of headlines.
 	     (excluded (cl-mapcan (lambda (tag) (org-tags-expand tag t))
 				  (plist-get info :exclude-tags)))
+	     ;; Siblings `org-export-get-previous-element' passes over.
+	     (ignored (and (plist-get info :ignore-list)
+			   (lambda (datum) (org-export--ignored-p datum info))))
+	     ;; Non-nil when DATUM stays, pruned inside.  Strings always
+	     ;; stay.  As a special case, special rows and cells from
+	     ;; tables stay, stored in IGNORE, as they still need to be
+	     ;; accessed during export.
+	     (stays
+	      (lambda (datum)
+	        (cond
+	         ((stringp datum) t)
+	         ((not (org-export--skip-p datum info selected excluded))
+	          (funcall walk-inside datum)
+	          t)
+	         ((org-element-type-p datum '(table-cell table-row))
+	          (push datum ignore)
+	          t)
+	         (t (clrhash org-export--prune-special-col-cache)
+	            nil))))
+	     (walk-inside
+	      (lambda (data)
+	        (let ((type (org-element-type data)))
+	          (cond
+	           ((and (eq type 'headline)
+		         (eq (plist-get info :with-archived-trees) 'headline)
+		         (org-element-property :archivedp data))
+	            ;; If headline is archived but tree below has to be
+	            ;; skipped, remove contents.
+	            (org-element-set-contents data)
+	            (clrhash org-export--prune-special-col-cache))
+	           ((memq type '(nil plain-text))
+	            (mapc walk-data (org-element-contents data)))
+	           (t (org-export--prune-children data stays ignored)))
+	          ;; Move into secondary string, if any.
+	          (dolist (p (cdr (assq type
+					org-element-secondary-value-alist)))
+	            (mapc walk-data (org-element-property p data))))))
+	     ;; Prune DATA, an entry point, or a member of a secondary
+	     ;; string or anonymous list.
 	     (walk-data
 	      (lambda (data)
-	        ;; Prune non-exportable elements and objects from tree.
-	        ;; As a special case, special rows and cells from tables
-	        ;; are stored in IGNORE, as they still need to be
-	        ;; accessed during export.
-	        (when data
-		  (let ((type (org-element-type data)))
-		    (if (org-export--skip-p data info selected excluded)
-		        (if (memq type '(table-cell table-row)) (push data ignore)
-                          (if-let* ((keep-spaces (org-export--keep-spaces data info)))
-			      ;; Keep spaces in place of removed
-			      ;; element, if necessary.
-			      ;; Example: "Foo.[10%] Bar" would become
-			      ;; "Foo.Bar" if we do not keep spaces.
-                              (org-element-set data keep-spaces)
-			    (org-element-extract data))
-                          (clrhash org-export--prune-special-col-cache))
-		      (if (and (eq type 'headline)
-			       (eq (plist-get info :with-archived-trees)
-				   'headline)
-			       (org-element-property :archivedp data))
-			  ;; If headline is archived but tree below has
-			  ;; to be skipped, remove contents.
-			  (progn
-                            (org-element-set-contents data)
-                            (clrhash org-export--prune-special-col-cache))
-		        ;; Move into recursive objects/elements.
-		        (mapc walk-data (org-element-contents data)))
-		      ;; Move into secondary string, if any.
-		      (dolist (p (cdr (assq type
-					    org-element-secondary-value-alist)))
-		        (mapc walk-data (org-element-property p data))))))))
-	     (definitions
-	      ;; Collect definitions before possibly pruning them so as
-	      ;; to avoid parsing them again if they are required.
-	      (org-element-map data '(footnote-definition footnote-reference)
-	        (lambda (f)
-		  (cond
-		   ((org-element-type-p f 'footnote-definition) f)
-		   ((and (eq 'inline (org-element-property :type f))
-		         (org-element-property :label f))
-		    f)
-		   (t nil))))))
+	        (when (and data (not (funcall stays data)))
+	          (org-export--prune-from-parent data info))))
+	     (definitions (org-export--prune-definitions data)))
       ;; If a select tag is active, also ignore the section before the
       ;; first headline, if any.
       (when selected
