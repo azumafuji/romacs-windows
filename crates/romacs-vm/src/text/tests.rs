@@ -524,3 +524,233 @@ fn narrowing() { contract::narrowing(make) }
 fn semantics() { contract::unicode_editor_semantics(make) }
 #[test]
 fn bounded_work() { contract::bounded_unicode_conversion_work(make) }
+
+fn naive_columns(text: &crate::text::Text, r: Range<usize>, rule: &crate::width_rule::WidthRule) -> usize {
+    let bytes = text.internal(ByteOffset(r.start)..ByteOffset(r.end)).unwrap();
+    let mut rest = bytes.as_ref();
+    let mut col = 0;
+    while let Some((code, width)) = crate::lstring::decode_char(rest) {
+        let col_code = if code > crate::lstring::MAX_5_BYTE_CHAR { 0x80 } else { code };
+        col += rule.columns(col_code, col);
+        rest = &rest[width..];
+    }
+    col
+}
+
+#[test]
+fn column_prefix_reuses_exact_extending_and_appended_prefixes_with_tabs() {
+    let source = "aλ\t".repeat(200);
+    let mut text = crate::text::Text::new(source.as_bytes()).unwrap();
+    let rule = crate::width_rule::WidthRule::plain(8);
+    let prefix = 600;
+    let first = text.body().column_range(0..prefix, &rule, None).unwrap();
+    assert_eq!(first, Some(naive_columns(&text, 0..prefix, &rule)));
+    assert!(text.body().column_prefix.get().is_some());
+
+    let before = column_scanned_bytes();
+    assert_eq!(text.body().column_range(0..prefix, &rule, None).unwrap(), first);
+    assert_eq!(column_scanned_bytes() - before, 0);
+
+    let full = text.len_bytes();
+    let before = column_scanned_bytes();
+    let extended = text.body().column_range(0..full, &rule, None).unwrap();
+    assert_eq!(extended, Some(naive_columns(&text, 0..full, &rule)));
+    assert!(column_scanned_bytes() - before <= full - prefix);
+
+    text.point = ByteOffset(text.len_bytes());
+    assert!(text.append_utf8("x\tλ"));
+    assert!(text.body().column_prefix.get().is_some());
+    let after_append = text.len_bytes();
+    let before = column_scanned_bytes();
+    let appended = text.body().column_range(0..after_append, &rule, None).unwrap();
+    assert_eq!(appended, Some(naive_columns(&text, 0..after_append, &rule)));
+    assert!(column_scanned_bytes() - before <= after_append - full);
+
+    let tail = "a".repeat(400);
+    text.replace(ByteOffset(after_append)..ByteOffset(after_append), tail.as_bytes()).unwrap();
+    let with_ascii_tail = text.len_bytes();
+    let before = column_scanned_bytes();
+    let extended_ascii = text.body().column_range(0..with_ascii_tail, &rule, None).unwrap();
+    assert_eq!(extended_ascii, Some(naive_columns(&text, 0..with_ascii_tail, &rule)));
+    assert_eq!(column_scanned_bytes() - before, 0);
+
+    let ascii = crate::text::Text::new("b".repeat(1000).as_bytes()).unwrap();
+    let before = column_scanned_bytes();
+    assert_eq!(ascii.body().column_range(0..1000, &rule, None).unwrap(), Some(1000));
+    assert_eq!(column_scanned_bytes() - before, 0);
+    assert_eq!(ascii.body().column_prefix.get(), None);
+}
+
+#[test]
+fn column_prefix_handles_raw_bytes_and_verbatim_non_unicode() {
+    let mut table = crate::char_table::CharTable::new(Value::NIL);
+    table.set(0x80, Value::expect_fixnum(4)).unwrap();
+    let rule = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::NIL, [&table].into_iter());
+
+    let mut raw_octets = Vec::new();
+    for _ in 0..160 {
+        raw_octets.extend_from_slice(&[b'a', 0xe9, b'\t', 0x01]);
+    }
+    let mut raw_text = crate::text::Text::new(&[]).unwrap();
+    raw_text.replace_piece(ByteOffset(0)..ByteOffset(0), Piece::from_raw(raw_octets, true)).unwrap();
+    let mid = raw_text.byte_of_char(CharOffset(400)).unwrap().0;
+    let end = raw_text.len_bytes();
+    let first = raw_text.body().column_range(0..mid, &rule, None).unwrap();
+    assert_eq!(first, Some(naive_columns(&raw_text, 0..mid, &rule)));
+    let before = column_scanned_bytes();
+    assert_eq!(raw_text.body().column_range(0..mid, &rule, None).unwrap(), first);
+    assert_eq!(column_scanned_bytes() - before, 0);
+    let ext = raw_text.body().column_range(0..end, &rule, None).unwrap();
+    assert_eq!(ext, Some(naive_columns(&raw_text, 0..end, &rule)));
+
+    let unit = b"a\xc1\xa9\xed\xa0\x80\xf4\x9f\x98\x80\t\x01";
+    let mut verbatim = Vec::with_capacity(unit.len() * 60);
+    for _ in 0..60 {
+        verbatim.extend_from_slice(unit);
+    }
+    let mut vtext = crate::text::Text::new(&verbatim).unwrap();
+    let cut = unit.len() * 40;
+    let v_first = vtext.body().column_range(0..cut, &rule, None).unwrap();
+    assert_eq!(v_first, Some(naive_columns(&vtext, 0..cut, &rule)));
+    vtext.point = ByteOffset(vtext.len_bytes());
+    assert!(vtext.append_utf8("\tλ"));
+    let v_end = vtext.len_bytes();
+    assert_eq!(
+        vtext.body().column_range(0..v_end, &rule, None).unwrap(),
+        Some(naive_columns(&vtext, 0..v_end, &rule))
+    );
+}
+
+#[test]
+fn column_prefix_invalidates_before_end_and_survives_edits_at_or_after_end() {
+    let source = "aλ\t".repeat(200);
+    let mut text = crate::text::Text::new(source.as_bytes()).unwrap();
+    let rule = crate::width_rule::WidthRule::plain(8);
+    let cut = 400;
+    let want = text.body().column_range(0..cut, &rule, None).unwrap();
+    assert_eq!(want, Some(naive_columns(&text, 0..cut, &rule)));
+
+    text.replace(ByteOffset(cut)..ByteOffset(cut), "λ".as_bytes()).unwrap();
+    assert!(text.body().column_prefix.get().is_some());
+    text.overwrite(ByteOffset(cut)..ByteOffset(cut + 2), "β".as_bytes()).unwrap();
+    assert!(text.body().column_prefix.get().is_some());
+    text.delete_spans(&[
+        super::spans::Span { bytes: cut..cut + 2, chars: 300..301 },
+        super::spans::Span { bytes: cut + 4..cut + 8, chars: 303..306 },
+    ]).unwrap();
+    assert!(text.body().column_prefix.get().is_some());
+    let before = column_scanned_bytes();
+    assert_eq!(text.body().column_range(0..cut, &rule, None).unwrap(), want);
+    assert_eq!(column_scanned_bytes() - before, 0);
+
+    text.overwrite(ByteOffset(cut - 1)..ByteOffset(cut), b"z").unwrap();
+    assert_eq!(text.body().column_prefix.get(), None);
+    assert_eq!(text.body().column_range(0..cut, &rule, None).unwrap(), Some(naive_columns(&text, 0..cut, &rule)));
+
+    text.rewrite_unanchored(ByteOffset(0)..ByteOffset(1), "λ".as_bytes()).unwrap();
+    assert_eq!(text.body().column_prefix.get(), None);
+    assert_eq!(text.body().column_range(0..cut + 1, &rule, None).unwrap(), Some(naive_columns(&text, 0..cut + 1, &rule)));
+
+    text.replace(ByteOffset(10)..ByteOffset(10), b"\t").unwrap();
+    assert_eq!(text.body().column_prefix.get(), None);
+    assert_eq!(text.body().column_range(0..cut + 2, &rule, None).unwrap(), Some(naive_columns(&text, 0..cut + 2, &rule)));
+
+    let start_char = text.char_of_byte(ByteOffset(0)).unwrap().0;
+    let del_end = text.byte_of_char(CharOffset(start_char + 1)).unwrap().0;
+    let second_start = text.byte_of_char(CharOffset(start_char + 2)).unwrap().0 - del_end;
+    let second_end = text.byte_of_char(CharOffset(start_char + 3)).unwrap().0 - del_end;
+    text.delete_spans(&[
+        super::spans::Span { bytes: 0..del_end, chars: 0..1 },
+        super::spans::Span { bytes: second_start..second_end, chars: 1..2 },
+    ]).unwrap();
+    assert_eq!(text.body().column_prefix.get(), None);
+    let check_end = text.byte_of_char(CharOffset(200)).unwrap().0;
+    assert_eq!(text.body().column_range(0..check_end, &rule, None).unwrap(), Some(naive_columns(&text, 0..check_end, &rule)));
+}
+
+#[test]
+fn column_prefix_respects_exact_width_identity_and_bypasses_parents() {
+    let source = "λ\t".repeat(120) + "\x01界";
+    let text = crate::text::Text::new(source.as_bytes()).unwrap();
+    let len = text.len_bytes();
+    let mut table = crate::char_table::CharTable::new(Value::NIL);
+    table.set('界' as usize, Value::expect_fixnum(2)).unwrap();
+    let other = crate::char_table::CharTable::new(Value::NIL);
+    let r1 = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::TRUE, [&table].into_iter());
+    let r_tab4 = crate::width_rule::WidthRule::from_tables(Value::expect_fixnum(4), Value::TRUE, [&table].into_iter());
+    let r_no_arrow = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::NIL, [&table].into_iter());
+    let r_other = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::TRUE, [&other].into_iter());
+
+    for (rule, expected) in [(&r1, 964), (&r_tab4, 484), (&r1, 964), (&r_no_arrow, 966),
+                             (&r1, 964), (&r_other, 963), (&r1, 964)] {
+        assert_eq!(text.body().column_range(0..len, rule, None).unwrap(), Some(expected));
+    }
+    table.set('界' as usize, Value::expect_fixnum(3)).unwrap();
+    let r_edited = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::TRUE, [&table].into_iter());
+    assert_eq!(text.body().column_range(0..len, &r_edited, None).unwrap(), Some(965));
+
+    let child = crate::char_table::CharTable::new(Value::NIL);
+    let mut parent = crate::char_table::CharTable::new(Value::NIL);
+    parent.set('界' as usize, Value::expect_fixnum(2)).unwrap();
+    let saved = text.body().column_prefix.get();
+    let r_parent = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::TRUE, [&child, &parent].into_iter());
+    assert_eq!(text.body().column_range(0..len, &r_parent, None).unwrap(), Some(naive_columns(&text, 0..len, &r_parent)));
+    assert_eq!(text.body().column_prefix.get(), saved);
+    parent.set('界' as usize, Value::expect_fixnum(4)).unwrap();
+    let r_parent_edited = crate::width_rule::WidthRule::from_tables(Value::NIL, Value::TRUE, [&child, &parent].into_iter());
+    assert_eq!(
+        text.body().column_range(0..len, &r_parent_edited, None).unwrap(),
+        Some(naive_columns(&text, 0..len, &r_parent_edited))
+    );
+    assert_eq!(text.body().column_prefix.get(), saved);
+}
+
+#[test]
+fn column_prefix_preserves_stop_polling_and_resets_on_snapshot_copy() {
+    let stop = crate::quit::NativeStop::never();
+    let rule = crate::width_rule::WidthRule::plain(8);
+
+    let ascii = crate::text::Text::new("a".repeat(1000).as_bytes()).unwrap();
+    let (res, polls) = crate::quit::query_polls::count(Some(1), || ascii.body().column_range(0..1000, &rule, Some(&stop)));
+    assert_eq!(res.unwrap(), None);
+    assert_eq!(polls, 1);
+
+    let long = "aλ\t".repeat(16_000);
+    let mut text = crate::text::Text::new(long.as_bytes()).unwrap();
+    let len = text.len_bytes();
+    let (res, polls) = crate::quit::query_polls::count(Some(1), || text.body().column_range(0..len, &rule, Some(&stop)));
+    assert_eq!(res.unwrap(), None);
+    assert_eq!(polls, 1);
+    assert_eq!(text.body().column_prefix.get(), None);
+
+    let full = text.body().column_range(0..len, &rule, None).unwrap();
+    assert_eq!(full, Some(naive_columns(&text, 0..len, &rule)));
+    let cached = text.body().column_prefix.get();
+    assert!(cached.is_some());
+
+    let (res, polls) = crate::quit::query_polls::count(Some(1), || text.body().column_range(0..len, &rule, Some(&stop)));
+    assert_eq!(res.unwrap(), None);
+    assert_eq!(polls, 1);
+    assert_eq!(text.body().column_prefix.get(), cached);
+
+    text.point = ByteOffset(len);
+    assert!(text.append_utf8("λ"));
+    let (res, polls) = crate::quit::query_polls::count(Some(1), || text.body().column_range(0..text.len_bytes(), &rule, Some(&stop)));
+    assert_eq!(res.unwrap(), None);
+    assert_eq!(polls, 1);
+    assert_eq!(text.body().column_prefix.get(), cached);
+
+    let mut copier = romacs_snapshot::Copier::new();
+    let restored = romacs_snapshot::Schema::copy(text.body(), &mut copier);
+    assert_eq!(restored.column_prefix.get(), None);
+}
+
+#[test]
+fn column_prefix_requires_the_same_line_start_after_narrowing() {
+    let text = crate::text::Text::new("λ".repeat(512).as_bytes()).unwrap();
+    let rule = crate::width_rule::WidthRule::plain(8);
+    for start in [0, 256, 128, 0] {
+        let range = start..text.len_bytes();
+        assert_eq!(text.body().column_range(range, &rule, None).unwrap(), Some(512 - start / 2));
+    }
+}

@@ -194,6 +194,10 @@ impl TextBody {
         bytes: Range<usize>,
         ins_bytes: usize,
     ) {
+        // An append leaves every column up to the insertion point intact.
+        if self.column_prefix.get().is_some_and(|prefix| bytes.start < prefix.end) {
+            self.column_prefix.set(None);
+        }
         self.syntax.get_mut().edit(chars.start, chars.end, ins_chars);
         self.markdown.get_mut().edit(chars.start, chars.end, ins_chars);
         self.spell.get_mut().edit(chars.start, chars.end, ins_chars);
