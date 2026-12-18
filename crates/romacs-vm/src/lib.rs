@@ -422,6 +422,9 @@ pub struct Vm {
     // roots them itself (buffer_order.rs).
     // GC_CLASS(Root)
     buffer_order: buffer_order::BufferOrder,
+    /// Occupied numeric suffixes of live buffer registrations.
+    // GC_CLASS(Free)
+    buffer_suffixes: buffer::suffixes::Suffixes,
     /// The macro cells the open compiles expanded through, by scope
     /// (`macro_record`).
     // GC_CLASS(Free)

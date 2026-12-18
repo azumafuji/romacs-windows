@@ -70,6 +70,7 @@ impl Vm {
             doc_file: None,
             terminal_bindings: crate::terminal::binding::TerminalRegistry::default(),
             buffer_order: buffer_order::BufferOrder::default(),
+            buffer_suffixes: crate::buffer::suffixes::Suffixes::default(),
             macro_record: macro_record::MacroRecord::default(),
             regions: frozen::Regions::default(),
             isolates: isolate::Isolates::default(),

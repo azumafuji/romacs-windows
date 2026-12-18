@@ -48,8 +48,7 @@ pub(crate) struct Slot {
 }
 
 /// A symbol's obarray (GNU `SYMBOL_INTERNED_P`, with the initial obarray
-/// told apart): the first two are never reclaimed, the last two are once
-/// nothing reaches them.
+/// told apart). Only custom and uninterned symbols are reclaimable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum Home {
     /// Interned in the initial obarray.
@@ -57,6 +56,8 @@ pub(crate) enum Home {
     /// In no obarray, and kept: uninterned from the initial obarray, or a
     /// compiler temporary.
     Kept,
+    /// Kept in the private buffer registry. Writes maintain name occupancy.
+    BufferName,
     /// Made by `intern` into an obarray of its own, even once removed.
     Custom,
     /// Made by `make-symbol`.
@@ -123,19 +124,27 @@ impl crate::Vm {
     /// (its card, its written bit). Every write enters here.
     #[inline]
     pub(crate) fn set_var(&mut self, slot: usize, value: Value) {
-        self.slots[slot].value = value;
+        self.replace_var(slot, value);
     }
-    /// Attempt the same store, leaving bounds failures to the caller.
+    /// Direct assignment is reserved for plain writable cells. Registration
+    /// slots need the index update in `replace_var` and never get this redirect.
     #[inline]
-    pub(crate) fn try_set_var(&mut self, slot: usize, value: Value) -> bool {
-        let Some(slot) = self.slots.write_handout(slot) else { return false };
-        slot.value = value;
+    pub(crate) fn try_set_plain_var(&mut self, slot: usize, value: Value) -> bool {
+        if !matches!(self.variable_redirects.get(slot), Some(Some(crate::VariableRedirect::PlainWritable))) {
+            return false;
+        }
+        let Some(cell) = self.slots.write_handout(slot) else { return false };
+        debug_assert_ne!(cell.home, Home::BufferName);
+        cell.value = value;
         true
     }
     /// Store VALUE in SLOT's value cell, as `set_var`; the value it held.
     #[inline]
     pub(crate) fn replace_var(&mut self, slot: usize, value: Value) -> Value {
-        std::mem::replace(&mut self.slots[slot].value, value)
+        let cell = &mut self.slots[slot];
+        let old = std::mem::replace(&mut cell.value, value);
+        if cell.home == Home::BufferName { self.update_buffer_suffix(slot); }
+        old
     }
     /// The current buffer's cell: the buffer its slot holds, nil before the
     /// first one.

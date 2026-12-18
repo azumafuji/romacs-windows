@@ -57,6 +57,10 @@ impl Leaf<'_> {
     pub fn buffer_name_text(&self, value: Value) -> std::result::Result<String, Fault> {
         self.vm.buffer_name_text(value).ok_or_else(|| Fault::Wrong("stringp", value))
     }
+    pub(crate) fn first_buffer_suffix(&self, base: &crate::lstring::StrView<'_>) -> u64 {
+        let name = crate::buffer::buffer_name_from_view(base);
+        self.vm.buffer_suffixes.first_free(&name)
+    }
     pub fn buffer_name_exists(&self, name: &str) -> bool {
         (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
             .is_some_and(|slot| {

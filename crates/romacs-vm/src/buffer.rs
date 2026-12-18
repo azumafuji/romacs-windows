@@ -12,6 +12,7 @@ mod names;
 mod plan;
 mod properties;
 mod referrers;
+pub(crate) mod suffixes;
 
 use names::with_buffer_key;
 pub(crate) use names::{
@@ -161,14 +162,21 @@ impl Vm {
         Ok((self.register_buffer(Text::empty().into(), name, slot)?, true))
     }
     pub(crate) fn create_named_buffer(&mut self, name: &str, unique: bool) -> Result<Value> {
-        let mut actual = name.to_owned();
-        let mut suffix = 2;
-        while let Some(value) = self.named_buffer(&actual) {
+        if let Some(value) = self.named_buffer(name) {
             if !unique { return Ok(value); }
-            actual = format!("{name}<{suffix}>");
-            suffix += 1;
+            let suffix = self.buffer_suffixes.first_free(name);
+            return self.make_buffer(format!("{name}<{suffix}>"));
         }
-        self.make_buffer(actual)
+        self.make_buffer(name.to_owned())
+    }
+    /// A registry slot can be withdrawn independently of buffer lifetime.
+    /// Track its live owner at the same boundary as the value cell.
+    #[cold]
+    pub(crate) fn update_buffer_suffix(&mut self, slot: usize) {
+        let occupied = self.buffer_at(slot).is_some();
+        if let Some(name) = self.symbol_names[slot].strip_prefix("#:vm2-buffer:") {
+            self.buffer_suffixes.set(name, occupied);
+        }
     }
     /// A new empty buffer named NAME, which no live buffer has.
     fn make_buffer(&mut self, name: String) -> Result<Value> {
@@ -224,10 +232,10 @@ impl Vm {
         let old_slot = self.buffer_name_slot_made(&old);
         if self.var(old_slot) == buffer { self.set_var(old_slot, Value::UNBOUND); }
         let slot = self.buffer_name_slot_made(name);
-        self.set_var(slot, buffer);
         let state = self.buffer_state_mut(buffer)?;
         state.name = Some(name.to_owned());
         state.name_slot = Some(slot);
+        self.set_var(slot, buffer);
         if string != Value::NIL && let Some(store) = self.objects.per_buffer_mut(buffer.object_index()?) {
             store.set_name_string(string);
         }

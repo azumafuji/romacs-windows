@@ -45,10 +45,7 @@ fn global_value(e: &mut Engine<'_>, slot: usize) -> Result<Value> {
 /// `let` saves the old value and leaves the current one in the slot.
 #[inline]
 pub(super) fn set_global_now(e: &mut Engine<'_>, slot: usize, value: Value) -> bool {
-    if !matches!(e.vm.variable_redirects.get(slot), Some(Some(VariableRedirect::PlainWritable))) {
-        return false;
-    }
-    e.vm.try_set_var(slot, value)
+    e.vm.try_set_plain_var(slot, value)
 }
 
 /// None leaves a watched write for `set_global_lent`.

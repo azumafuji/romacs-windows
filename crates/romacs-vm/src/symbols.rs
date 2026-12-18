@@ -132,7 +132,7 @@ impl Vm {
         let i = self.slots.len();
         let home = if names::is_private(name) {
             self.names.insert_private(name, i);
-            slots::Home::Kept
+            if name.starts_with("#:vm2-buffer:") { slots::Home::BufferName } else { slots::Home::Kept }
         } else {
             self.names.insert_key(key, i);
             slots::Home::Initial

@@ -20,6 +20,10 @@ fn generate(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
         && !cx.buffer_name_exists(text) {
         return Ok(name);
     }
+    generate_checked(cx, name, ignore)
+}
+
+fn generate_checked(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
     let view = cx.string_view(name)?;
     // A symbol's name as `symbol-name' gives it, never its escaped key.
     let ignored = cx.with_text(ignore, |text| (text.bytes.to_vec(), text.chars))?;
@@ -42,15 +46,17 @@ fn generate(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
             return Ok(cx.buffer_name_string(name, base, multibyte));
         }
     }
-    for counter in 2u64.. {
-        let suffix = format!("<{counter}>");
-        let mut candidate = base.clone();
-        candidate.extend_from_slice(suffix.as_bytes());
-        if allowed(&candidate, chars + suffix.len()) || !exists(cx, &candidate) {
-            return Ok(cx.buffer_name_string(name, candidate, multibyte));
-        }
+    let key = crate::lstring::StrView { bytes: &base, chars, multibyte };
+    let mut counter = cx.first_buffer_suffix(&key);
+    // IGNORE compares the original storage bytes and character count.
+    if let Some(rest) = ignored.0.strip_prefix(base.as_slice())
+        && chars + rest.len() == ignored.1
+        && let Some(number) = crate::buffer::suffixes::parse_suffix(rest)
+    {
+        counter = counter.min(number);
     }
-    Err(Fault::Error("generate-new-buffer-name: exhausted names".into()))
+    base.extend_from_slice(format!("<{counter}>").as_bytes());
+    Ok(cx.buffer_name_string(name, base, multibyte))
 }
 
 fn name_of(cx: &mut Leaf<'_>, buffer: Value) -> Value {
@@ -161,5 +167,47 @@ mod tests {
         let slot = vm.slot("#:vm2-buffer:gnbn-numbered<2>");
         vm.set_var(slot, Value::UNBOUND);
         assert_eq!(vm.eval_source_raw("(equal (generate-new-buffer-name \"gnbn-numbered\") \"gnbn-numbered<2>\")").unwrap(), Value::TRUE);
+    }
+
+    #[test]
+    fn numbered_registrations_follow_slot_writes_and_replacement_owners() {
+        let mut vm = Vm::new();
+        let base = "numbered";
+        vm.create_named_buffer(base, false).unwrap();
+        let old = vm.create_named_buffer(base, true).unwrap();
+        let slot = vm.buffer_name_slot("numbered<2>").unwrap();
+        assert_eq!(vm.replace_var(slot, Value::UNBOUND), old);
+        assert_eq!(vm.buffer_suffixes.first_free(base), 2);
+        assert!(!vm.try_set_plain_var(slot, old));
+        vm.set_var(slot, old);
+        assert_eq!(vm.buffer_suffixes.first_free(base), 3);
+        vm.set_var(slot, Value::UNBOUND);
+        let new = vm.create_named_buffer(base, true).unwrap();
+        assert_ne!(new, old);
+        vm.kill_buffer_model(old).unwrap();
+        assert_eq!(vm.named_buffer("numbered<2>"), Some(new));
+        assert_eq!(vm.buffer_suffixes.first_free(base), 3);
+    }
+
+    #[test]
+    fn numbered_names_reuse_gaps_across_rename_kill_and_gc() {
+        let mut vm = Vm::new();
+        vm.set_collection_floor(1);
+        let result = vm.eval_source_raw(r#"
+          (let ((base "δ<x>"))
+            (get-buffer-create base)
+            (get-buffer-create "δ<x><2>")
+            (get-buffer-create "δ<x><3>")
+            (get-buffer-create "δ<x><04>")
+            (get-buffer-create "δ<x><+4>")
+            (get-buffer-create "δ<x><4><2>")
+            (and (equal (generate-new-buffer-name base) "δ<x><4>")
+                 (equal (generate-new-buffer-name base (intern "δ<x><3>")) "δ<x><3>")
+                 (equal (generate-new-buffer-name base "δ<x><6>") "δ<x><4>")
+                 (kill-buffer "δ<x><2>")
+                 (set-buffer "δ<x><3>")
+                 (equal (rename-buffer base t) "δ<x><2>")
+                 (equal (generate-new-buffer-name base) "δ<x><3>")))"#).unwrap();
+        assert_eq!(result, Value::TRUE);
     }
 }

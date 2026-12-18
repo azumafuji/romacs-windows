@@ -192,7 +192,8 @@ impl Vm {
     /// The redirect for a slot value, reserving direct assignment for writes
     /// that cannot need a watcher, a constant check or first-use localization.
     pub(super) fn plain_write_redirect(&self, slot: usize) -> VariableRedirect {
-        if self.native_constant_slot(slot)
+        if self.slots[slot].home == crate::slots::Home::BufferName
+            || self.native_constant_slot(slot)
             || self.lazy_automatic_slot(slot)
             || matches!(self.symbol_names[slot].as_str(), "nil" | "t")
             || self.interned_keyword_slot(slot)
