@@ -204,6 +204,20 @@ class FocusERT(unittest.TestCase):
         self.assertEqual(impact.ert_suites([source], self.lisp, [self.tests], None),
                          {source: {code_values, real_hit}})
 
+    def test_pcase_patterns_are_not_calls_or_definitions(self):
+        facts = ert_index.scan_source("""
+          (pcase head
+            ('cl-defstruct (let* ((x nil)) x))
+            ('load "loaded")
+            ('ert-deftest 'example))
+          (require (quote (not-a-symbol)))
+          (provide (quote real-feature))
+        """)
+        self.assertFalse(facts.is_suite)
+        self.assertFalse(facts.definitions)
+        self.assertFalse(facts.requires)
+        self.assertEqual(facts.provides, {'real-feature'})
+
     def test_commands_in_quoted_key_bindings_are_references(self):
         source = self.lisp / 'editor.el'
         source.write_text('(defun bind-me () nil)')

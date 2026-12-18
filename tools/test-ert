@@ -158,8 +158,8 @@ def host_environment(home, runtime_dir, binary, store, compiled=False):
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
     runtime = binary.parent / 'lisp'
     env.setdefault('ROMACS_LISP_DIR', str(runtime if runtime.is_dir() else ROOT / 'lisp'))
-    # A local build finds its own root. Setting the variable unnecessarily
-    # changes the batch world's inputs when switching between test selections.
+    # The CLI pins both paths for every selection. Direct compatibility
+    # callers can use a host's installed Lisp or a local build's implicit root.
     if env['ROMACS_LISP_DIR'] == str(ROOT / 'lisp') and not binary.is_relative_to(ROOT / 'target'):
         env.setdefault('ROMACS_RUNTIME_ROOT', str(ROOT))
     env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=runtime_dir,

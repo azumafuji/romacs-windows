@@ -43,19 +43,27 @@ def _stem_from_literal(raw: str) -> str | None:
     return name or None
 
 
+def call_head(node):
+    """A quoted pcase pattern such as ('cl-defstruct BODY) is not a call."""
+    if node.kids and not node.kids[0].prefix:
+        return el.head(node)
+
+
 def quoted(node):
     if node.kind == 'atom' and node.prefix == "'":
         return node.text
-    if el.head(node) == 'quote' and len(node.kids) == 2:
-        return node.kids[1].text
+    if not node.prefix and call_head(node) == 'quote' and len(node.kids) == 2:
+        arg = node.kids[1]
+        if arg.kind == 'atom' and not arg.prefix:
+            return arg.text
     return None
 
 
 def load_name(node):
-    while node.kind == 'list' and len(node.kids) > 1:
-        if el.head(node) in ('expand-file-name', 'locate-library'):
+    while not node.prefix and node.kind == 'list' and len(node.kids) > 1:
+        if call_head(node) in ('expand-file-name', 'locate-library'):
             node = node.kids[1]
-        elif el.head(node) in ('file-name-concat', 'concat'):
+        elif call_head(node) in ('file-name-concat', 'concat'):
             node = node.kids[-1]
         else:
             return None
@@ -98,7 +106,7 @@ def scan_source(text, *, include_symbols=True):
         todo.extend(kids)
         if len(kids) < 2:
             continue
-        head = el.head(node)
+        head = call_head(node)
         if head == 'ert-deftest':
             is_suite = True
         elif head in ('require', 'provide'):
