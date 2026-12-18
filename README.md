@@ -1,31 +1,35 @@
 # Romacs
 
-**An Emacs Lisp machine. Scales to infinity and beyond.**
+**An agent-native computing environment built on an Emacs Lisp machine.**
 
-[Install on Linux](#install) · [First steps](#first-steps) · [Benchmarks](#benchmarks) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
+[Install on Linux](#install) · [First steps](#first-steps) · [Build from source](#build-and-run) · [Find the code](ARCHITECTURE.md)
+
+I use Romacs to develop Romacs, manage my email, browse the web and study
+medicine.
+
+You choose the agent harness — Codex, Claude Code or `agy`. Romacs provides
+the tools. Through the Model Context Protocol (MCP), agents can work
+alongside you in the same applications.
+
+## What can your agents do?
+
+- **Study with you.** Open an anatomy atlas, rotate a 3D model, quiz you
+  on the structures and turn the ones you missed into flashcards for
+  spaced repetition with [Gnosis](doc/gnosis.org).
+- **Read documents.** Search a PDF, inspect a figure and leave a note
+  on the passage it illustrates.
+- **Manage email.** Summarize a mailing list thread, read the attachments
+  and draft a reply for you to review.
+- **Browse the web.** Navigate pages, fill in forms and use web applications
+  in the built-in browser.
+- **Develop software.** Review unsaved changes in a buffer, run tests in
+  a terminal and work in separate Git worktrees.
+- **Work together.** Ask Claude Code to implement a change and delegate
+  the review to Codex. Follow both conversations on the agent board.
+- **Extend Romacs.** Inspect the running system, redefine a command or
+  write a new one in Emacs Lisp.
 
 ![YouTube playing Mozart (Hardstyle Remix) beside the Romacs landing screen in a single frame](https://romacs.org/screenshots/romacs-intro.webp)
-
-I see no reason why evaluating Lisp should interrupt Mozart.
-
-`C-x o`
-
-## Benchmarks
-
-### Romacs vs other Emacsen
-
-| Task | Romacs | GNU Emacs 31.1 | Neomacs 0.0.22 |
-| --- | ---: | ---: | ---: |
-| 48 jumps over folds of 250,000 highlighted lines | **326 µs** | 4.00 s · **12,273×** | 5.24 s · **16,079×** |
-| Build a 10-symbol outline for 19 MB of minified JS | **396 µs** | 2.65 s · **6,698×** | 4.43 s · **11,171×** |
-| 64 link jumps across 100,000 highlighted log lines | **457 µs** | 2.68 s · **5,861×** | 4.11 s · **8,980×** |
-| 3 edits and lookups in 180,000 Org paragraphs | **957 µs** | 8.03 s · **8,384×** | 8.06 s · **8,419×** |
-| 64 column reads on 16 MiB JSON lines under load | **148 µs** | 1.44 s · **9,774×** | 9.59 s · **65,002×** |
-
-One batch run per editor, excluding setup and redisplay. The language
-server had already replied. Org had a warm cache and no headings.
-
-[How we measured, and where we lost (for now)](doc/benchmarks.md)
 
 ## Install
 
@@ -69,12 +73,24 @@ curl -fsSL https://romacs.org/install.sh | bash -s -- --uninstall
 
 ## First steps
 
-Open a project, start an agent, or pick an editing style on the welcome
-screen. Tree-sitter, fuzzy completion, a terminal, and a PDF reader come
-built in. If you're coming from GNU Emacs, some packages and parts of your
-init file may need changes.
+Press `C-x C-a a` to open the [agent board](doc/agents.org), then `c` to
+start a session with your preferred harness. If you're new to Emacs,
+`C-x C-a a` means `Ctrl+x`, `Ctrl+a`, then `a` on its own.
 
-### Editing style
+Try this as your first message.
+
+> I'm new to Romacs. Show me around, explain what you can do and help me
+> configure Romacs for the way I work.
+
+Your agent can inspect your configuration, demonstrate features and
+customize the running system with you. Press `C-x C-a a` to return to the
+board and pick up any conversation. You can switch harnesses mid-task
+and resume sessions after a supervised restart.
+
+[T3Code](https://github.com/pingdotgg/t3code) inspired the agent workflow.
+
+<details>
+<summary>Editing styles (Emacs, Evil and Hybrid)</summary>
 
 Romacs starts with **Enlightened (Emacs)**. On the welcome screen, press
 `V` for **Evil (Vim)**, `H` for **Hybrid**, or `E` to return to Emacs. Clicking a
@@ -85,14 +101,15 @@ press `i` to write and Escape twice to return to the transcript. Evil ships with
 Romacs and works offline. See [editing styles and keymaps](doc/ui.org#vim-editing-with-evil)
 for Hybrid, project shortcuts and custom bindings.
 
+If you're coming from GNU Emacs, some packages and parts of your init file
+may need changes.
+
+</details>
+
 ### A few things to try
 
 - **Change Romacs while it runs.** Evaluate Emacs Lisp in a buffer, redefine
   a command, or call a shared library directly with `libffi`.
-- **Put agents to work.** Run Claude Code, Codex, or `agy` in separate Git
-  worktrees. They can inspect buffers, run Lisp, and keep working across
-  supervised restarts. [T3Code](https://github.com/pingdotgg/t3code) inspired
-  the workflow.
 - **[Run Doom in a buffer](https://github.com/romacs-org/romacs-doom).**
   One Emacs Lisp file connects the game to Romacs through the
   [external surface protocol](doc/external-surfaces.org).
@@ -101,8 +118,8 @@ for Hybrid, project shortcuts and custom bindings.
 
 [How Romacs works](ARCHITECTURE.md) covers the Rust runtime, live images,
 worker VMs, and GPU rendering.
-You can also [trace a Lisp form through the VM](crates/romacs-vm/README.md)
-or [run the tests](doc/testing.md).
+You can also [trace a Lisp form through the VM](crates/romacs-vm/README.md),
+[run the tests](doc/testing.md) or [read the benchmarks](doc/benchmarks.md).
 
 `master` is the public development branch. For a stable build, use a
 [tagged release](https://github.com/romacs-org/romacs/releases/latest).
