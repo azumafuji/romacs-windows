@@ -27,13 +27,72 @@ class ReportError(ValueError):
                                         complete=False)
 
 
-def parse_report(output: str, returncode: int) -> dict:
-    """Require selection, starts, results, native summary and completion.
+def _inventory(row, require):
+    names = row.get('names')
+    require(isinstance(names, list) and bool(names)
+            and all(isinstance(name, str) and name for name in names),
+            'empty or invalid selection inventory')
+    require(len(set(names)) == len(names), 'duplicate selected identity')
+    return names
 
-    The protocol is emitted by an observer of GNU's own batch listener, never a
-    replacement evaluator.  Nonprotocol diagnostic text is retained, not parsed
-    as test success.  Skips are excluded from GNU's expected/unexpected totals.
-    """
+
+def _start(name, names, started, results, require):
+    # The inventory is unique and ordered. Checking the next slot also
+    # excludes unknown and repeated names without rescanning either list.
+    require(len(started) < len(names) and name == names[len(started)],
+            'start differs from selected order')
+    require(len(started) == len(results), 'start before previous terminal result')
+    started.append(name)
+
+
+def _record(row, started, results, require):
+    name = row.get('test')
+    require(started and name == started[-1] and len(started) == len(results) + 1,
+            'result without matching start')
+    require(row.get('outcome') in ('passed', 'failed', 'skipped', 'quit')
+            and type(row.get('as_expected')) is bool, 'invalid ERT result')
+    vacuous = row.get('vacuous_void_function')
+    require(isinstance(vacuous, list) and all(isinstance(x, str) and x for x in vacuous),
+            'invalid vacuous-pass evidence')
+    results[name] = dict(outcome=row['outcome'], as_expected=row['as_expected'])
+    if 'defined_here' in row:
+        require(type(row['defined_here']) is bool, 'invalid ERT suite ownership')
+        results[name]['defined_here'] = row['defined_here']
+    if vacuous:
+        results[name]['vacuous_void_function'] = vacuous
+
+
+def _summary(native_summary, results, returncode, require):
+    total, expected, unexpected, skipped = native_summary
+    require(total == len(results), 'native summary total differs from inventory')
+    actual_skipped = sum(row['outcome'] == 'skipped' for row in results.values())
+    actual_expected = sum(row['as_expected'] and row['outcome'] != 'skipped'
+                          for row in results.values())
+    actual_unexpected = len(results) - actual_expected - actual_skipped
+    require((expected, unexpected, skipped) == (actual_expected, actual_unexpected, actual_skipped),
+            'native summary differs from result rows')
+    require(returncode == int(unexpected > 0), 'exit status differs from native summary')
+    return dict(passed=sum(row['outcome'] == 'passed' for row in results.values()),
+                failed=sum(row['outcome'] in ('failed', 'quit') for row in results.values()),
+                skipped=actual_skipped, total=total)
+
+
+def _events(output, evidence):
+    for line in output.split('\n'):
+        if line.startswith(PREFIX):
+            try:
+                row = json.loads(line[len(PREFIX):])
+            except (ValueError, TypeError) as error:
+                raise ReportError('garbled ERT protocol', output, evidence()) from error
+            if not isinstance(row, dict):
+                raise ReportError('protocol row must be an object', output, evidence())
+            yield row, None
+        elif line.startswith(('Ran ', 'Aborted: Ran ')):
+            yield None, SUMMARY.fullmatch(line)
+
+
+def parse_report(output: str, returncode: int) -> dict:
+    """Check GNU's batch listener events against the native summary and exit status."""
     names = None
     started = []
     results = {}
@@ -50,57 +109,26 @@ def parse_report(output: str, returncode: int) -> dict:
 
     native_summary = None
     done = False
-    for line in output.split('\n'):
-        if line.startswith(PREFIX):
-            try:
-                row = json.loads(line[len(PREFIX):])
-            except (ValueError, TypeError) as error:
-                raise ReportError('garbled ERT protocol', output, evidence()) from error
-            require(isinstance(row, dict), 'protocol row must be an object')
+    for row, match in _events(output, evidence):
+        if row is not None:
             kind = row.get('event')
             require(not done, 'protocol after completion')
             if kind == 'selected':
                 require(names is None and not started and not results and native_summary is None,
                         'duplicate or late selection inventory')
-                selected = row.get('names')
-                require(isinstance(selected, list) and bool(selected)
-                        and all(isinstance(name, str) and name for name in selected),
-                        'empty or invalid selection inventory')
-                require(len(set(selected)) == len(selected), 'duplicate selected identity')
-                names = selected
+                names = _inventory(row, require)
             elif kind == 'started':
                 require(names is not None and native_summary is None, 'start outside run')
-                name = row.get('test')
-                require(isinstance(name, str) and name in names and name not in started,
-                        'unexpected or duplicate start identity')
-                require(name == names[len(started)], 'start differs from selected order')
-                require(len(started) == len(results), 'start before previous terminal result')
-                started.append(name)
+                _start(row.get('test'), names, started, results, require)
             elif kind == 'result':
                 require(names is not None and native_summary is None, 'result outside run')
-                name = row.get('test')
-                require(isinstance(name, str) and name in names and name not in results,
-                        'unexpected or duplicate result identity')
-                require(started and name == started[-1] and len(started) == len(results) + 1,
-                        'result without matching start')
-                require(row.get('outcome') in ('passed', 'failed', 'skipped', 'quit')
-                        and type(row.get('as_expected')) is bool, 'invalid ERT result')
-                vacuous = row.get('vacuous_void_function')
-                require(isinstance(vacuous, list) and all(isinstance(x, str) and x for x in vacuous),
-                        'invalid vacuous-pass evidence')
-                results[name] = dict(outcome=row['outcome'], as_expected=row['as_expected'])
-                if 'defined_here' in row:
-                    require(type(row['defined_here']) is bool, 'invalid ERT suite ownership')
-                    results[name]['defined_here'] = row['defined_here']
-                if vacuous:
-                    results[name]['vacuous_void_function'] = vacuous
+                _record(row, started, results, require)
             elif kind == 'done':
                 require(names is not None and native_summary is not None, 'premature completion')
                 done = True
             else:
                 raise ReportError('unknown ERT protocol event', output, evidence())
-        elif line.startswith(('Ran ', 'Aborted: Ran ')):
-            match = SUMMARY.fullmatch(line)
+        else:
             require(match is not None and native_summary is None and not done,
                     'missing, duplicate or invalid native ERT summary')
             require(names is not None, 'summary before inventory')
@@ -108,21 +136,8 @@ def parse_report(output: str, returncode: int) -> dict:
     require(type(returncode) is int and returncode in (0, 1), 'abnormal ERT process exit')
     require(done and names is not None and native_summary is not None, 'incomplete ERT report')
     require(set(results) == set(started) == set(names), 'selected/started/result identities differ')
-    total, expected, unexpected, skipped = native_summary
-    require(total == len(names) == len(results), 'native summary total differs from inventory')
-    actual_skipped = sum(row['outcome'] == 'skipped' for row in results.values())
-    actual_expected = sum(row['as_expected'] and row['outcome'] != 'skipped'
-                          for row in results.values())
-    actual_unexpected = len(results) - actual_expected - actual_skipped
-    require((expected, unexpected, skipped) == (actual_expected, actual_unexpected, actual_skipped),
-            'native summary differs from result rows')
-    require(returncode == int(unexpected > 0), 'exit status differs from native summary')
-    summary = dict(passed=sum(row['outcome'] == 'passed' for row in results.values()),
-                   failed=sum(row['outcome'] in ('failed', 'quit') for row in results.values()),
-                   skipped=actual_skipped, total=total)
-    result = evidence()
-    result.update(summary=summary, registered=len(names), complete=True)
-    return result
+    summary = _summary(native_summary, results, returncode, require)
+    return dict(evidence(), summary=summary, registered=len(names), complete=True)
 
 
 def run_native(binary, rel_path: pathlib.Path, mini_harness: pathlib.Path | None,
