@@ -42,6 +42,13 @@ class Parser(unittest.TestCase):
             ert_report.parse_report(text, rc)
         self.assertEqual(getattr(caught.exception, 'output'), text)
 
+    def test_suite_ownership_is_optional_and_boolean(self):
+        def marked(value):
+            return report().replace('"outcome":', f'"defined_here": {value}, "outcome":')
+        self.assertNotIn('defined_here', ert_report.parse_report(report(), 0)['results']['a'])
+        self.assertIs(ert_report.parse_report(marked('false'), 0)['results']['a']['defined_here'], False)
+        self.rejects(marked('1'))
+
     def test_valid_report(self):
         value = ert_report.parse_report(report(), 0)
         self.assertEqual(value['results'], {'a': {'outcome': 'passed', 'as_expected': True}})

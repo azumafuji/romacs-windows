@@ -89,6 +89,9 @@ def parse_report(output: str, returncode: int) -> dict:
                 require(isinstance(vacuous, list) and all(isinstance(x, str) and x for x in vacuous),
                         'invalid vacuous-pass evidence')
                 results[name] = dict(outcome=row['outcome'], as_expected=row['as_expected'])
+                if 'defined_here' in row:
+                    require(type(row['defined_here']) is bool, 'invalid ERT suite ownership')
+                    results[name]['defined_here'] = row['defined_here']
                 if vacuous:
                     results[name]['vacuous_void_function'] = vacuous
             elif kind == 'done':

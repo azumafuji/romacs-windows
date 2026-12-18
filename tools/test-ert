@@ -147,7 +147,7 @@ def driver(path, selector, inventory=None):
         f"  (dolist (file (read (current-buffer))) (puthash file t {ELSEWHERE})))\n"
         f"(remhash {quote} {ELSEWHERE})\n")
     return (f"(setq load-prefer-newer t)\n(require 'ert)\n{elsewhere}(load {quote} nil t t)\n"
-            f"(setq ert-scoreboard-selector {selector})\n(kill-emacs (progn {reporter}))\n")
+            f"(setq ert-scoreboard--suite-file {quote} ert-scoreboard-selector {selector})\n(kill-emacs (progn {reporter}))\n")
 
 
 def host_environment(home, runtime_dir, binary, store, compiled=False):
@@ -248,7 +248,8 @@ def verdict(output, status):
         empty = str(error) == EMPTY_SELECTION
         return dict(NOTHING, status='empty' if empty else 'incomplete', reason=None if empty else str(error))
     counts, execution = report['summary'], report['execution']
-    return dict(status='pass' if status == 0 else 'fail', reason=None,
+    local = any(row.get('defined_here') and row['outcome'] != 'skipped' for row in report['results'].values())
+    return dict(status='pass' if status == 0 else 'fail', reason=None, local=local,
                 selected=execution['selected'], started=execution['started'],
                 completed=execution['terminal'], passed=counts['passed'],
                 failed=counts['failed'], skipped=counts['skipped'])
@@ -440,11 +441,11 @@ def summarize(results, coverage, started):
           f"incomplete={classes['incomplete']} elapsed={time.monotonic() - started:.2f}s")
     if any(classes.values()):
         return 1
-    ran = {r['path'] for r in results if r['completed'] > r['skipped']}
+    ran = {r['path'] for r in results if r.get('local')}
     uncovered = {p for p, suites in coverage.items() if suites and suites.isdisjoint(ran)}
     for path in sorted(uncovered):
         print(f'ERT incomplete: no related test bodies completed for {shown(path)}', file=sys.stderr)
-    if not ran:
+    if total['selected'] == total['skipped']:
         print('ERT incomplete: All selected tests skipped; no test bodies completed', file=sys.stderr)
         return 2
     return 2 if uncovered or not all(coverage.values()) else 0

@@ -223,6 +223,20 @@ print("ORPHAN", "gone" if not state.exists() else "left", flush=True)
                 self.assertIn('passed=1', result.stdout)
                 self.assertIn(native, result.stderr)
 
+    def test_only_imported_results_do_not_cover_an_edited_suite(self):
+        suite = 'test/romacs/lisp/romacs-buffer-switch-parity-tests.el'
+        command = [sys.executable, '-IB', 'tools/test-ert', '--binary', str(self.binary),
+                   '--store', str(self.home), '--selector', 'romacs-buffer-switch-dedicated-nil']
+        for mode, status in [('--file', 0), ('--related', 2)]:
+            with self.subTest(mode=mode):
+                result = subprocess.run([*command, mode, suite], cwd=ROOT, timeout=120,
+                                        env=dict(os.environ, MODULE='', TEST_FILES=''),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertIn('passed=1', result.stdout)
+                if status:
+                    self.assertIn(suite, result.stderr)
+
     def test_focused_suite_follows_fixture_users(self):
         command = [sys.executable, '-IB', 'tools/test-ert', '--plan', '--related',
                    'test/romacs/lisp/romacs-agent-log-tests.el']
