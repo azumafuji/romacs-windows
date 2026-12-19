@@ -24,7 +24,14 @@ typedef __int64 atomic_repr_3_t;
 ATOMIC_INLINE void
 atomic_fence(atomic_memory_order_t mo) {
 	_ReadWriteBarrier();
-#if defined(_M_ARM) || defined(_M_ARM64)
+#if defined(_M_ARM64)
+	/* ARM64 needs a barrier for everything but relaxed. Call __dmb directly:
+	 * winnt.h defines MemoryBarrier as a FORCEINLINE function on ARM64 rather
+	 * than a macro, so private_namespace.sh renames it after winnt.h defines it. */
+	if (mo != atomic_memory_order_relaxed) {
+		__dmb(_ARM64_BARRIER_SY);
+	}
+#elif defined(_M_ARM)
 	/* ARM needs a barrier for everything but relaxed. */
 	if (mo != atomic_memory_order_relaxed) {
 		MemoryBarrier();

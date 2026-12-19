@@ -494,6 +494,7 @@ fn gnu_target(target: &str) -> String {
         // cl.exe by its own test and chooses the MSVC build.
         "i686-pc-windows-msvc" => "i686-pc-mingw32".to_string(),
         "x86_64-pc-windows-msvc" => "x86_64-pc-mingw32".to_string(),
+        "aarch64-pc-windows-msvc" => "aarch64-pc-mingw32".to_string(),
         "i686-pc-windows-gnu" | "i686-pc-windows-gnullvm" => "i686-w64-mingw32".to_string(),
         "x86_64-pc-windows-gnu" | "x86_64-pc-windows-gnullvm" => "x86_64-w64-mingw32".to_string(),
         "aarch64-pc-windows-gnullvm" => "aarch64-w64-mingw32".to_string(),

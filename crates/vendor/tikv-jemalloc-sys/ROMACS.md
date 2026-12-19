@@ -20,9 +20,9 @@ the allocator it uses on Linux. jemalloc's C code is as published. On
 Linux the changes give the same configure arguments and the same object
 code, byte for byte.
 
-**Tested on Windows for x86_64-pc-windows-msvc alone**, with MSVC 14.38.
-32-bit Windows has its target name mended too, and nobody has tried it.
-Windows on ARM has not even that.
+**Tested on Windows for `x86_64-pc-windows-msvc` (MSVC 14.38) and
+`aarch64-pc-windows-msvc` (MSVC 14.52).**  32-bit Windows has its target name
+mended too, and nobody has tried it.
 
 ## Changes
 
@@ -30,9 +30,16 @@ All are in `romacs.patch`. Each is for MSVC alone, unless it says otherwise.
 
 - `build.rs`: name `cl.exe` without its path, which has spaces that
   `configure` splits, and put its directory first on PATH.
-- `build.rs`, `gnu_target`: `*-pc-mingw32`; `config.sub` refuses
-  `*-pc-win32`. From tikv/jemallocator pull requests 99 (roblabla) and
-  173 (han1548772930).
+- `build.rs`, `gnu_target`: map `i686-`, `x86_64-` and
+  `aarch64-pc-windows-msvc` to `*-pc-mingw32`; `config.sub` refuses
+  `*-pc-win32` and `*-pc-windows-msvc`. From tikv/jemallocator pull requests
+  99 (roblabla) and 173 (han1548772930), extended to `aarch64`.
+- `jemalloc/include/jemalloc/internal/atomic_msvc.h`: call
+  `__dmb(_ARM64_BARRIER_SY)` directly on `_M_ARM64` instead of
+  `MemoryBarrier()`. Windows SDK `winnt.h` defines `MemoryBarrier` as a
+  `FORCEINLINE` function on ARM64 rather than a macro, so jemalloc's
+  `private_namespace` symbol pass renames it to `_rjem_je_MemoryBarrier` after
+  `winnt.h` defines it, failing links with `LNK2001`.
 - `build.rs`: link `jemalloc_s.lib`, what jemalloc calls the static
   library there; and pass `--prefix` with forward slashes, on every
   system, as the shell drops the others. Both as upstream's 0.8.0 does

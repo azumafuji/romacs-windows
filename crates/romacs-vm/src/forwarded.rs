@@ -80,7 +80,11 @@ pub(crate) enum Predicate {
 }
 
 /// EMACS_CONFIGURATION: this host's triple in config.guess's spelling, Rust's on Windows.
-const HOST_CONFIGURATION: &str = if cfg!(windows) { "x86_64-pc-windows-msvc" } else if cfg!(target_arch = "x86_64") {
+const HOST_CONFIGURATION: &str = if cfg!(all(windows, target_arch = "aarch64")) {
+    "aarch64-pc-windows-msvc"
+} else if cfg!(windows) {
+    "x86_64-pc-windows-msvc"
+} else if cfg!(target_arch = "x86_64") {
     "x86_64-pc-linux-gnu"
 } else if cfg!(target_arch = "aarch64") {
     "aarch64-unknown-linux-gnu"

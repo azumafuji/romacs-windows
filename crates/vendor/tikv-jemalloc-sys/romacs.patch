@@ -137,7 +137,7 @@
  
      if let Ok(makeflags) = std::env::var("CARGO_MAKEFLAGS") {
          let makeflags = if let Ok(orig_makeflags) = std::env::var("MAKEFLAGS") {
-@@ -448,8 +490,10 @@
+@@ -448,8 +490,11 @@
  
  fn gnu_target(target: &str) -> String {
      match target {
@@ -147,9 +147,28 @@
 +        // cl.exe by its own test and chooses the MSVC build.
 +        "i686-pc-windows-msvc" => "i686-pc-mingw32".to_string(),
 +        "x86_64-pc-windows-msvc" => "x86_64-pc-mingw32".to_string(),
++        "aarch64-pc-windows-msvc" => "aarch64-pc-mingw32".to_string(),
          "i686-pc-windows-gnu" | "i686-pc-windows-gnullvm" => "i686-w64-mingw32".to_string(),
          "x86_64-pc-windows-gnu" | "x86_64-pc-windows-gnullvm" => "x86_64-w64-mingw32".to_string(),
          "aarch64-pc-windows-gnullvm" => "aarch64-w64-mingw32".to_string(),
+--- a/jemalloc/include/jemalloc/internal/atomic_msvc.h
++++ b/jemalloc/include/jemalloc/internal/atomic_msvc.h
+@@ -24,7 +24,14 @@ typedef __int64 atomic_repr_3_t;
+ ATOMIC_INLINE void
+ atomic_fence(atomic_memory_order_t mo) {
+ 	_ReadWriteBarrier();
+-#if defined(_M_ARM) || defined(_M_ARM64)
++#if defined(_M_ARM64)
++	/* ARM64 needs a barrier for everything but relaxed. Call __dmb directly:
++	 * winnt.h defines MemoryBarrier as a FORCEINLINE function on ARM64 rather
++	 * than a macro, so private_namespace.sh renames it after winnt.h defines it. */
++	if (mo != atomic_memory_order_relaxed) {
++		__dmb(_ARM64_BARRIER_SY);
++	}
++#elif defined(_M_ARM)
+ 	/* ARM needs a barrier for everything but relaxed. */
+ 	if (mo != atomic_memory_order_relaxed) {
+ 		MemoryBarrier();
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -48,11 +48,8 @@
