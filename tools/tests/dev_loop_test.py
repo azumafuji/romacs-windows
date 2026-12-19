@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -82,7 +83,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(len(calls), 1)
         command, child_env = calls[0]
-        self.assertEqual(command[:4], ["cargo", "nextest", "run", "--config"])
+        self.assertEqual(command[:5], ["cargo", "nextest", "run", "--cargo-profile", "dev-fast"])
+        self.assertNotIn("--config", command)
         # The caller's environment, but a TMPDIR of the run's own, gone after it.
         tmpdir = Path(child_env["TMPDIR"])
         self.assertEqual(tmpdir.parent, Path(self.cache.name))
@@ -128,10 +130,32 @@ class RunnerTests(unittest.TestCase):
         result, calls, text, _ = self.invoke(["--test", "absent"])
         self.assertEqual((result, calls), (1, []))
 
-    def test_rustflag_override_is_refused(self):
-        result, calls, text, _ = self.invoke(extra_env={"RUSTFLAGS": "-C opt-level=3"})
-        self.assertEqual((result, calls), (1, []))
-        self.assertIn("unset rustflag overrides", text)
+    def test_stripped_shell_uses_literal_pins_but_keeps_an_explicit_override(self):
+        home = Path(self.cache.name)
+        config = home / ".config/environment.d/40-romacs-pins.conf"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"ROMACS_TOOLCHAIN_BIN={home}/rust\nROMACS_NEXTEST_BIN={home}/nextest\n")
+        cargo = home / "rust/cargo"
+        cargo.parent.mkdir()
+        metadata = json.dumps({"packages": [package()], "workspace_members": ["small"]})
+        cargo.write_text('#!/bin/sh\n[ "$1" = metadata ] || exit 1\n'
+                         '[ "$PATH" = "$HOME/bin:$HOME/rust:$HOME/nextest" ] || exit 1\n'
+                         f"echo '{metadata}'\n")
+        cargo.chmod(0o755)
+        command = [sys.executable, "-IB", loop.__file__, "small", "--test", "regression", "--list"]
+        env = {"HOME": str(home), "PATH": str(home / "bin")}
+        listed = subprocess.run(command, cwd=home, env=env, text=True, capture_output=True)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("--test regression", listed.stdout)
+        missing = subprocess.run(command, cwd=home, env={**env, "ROMACS_TOOLCHAIN_BIN": str(home / "absent")},
+                                 text=True, capture_output=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("No such file or directory: 'cargo'", missing.stderr)
+
+    def test_ambient_rustflags_are_preserved(self):
+        result, calls, _, _ = self.invoke(extra_env={"RUSTFLAGS": "-C opt-level=3"})
+        self.assertEqual(result, 0)
+        self.assertEqual(calls[0][1]["RUSTFLAGS"], "-C opt-level=3")
 
     def test_default_target_directory_is_left_to_cargo(self):
         result, calls, _, _ = self.invoke(extra_env={"CARGO_TARGET_DIR": None})

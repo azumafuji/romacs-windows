@@ -91,7 +91,7 @@ impl Leaf<'_> {
     pub(crate) fn spell_errors(&mut self, beg: Value, end: Value) -> R<Value> {
         let (beg, end) = self.validate_region(beg, end)?;
         let buffer = self.current_buffer()?;
-        let errors = self.spell_of(buffer)?.spell.borrow().errors_in(spell_offset(beg)..spell_offset(end)).to_vec();
+        let errors = self.spell_of(buffer)?.spell.borrow().errors_in(spell_offset(beg)..spell_offset(end));
         Ok(errors.into_iter().rev().fold(Value::NIL, |tail, r| {
             let pair = self.cons(position(r.start), position(r.end));
             self.cons(pair, tail)

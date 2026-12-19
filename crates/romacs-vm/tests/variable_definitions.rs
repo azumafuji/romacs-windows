@@ -1,10 +1,8 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 fn answer(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("VM error: {error}"),
-    }
+    eval_signal(vm, source, "VM error:")
 }
 
 #[test]
@@ -49,7 +47,7 @@ fn defvar_keymap_parses_key_descriptions_and_preserves_existing_value() {
 }
 
 /// A loaded file's key strings reach the lowering as string objects, as
-/// lisp/indent.el's `indent-rigidly-map` does: keys that differ define a
+/// lisp/editing/indent.el's `indent-rigidly-map` does: keys that differ define a
 /// map, and a key given twice is still refused, as GNU's `define-keymap`.
 /// Keys of the same bytes and other characters (multibyte "é", unibyte
 /// "\303\251") are no duplicate: the form fails on the second key's text,

@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 use crate::forwarded::Fwd;
 use crate::prim::Out;
 use crate::data::Object;
@@ -16,24 +16,21 @@ impl Leaf<'_> {
         if slot == self.vm.known_captured(crate::known::Known::EnableMultibyteCharacters) { return Ok(true); }
         if let Some(fwd) = self.vm.forwarding(slot) {
             let Fwd::Buffer(i) = fwd else { return Ok(false) };
-            return Ok(self.vm.per_buffer_local_p(buffer.object_index().map_err(Fault::Error)?, i));
+            return Ok(self.vm.objects.per_buffer_local_p(buffer.object_index().map_err(Fault::Error)?, i));
         }
         let index = buffer.object_index().map_err(Fault::Error)?;
-        Ok(self.vm.per_buffer(index).is_some_and(|b| b.locals().contains(Value::reference(slot + 1, 7))))
+        Ok(self.vm.objects.per_buffer(index).is_some_and(|b| b.locals().contains(Value::reference(slot + 1, 7))))
     }
-    /// data.c Flocal_variable_if_set_p: a buffer-forwarded or automatically
+    /// data.c `Flocal_variable_if_set_p`: a buffer-forwarded or automatically
     /// local variable is local once set; any other localized one asks
-    /// `local-variable-p' of BUFFER.
+    /// `local-variable-p` of BUFFER.
     pub(crate) fn local_if_set(&mut self, symbol: Value, buffer: Value) -> std::result::Result<bool, Fault> {
         let Some(slot) = self.local_symbol(symbol)? else { return Ok(false) };
         if slot == self.vm.known_captured(crate::known::Known::EnableMultibyteCharacters) { return Ok(true); }
         if let Some(fwd) = self.vm.forwarding(slot) { return Ok(matches!(fwd, Fwd::Buffer(_))); }
-        // truncate-lines and the case symbols are automatic locals declared
-        // at their first lookup (`Vm::binding`).
-        if !self.vm.localized(slot) {
-            return Ok(slot == self.vm.known_captured(crate::known::Known::TruncateLines)
-                || slot == self.vm.known_captured(crate::known::Known::CaseSymbolsAsWords));
-        }
+        // `known::LAZY_AUTOMATIC` are automatic locals declared at their
+        // first lookup (`Vm::binding`).
+        if !self.vm.localized(slot) { return Ok(self.vm.lazy_automatic_slot(slot)); }
         if self.vm.slots[slot].localness == crate::Localness::Automatic { return Ok(true); }
         let buffer = self.decode_buffer(buffer)?;
         self.has_buffer_local(symbol, buffer)
@@ -53,12 +50,10 @@ impl Leaf<'_> {
     }
     pub(in crate::prim) fn clear_local_slot(&mut self, slot: usize, buffer: Value) -> std::result::Result<(), Fault> {
         if let Some(fwd) = self.vm.forwarding(slot) {
-            if let Fwd::Buffer(i) = fwd { self.vm.clear_forwarded_local(buffer.object_index().map_err(Fault::Error)?, i); }
+            if let Fwd::Buffer(i) = fwd { self.vm.objects.clear_forwarded_local(buffer.object_index().map_err(Fault::Error)?, i); }
         } else {
             let index = buffer.object_index().map_err(Fault::Error)?;
-            if let Some(at) = self.vm.local_at(index, slot) {
-                self.vm.store_local(index, slot, at, crate::variable_runtime::LocalStore::Kill);
-            }
+            self.vm.remove_local(index, slot);
         }
         Ok(())
     }
@@ -103,58 +98,41 @@ impl Leaf<'_> {
         Ok(self.variable_value(hook)?.filter(|&value| value != Value::NIL).map(|_| hook))
     }
     pub(crate) fn reset_buffer_locals(&mut self, kill_permanent: Value) -> Out {
+        use crate::known::Known;
         let buffer = self.decode_buffer(Value::NIL)?;
-        let permanent = Value::reference(self.vm.known_captured(crate::known::Known::PermanentLocal) + 1, 7);
-        let permanent_hook = Value::reference(self.vm.known_captured(crate::known::Known::PermanentLocalHook) + 1, 7);
+        let index = buffer.object_index().map_err(Fault::Error)?;
+        let keep_permanent = kill_permanent == Value::NIL;
+        let permanent = Value::reference(self.vm.known_captured(Known::PermanentLocal) + 1, 7);
+        let permanent_hook = Value::reference(self.vm.known_captured(Known::PermanentLocalHook) + 1, 7);
         // Only what the buffer holds: a built-in it never set has nothing to
         // reset, and one local in every buffer is reset below or never.
-        for slot in self.vm.held_local_slots(buffer.index(0).unwrap() - 1) {
+        for slot in self.vm.held_local_slots(index) {
             if self.vm.indirect_variable(slot) != slot { continue; }
             let symbol = Value::reference(slot + 1, 7);
             if !self.has_buffer_local(symbol, buffer)? { continue; }
             let file_coding = self.vm.names.get("buffer-file-coding-system") == Some(&slot);
             if let Some(Fwd::Buffer(_)) = self.vm.forwarding(slot) {
                 // buffer_permanent_local_flags (buffer.c:4811).
-                if !(file_coding && kill_permanent == Value::NIL) { self.clear_local_slot(slot, buffer)?; }
+                if !file_coding || !keep_permanent { self.clear_local_slot(slot, buffer)?; }
                 continue;
             }
-            // reset_buffer_local_variables (buffer.c:1190) keeping permanent
-            // locals reports every localized one, before it looks at any.
-            // `truncate-lines' is per-buffer there, though a local here.
-            let reported = kill_permanent == Value::NIL && slot != self.vm.known_captured(crate::known::Known::TruncateLines);
+            // GNU reports localized variables when keeping permanent locals.
+            // `truncate-lines' is per-buffer there, though a Lisp local here.
+            let truncate = slot == self.vm.known_captured(Known::TruncateLines);
             let property = self.vm.symbol_property(symbol, permanent).map_err(Fault::Error)?;
-            let builtin_permanent = slot == self.vm.known_captured(crate::known::Known::TruncateLines) || file_coding;
-            if kill_permanent == Value::NIL && (property != Value::NIL || builtin_permanent) {
-                if reported { self.write(NativeWrite { kind: WriteKind::Report, slot, value: Value::NIL })?; }
-                if property == permanent_hook {
-                    let value = match self.buffer_local_read(symbol, buffer) {
-                        Ok(value) => value,
-                        Err(Fault::VoidVariable(_)) => return Err(Fault::Wrong("arrayp", self.vm.forwarded_unbound_symbol())),
-                        Err(fault) => return Err(fault),
-                    };
-                    if value == Value::NIL {
-                        self.write(NativeWrite { kind: WriteKind::Report, slot, value })?;
-                    } else if self.pair(value).is_some() {
-                        let mut values = Vec::new();
-                        let mut rest = value;
-                        while let Some((item, tail)) = self.pair(rest) {
-                            if item == Value::TRUE || (self.kind(item) == Kind::Symbol && self.vm.symbol_property(item, permanent_hook).map_err(Fault::Error)? != Value::NIL) {
-                                values.push(item);
-                            }
-                            rest = tail;
-                        }
-                        let value = self.vm.list_value(&values);
-                        self.write(NativeWrite { kind: WriteKind::StoreLocal, slot, value })?;
-                    }
-                }
-            } else if reported {
+            if keep_permanent && (property != Value::NIL || truncate || file_coding) {
+                if !truncate { self.write(NativeWrite { kind: WriteKind::Report, slot, value: Value::NIL })?; }
+                if property == permanent_hook { self.reset_permanent_hook(slot, buffer, permanent_hook)?; }
+            } else if keep_permanent {
                 self.write(NativeWrite { kind: WriteKind::ClearLocal, slot, value: Value::NIL })?;
             } else {
                 self.clear_local_slot(slot, buffer)?;
             }
         }
-        let index = buffer.index(0).unwrap() - 1;
-        if kill_permanent != Value::NIL && kill_permanent == self.intern("reset") { self.vm.reset_forwarded_visit(index); }
+        if !keep_permanent && kill_permanent == self.intern("reset") {
+            self.vm.objects.reset_forwarded_visit(index);
+            self.vm.visit_changed(index);
+        }
         let case_tables = self.standard_case_roots()?;
         match self.vm.objects.entry_mut(index) {
             Object::Buffer(b) => { b.local_keymap = Value::NIL; b.syntax_table = Value::NIL; b.category_table = Value::NIL; b.case_tables = case_tables; }
@@ -163,5 +141,27 @@ impl Leaf<'_> {
         }
         self.vm.reset_forwarded_modes(index);
         Ok(Value::NIL)
+    }
+
+    fn reset_permanent_hook(&mut self, slot: usize, buffer: Value, permanent_hook: Value) -> std::result::Result<(), Fault> {
+        let symbol = Value::reference(slot + 1, 7);
+        let value = match self.buffer_local_read(symbol, buffer) {
+            Ok(value) => value,
+            Err(Fault::VoidVariable(_)) => return Err(Fault::Wrong("arrayp", self.vm.forwarded_unbound_symbol())),
+            Err(fault) => return Err(fault),
+        };
+        if value == Value::NIL { return self.write(NativeWrite { kind: WriteKind::Report, slot, value }); }
+        if self.pair(value).is_none() { return Ok(()); }
+
+        let mut kept = Vec::new();
+        let mut rest = value;
+        while let Some((item, tail)) = self.pair(rest) {
+            if item == Value::TRUE || (self.kind(item) == Kind::Symbol && self.vm.symbol_property(item, permanent_hook).map_err(Fault::Error)? != Value::NIL) {
+                kept.push(item);
+            }
+            rest = tail;
+        }
+        let value = self.vm.list_value(&kept);
+        self.write(NativeWrite { kind: WriteKind::StoreLocal, slot, value })
     }
 }

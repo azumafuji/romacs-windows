@@ -5,9 +5,10 @@
 //! session made from that world at that write generation
 //! (lisp/vm/live-image.el), or the world when that image cannot be had;
 //! `--source` runs the GNU loadup chain from source, `--bare` is a VM with
-//! the Lisp prelude alone; `--compiled-store DIR` loads compiled Lisp from
-//! the store its spawner loads from. It then serves the spawner on
-//! descriptor FD until the spawner's bye, its death, or SIGTERM.
+//! `*scratch*` current and the Lisp prelude alone (`Vm::bare_worker`);
+//! `--compiled-store DIR` loads compiled Lisp from the store its spawner
+//! loads from. It then serves the spawner on descriptor FD until the
+//! spawner's bye, its death, or SIGTERM.
 #![cfg(unix)] // Over a descriptor and exec: not on Windows yet (services.rs).
 use romacs_vm::Vm;
 use std::path::PathBuf;
@@ -85,18 +86,14 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 /// settles this worker's jobs with it and boots no more from it.
 fn boot_vm(boot: Boot, socket: std::os::fd::OwnedFd) -> Result<(Vm, &'static str, std::os::fd::OwnedFd), String> {
     match boot {
-        Boot::Bare => {
-            let mut vm = Vm::new();
-            vm.install_lisp_prelude()?;
-            Ok((vm, "bare", socket))
-        }
+        Boot::Bare => Ok((Vm::bare_worker()?, "bare", socket)),
         Boot::Source => {
             let mut vm = Vm::new();
             vm.set_frame_geometry(80, 25, 1, 1)?;
             super::startup::drive_loadup(&mut vm, &super::startup::lisp_dir())?;
             Ok((vm, "source", socket))
         }
-        Boot::World(store, key) => match super::world::adopt(store, key) {
+        Boot::World(store, key) => match super::world::adopt(&store, key) {
             Ok((vm, _carry)) => Ok((world_ready(*vm)?, "world", socket)),
             Err(reason) => refused(socket, format!("isolate world unavailable: {reason}")),
         },
@@ -137,7 +134,7 @@ fn world_ready(mut vm: Vm) -> Result<Vm, String> {
 /// VM, adopted from a live image, made a worker: the session's own state,
 /// buffers' directories and the environment lists, is kept, and startup is
 /// not run again (the session ran it); what the session's process held is
-/// dropped (`romacs--live-image-adopted').
+/// dropped (`romacs--live-image-adopted`).
 fn live_ready(mut vm: Vm) -> Result<Vm, String> {
     vm.live_reinit();
     vm.eval_source("(romacs--live-image-adopted)")?;
@@ -150,7 +147,18 @@ mod tests {
     use super::*;
 
     fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+        list.iter().map(ToString::to_string).collect()
+    }
+
+    /// A bare worker has `*scratch*` current before its prelude or any job
+    /// runs Lisp, as GNU's `init_buffer_once` leaves a session (romacs#314).
+    #[test]
+    fn a_bare_boot_makes_scratch_current_before_lisp() {
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (mut vm, name, _socket) = boot_vm(Boot::Bare, socket.into()).unwrap();
+        assert_eq!(name, "bare");
+        let buffers = vm.eval_source("(list (mapcar #'buffer-name (buffer-list)) (buffer-name (make-indirect-buffer \"*scratch*\" \"ind\")))").unwrap();
+        assert_eq!(buffers.display().unwrap(), r#"(("*scratch*") "ind")"#);
     }
 
     #[test]

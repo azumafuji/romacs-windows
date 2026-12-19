@@ -5,12 +5,13 @@
 //! `Mutator`, not a second `Vm`. Fields move here slice by slice; each keeps
 //! its collector class (`tests/no_remote_references.rs`) and is carried in
 //! a world image as it was on `Vm`.
-use crate::{Form, GeneratedName, Let, NameSet, Value, backtrace, gap_probe, quit, regexp, registers, threaded, watchers};
+use crate::{Form, Let, NameSet, Value, backtrace, gap_probe, quit, regexp, registers, threaded, watchers};
 
 /// What one mutator is in the middle of. Reached by field path
 /// (`vm.mutator.FIELD`), never through an accessor, so a borrow of one
 /// field leaves the rest of `Vm` free.
 #[derive(romacs_snapshot::Snapshot)]
+#[expect(clippy::struct_excessive_bools, reason = "the thread snapshot stores independent load, compile, unwind and quit flags, each borrowed separately")]
 pub(crate) struct Mutator {
     /// How many entries from Rust run (`execute_args_on`): a capture's check
     /// (`world_quiescent`), put back after a caught panic (`Vm::catching`).
@@ -52,7 +53,7 @@ pub(crate) struct Mutator {
     pub(crate) pending_specials: NameSet<String>,
     /// Names a one-argument top-level `(defvar NAME)` declared in the file
     /// being loaded: special for the rest of that file only (GNU Fdefvar,
-    /// eval.c:990-996, consing onto the `internal-interpreter-environment'
+    /// eval.c:990-996, consing onto the `internal-interpreter-environment`
     /// that readevalloop binds once per file). Saved and restored per load.
     // GC_CLASS(Free)
     pub(crate) file_specials: crate::LocalSpecials,
@@ -66,21 +67,23 @@ pub(crate) struct Mutator {
     /// form's thunk made in one.
     // GC_CLASS(Free)
     pub(crate) file_level_request: bool,
-    /// Loading a file GNU would read as source (no compiled form,
-    /// `Vm::gnu_loads_compiled'): GNU's readevalloop interprets its forms,
-    /// so its `let's bind late (`Op::BindLate'), as `eval''s do.
+    /// When `Vm::gnu_interprets` selects source interpretation, GNU's
+    /// readevalloop binds `let` late, as `eval` does (`Op::BindLate`).
     // GC_CLASS(Free)
     pub(crate) interpreting_source: bool,
+    /// Building a compiled Lisp unit, whose call sites have fixed expansions.
+    // GC_CLASS(Free)
+    pub(crate) compiling_unit: bool,
     /// R215: compile a failing form as a deferred reach-time expansion.
     // GC_CLASS(Free)
     pub(crate) defer_expansion_errors: bool,
-    /// Compiling for `eval', which GNU interprets: a macro call whose
+    /// Compiling for `eval`, which GNU interprets: a macro call whose
     /// expansion escapes, or a call whose function a form run before it may
-    /// still define, defers to its reach (`defer_expansion_errors'), and a
-    /// `lambda' with nothing to capture compiles at its first call.
+    /// still define, defers to its reach (`defer_expansion_errors`), and a
+    /// `lambda` with nothing to capture compiles at its first call.
     // GC_CLASS(Free)
     pub(crate) evaluating: bool,
-    /// The next form compiled is a deferred call reached (`force_lazy'): its
+    /// The next form compiled is a deferred call reached (`force_lazy`): its
     /// own expansion signals there, the forms inside it defer as ever.
     // GC_CLASS(Free)
     pub(crate) strict_root: bool,
@@ -88,10 +91,7 @@ pub(crate) struct Mutator {
     /// no function, that call compiles to signal void-function at once, not
     /// to defer again. Consumed by the call's own compilation.
     // GC_CLASS(Free)
-    pub(crate) reached_head: Option<String>,
-    /// As `reached_head', for a head no name reaches.
-    // GC_CLASS(Free)
-    pub(crate) reached_generated: Option<GeneratedName>,
+    pub(crate) reached_head: Option<usize>,
     /// Set for the builder about to be created (`Builder::loader_order`).
     // GC_CLASS(Free)
     pub(crate) loader_order_request: bool,
@@ -103,7 +103,7 @@ pub(crate) struct Mutator {
     /// structural key covers as GNU's `equal` compares them (`closure_key`).
     // GC_CLASS(Free)
     pub(crate) closure_key_extra: Vec<Form>,
-    /// Eager `lambda' bodies being compiled around the current form.
+    /// Eager `lambda` bodies being compiled around the current form.
     // GC_CLASS(Free)
     pub(crate) lambda_depth: usize,
     /// What a guarded compile's expansions name (`compile_guarded`); None
@@ -116,7 +116,7 @@ pub(crate) struct Mutator {
     // GC_CLASS(Free)
     pub(crate) expanding: Vec<usize>,
     /// GNU `eval` with a nil LEXICAL argument: every binding the form makes
-    /// is dynamic (src/eval.c Feval, `internal-interpreter-environment' nil).
+    /// is dynamic (src/eval.c Feval, `internal-interpreter-environment` nil).
     // GC_CLASS(Free)
     pub(crate) dynamic_scope: bool,
     /// An escape leaving a reentrant `eval`'s engine, re-raised by the caller's
@@ -131,13 +131,13 @@ pub(crate) struct Mutator {
     /// (`Vm::notify_watchers_at`), or as a panic is caught (`Vm::catching`).
     // GC_CLASS(Free)
     pub(crate) retrap: Vec<usize>,
-    /// R215: compile `lambda' bodies lazily (GNU's non-eager load regime).
+    /// R215: compile `lambda` bodies lazily (GNU's non-eager load regime).
     // GC_CLASS(Free)
     pub(crate) lazy_regime: bool,
-    /// The error objects (CONDITION . DATA) of the `no-catch'es throws that
+    /// The error objects (CONDITION . DATA) of the `no-catch`es throws that
     /// found no live catch made, while those errors escape, the newest last:
     /// an error with one of these very objects, made afresh for each signal,
-    /// is that throw, not one Lisp signalled (`defer_escape' holds it again
+    /// is that throw, not one Lisp signalled (`defer_escape` holds it again
     /// as the throw). Each retires when its error is caught; they are weak
     /// (gc.rs), so one whose error a Rust caller discards goes at the next
     /// collection and keeps nothing alive.
@@ -177,16 +177,22 @@ pub(crate) struct Mutator {
     /// Set immediately before executing an `eval` form; consumed by the engine.
     // GC_CLASS(Free)
     pub(crate) propagate_next: bool,
-    /// The host's `C-g', shared with its input thread (quit.rs).
+    /// The host's `C-g`, shared with its input thread (quit.rs).
     // GC_CLASS(Free)
     pub(crate) quit: std::sync::Arc<quit::QuitSignal>,
-    /// A quit (or `throw-on-input' throw) `maybe_quit' raised from C-g or
-    /// `quit-flag' is unwinding: no `catch' or `condition-case' has ended it
+    /// A quit (or `throw-on-input` throw) `maybe_quit` raised from C-g or
+    /// `quit-flag` is unwinding: no `catch` or `condition-case` has ended it
     /// since. An unwind-protect cleanup that replaces it keeps it set, so
     /// what leaves an expansion it began in is told apart from an error the
-    /// macro raised after catching a quit (`quit_watched').
+    /// macro raised after catching a quit (`quit_watched`).
     // GC_CLASS(Free)
     pub(crate) quit_unwinding: bool,
+    /// What leaves is a cleanup's own escape, not the quit `quit_unwinding`
+    /// marks: `Vm::as_wait` reports it as the Lisp's error. A protect
+    /// region's landing sets it (`cleanup_begins`), its resume restores it
+    /// (`cleanup_ends`), and `mark_quit` clears it.
+    // GC_CLASS(Free)
+    pub(crate) quit_replaced: bool,
     /// The writer notifying watchers is an engine write suspended for it,
     /// whose own Values the write roots (`threaded::watched_write`).
     // GC_CLASS(Free)
@@ -200,14 +206,14 @@ pub(crate) struct Mutator {
     // GC_CLASS(Free)
     pub(crate) turn_window: Option<u64>,
     /// Window configurations this turn took and has not yet restored, as
-    /// `save-window-excursion' holds one (`Vm::turn_blocks_at`).
+    /// `save-window-excursion` holds one (`Vm::turn_blocks_at`).
     // GC_CLASS(Free)
     pub(crate) window_configs: u32,
-    /// undo.c's point_before_last_command_or_undo and its buffer: this
+    /// undo.c's `point_before_last_command_or_undo` and its buffer: this
     /// turn's, as each turn's commands note it.
     // GC_CLASS(Root)
     pub(crate) command_point: (i64, Value),
-    /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag'
+    /// keyboard.c `force_quit_count`: `C-g`'s in a row that found `quit-flag`
     /// set in this turn.
     // GC_CLASS(Free)
     pub(crate) force_quit_count: u8,
@@ -222,9 +228,9 @@ pub(crate) struct Mutator {
     /// it back. While nonzero no aftermath starts (`Vm::aftermath_held`).
     // GC_CLASS(Free)
     pub(crate) unwinding: usize,
-    /// Runs of aftermath in progress (`Vm::run_aftermath'): while nonzero an
-    /// interrupt naming the job waits (`threaded::isolate_quit'), so
-    /// finalizers and `post-gc-hook' never take it.
+    /// Runs of aftermath in progress (`Vm::run_aftermath`): while nonzero an
+    /// interrupt naming the job waits (`threaded::isolate_quit`), so
+    /// finalizers and `post-gc-hook` never take it.
     // GC_CLASS(Free)
     pub(crate) aftermath_runs: usize,
     /// Whether this is its process's own mutator, the one that takes the
@@ -254,7 +260,7 @@ pub(crate) struct Mutator {
 }
 
 impl Mutator {
-    /// A fresh context: its own `C-g' word, as a hosted VM's
+    /// A fresh context: its own `C-g` word, as a hosted VM's
     /// (`gap_probe::as_hosted`), its process's OS signals its own, an empty
     /// register file (`Registers::new`), and every other field empty.
     // SMELL(long-function): the context's one constructor, a field a line
@@ -262,58 +268,59 @@ impl Mutator {
         Mutator {
             entries: 0,
             current_stream: crate::command_loop::MAIN,
-            regexp: Default::default(),
-            match_saves: Default::default(),
-            resolved_buffer: Default::default(),
+            regexp: regexp::MatchState::default(),
+            match_saves: crate::match_save::Saves::default(),
+            resolved_buffer: None,
             parked_bases: None,
-            change_prepared: Default::default(),
-            compile_depth: Default::default(),
-            pending_specials: Default::default(),
-            file_specials: Default::default(),
-            seed_file_specials: Default::default(),
-            file_level_request: Default::default(),
-            interpreting_source: Default::default(),
-            defer_expansion_errors: Default::default(),
-            evaluating: Default::default(),
-            strict_root: Default::default(),
-            reached_head: Default::default(),
-            reached_generated: Default::default(),
-            loader_order_request: Default::default(),
-            keep_captures: Default::default(),
-            closure_key_extra: Default::default(),
-            lambda_depth: Default::default(),
-            expanded_symbols: Default::default(),
-            expanding: Default::default(),
-            dynamic_scope: Default::default(),
-            propagated_escape: Default::default(),
-            signal_handlers: Default::default(),
-            backtrace: Default::default(),
-            retrap: Default::default(),
-            lazy_regime: Default::default(),
-            thrown_no_catch: Default::default(),
-            gc_holds: Default::default(),
-            external_roots: Default::default(),
-            dynamic: Default::default(),
-            native_quit: Default::default(),
-            propagated_escape_hooked: Default::default(),
-            propagated_eval_depth: Default::default(),
-            propagate_next: Default::default(),
+            change_prepared: false,
+            compile_depth: 0,
+            pending_specials: NameSet::default(),
+            file_specials: crate::LocalSpecials::default(),
+            seed_file_specials: false,
+            file_level_request: false,
+            interpreting_source: false,
+            compiling_unit: false,
+            defer_expansion_errors: false,
+            evaluating: false,
+            strict_root: false,
+            reached_head: None,
+            loader_order_request: false,
+            keep_captures: false,
+            closure_key_extra: Vec::new(),
+            lambda_depth: 0,
+            expanded_symbols: None,
+            expanding: Vec::new(),
+            dynamic_scope: false,
+            propagated_escape: None,
+            signal_handlers: Vec::new(),
+            backtrace: backtrace::Backtrace::default(),
+            retrap: Vec::new(),
+            lazy_regime: false,
+            thrown_no_catch: Vec::new(),
+            gc_holds: 0,
+            external_roots: Vec::new(),
+            dynamic: Vec::new(),
+            native_quit: false,
+            propagated_escape_hooked: false,
+            propagated_eval_depth: None,
+            propagate_next: false,
             quit: gap_probe::as_hosted(std::sync::Arc::default()),
-            quit_unwinding: Default::default(),
-            rooted_write: Default::default(),
+            quit_unwinding: false,
+            quit_replaced: false,
+            rooted_write: false,
             parkable: false,
             turn_window: None,
             window_configs: 0,
             command_point: (0, Value::NIL),
             force_quit_count: 0,
-            deferred_writes: Default::default(),
+            deferred_writes: Vec::new(),
             step_bound: 0,
-            unwinding: Default::default(),
-            aftermath_runs: Default::default(),
+            unwinding: 0,
+            aftermath_runs: 0,
             process_signals: true,
-            execution_fatal: Default::default(),
-            eval_depth: Default::default(),
-            running_engines: Default::default(),
+            execution_fatal: false,
+            eval_depth: 0,
+            running_engines: 0,
             stack: registers::Registers::new(),
         }
     }
@@ -347,9 +354,23 @@ pub(crate) struct MutatorRest {
     // GC_CLASS(Root)
     pub(crate) suspended: Vec<threaded::Suspended>,
     /// The engine this turn parked at a `Step::Park`, whose suspended record
-    /// is on top of `suspended`, until it resumes (`park.rs`).
-    // GC_CLASS(Free)
+    /// is on top of `suspended`. Its program is traced through `Vm::programs`.
+    // GC_CLASS(Root)
     pub(crate) parked_engine: Option<Box<threaded::ParkedEngine>>,
+    /// A closed eval request on trial, and the polls left before handoff.
+    // GC_CLASS(Free)
+    pub(crate) computation: Option<(usize, u8)>,
+    /// Top-level form walks awaiting a request. Values stay in the
+    /// continuation registers, never in the walk's offsets.
+    // GC_CLASS(Free)
+    pub(crate) walks: Vec<crate::loader::toplevel::Paused>,
+    /// An outstanding native operation. Its continuation takes it back
+    /// before running Lisp. All Lisp values live in saved registers.
+    // GC_CLASS(Free)
+    pub(crate) pending_io: Option<Box<crate::prim::PendingIo>>,
+    /// Pipe claims acquired by nested write-region calls, in scope order.
+    // GC_CLASS(Free)
+    pub(crate) output_claims: Vec<romacs_core::ClaimKey>,
     /// The compiled regexp patterns this mutator's searches use
     /// (`regexp.rs`): their SIMD searchers hold function pointers, and a
     /// pattern whose syntax table a collection may move goes at every
@@ -373,4 +394,36 @@ pub(crate) struct MutatorRest {
     /// (`threaded::Frame::exit_flag`), for `Vm::debug_hooks_changed`.
     // GC_CLASS(Free)
     pub(crate) flagged_frames: usize,
+}
+
+impl Mutator {
+    /// A quit from C-g starts to unwind: itself, no cleanup's replacement.
+    pub(crate) fn mark_quit(&mut self) {
+        self.quit_unwinding = true;
+        self.quit_replaced = false;
+    }
+
+    /// A protect region's cleanup begins: any escape that leaves it, but
+    /// the exit it resumes or a fresh quit, replaces that exit. The marks
+    /// its resume restores.
+    pub(crate) fn cleanup_begins(&mut self) -> QuitMarks {
+        let marks = QuitMarks { unwinding: self.quit_unwinding, replaced: self.quit_replaced };
+        self.quit_replaced = true;
+        marks
+    }
+
+    /// A protect region's cleanup ends and its exit goes on with the marks
+    /// it landed with: a quit the cleanup caught a signal under still
+    /// unwinds, as the one it was.
+    pub(crate) fn cleanup_ends(&mut self, marks: QuitMarks) {
+        self.quit_unwinding = marks.unwinding;
+        self.quit_replaced = marks.replaced;
+    }
+}
+
+/// `quit_unwinding` and `quit_replaced` as a protect region landed.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct QuitMarks {
+    unwinding: bool,
+    replaced: bool,
 }

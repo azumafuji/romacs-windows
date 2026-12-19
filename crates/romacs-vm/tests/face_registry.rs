@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 
 #[test]
@@ -32,15 +33,22 @@ fn make_falls_back_for_alias_cycles_but_predicate_signals() {
 }
 
 #[test]
+fn an_attribute_is_read_by_its_slot() {
+    let mut vm = Vm::new();
+    assert_eq!(eval(&mut vm, "(progn (internal-make-lisp-face 'registry-slot) (aset (internal-lisp-face-p 'registry-slot) 10 \"red\") (aset (internal-lisp-face-p 'registry-slot) 9 :ignore-defface) (list (internal-get-lisp-face-attribute 'registry-slot :background t) (internal-get-lisp-face-attribute 'registry-slot :foreground t) (condition-case e (internal-get-lisp-face-attribute 'registry-slot :bold t) (error e)) (condition-case e (internal-get-lisp-face-attribute 'registry-slot 'background t) (error e)) (condition-case e (internal-get-lisp-face-attribute 'registry-slot \"x\" t) (error e))))"),
+               "(\"red\" unspecified (error \"Invalid face attribute name\" :bold) (error \"Invalid face attribute name\" background) (wrong-type-argument symbolp \"x\"))");
+    // A face vector too short for the slot is out of range, as `aref' says,
+    // and a face that is no vector is the wrong type.
+    assert_eq!(eval(&mut vm, "(progn (puthash 'registry-short (cons 9999 (vector 'face)) face--new-frame-defaults) (puthash 'registry-list (cons 9998 (list 'face)) face--new-frame-defaults) (list (condition-case e (internal-get-lisp-face-attribute 'registry-short :background t) (error e)) (condition-case e (internal-get-lisp-face-attribute 'registry-list :background t) (error e))))"),
+               "((args-out-of-range [face] 10) (wrong-type-argument vectorp (face)))");
+}
+
+#[test]
 fn invalid_dotted_face_is_wrapped_in_error_data() {
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, "(condition-case e (internal-get-lisp-face-attribute '(a . b) :weight t) (error e))"), "(error \"Invalid face\" (a . b))");
 }
 
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
 
 #[test]
 fn predicate_returns_the_live_global_vector() {
@@ -84,9 +92,9 @@ fn aliases_and_validation_order_match_gnu() {
     assert_eq!(eval(&mut vm, "(progn (internal-make-lisp-face 'registry-test) (put 'registry-alias 'face-alias 'registry-test) (list (eq (internal-lisp-face-p 'registry-alias) (internal-lisp-face-p 'registry-test)) (condition-case e (internal-get-lisp-face-attribute 'no-face 42 t) (error e)) (condition-case e (internal-get-lisp-face-attribute 'registry-test :bogus t) (error e)) (condition-case e (internal-get-lisp-face-attribute \"registry-test\" :weight t) (error e)) (condition-case e (internal-lisp-face-p 'registry-test t) (error e))))"), "(t (error \"Invalid face\" no-face) (error \"Invalid face attribute name\" :bogus) (wrong-type-argument symbolp \"registry-test\") (wrong-type-argument frame-live-p t))");
 }
 
-/// xfaces.c Finternal_lisp_face_equal_p, as pinned GNU answers through
-/// faces.el's `face-equal' (-Q --batch, the same faces set with
-/// `set-face-attribute'): `(t nil t t t ... (error "Invalid face" ...))'.
+/// xfaces.c `Finternal_lisp_face_equal_p`, as pinned GNU answers through
+/// faces.el's `face-equal` (-Q --batch, the same faces set with
+/// `set-face-attribute`): `(t nil t t t ... (error "Invalid face" ...))`.
 #[test]
 fn lisp_faces_compare_as_gnu_s() {
     let mut vm = Vm::new();

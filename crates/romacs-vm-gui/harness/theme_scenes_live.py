@@ -41,6 +41,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 import notmuch_fixture
 
 HERE = Path(__file__).resolve().parent
@@ -160,14 +161,15 @@ def session(engine, binary, theme, args, out):
         (config / 'rc.xml').write_text(live.RC_XML)
         src = root / 'src'
         src.mkdir()
-        for name in ('session/romacs-defaults.el', 'ui/romacs-theme.el', 'ui/romacs-frame.el', 'ui/romacs-chrome.el'):
-            shutil.copy(ROOT / 'lisp' / name, src / Path(name).name)
-        diff = subprocess.run(['git', '-C', str(ROOT), 'log', '-1', '-p', '--format=', '--', 'lisp/ui/romacs-theme.el'],
-                              capture_output=True, text=True).stdout or ';; no diff\n'
+        for name in ('romacs-defaults', 'romacs-theme', 'romacs-frame', 'romacs-chrome'):
+            shutil.copy(lisp_layout.library(ROOT, name), src / f'{name}.el')
+        theme_file = lisp_layout.library(ROOT, 'romacs-theme').relative_to(ROOT)
+        diff = subprocess.run(['git', '-C', str(ROOT), 'log', '-1', '-p', '--follow', '--diff-filter=M', '--format=',
+                               '--', str(theme_file)], capture_output=True, text=True).stdout or ';; no diff\n'
         (root / 'sample.diff').write_text(diff)
         notmuch = shutil.which('notmuch') and (SITE_LISP / 'notmuch.el').exists()
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home), 'LANG': 'C.UTF-8',
-               'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+               **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
                'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root),
                'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',
@@ -186,9 +188,10 @@ def session(engine, binary, theme, args, out):
             # The packages Romacs bundles (gnosis among them), on GNU's
             # `load-path' with Romacs's bundled autoloads, as
             # gnosis_parity_live.py gives them.
-            bundled = ' '.join(f'"{d}"' for d in lisp_layout.romacs_load_path(ROOT))
-            packages = (f'(setq load-path (append (list {bundled}) load-path))\n'
-                        f'(load "{ROOT / "lisp/session/romacs-bundled-autoloads.el"}" nil t)\n') if args.gnosis_db else ''
+            # After GNU's own directories, so GNU still runs its own Lisp.
+            bundled = ' '.join(f'"{d}"' for d in lisp_layout.load_path(ROOT) if d != ROOT / 'lisp')
+            packages = (f'(setq load-path (append load-path (list {bundled})))\n'
+                        f'(load "{lisp_layout.library(ROOT, "romacs-bundled-autoloads")}" nil t)\n') if args.gnosis_db else ''
             (home / 'init.el').write_text(GNU_RUM % {'inputs': INPUTS} + packages + SCENES)
             command = [str(binary), '-Q', '-l', str(home / 'init.el')]
             env['GDK_BACKEND'] = 'wayland'
@@ -206,9 +209,9 @@ def session(engine, binary, theme, args, out):
         log_path = out / 'binary.stderr'
         try:
             with (out / 'compositor.log').open('w') as clog, log_path.open('w') as log:
-                procs.append(subprocess.Popen([args.labwc, '-C', str(config)], env=env | wlr, stdout=clog, stderr=clog))
+                procs.append(subprocess.Popen([args.labwc, '-C', str(config)], env=private_runtime.compositor_env(env, root) | wlr, stdout=clog, stderr=clog))
                 wait(lambda: any(p.is_socket() for p in root.glob('wayland-*')), 15, 'compositor')
-                env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+                env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
                 subprocess.run([args.wlr_randr, '--output', 'HEADLESS-1', '--custom-mode', args.mode,
                                 '--scale', str(args.scale)], env=env, check=True, timeout=15)
                 procs.append(subprocess.Popen(['/usr/bin/wtype', '-s', '600000', '-k', 'Shift_L'], env=env,

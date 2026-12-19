@@ -1,4 +1,4 @@
-use super::*;
+use super::Value;
 
 defsubr! { name = "text-quoting-style", gnu = "doc.c:652", effect = Reads,
 fn text_quoting_style(cx) {

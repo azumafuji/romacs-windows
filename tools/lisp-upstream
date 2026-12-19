@@ -2,27 +2,34 @@
 """What GNU Emacs changed in its Lisp since we last looked, for a lane to read and port by hand.
 
     lisp-upstream digest [--since COMMIT] [--path GLOB] [--ours-only] [--format text|json] [--no-fetch]
-    lisp-upstream port COMMIT FILE...
+    lisp-upstream port COMMIT FILE... [--to OURS]
     lisp-upstream mark COMMIT
 
 The Lisp in lisp/ is ours; GNU's is a source of changes worth taking, not a pin.
 ledger/lisp-upstream.json records the GNU commit we have read up to (`reviewed_through`).
+GNU's file and ours are one library when `load' finds both by one name: the file name without .el,
+quail/NAME for an input method's table, ede/files for GNU's lisp/cedet/ede/files.el
+(tools/lib/lisp_upstream.py gnu_load_name, lisp_layout.library). Our lisp/ keeps each library where
+its job is (lisp/bundled.json), so GNU's path names the library, not our file.
 `digest` lists GNU's commits after it that touch lisp/, oldest first, each with the files it
-changed and what each is to us: `ours` (lisp/ has a file at that path), `absent` (we have none),
-`new` (GNU added it in that commit), and `also: src test etc/NEWS` when the commit changes those too
-(a Lisp-only port may then be incomplete). Generated and build files (ldefs-boot.el, ChangeLogs,
-Makefiles) are left out. `mark` moves `reviewed_through` once a lane has read them.
-`port` takes COMMIT's change to each FILE (lisp/...) into ours with `git merge-file`: GNU's file before
-the commit is the base, after it theirs, ours is ours; conflicts are left marked, and it exits 1 when
-any are. A ported change a
-package can observe differs from the older oracle binary: record it as a divergence of kind
-"upstream, newer than the oracle" until the oracle is rebuilt past it.
+changed and what each is to us: `ours` (we have that library, at the path after `->` when it is
+not GNU's), `absent` (we have none), `new` (GNU added it in that commit), and `also: src test
+etc/NEWS` when the commit changes those too (a Lisp-only port may then be incomplete). Generated
+and build files (ldefs-boot.el, ChangeLogs, Makefiles) are left out. `mark` moves
+`reviewed_through` once a lane has read them.
+`port` takes COMMIT's change to each FILE (GNU's lisp/... path) into our library of its name with
+`git merge-file`: GNU's file before the commit is the base, after it theirs, ours is ours; conflicts
+are left marked, and it exits 1 when any are. A library we lack, or have twice, needs `--to OURS`
+(one FILE): the file under lisp/ it is taken whole into or merged with, which must load by that
+name on the load-path. A ported change a package can observe differs from the older oracle binary: record it as a
+divergence of kind "upstream, newer than the oracle" until the oracle is rebuilt past it.
 
 The tool keeps its own blobless clone of the record's repository in ROMACS_GNU_UPSTREAM (default
 $XDG_CACHE_HOME/romacs-lisp-upstream/emacs.git), made on first use and fetched by `digest` unless
 --no-fetch; the oracle's source checkout, which stays at the binary's commit, is not touched.
 """
 import argparse
+import functools
 import json
 import os
 import subprocess
@@ -32,7 +39,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
-from lisp_upstream import classify, parse_log, select  # noqa: E402
+import lisp_layout  # noqa: E402
+from lisp_upstream import classify, destination, gnu_load_name, parse_log, select  # noqa: E402
 RECORD = ROOT / 'ledger/lisp-upstream.json'
 
 
@@ -50,6 +58,21 @@ def git(repo, *args):
     return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True).stdout
 
 
+def relative(path):
+    """PATH from the root, as lisp_layout gives it (absolute) or a caller names it."""
+    p = Path(path)
+    return (p.resolve() if p.is_absolute() else (ROOT / p).resolve()).relative_to(ROOT).as_posix()
+
+
+@functools.cache
+def library(name):
+    """(our file of library NAME from the root, None) or (None, why it is missing or ambiguous)."""
+    try:
+        return relative(lisp_layout.library(ROOT, name)), None
+    except (LookupError, ValueError) as error:
+        return None, str(error)
+
+
 def digest(args):
     record = json.loads(RECORD.read_text())
     repo = upstream_clone(record.get('fetch', record['repository']))
@@ -60,7 +83,7 @@ def digest(args):
     head = 'refs/heads/' + record.get('branch', 'master')
     log = git(repo, 'log', '--reverse', '-z', '--full-diff', '--no-renames', '--name-status',
               '--format=commit %H\x1f%cs\x1f%s', f'{since}..{head}', '--', 'lisp/')
-    commits = select(classify(parse_log(log), lambda p: (ROOT / p).is_file()), args.path, args.ours_only)
+    commits = select(classify(parse_log(log), lambda p: library(gnu_load_name(p))[0]), args.path, args.ours_only)
     if args.format == 'json':
         print(json.dumps(dict(since=since, head=git(repo, 'rev-parse', head).strip(), commits=commits), indent=1))
         return 0
@@ -68,7 +91,8 @@ def digest(args):
         also = f"   [also: {' '.join(c['also'])}]" if c['also'] else ''
         print(f"{c['commit'][:12]} {c['date']} {c['subject']}{also}")
         for f in c['files']:
-            print(f"    {f['status']} {f['ours']:6} {f['path']}")
+            moved = f' -> {f["local"]}' if f['local'] and f['local'] != f['path'] else ''
+            print(f"    {f['status']} {f['ours']:6} {f['path']}{moved}")
     print(f'{len(commits)} commits touching lisp/ after {since[:12]}', file=sys.stderr)
     return 0
 
@@ -79,17 +103,32 @@ def show(repo, rev, path):
     return done.stdout if done.returncode == 0 else b''
 
 
+def ours_for(path, to):
+    """Our file for GNU's PATH (lisp_upstream.destination), or a refusal."""
+    name = gnu_load_name(path)
+    found, why = library(name)
+    try:
+        to = to and relative(to)
+        reachable = to and to in {relative(d / f'{name}.el') for d in lisp_layout.load_path(ROOT)}
+        return destination(path, found, to, reachable, why)
+    except ValueError as error:   # a refusal, or --to outside the tree
+        raise SystemExit(f'lisp-upstream: {error}') from None
+
+
 def port(args):
+    if args.to and len(args.files) != 1:
+        raise SystemExit('lisp-upstream: --to names our file for one FILE')
     record = json.loads(RECORD.read_text())
     repo = upstream_clone(record.get('fetch', record['repository']))
     conflicted = False
     for path in args.files:
-        ours = ROOT / path
+        local = ours_for(path, args.to)
+        ours = ROOT / local
         base, theirs = show(repo, args.commit + '^', path), show(repo, args.commit, path)
         if not ours.exists():
             ours.parent.mkdir(parents=True, exist_ok=True)
             ours.write_bytes(theirs)
-            print(f'{path}: new, taken whole')
+            print(f'{path}: new, taken whole into {local}')
             continue
         with tempfile.TemporaryDirectory() as tmp:
             b, t = Path(tmp) / 'base', Path(tmp) / 'theirs'
@@ -98,7 +137,8 @@ def port(args):
             done = subprocess.run(['git', 'merge-file', '-L', 'ours', '-L', f'{args.commit[:12]}^', '-L', args.commit[:12],
                                    str(ours), str(b), str(t)])
         conflicted |= done.returncode != 0
-        print(f'{path}: ' + ('merged' if done.returncode == 0 else f'{done.returncode} conflict(s) marked'))
+        print(f'{path}: ' + (f'merged into {local}' if done.returncode == 0
+                             else f'{done.returncode} conflict(s) marked in {local}'))
     return 1 if conflicted else 0
 
 
@@ -131,7 +171,8 @@ def main():
     d.add_argument('--no-fetch', action='store_true')
     p = sub.add_parser('port')
     p.add_argument('commit')
-    p.add_argument('files', nargs='+')
+    p.add_argument('files', nargs='+', metavar='FILE')
+    p.add_argument('--to', help="our file for a library we lack or have twice, e.g. lisp/network/new.el")
     m = sub.add_parser('mark')
     m.add_argument('commit')
     args = parser.parse_args()

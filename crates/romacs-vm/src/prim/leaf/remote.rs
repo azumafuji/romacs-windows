@@ -13,9 +13,7 @@ use romacs_remote::client::tailscale::{discover_ssh_config_hosts, discover_tails
 use romacs_remote_proto::msg::{ErrorCode, FileAttr, FileKind, RpcError};
 use romacs_remote_proto::path::{Hop, Method, RemotePath, expand_remote_file_name, parse_remote_path};
 
-use super::{Fault, Leaf, Value, Vm};
-
-type Out = std::result::Result<Value, Fault>;
+use super::{Fault, Leaf, Out, Value, Vm};
 
 impl Vm {
     /// Shared remote connection manager (also used by `romacs-vm-gui` for remote
@@ -87,11 +85,7 @@ impl Leaf<'_> {
     }
 
     fn time_value(&mut self, sec: i64, nsec: u32) -> Value {
-        let hi = self.bigint(sec.div_euclid(65536).into());
-        let lo = self.bigint(sec.rem_euclid(65536).into());
-        let usec = self.bigint(i64::from(nsec / 1000).into());
-        let psec = self.bigint(i64::from((nsec % 1000) * 1000).into());
-        self.list(&[hi, lo, usec, psec])
+        self.time_list(crate::prim::prims::time_value::nanos(sec, i64::from(nsec)))
     }
 
     pub(crate) fn file_attr_to_lisp(
@@ -460,19 +454,6 @@ impl Leaf<'_> {
             .resolve_exec_path(&rp, extras)
             .map_err(|e| self.rpc_fault("Resolving remote exec-path", &rp.format(), e))?;
         let vals: Vec<_> = dirs.iter().map(|d| self.string(d)).collect();
-        Ok(self.list(&vals))
-    }
-
-    pub(crate) fn remote_project_files(&mut self, dir: Value, ignores: Value, max_entries: Value) -> Out {
-        let rp = self.parse_remote_arg(dir)?;
-        let ig = self.string_list_arg(ignores)?;
-        let lim = max_entries.integer_value().and_then(|n| u32::try_from(n).ok()).unwrap_or(100_000);
-        let files = self
-            .vm
-            .remote
-            .project_files(&rp, ig, lim)
-            .map_err(|e| self.rpc_fault("Listing remote project files", &rp.format(), e))?;
-        let vals: Vec<_> = files.iter().map(|f| self.string(f)).collect();
         Ok(self.list(&vals))
     }
 

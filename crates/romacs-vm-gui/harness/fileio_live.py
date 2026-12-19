@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 import live_oracle as live
+import private_runtime
 
 ORIGINAL = "* Heading\nλ body\n- [ ] item\n".encode()
 EXPECTED = "* Heading λ!\nλ body\n- [ ] item\n".encode()
@@ -133,7 +134,7 @@ def main():
         notes = work / "-notes.org"
         notes.write_bytes(ORIGINAL)
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home), "LANG": "C.UTF-8", "ROMACS_DIAGNOSTICS": "1",
-               "XDG_RUNTIME_DIR": str(runtime), "XDG_CONFIG_HOME": str(home / "config"),
+               **private_runtime.runtime_env(runtime), "XDG_CONFIG_HOME": str(home / "config"),
                "XDG_CACHE_HOME": str(home / "cache"), "XDG_DATA_HOME": str(home / "data"),
                "XDG_STATE_HOME": str(home / "state"), "TMPDIR": str(runtime), "WLR_BACKENDS": "headless",
                "WLR_HEADLESS_OUTPUTS": "1", "WLR_RENDERER": "pixman", "WLR_LIBINPUT_NO_DEVICES": "1",
@@ -142,9 +143,9 @@ def main():
         stderr_path = a.output / "binary.stderr"
         try:
             with (a.output / "compositor.log").open("w") as clog, stderr_path.open("w") as blog:
-                comp = subprocess.Popen([a.labwc, "-C", str(config)], env=env, stdout=clog, stderr=clog)
+                comp = subprocess.Popen([a.labwc, "-C", str(config)], env=private_runtime.compositor_env(env, runtime), stdout=clog, stderr=clog)
                 wait(lambda: any(s.is_socket() for s in runtime.glob("wayland-*")), a.timeout, "compositor", comp)
-                env["WAYLAND_DISPLAY"] = next(s for s in runtime.glob("wayland-*") if s.is_socket()).name
+                env["WAYLAND_DISPLAY"] = str(next(s for s in runtime.glob("wayland-*") if s.is_socket()))
                 subprocess.run([a.wlr_randr, "--output", "HEADLESS-1", "--custom-mode", "1600x1000"], env=env, check=True)
                 keyboard = subprocess.Popen(["/usr/bin/wtype", "-s", "120000", "-k", "Shift_L"], env=env,
                                             stdout=blog, stderr=blog)

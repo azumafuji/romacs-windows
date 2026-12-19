@@ -1,5 +1,5 @@
 # crates/vendor/cef-dll-sys
-cef-rs's `cef-dll-sys` at CEF 151, cut to x86-64 Linux and the CEF API floor
+cef-rs's `cef-dll-sys` at CEF 151, cut to x86-64 and aarch64 Linux and the CEF API floor
 (15100); `ROMACS.md` says what was taken and changed.
 
 ## Boundary

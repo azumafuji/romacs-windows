@@ -81,5 +81,17 @@
     (should (equal (hash-table-keys (romacs-agent--claude-mcp-servers 'session)) '("romacs")))
     (should (= (length (romacs-agent--codex-mcp-words 'session)) 6))))
 
+(ert-deftest romacs-agent-codex-background-compaction-on-start-and-resume ()
+  (romacs-agent-mcp-servers-tests--with nil
+    (let ((romacs-agent-providers '(("codex" :program "/bin/codex" :arguments ("-c" "model=custom"))))
+          (session (romacs-agent--make :harness 'codex :provider "codex")))
+      (dolist (resume '(nil t))
+        (let ((words (romacs-agent--argv session resume)))
+          (should (member "mcp_servers.romacs.command=\"/bin/romacs-mcp\"" words))
+          (should (equal (last words 4) '("-c" "features.async_compaction=true" "-c" "model=custom"))))
+        (let ((romacs-agent-codex-background-compaction nil))
+          (should (equal (last (romacs-agent--argv session resume) 4)
+                         '("-c" "features.async_compaction=false" "-c" "model=custom"))))))))
+
 (provide 'romacs-agent-mcp-servers-tests)
 ;;; romacs-agent-mcp-servers-tests.el ends here

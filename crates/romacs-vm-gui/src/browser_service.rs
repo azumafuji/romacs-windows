@@ -59,8 +59,7 @@ impl Shared {
 
 /// A descriptor its waiter blocks on, and the mirror's copy that wakes it.
 fn eventfd() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), String> {
-    use rustix::event::EventfdFlags;
-    let ours = rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(|e| e.to_string())?;
+    let ours = romacs_vm::host::eventfd().map_err(|e| e.to_string())?;
     let theirs = ours.try_clone().map_err(|e| e.to_string())?;
     Ok((ours, theirs))
 }
@@ -93,7 +92,7 @@ impl Frames for romacs_display_runtime::paint_host::PaintSender {
     fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { self.browser_display() }
 
     fn attach(&self, stream: UnixStream) -> Result<(), String> {
-        self.attach_browser_frames(stream)?.then_some(()).ok_or_else(|| "the display's channel is full".to_owned())
+        self.reattach_external_frames(self.browser_stream(), stream)?.then_some(()).ok_or_else(|| "the display's channel is full".to_owned())
     }
 }
 
@@ -621,7 +620,7 @@ mod tests {
     use super::*;
     use romacs_vm::BrowserEventKind;
     use std::time::Instant;
-
+    mod turns;
     fn open() -> BrowserOpen {
         BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None }
     }

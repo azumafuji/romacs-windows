@@ -5,7 +5,7 @@ fn sample_font(id: u32) -> ResolvedFont {
     let asset = FontFileAsset::new("/usr/share/fonts/TTF/DejaVuSansMono.ttf", 0)
         .expect("valid font file asset");
     ResolvedFont {
-        underline: Default::default(),
+        underline: FontUnderline::default(),
         id: ResolvedFontId(id),
         identity: ResolvedFontIdentity::from_file(
             "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
@@ -25,31 +25,25 @@ fn sample_font(id: u32) -> ResolvedFont {
         ascent_px: 12.0,
         descent_px: 3.0,
         space_advance_px: 8.0,
-        glyph_advance: Default::default(),
+        glyph_advance: ResolvedFontAdvance::default(),
     }
 }
 
 #[test]
-fn outline_replay_always_carries_an_exact_asset() {
+fn outline_assets_carry_exact_file_or_memory_sources() {
     let file = FontFileAsset::new("/fonts/a.ttc", 3).expect("valid file asset");
-    let file_replay = FontReplay::Swash {
-        asset: FontOutlineAsset::File(file.clone()),
-    };
-    assert_eq!(file_replay.outline_asset().unwrap().face_index(), 3);
-    assert_eq!(file_replay.file_asset(), Some(&file));
+    let file_asset = FontOutlineAsset::File(file.clone());
+    assert_eq!(file_asset.face_index(), 3);
+    assert_eq!(file_asset.file(), Some(&file));
 
-    let memory = FontMemoryAsset::new("coretext:SFProText-Regular", Arc::new(vec![0, 1, 0, 0]), 0)
+    let memory = FontMemoryAsset::new("native:Regular", Arc::new(vec![0, 1, 0, 0]), 0)
         .expect("valid memory asset");
-    let memory_replay = FontReplay::Swash {
-        asset: FontOutlineAsset::Memory(memory),
-    };
-    assert_eq!(memory_replay.outline_asset().unwrap().face_index(), 0);
-    assert_eq!(memory_replay.file_asset(), None);
-    assert_eq!(
-        memory_replay.outline_asset().unwrap().bytes(),
-        Some(&[0, 1, 0, 0][..])
-    );
+    let memory_asset = FontOutlineAsset::Memory(memory);
+    assert_eq!(memory_asset.face_index(), 0);
+    assert_eq!(memory_asset.file(), None);
+    assert_eq!(memory_asset.bytes(), Some(&[0, 1, 0, 0][..]));
 
+    let memory_replay = FontReplay::Swash { asset: memory_asset };
     let encoded = serde_json::to_string(&memory_replay).expect("serialize memory replay");
     let decoded: FontReplay = serde_json::from_str(&encoded).expect("deserialize memory replay");
     assert_eq!(decoded, memory_replay);
@@ -59,7 +53,7 @@ fn outline_replay_always_carries_an_exact_asset() {
 fn font_assets_reject_missing_identity_or_bytes() {
     assert!(FontFileAsset::new("", 0).is_none());
     assert!(FontMemoryAsset::new("", Arc::new(vec![1]), 0).is_none());
-    assert!(FontMemoryAsset::new("coretext:empty", Arc::new(Vec::new()), 0).is_none());
+    assert!(FontMemoryAsset::new("native:empty", Arc::new(Vec::new()), 0).is_none());
 }
 
 #[test]
@@ -71,7 +65,7 @@ fn font_asset_deserialization_preserves_constructor_invariants() {
     );
     assert!(
         serde_json::from_str::<FontMemoryAsset>(
-            r#"{"key":"coretext:empty","bytes":[],"face_index":0}"#
+            r#"{"key":"native:empty","bytes":[],"face_index":0}"#
         )
         .is_err()
     );
@@ -100,7 +94,7 @@ fn identity_equality_and_hash_follow_the_durable_stable_key() {
 #[test]
 fn variation_coord_round_trips_value() {
     let coord = FontVariationCoord::try_new(u32::from_be_bytes(*b"wght"), 650.5).unwrap();
-    assert_eq!(coord.value(), 650.5);
+    assert_eq!(coord.value().to_bits(), 650.5_f32.to_bits());
 }
 
 #[test]
@@ -136,7 +130,7 @@ fn variation_set_is_sorted_and_has_one_value_per_axis() {
     );
 
     assert_eq!(identity.variation_coords.len(), 1);
-    assert_eq!(identity.variation_coords[0].value(), 700.0);
+    assert_eq!(identity.variation_coords[0].value().to_bits(), 700.0_f32.to_bits());
     assert_eq!(identity.stable_key.matches("wght=").count(), 1);
 }
 
@@ -181,27 +175,6 @@ fn resolved_font_serde_round_trip() {
 }
 
 #[test]
-fn fixed_bitmap_replay_round_trips_with_the_resolved_font() {
-    let mut font = sample_font(8);
-    font.replay = FontReplay::FreeTypeBitmap {
-        asset: FontFileAsset::new("/fonts/a.pcf", 0).unwrap(),
-        strike: BitmapStrikeKey {
-            index: 2,
-            x_ppem_26_6: 13 << 6,
-            y_ppem_26_6: 13 << 6,
-        },
-        sampling: GlyphSampling::Nearest,
-        spacing: FixedFontSpacing::MonospaceOrCharacterCell,
-    };
-    font.glyph_advance = ResolvedFontAdvance::FixedCell(FontAdvancePx::new(8.0).unwrap());
-
-    let json = serde_json::to_string(&font).unwrap();
-    let back: ResolvedFont = serde_json::from_str(&json).unwrap();
-
-    assert_eq!(back, font);
-}
-
-#[test]
 fn fixed_cell_advance_rejects_invalid_protocol_geometry() {
     for invalid in ["0", "-1", "null"] {
         assert!(serde_json::from_str::<FontAdvancePx>(invalid).is_err());
@@ -226,6 +199,8 @@ fn resolved_glyph_id_preserves_the_full_freetype_domain() {
 
     assert_eq!(decoded, glyph);
     assert_eq!(decoded.get(), 65_552);
+    assert_eq!(decoded.as_u16(), None);
+    assert_eq!(ResolvedGlyphId::from(u16::MAX).as_u16(), Some(u16::MAX));
 }
 
 #[test]
@@ -238,11 +213,11 @@ fn monospace_glyphs_preserve_wide_ligature_and_zero_width_advances() {
         (0.0, 0.0),
         (17.0, 17.0),
     ] {
-        assert_eq!(policy.resolve(measured), expected);
+        assert_eq!(Px(policy.resolve(measured)), Px(expected));
     }
     assert_eq!(
-        ResolvedFontAdvance::FixedCell(FontAdvancePx::new(7.0).unwrap()).resolve(14.784),
-        7.0,
+        Px(ResolvedFontAdvance::FixedCell(FontAdvancePx::new(7.0).unwrap()).resolve(14.784)),
+        Px(7.0),
         "fixed-cell bitmap semantics remain distinct"
     );
     let encoded = serde_json::to_string(&policy).unwrap();

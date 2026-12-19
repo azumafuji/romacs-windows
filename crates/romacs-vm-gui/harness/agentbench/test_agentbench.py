@@ -3,6 +3,8 @@
     python3 -B -m unittest crates/romacs-vm-gui/harness/agentbench/test_agentbench.py
 """
 import json
+import os
+import signal
 from pathlib import Path
 import sys
 import unittest
@@ -172,7 +174,8 @@ class Processes(unittest.TestCase):
             self.assertEqual(watch.alive(), [])
             self.assertEqual(watch.seen, set())
         finally:
-            outsider.kill()
+            # Stop the private group. The child also holds the runner's pipe open.
+            os.killpg(outsider.pid, signal.SIGKILL)
             outsider.wait()
 
     def test_no_group_signal_after_the_leader_is_reaped(self):
@@ -293,6 +296,11 @@ class Readme(unittest.TestCase):
         data['meta']['arms']['romacs'] = {'binary_commit': 'b' * 40, 'lisp_commit': 'l' * 40}
         self.assertTrue(any('not the Lisp commit' in r for r in readme.refusals(data)))
         self.assertIn('**Mismatch: the Romacs binary is bbbbbbbbbbbb, its Lisp llllllllllll.**', report.header(data))
+
+    def test_the_wins_go_to_the_benchmarks_page(self):
+        page = readme.REPO / 'doc/benchmarks.md'
+        self.assertIn(page, readme.DEFAULT_FILES)
+        self.assertIn('new table', readme.replace(page.read_text(), 'wins', 'new table'))
 
     def test_markers_replaced(self):
         begin, end = readme.BLOCKS['wins']

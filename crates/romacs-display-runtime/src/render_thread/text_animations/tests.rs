@@ -1,9 +1,9 @@
 use super::*;
-use romacs_display_protocol::text_animation::TextAnimationKind;
+use romacs_display_protocol::text_animation::{LogoColours, TextAnimationKind};
 
 fn logo(moving: bool, epoch: u64) -> TextAnimation {
     TextAnimation { window: 1, top: 0, cols: 10, rows: 4, anchor: None, rise: None, row_byte: None, fps: 25, moving, still: false,
-                    kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch, colours: Default::default() } }
+                    kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch, colours: LogoColours::default() } }
 }
 
 #[test]
@@ -13,7 +13,7 @@ fn motion_is_paced_capped_and_never_caught_up() {
     animations.replace(vec![(1, logo(true, 0))]);
     assert_eq!(animations.deadline(start), Some(start));
     assert!(animations.tick(start), "the first frame is a still one");
-    assert_eq!(animations.running[&1].moved, 0.0);
+    assert_eq!(animations.running[&1].moved.abs().to_bits(), 0);
     assert!(!animations.tick(start + Duration::from_millis(10)), "not yet due");
     assert!(animations.tick(start + Duration::from_millis(40)));
     assert!((animations.running[&1].moved - 0.04).abs() < 1e-9);
@@ -24,7 +24,7 @@ fn motion_is_paced_capped_and_never_caught_up() {
     animations.focus(false);
     assert_eq!(animations.deadline(start + Duration::from_secs(6)), None);
     animations.focus(true);
-    assert!(animations.tick(start + Duration::from_secs(60)));
+    assert!(animations.tick(start + Duration::from_mins(1)));
     assert!((animations.running[&1].moved - 0.12).abs() < 1e-9);
 }
 
@@ -39,7 +39,7 @@ fn a_frame_keeps_motion_unless_it_starts_a_new_epoch_and_drops_what_it_omits() {
     assert_eq!(animations.deadline(start), None, "paused");
     assert!((animations.running[&1].moved - 0.04).abs() < 1e-9);
     animations.replace(vec![(1, logo(true, 1))]);
-    assert_eq!(animations.running[&1].moved, 0.0);
+    assert_eq!(animations.running[&1].moved.abs().to_bits(), 0);
     animations.replace(vec![]);
     assert!(animations.is_empty());
 }
@@ -76,7 +76,7 @@ fn a_working_thread_moves_by_itself_and_keeps_its_motion_across_states() {
     animations.replace(vec![(1, thread(Work::Waiting, 0))]);
     assert!((animations.running[&1].moved - moved).abs() < 1e-9);
     animations.replace(vec![(1, thread(Work::Waiting, 1))]);
-    assert_eq!(animations.running[&1].moved, 0.0);
+    assert_eq!(animations.running[&1].moved.abs().to_bits(), 0);
     // A thread is drawn as its cells, never a scene; the logo is a scene.
     assert!(!animations.running[&1].animation.kind.scened());
     assert!(logo(true, 0).kind.scened());
@@ -95,11 +95,11 @@ fn a_thread_is_placed_on_its_laid_row_and_never_over_other_text() {
                                        ("that wrapped once", 4, 64.0), ("⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤ running", 5, 80.0)];
     let mut frame = FrameGlyphBuffer::new();
     frame.char_width = 8.0;
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
     for (line, grid_row, y) in rows {
         for (c, ch) in line.chars().enumerate() {
-            frame.add_char_on_row(ch, (c as f32 * 8.0, 100.0 + y, grid_row), (8.0, 16.0, 12.0),
-                                  FaceId::new(0), BoxVerticalEdges::Both);
+            frame_b.add_char(ch, (romacs_display_protocol::px::count(c) * 8.0, 100.0 + y, grid_row), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
         }
     }
     // The layout's rows, the text area's top at 100 px in the frame.
@@ -138,16 +138,17 @@ fn window_text(window: u64) -> FrameGlyphBuffer {
     use romacs_display_protocol::types::{DisplayWindowId, FaceId};
     let mut frame = FrameGlyphBuffer::new();
     frame.char_width = 8.0;
-    frame.set_draw_context(DisplayWindowId::new(window.try_into().unwrap()), GlyphRowRole::Text, None);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(window.try_into().unwrap()), GlyphRowRole::Text, None);
     for (c, ch) in (0u16..).zip("ab R cd".chars()) {
-        frame.add_char_on_row(ch, (f32::from(c) * 8.0, 100.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
-        if let Some(FrameGlyph::Char { byte, .. }) = frame.glyphs.last_mut() { *byte = Some(u32::from(c)); }
+        frame_b.add_char(ch, (f32::from(c) * 8.0, 100.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+        frame_b.edit_last_glyph(|glyph| if let FrameGlyph::Char { byte, .. } = glyph { *byte = Some(u32::from(c)); });
     }
     frame
 }
 
 fn chars(frame: &FrameGlyphBuffer) -> String {
-    frame.glyphs.iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
+    frame.glyph_list().iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
 }
 
 #[test]
@@ -241,7 +242,7 @@ fn a_clipped_overlay_stops_asking_for_frames_until_it_shows_again() {
     let moved = animations.running[&1].moved;
     // Its row placed, but its anchor's glyph cut off the window's side.
     let mut clipped = window_text(1);
-    clipped.glyphs.retain(|g| !matches!(g, FrameGlyph::Char { byte: Some(3), .. }));
+    clipped.retain_glyphs(|g| !matches!(g, FrameGlyph::Char { byte: Some(3), .. }));
     animations.paint(&mut clipped);
     assert_eq!(animations.drawn(1), Some(Drawn::Hidden));
     let later = start + Duration::from_secs(2);
@@ -279,4 +280,40 @@ fn a_skipped_child_frame_stops_its_overlays_until_it_is_drawn_again() {
     assert!(!animations.tick(later));
     animations.painted_child(&child).expect("drawn again");
     assert_eq!(animations.deadline(later), Some(later), "back in view: a still first frame, then on");
+}
+
+#[test]
+fn the_braille_entrance_respects_pause_and_reduced_motion() {
+    let mut animation = logo(true, 0);
+    animation.cols = 80;
+    animation.rows = 28;
+    let sparks = animation.cells(0.35);
+    animation.moving = false;
+    assert_eq!(animation.cells(0.35), sparks);
+    animation.still = true;
+    let view = romacs_logo::View { cols: 80, rows: 28, cell_aspect: 0.5 };
+    assert_eq!(animation.cells(0.35), romacs_logo::frame(view, 0.0));
+    assert_ne!(animation.cells(0.35), sparks);
+}
+
+#[test]
+fn the_launch_logo_has_no_fallback_clock_and_retires_at_handoff() {
+    let mut animations = TextAnimations::default();
+    let now = Instant::now();
+    let mut launch = logo(true, 0);
+    launch.kind = TextAnimationKind::LaunchLogo { colours: LogoColours::default() };
+    launch.fps = 0;
+    animations.replace(vec![(0, launch)]);
+    assert_eq!(animations.deadline(now), None, "no GPU placement, no frame demand");
+    let mut scene = PageScene::new();
+    scene.shown = Some(kurbo::Rect::new(0.0, 0.0, 200.0, 180.0));
+    animations.running.get_mut(&0).unwrap().scene = Some(scene);
+    assert!(animations.tick(now));
+    animations.occlude(true);
+    assert_eq!(animations.deadline(now), None);
+    animations.occlude(false);
+    assert!(animations.tick(now));
+    animations.replace(vec![]);
+    assert_eq!(animations.deadline(now), None);
+    assert_eq!(animations.take_retired().len(), 1);
 }

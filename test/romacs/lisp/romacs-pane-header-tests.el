@@ -21,6 +21,47 @@
 (defvar romacs-pane-header--seg-test-signalling)
 (defvar romacs-classic-chrome)
 
+(defvar romacs-pane-header--seg-editing)
+
+(ert-deftest romacs-pane-header-evil-echo-follows-pane-indicator ()
+  (require 'evil)
+  (require 'romacs-editing-style)
+  (let ((was (default-value 'evil-echo-state))
+        (header romacs-pane-header-mode))
+    (unwind-protect
+        (progn
+          (setq-default evil-echo-state t)
+          (romacs-pane-header-mode 1)
+          (romacs-set-editing-style 'vim)
+          (should-not (default-value 'evil-echo-state))
+          (romacs-pane-header-mode -1)
+          (should (default-value 'evil-echo-state))
+          (romacs-pane-header-mode 1)
+          (should-not (default-value 'evil-echo-state))
+          (romacs-set-editing-style 'emacs)
+          (should (default-value 'evil-echo-state)))
+      (romacs-set-editing-style 'emacs)
+      (romacs-pane-header-mode (if header 1 -1))
+      (setq-default evil-echo-state was))))
+
+(ert-deftest romacs-pane-header-follows-local-evil-state ()
+  (require 'evil)
+  (let ((was (bound-and-true-p romacs-pane-header-mode)))
+    (unwind-protect
+        (with-temp-buffer
+          (rename-buffer (generate-new-buffer-name "State indicator"))
+          (romacs-pane-header-mode 1)
+          (should-not romacs-pane-header--seg-editing)
+          (evil-local-mode 1)
+          (dolist (state '(normal visual insert motion emacs))
+            (evil-change-state state)
+            (should (equal (string-trim romacs-pane-header--seg-editing)
+                           (upcase (symbol-name state))))
+            (should (get-text-property 0 'face romacs-pane-header--seg-editing)))
+          (evil-local-mode -1)
+          (should-not romacs-pane-header--seg-editing))
+      (unless was (romacs-pane-header-mode -1)))))
+
 (ert-deftest romacs-pane-header-a-failing-segment-leaves-its-hook-alone ()
   (let ((file (make-temp-file "romacs-pane-header" nil ".txt" "one\n"))
         (saved romacs-pane-header-segments)
@@ -197,7 +238,7 @@
 ;;;; Style
 
 (ert-deftest romacs-pane-header-the-style-reaches-the-frame ()
-  (let ((frame (romacs-chrome--root-frame)) (was romacs-pane-header-mode)
+  (let ((frame (romacs-chrome-root-frame)) (was romacs-pane-header-mode)
         (style romacs-pane-header-style) (hl romacs-pane-header-header-line))
     (unwind-protect
         (cl-letf (((symbol-function 'window-system) (lambda (&optional _) 'pgtk)))
@@ -410,7 +451,7 @@ graphic, at 3:1."
            (other (funcall step 'romacs-pane-header-tab-inactive :background)))
       (ert-info ((format "%s rule %.2f tab %.2f other %.2f" theme rule tab other))
         (should (<= 1.5 rule 1.75))
-        (should (>= tab (if (romacs-pane-header--light-p bg) 1.38 1.45)))
+        (should (>= tab (if (romacs-ui-faces-light-p bg) 1.38 1.45)))
         (should (<= 1.12 other (- tab 0.2)))))))
 
 (ert-deftest romacs-pane-header-the-strip-is-calm ()

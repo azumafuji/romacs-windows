@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 #[test]
 fn binary_match_data_uses_integer_registers() {
@@ -53,13 +54,13 @@ fn match_string_after_actual_compaction() {
 /// to four-byte UTF-8, raw bytes), in strings and buffers, against pinned GNU.
 #[test]
 fn match_positions_over_mixed_widths_match_pinned_gnu() {
-    const CASES: &str = r###"
+    const CASES: &str = r#"
 (let ((s (concat "aé😀b" (string (unibyte-char-to-multibyte #xe9)) "λc😀d"))) (list (string-match "\\(😀\\)\\(.\\)" s) (match-data) (string-match "😀\\(.\\)" s 3) (match-data) (string-match "x" s) (string-match "d\\'" s)))
 (with-temp-buffer (insert "ab😀λ\n" (string (unibyte-char-to-multibyte #xff)) "😀c\nλd") (goto-char 2) (list (re-search-forward "\\(λ\\)\n\\(.\\)" nil t) (match-data t) (point) (re-search-backward "😀" nil t) (point) (looking-at "😀\\(.\\)") (match-data t) (progn (goto-char (point-max)) (re-search-backward "^\\(.\\)" nil t)) (match-data t) (re-search-forward "zz" nil t)))
 (with-temp-buffer (insert "aé😀λb😀\nλ😀c" (string (unibyte-char-to-multibyte #xe9)) "d😀") (goto-char (point-max)) (list (re-search-backward "😀" 8 t) (match-data t) (re-search-backward "😀\\(.\\)" 2 t) (match-data t) (progn (goto-char 12) (re-search-forward "d" (1- (point-max)) t)) (point) (progn (goto-char 13) (re-search-backward "λ" 9 t)) (point)))
 (let ((s "aé😀λb😀λc")) (list (string-match "λ" s -3) (match-data) (string-match "😀\\(.\\)" s -4) (match-data) (string-match "a" s -8) (condition-case e (string-match "a" s -9) (error e))))
 (with-temp-buffer (insert "é😀éé😀") (narrow-to-region 3 6) (goto-char (point-min)) (list (re-search-forward "é+" nil t) (match-data t) (re-search-forward "😀" nil t)))
-"###;
+"#;
     assert_matches_pinned_gnu(CASES.lines().filter(|line| !line.is_empty()));
 }
 
@@ -76,9 +77,7 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }
@@ -86,7 +85,7 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Searches between random edits stream across store chunks (`regexp_chunked.rs`)
+/// Searches between random edits stream across store chunks (`regexp/chunked.rs`)
 /// whose seams need not align with the accessible bounds: every assertion at a
 /// seam, a bound, a narrowing, case folding, raw bytes and `syntax-table'
 /// properties answer as GNU's whole text does.
@@ -94,7 +93,7 @@ fn assert_matches_pinned_gnu<'a>(expressions: impl IntoIterator<Item = &'a str>)
 /// scripts, which the engine's word boundary does not model yet.
 #[test]
 fn searches_between_edits_match_pinned_gnu() {
-    const RANDOM: &str = r###"
+    const RANDOM: &str = r#"
 (with-temp-buffer
   (let ((seed 7) (h 0) (i 0) (r nil) (pos 1) (pat nil)
         (pieces (vector "word " "é" "→" "\n" "Foo_bar " "x" "a" "z" "AB" "  " "\t" "→é " "ü\n\n"))
@@ -153,7 +152,7 @@ fn searches_between_edits_match_pinned_gnu() {
       (setq found (cons (point) found))
       (replace-match "" t t nil 1))
     (list (length found) (car found) (nth 300 found) (buffer-size) (buffer-substring 1 40))))
-"###;
+"#;
     assert_matches_pinned_gnu(RANDOM.split("\n;;\n").map(str::trim));
 }
 
@@ -162,7 +161,7 @@ fn searches_between_edits_match_pinned_gnu() {
 /// unibyte, narrowing, and syntax-table properties match pinned GNU.
 #[test]
 fn multi_chunk_seam_searches_match_pinned_gnu() {
-    const SEAMS: &str = r###"
+    const SEAMS: &str = r#"
 (with-temp-buffer
   (insert (make-string 32765 ?x) "foobar" (make-string 32763 ?y) "aaaab\nfoo_bar éé→\n" (make-string 32764 ?z) "word1 word2")
   (let ((out nil))
@@ -214,6 +213,85 @@ fn multi_chunk_seam_searches_match_pinned_gnu() {
             (setq out (cons (list regs (buffer-substring-no-properties (1+ pad) (+ pad 11))) out))))))
     (setq cases (cdr cases)))
   (nreverse out))
-"###;
+"#;
     assert_matches_pinned_gnu(SEAMS.split("\n;;\n").map(str::trim));
+}
+
+#[test]
+fn point_anchored_backward_searches_match_pinned_gnu() {
+    assert_matches_pinned_gnu([
+        // The capture crosses a 32 KiB seam. Only the inclusive bound and
+        // folded case permit the match, inside a multibyte narrowing.
+        r#"(with-temp-buffer
+             (insert (concat (make-string 32765 ?x) "é😀ABC" (make-string 32768 ?y)))
+             (let* ((start 32766) (end (+ start 5)) (case-fold-search nil)
+                    (rx "\\(é.\\)\\(abc\\)\\="))
+               (narrow-to-region (- start 128) (+ end 7))
+               (goto-char end)
+               (list (re-search-backward rx nil t) (point)
+                     (progn (setq case-fold-search t) (re-search-backward rx (1+ start) t))
+                     (re-search-backward rx start t) (point)
+                     (match-data t) (match-string 1) (match-string 2)
+                     (progn (goto-char end) (re-search-backward rx nil t)) (point)
+                     (match-data t) (match-string 1) (match-string 2))))"#,
+        // The second search still tests the original point. Failure keeps
+        // the first match's captures, even when NOERROR moves point.
+        r#"(with-temp-buffer
+             (insert (make-string 128 ?x) "xxabab!")
+             (goto-char (1- (point-max)))
+             (let ((rx "\\(ab\\)\\="))
+               (list (re-search-backward rx 2 t 2) (point) (match-data t) (match-string 1)
+                     (re-search-backward rx 2 'move 2) (point) (match-data t))))"#,
+        // Point is inside a word. An empty alternative can repeat there.
+        // Both a branch bypassing the anchor and an unbounded prefix can
+        // still match a whole chunk away.
+        r#"(with-temp-buffer
+             (insert "old" (make-string 33000 ?x) "zz")
+             (goto-char (1- (point-max)))
+             (list (re-search-backward "z\\b\\=" nil t) (point)
+                   (re-search-backward "\\(z\\|\\)\\=" (point) t 2) (match-data t)
+                   (re-search-backward "\\(old\\)\\|q\\=" nil t) (point) (match-data t)
+                   (progn (goto-char (1- (point-max)))
+                          (re-search-backward "\\(oldx+\\)z\\=" nil t))
+                   (point) (match-data t)))"#,
+    ]);
+}
+
+#[test]
+fn point_anchored_comment_end_tracks_syntax_like_pinned_gnu() {
+    assert_matches_pinned_gnu([r#"(with-temp-buffer
+      (set-syntax-table (copy-syntax-table))
+      (insert (make-string 80 ?x) ";; α  !z\n")
+      (let ((rx "\\(?:[ \t]*\\(\\s>\\|\n\\)\\)\\=")
+            (parse-sexp-lookup-properties t) (end (- (point-max) 2)))
+        (goto-char end)
+        (list (re-search-backward rx nil t)
+              (progn (modify-syntax-entry ?! ">") (re-search-backward rx nil t))
+              (point) (match-data t) (match-string 1)
+              (progn (goto-char end)
+                     (put-text-property (1- end) end 'syntax-table (string-to-syntax "w"))
+                     (re-search-backward rx nil t))
+              (point) (match-data t)
+              (progn (goto-char (point-max)) (re-search-backward rx nil t))
+              (match-string 1))))"#]);
+}
+
+#[test]
+fn point_anchored_comment_searches_across_a_large_narrowing() {
+    // This span outgrows the matcher stack. A miss cannot elide earlier
+    // starts without evidence about the text consumed by the leading star.
+    assert_matches_pinned_gnu([r#"(with-temp-buffer
+      (insert "pre" (make-string 700000 ?x) "α \t  !suffix")
+      (narrow-to-region 4 (- (point-max) 6))
+      (set-syntax-table (copy-syntax-table))
+      (modify-syntax-entry ?! ">")
+      (let ((rx "\\(?:[ \t]*\\(\\s>\\|\n\\)\\)\\="))
+        (goto-char (point-max))
+        (list (re-search-backward rx nil t) (point)
+              (match-string 1) (match-data t)
+              (re-search-backward rx nil t) (point)
+              (progn (goto-char (point-max))
+                     (modify-syntax-entry ?! "w")
+                     (re-search-backward rx 29 'move))
+              (point))))"#]);
 }

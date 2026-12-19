@@ -2,8 +2,7 @@
 //! `romacs--logo-frame`, the Romacs mark and wordmark in braille cells
 //! (lisp/ui/romacs-landing.el).
 use super::leaf_scalars::number;
-use super::orderless::list;
-use super::*;
+use super::{Fault, Value};
 
 // The logo's frame, COLS by ROWS cells joined by newlines, for cells
 // CELL-ASPECT as wide as high, TIME seconds into its motion (0 when
@@ -33,19 +32,38 @@ fn romacs_logo_frame(cx, cols: Value, rows: Value, cell_aspect: Value; optional 
         at = end;
     }
     let foreground = cx.intern(":foreground");
-    let mut faces: Vec<(u32, Value)> = vec![];
-    let mut faced = Vec::with_capacity(runs.len());
-    for (range, colour) in runs {
-        let face = match faces.iter().find(|(c, _)| *c == colour) {
-            Some(&(_, face)) => face,
-            None => {
-                let hex = cx.string(&format!("#{colour:06x}"));
-                let face = list(cx, &[foreground, hex]);
-                faces.push((colour, face));
-                face
-            }
-        };
-        faced.push((range, face));
-    }
-    Ok(cx.faced_text(text, &faced))
+    let mut palette = std::collections::BTreeMap::new();
+    let spans: Vec<_> = runs.into_iter().map(|(range, colour)| {
+        let face = palette.entry(colour).or_insert_with(|| {
+            let hex = cx.string(&format!("#{colour:06x}"));
+            cx.list(&[foreground, hex])
+        });
+        (range, *face)
+    }).collect();
+    Ok(cx.faced_text(text, &spans))
 }}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn logo_spans_keep_colours_and_reuse_faces_across_rows() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let text = vm.eval_source_raw("(romacs--logo-frame 28 8 0.5 0.75)")?;
+        let face = vm.intern("face");
+        let view = romacs_logo::View { cols: 28, rows: 8, cell_aspect: 0.5 };
+        let cells = romacs_logo::frame(view, 0.75);
+        let mut seen = std::collections::BTreeMap::new();
+        for (i, &(_, colour)) in cells.iter().enumerate() {
+            let at = crate::coordinates::text_count(i + i / view.cols);
+            let actual = vm.property_textget(text, at, face).map_err(|_| "missing cell")?;
+            if let Some(colour) = colour {
+                assert_eq!(vm.display(actual)?, format!(r##"(:foreground "#{colour:06x}")"##));
+                assert_eq!(*seen.entry(colour).or_insert(actual), actual);
+            } else {
+                assert_eq!(actual, crate::Value::NIL);
+            }
+        }
+        assert!(!seen.is_empty());
+        Ok(())
+    }
+}

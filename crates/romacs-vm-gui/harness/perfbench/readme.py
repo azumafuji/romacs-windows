@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write a perfbench run's results into README.md's lead and the comparison
+"""Write a perfbench run's results into doc/benchmarks.md and the comparison
 tables of the harness README (crates/romacs-vm-gui/harness/README.md).
 
 Usage: readme.py RESULTS.json [FILE...]
@@ -49,7 +49,7 @@ OPEN_HEADER_TS = 'open 15 MB header c-ts-mode'
 UNCOMPILED = {'arith': 'uncompiled arithmetic', 'call': 'uncompiled named call', 'list': 'uncompiled dolist 10'}
 THEME = 'theme switch first visit'
 LEAD_ROWS = (SYNTAX_XDISP_TS, KEY_XDISP_TS, FONTIFY_XDISP_TS, FINDFILE_FIDO, FINDFILE_ROMACS, OPEN_XDISP_TS, OPEN_HEADER_TS)
-DEFAULT_FILES = ('README.md', 'crates/romacs-vm-gui/harness/README.md')
+DEFAULT_FILES = ('doc/benchmarks.md', 'crates/romacs-vm-gui/harness/README.md')
 RERUN = ('python3 -B crates/romacs-vm-gui/harness/perfbench/perfbench.py --romacs BINARY',
          'python3 -B crates/romacs-vm-gui/harness/perfbench/readme.py OUT/COMMIT/TIME/results.json')
 
@@ -275,7 +275,7 @@ def lead_section(results):
     template = LEAD.read_text()
     missing = lead_missing(results, template)
     if missing:
-        raise SystemExit(f'README lead: no value for {", ".join(missing)}')
+        raise SystemExit(f'Benchmark summary: no value for {", ".join(missing)}')
     values = lead_values(results)
     return re.sub(r'\{\{([^{}]+)\}\}', lambda found: values[found[1]], template).rstrip('\n')
 
@@ -372,7 +372,7 @@ def replace(text, block, body):
     begin, end = BLOCKS[block]
     pattern = re.compile(rf'^{re.escape(begin)}\n.*?^{re.escape(end)}$', re.S | re.M)
     if not pattern.search(text):
-        raise SystemExit(f'README: no {begin} ... {end} block')
+        raise SystemExit(f'Benchmark docs: no {begin} ... {end} block')
     return pattern.sub(lambda _: f'{begin}\n{body}\n{end}', text)
 
 

@@ -47,6 +47,27 @@
         (should (string-search "more" message))))
     (should (string-search "Did you mean mode?" (funcall refusal "modex")))))
 
+(ert-deftest romacs-mcp-unknown-arguments-name-the-running-server ()
+  ;; romacs#238: a client whose tool list is another build's sends a field
+  ;; this server lacks.  It is still refused, never dropped, and the
+  ;; refusal names this server and says to reconnect the client.
+  (let* ((schema (romacs-mcp--schema '(("instance" . "string") ("code" . "string")) '("code")))
+         (refusal (lambda (schema key)
+                    (nth 2 (should-error (romacs-mcp--arguments schema (romacs-mcp--object "code" "1" key 10))
+                                         :type 'romacs-mcp-protocol-error))))
+         (message (funcall refusal schema "budgetMs"))
+         (instance (gethash "instance" (romacs-mcp-identity))))
+    (should (string-prefix-p "Unknown argument: budgetMs. Accepted fields: code, instance." message))
+    (should (string-search "If your tool list shows budgetMs, it is not this server's" message))
+    (should (string-search (format "this Romacs (instance %s, build at " instance) message))
+    (should (string-search "Reconnect the client to reload them." message))
+    ;; A tool of no arguments says so, and the same.
+    (let ((none (nth 2 (should-error (romacs-mcp--arguments (romacs-mcp--schema nil nil) (romacs-mcp--object "x" 1))
+                                     :type 'romacs-mcp-protocol-error))))
+      (should (string-prefix-p "Unknown argument: x. This tool takes no arguments. If your tool list" none)))
+    ;; A near field is a typo: only the suggestion.
+    (should (equal (funcall refusal schema "cod") "Unknown argument: cod. Did you mean code?"))))
+
 (ert-deftest romacs-mcp-companion-preserves-study ()
   (romacs-mcp-enable-companion-tools)
   (let* ((study (current-buffer))

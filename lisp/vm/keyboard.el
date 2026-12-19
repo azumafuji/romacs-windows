@@ -1,5 +1,5 @@
 (progn
-;;; keyboard.el --- VM2: the Lisp half of the command loop  -*- lexical-binding: t -*-
+;;; keyboard.el --- The command loop  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -75,21 +75,18 @@ that defines GNU's later replaces what is still this.")
   "Non-nil while the command loop reads a command's key sequence, between
 commands: completed background commands may run their callbacks then.")
 
+(defun romacs--wait-head (timers idle)
+  "Return the first valid deadline in TIMERS, an idle queue if IDLE."
+  (let ((timer (romacs--timer-first timers idle)))
+    (and timer (romacs--timer-time timer))))
+
 (defun romacs--wait-state ()
-  "What a host wait's deadline depends on besides the clock: whether input
-is requeued, and when each ordinary and idle timer fires.  A redisplay
-inside the wait that changes it (a mode-line `:eval' that schedules a
-timer) ends the wait, so the deadline is computed again (host_input.rs)."
-  (let ((times nil)
-        (lists (list (and (boundp 'timer-list) timer-list)
-                     (and (boundp 'timer-idle-list) timer-idle-list))))
-    (while lists
-      (let ((timers (car lists)))
-        (while timers
-          (setq times (cons (romacs--timer-time (car timers)) times)
-                timers (cdr timers))))
-      (setq times (cons 'idle times) lists (cdr lists)))
-    (cons (romacs--unread-p) times)))
+  "What a host wait's deadline depends on besides the clock.
+Redisplay that changes unread input or the next ordinary or idle deadline
+ends the wait, so the host computes the deadline again."
+  (list (romacs--unread-p)
+        (romacs--wait-head (and (boundp 'timer-list) timer-list) nil)
+        (romacs--wait-head (and (boundp 'timer-idle-list) timer-idle-list) t)))
 
 (defvar romacs-batch-read-horizon 1.0
   "Seconds a batch read with nothing queued waits for a timer to queue input.
@@ -153,7 +150,7 @@ as GNU's read_char does before it blocks."
 
 (defun romacs--batch-end-of-input ()
   "Signal end of input as a batch read does with nothing left to read.
-Batch GNU blocks for the terminal here.  With no input left, VM2 leaves
+Batch GNU blocks for the terminal here.  With no input left, Romacs leaves
 the innermost recursive edit or minibuffer instead, so a command loop
 that reports errors cannot spin on this one."
   (if (> (recursion-depth) 0)
@@ -303,6 +300,8 @@ wheel counts its turns in the same time as clicks."
       (when (and (memq (nth 1 position) '(tab-line mode-line header-line)) (not (string-prefix-p "wheel-" text)))
         (setcar (nthcdr 4 position) (condition-case nil (romacs--band-string-at position) (error nil))))
       (cond
+       ((eq base 'mouse-movement)
+        (and track-mouse (list base position)))
        ((string-prefix-p "down-" text)
         (let ((count (romacs--pointer-count base x y time))
               (button (substring text 5)))
@@ -490,20 +489,24 @@ they are C in GNU, so its top frame is the primitive that called them."
 In batch, print it to stderr and exit; a `minibuffer-quit' rings the bell
 and is printed to standard output instead.  Interactively, ring the bell
 and show it in the echo area; *Messages* logs it with SIGNAL, the function
-that signalled, as print_error_message logs its caller."
+that signalled, as print_error_message logs its caller.
+Preserve pending input when a background command fails."
   (or (stringp context) (signal 'wrong-type-argument (list 'stringp context)))
   (let ((text (concat context (error-message-string data)))
         (minibuffer-quit (memq 'minibuffer-quit (get (car-safe data) 'error-conditions))))
+    (unless noninteractive
+      (if (or minibuffer-quit (romacs-turn-background-p))
+          (ding t)
+        (discard-input)
+        (ding)))
     (cond ((and noninteractive (not minibuffer-quit))
            (message "%s" text) (kill-emacs -1))
           (noninteractive (ding t) (princ text t))
           ((and signal (symbolp signal))
-           (if minibuffer-quit (ding t) (discard-input) (ding))
            (let ((inhibit-message t))
              (message "%s" (concat context (symbol-name signal) ": " (error-message-string data))))
            (let ((message-log-max nil)) (message "%s" text)))
-          (t (if minibuffer-quit (ding t) (discard-input) (ding))
-             (message "%s" text))))
+          (t (message "%s" text))))
   nil)
 
 (defun romacs--command-loop-steps ()

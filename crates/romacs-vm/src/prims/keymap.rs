@@ -1,5 +1,5 @@
 //! Dense keymap constructor and its character-table type boundary.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Out, Step, Value};
 
 defsubr! { name = "romacs--keymap-at-point", gnu = "intervals.c:2176", effect = Reads,
 fn keymap_at_point(cx, property: Value) { cx.keymap_at_point(property) }}
@@ -10,13 +10,13 @@ fn current_local_map(cx) {
 }}
 
 defsubr! { name = "make-keymap", gnu = "keymap.c:93", effect = Global,
-fn make_keymap(cx; optional prompt: Value) {
-    Ok(cx.dense_keymap(prompt))
+fn make_keymap(cx; optional prompt: Value) -> Value {
+    cx.dense_keymap(prompt)
 }}
 
 defsubr! { name = "char-table-p", gnu = "data.c:435", effect = Pure,
-fn char_table_p(cx, object: Value) {
-    Ok(if cx.kind(object) == crate::prim::leaf::Kind::CharTable { Value::TRUE } else { Value::NIL })
+fn char_table_p(cx, object: Value) -> Value {
+    if cx.kind(object) == crate::prim::leaf::Kind::CharTable { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "char-table-subtype", gnu = "chartab.c:499", effect = Pure,
@@ -25,11 +25,11 @@ fn char_table_subtype(cx, table: Value) {
 }}
 
 /// GNU `keymap_parent` (keymap.c:235) after `get_keymap (KEYMAP, 1, ...)`:
-/// the first tail of KEYMAP past its `keymap' head that is itself a keymap.
+/// the first tail of KEYMAP past its `keymap` head that is itself a keymap.
 fn keymap_parent(cx: &Leaf<'_>, keymap: Value) -> std::result::Result<Value, Fault> {
     let keymap = cx.keymap(keymap).ok_or_else(|| Fault::Wrong("keymapp", keymap))?;
     let mut list = cx.pair(keymap).map_or(Value::NIL, |(_, tail)| tail);
-    // A cyclic keymap hangs GNU here; VM2 stops at the list limit.
+    // A cyclic keymap hangs GNU here; Romacs stops at the list limit.
     for _ in 0..=cx.list_limit() {
         let Some((_, tail)) = cx.pair(list) else { break };
         if cx.keymap(list).is_some() {
@@ -118,9 +118,6 @@ pub(super) fn filter_call(cx: &mut Leaf<'_>, filter: Value, object: Value, then:
     let f = cx.intern("romacs--menu-filter");
     Step::Call { f, args: vec![filter, object], then, saved }
 }
-fn symbolp(cx: &Leaf<'_>, object: Value) -> bool {
-    object == Value::NIL || object == Value::TRUE || cx.kind(object) == Kind::Symbol
-}
 fn unbound(binding: Value) -> bool {
     binding == Value::NIL || binding.integer_value().is_some()
 }
@@ -128,8 +125,8 @@ fn unbound(binding: Value) -> bool {
 // Fcommand_remapping: the binding of [remap COMMAND] in the active keymaps
 // at POSITION, or in KEYMAPS.
 defsubr! { name = "command-remapping", gnu = "keymap.c:1216", effect = Reads,
-fn command_remapping(cx, command: Value; optional position: Value, keymaps: Value) -> Step {
-    if !symbolp(cx, command) { return Ok(Step::Done(Value::NIL)); }
+fn command_remapping(cx, command: Value; optional position: Value, keymaps: Value) -> Next {
+    if cx.kind(command) != Kind::Symbol { return Ok(Step::Done(Value::NIL)); }
     let maps = if keymaps == Value::NIL { cx.current_active_maps(true, position)? } else { keymaps };
     remapping(cx, maps, command, Value::NIL)
 }}
@@ -174,12 +171,12 @@ fn romacs_minor_mode_maps(cx) {
 // same active keymaps unless a menu filter ran Lisp since they were read.
 // SAVED is NO-REMAP and POSITION, then the walk's.
 defsubr! { name = "key-binding", gnu = "keymap.c:1788", effect = Global,
-fn key_binding(cx, key: Value; optional accept_default: Value, no_remap: Value, position: Value) -> Step {
+fn key_binding(cx, key: Value; optional accept_default: Value, no_remap: Value, position: Value) -> Next {
     let position = if position == Value::NIL && cx.kind(key) == Kind::Vector {
         let events = cx.vector_values(key)?;
         let event = match events.as_slice() {
             [] => return Ok(Step::Done(Value::NIL)),
-            [prefix, event, ..] if symbolp(cx, *prefix) => *event,
+            [prefix, event, ..] if cx.kind(*prefix) == Kind::Symbol => *event,
             [event, ..] => *event,
         };
         click_start(cx, event)?
@@ -206,7 +203,7 @@ fn key_bound(cx: &mut Leaf<'_>, walked: Found, no_remap: Value, position: Value,
         Err(call) => return Ok(call),
     };
     if unbound(binding) { return Ok(Step::Done(Value::NIL)); }
-    if no_remap != Value::NIL || !symbolp(cx, binding) { return Ok(Step::Done(binding)); }
+    if no_remap != Value::NIL || cx.kind(binding) != Kind::Symbol { return Ok(Step::Done(binding)); }
     let maps = match maps { Some(maps) => maps, None => cx.current_active_maps(true, position)? };
     remapping(cx, maps, binding, binding)
 }
@@ -218,7 +215,7 @@ fn key_bound(cx: &mut Leaf<'_>, walked: Found, no_remap: Value, position: Value,
 // of the map in hand and the prefixes found, newest first: a filter's
 // call saves it, then the walk's.
 defsubr! { name = "minor-mode-key-binding", gnu = "keymap.c:1857", effect = Global,
-fn minor_mode_key_binding(cx, key: Value; optional accept_default: Value) -> Step {
+fn minor_mode_key_binding(cx, key: Value; optional accept_default: Value) -> Next {
     let rest = cx.current_minor_mode_maps(true)?;
     minor_bindings(cx, [key, accept_default, rest, Value::NIL, Value::NIL])
 }}
@@ -282,7 +279,7 @@ fn keymap_prompt_in(cx: &mut Leaf<'_>, map: Value, depth: usize) -> Out {
 
 // Flookup_key.  A filter's call saves the walk.
 defsubr! { name = "lookup-key", gnu = "keymap.c:1290", effect = Global,
-fn lookup_key(cx, keymap: Value, key: Value; optional accept_default: Value) -> Step {
+fn lookup_key(cx, keymap: Value, key: Value; optional accept_default: Value) -> Next {
     Ok(looked_up(lookup(cx, &[], keymap, key, accept_default != Value::NIL, lookup_key_filtered)?))
 }}
 fn lookup_key_filtered(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
@@ -295,8 +292,8 @@ fn looked_up(walked: Found) -> Step {
 // Frecent_keys over the events the command loop recorded; a batch session
 // reads no input, so it is [] as in GNU.
 defsubr! { name = "recent-keys", gnu = "keyboard.c:12213", effect = Reads,
-fn recent_keys(cx; optional include_cmds: Value) {
-    Ok(cx.recent_keys(include_cmds != Value::NIL))
+fn recent_keys(cx; optional include_cmds: Value) -> Value {
+    cx.recent_keys(include_cmds != Value::NIL)
 }}
 
 // Flossage_size: the number of recent keys kept, or with ARG a new number
@@ -304,16 +301,15 @@ fn recent_keys(cx; optional include_cmds: Value) {
 // newest; anything else is a `user-error' with GNU's message.
 defsubr! { name = "lossage-size", gnu = "keyboard.c:12173", effect = Global,
 fn lossage_size(cx; optional arg: Value) {
-    const MIN: i64 = 100;
-    const MAX: i64 = i32::MAX as i64 / 64;
+    const MIN: usize = 100;
+    const MAX: usize = i32::MAX.cast_unsigned() as usize / 64;
     if arg != Value::NIL {
-        let message = match arg.integer_value() {
-            Some(n) if n < 0 => Some("Value must be a positive integer".to_owned()),
+        let message = match arg.index_value() {
             None => Some("Value must be a positive integer".to_owned()),
-            Some(n) if n as usize == cx.lossage_limit() => None,
+            Some(n) if n == cx.lossage_limit() => None,
             Some(n) if n < MIN => Some(format!("Value must be >= {MIN}")),
             Some(n) if n > MAX => Some(format!("Value must be <= {MAX}")),
-            Some(n) => { cx.set_lossage_limit(n as usize); None }
+            Some(n) => { cx.set_lossage_limit(n); None }
         };
         if let Some(message) = message {
             let message = cx.string(&message);
@@ -321,7 +317,7 @@ fn lossage_size(cx; optional arg: Value) {
             return Err(Fault::Signal(cx.intern("user-error"), data));
         }
     }
-    Value::integer(cx.lossage_limit() as i64).map_err(Fault::Error)
+    Value::integer(cx.lossage_limit()).map_err(Fault::Error)
 }}
 
 // The count of keymap changes, which keymap.c keeps implicitly as the
@@ -329,5 +325,10 @@ fn lossage_size(cx; optional arg: Value) {
 // fills its reverse map again when this moves.
 defsubr! { name = "romacs--keymap-generation", gnu = "keymap.c:2505", effect = Reads,
 fn romacs_keymap_generation(cx) {
-    Value::integer((cx.keymap_generation() & 0x0fff_ffff_ffff_ffff) as i64).map_err(Fault::Error)
+    Value::integer((cx.keymap_generation() & 0x0fff_ffff_ffff_ffff).cast_signed()).map_err(Fault::Error)
+}}
+
+defsubr! { name = "use-global-map", gnu = "keymap.c:1895", effect = Global,
+fn use_global_map(cx, map: Value) {
+    cx.use_global_map(map)
 }}

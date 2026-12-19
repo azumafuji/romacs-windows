@@ -24,7 +24,7 @@ const GC_SOURCE: &str = "(let ((p (cons 'p1a-gc-car 'p1a-gc-cdr)) (s (string 111
 fn p1a_gc_raw_properties_and_retention() {
     let mut vm = Vm::new(); vm.set_collection_floor(1);
     // Warm compilation and interning on the SAME fixed source before measuring.
-    let root = vm.eval_source(GC_SOURCE).ok().map(|v| v.root());
+    let root = vm.eval_source(GC_SOURCE).ok().map(romacs_vm::Local::root);
     vm.collect_garbage();
     let check = "(list (eq (get-text-property 0 'p1a-gc-key (car p1a-gc-result)) (car (cdr p1a-gc-result))) (car (get-text-property 0 'p1a-gc-only-key (car p1a-gc-result))) (length (car p1a-gc-result)) (string-bytes (car p1a-gc-result)) (aref (car p1a-gc-result) 0) (aref (car p1a-gc-result) 1))";
     match &root { Some(r) => vm.declare_special_rooted("p1a-gc-result",r).unwrap(), None => vm.declare_special("p1a-gc-result",Fixed::NIL) }
@@ -48,7 +48,7 @@ fn p1a_gc_raw_properties_and_retention() {
 #[test]
 fn p1a_aset_reclassifies_slot_between_allocations() {
     let mut vm=Vm::new();vm.set_collection_floor(1);
-    // GNU refuses width changes (D001); VM2 permits all GNU character codes.
+    // GNU refuses width changes (D001); Romacs permits all GNU character codes.
     assert_eq!(printed(&mut vm,"(let* ((s (string-to-multibyte \"ab\")) (alias s) (p (cons 'p1a-aset-left 'p1a-aset-right)) (i 0)) (put-text-property 0 1 'p1a-aset-prop p s) (aset s 0 4194303) (while (< i 10000) (cons i i) (setq i (1+ i))) (list (eq s alias) (eq p (get-text-property 0 'p1a-aset-prop s)) (aref s 0) (string-bytes s)))"), "(t t 4194303 3)");
 }
 
@@ -78,7 +78,7 @@ fn p1a_aset_utf8_slot_invariant_both_directions() {
 // (233) or a RawString (4194303), and live objects/bytes must stay flat.
 #[test]
 fn p1a_gc_property_only_values_survive_for_both_string_owners() {
-    for code in [233, 4194303] {
+    for code in [233, 4_194_303] {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
         let source = format!("(let ((s (make-string 2 {code}))) (put-text-property 0 2 'p1a-only (cons 777 nil) s) s)");

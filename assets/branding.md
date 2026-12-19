@@ -16,6 +16,6 @@ The splash retains its 333 × 233 native size.
 Linux packages install the source SVG as `romacs.svg`; the window runtime
 renders it with resvg.
 
-[`wordmark.svg`](wordmark.svg) contains outlined Iosevka ExtraBold letters.
-The banner and social preview compose those outlines with the source mark.
+[`wordmark.svg`](wordmark.svg) contains the hand-drawn geometric capitals of the landing screen.
+The banner and social preview compose Iosevka ExtraBold outlines with the source mark.
 The generated concept PNGs are design references, not shipping artwork.

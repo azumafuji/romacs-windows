@@ -36,7 +36,7 @@
 (declare-function romacs-document--background "prims/document.rs" (id color))
 (declare-function romacs-document--unselect "prims/document.rs" (id))
 (declare-function romacs-document-query "prims/document.rs" (path password query))
-(declare-function romacs-surface-destroy "prims/model.rs" (id))
+(declare-function romacs-surface-destroy "prims/surface.rs" (id))
 ;; Commands of its parts, autoloaded: they run in its buffers.
 (declare-function documents-search "documents-search" (text))
 (declare-function documents-search-again "documents-search" ())

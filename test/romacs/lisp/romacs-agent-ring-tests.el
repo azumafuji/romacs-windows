@@ -167,6 +167,7 @@ def prompt(obj):
         return
     if text == 'detached-finish':
         pending[text] = [user]
+        (control / 'detached-prompt.done').touch()
         return
     if text in ('mid', 'ordinal'):
         reply = assistant('m-' + text, [{'type': 'text', 'text': 'reply-' + text}], current)
@@ -192,11 +193,13 @@ def prompt(obj):
 
 emit({'type': 'system', 'subtype': 'init', 'session_id': native, 'model': 'claude-test'})
 while True:
-    for marker in sorted(control.glob('*.go')):
+    # write-region briefly creates a .#NAME.go lock beside the command.
+    for marker in sorted(control.glob('[!.]*.go')):
         marker.unlink()
         command(marker.stem)
     if select.select([sys.stdin], [], [], 0.02)[0]:
-        line = sys.stdin.readline()
+        # Do not read the next prompt into a buffer select cannot see.
+        line = sys.stdin.buffer.raw.readline()
         if not line:
             break
         obj = json.loads(line)
@@ -513,6 +516,10 @@ while True:
                    (>= (romacs-agent-seq session) (gethash "seq" (plist-get snap :meta))))))
           5 "prompt recorded")
          (romacs-agent-ring-tests--drop session)
+         ;; The host can record input before the harness consumes it.
+         (romacs-agent-ring-tests--wait
+          (lambda () (file-exists-p (expand-file-name "detached-prompt.done" control)))
+          5 "detached prompt received")
          (romacs-agent-ring-tests--action control "finish-detached")
          (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-detached-finish")) 5 "retained")
          (romacs-agent--connect session 0 t)
@@ -625,6 +632,47 @@ while True:
          (with-current-buffer chat (romacs-agent-log--ensure-filled))
          (should (string-search "reply-first" (romacs-agent-ring-tests--chat-text chat)))
          (should (with-current-buffer chat (string-search draft (buffer-string)))))))))
+
+(ert-deftest romacs-agent-ring-kept-prompt-not-replayed-after-delete-fails ()
+  "A ring has no durable journal to prove a message was already sent."
+  (romacs-agent-ring-tests--with-live
+   nil
+   (lambda (ctx)
+     (let* ((session (plist-get ctx :session)) (id (plist-get ctx :id))
+            (dir (plist-get ctx :dir)) (control (plist-get ctx :control))
+            (save (symbol-function 'romacs-agent-store--queued-write-file))
+            (writes 0) warnings
+            (romacs-agent-input-functions (cons (lambda (&rest _) (cl-incf writes)) romacs-agent-input-functions)))
+       (should (process-get (romacs-agent-connection session) 'ring-host))
+       ;; This harness speaks after its first prompt.
+       (romacs-agent-ring-tests--send-prompt session "prime")
+       (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-prime")) 5 "prime")
+       (romacs-agent-ring-tests--action control "result")
+       (romacs-agent-ring-tests--wait
+        (lambda () (and (romacs-agent--ready-p session) (eq (romacs-agent-state session) 'idle))) 5 "ready")
+       (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                  (lambda (path items)
+                    (if items (funcall save path items) (error "Disk full")))))
+         (romacs-agent-send-later session "first")
+         (romacs-agent-ring-tests--wait (lambda () (romacs-agent-ring-tests--snap-has session "reply-first")) 5 "reply"))
+       (should (= writes 1))
+       (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("first")))
+       (romacs-agent-ring-tests--action control "result")
+       (romacs-agent-ring-tests--wait
+        (lambda () (equal (gethash "state" (plist-get (romacs-agent--fetch-ring session) :meta)) "idle")) 5 "idle")
+       (should-not (file-exists-p (expand-file-name "journal.jsonl" dir)))
+       (let ((romacs-agent-event-functions
+              (cons (lambda (_s event) (when (plist-get event :unsure) (push event warnings)))
+                    romacs-agent-event-functions)))
+         (dotimes (_ 2)
+           (romacs-agent-ring-tests--drop session)
+           (remhash id romacs-agent--sessions)
+           (setq session (romacs-agent--load dir))
+           (romacs-agent-ring-tests--wait (lambda () (romacs-agent-caught-up session)) 5 "reattach")
+           (should (= writes 1))
+           (should-not (romacs-agent-queue session))
+           (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("first")))))
+       (should (= (length warnings) 2))))))
 
 (ert-deftest romacs-agent-ring-cold-attach-and-exit-preserve-resume ()
   "LR-07: Cold-attaching to an idle ring host preserves --resume after exit via the non-empty log."
@@ -885,6 +933,7 @@ from pathlib import Path
 log, control, native = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 past = 'prior-a'
 turns = {}
+prompts = set()
 
 def emit(out):
     print(json.dumps(out, separators=(',', ':')), flush=True)
@@ -1031,13 +1080,19 @@ emit({'type': 'system', 'subtype': 'init', 'session_id': native, 'model': 'claud
 while True:
     for marker in sorted(control.glob('*.json')):
         spec = json.loads(marker.read_text())
+        if spec['op'] == 'begin' and spec['uuid'] not in prompts:
+            break
         marker.unlink()
         handle(spec)
         (control / (marker.stem + '.done')).touch()
     if select.select([sys.stdin], [], [], 0.01)[0]:
-        line = sys.stdin.readline()
+        # Leave a prompt queued behind the handshake visible to select.
+        line = sys.stdin.buffer.raw.readline()
         if not line:
             break
+        message = json.loads(line)
+        if message.get('type') == 'user':
+            prompts.add(message['uuid'])
 "
   "Seeded interleaving harness for late, prefix, thinking, multi-block,
 large unevidenced, tool/approval, split JSONL, and interrupted-stream turns.")

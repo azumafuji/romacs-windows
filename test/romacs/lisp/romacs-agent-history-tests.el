@@ -39,6 +39,24 @@
                    '((:type delta :text "Hello" :parent nil :message "m")
                      (:type message-end :message "m" :parent nil))))))
 
+(ert-deftest romacs-agent-history-codex-replays-only-public-summaries-once ()
+  (let* ((line (concat "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\","
+                       "\"content\":[{\"text\":\"private\"}],\"encrypted_content\":\"opaque\","
+                       "\"summary\":[{\"type\":\"summary_text\",\"text\":\"First\"},"
+                       "{\"type\":\"unknown\",\"text\":\"ignored\"},"
+                       "{\"type\":\"summary_text\",\"text\":\"Second\"}]}}"))
+         (empty "{\"type\":\"response_item\",\"payload\":{\"type\":\"reasoning\",\"summary\":[],\"text\":\"hidden\"}}")
+         (mirror "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_reasoning\",\"text\":\"First\"}}")
+         (objects (mapcar #'romacs-agent-transcript-parse (list mirror line empty)))
+         (kept (cl-remove-if-not #'romacs-agent-codex-history--keep objects)))
+    (should (equal kept (list (cadr objects))))
+    (should (equal (romacs-agent-codex-history--events kept)
+                   '((:type thinking :text "First\n\nSecond") (:type message-end))))
+    (should (equal (romacs-agent-codex-history--page-events
+                    (list (list 'line 1 32 line) (list 'line 1 500 empty)) t t)
+                   '((:type thinking :text "First\n\nSecond" :at (1 . 32))
+                     (:type message-end :at (1 . 32)))))))
+
 (ert-deftest romacs-agent-history-lists-directly-without-sqlite ()
   ;; Direct Rust scan lists Claude transcripts without touching SQLite,
   ;; caches unchanged heads, filters unloaded manifests via known-native,
@@ -616,6 +634,14 @@ replacement prompt branching from the first."
           (kill-buffer b)))
       (delete-file file))))
 
+(defun romacs-agent-history-tests--paged-logs (session)
+  "SESSION's segment logs as (HARNESS . PATHS) when its plan is one paged
+harness, else nil."
+  (when-let* ((plan (romacs-agent-history-segment-plan session))
+              ((= (length plan) 1))
+              ((eq (plist-get (car plan) :kind) 'paged)))
+    (cons (plist-get (car plan) :harness) (plist-get (car plan) :paths))))
+
 (ert-deftest romacs-agent-history-segments-write-append-and-derive ()
   ;; Launches write `segments' oldest first into manifest.json, updates append
   ;; without duplicates, and existing manifests without `segments' derive one
@@ -650,7 +676,7 @@ replacement prompt branching from the first."
                 (should (equal (romacs-agent-segments reloaded)
                                (list (list :harness 'claude :config-dir claude-dir :id id1)
                                      (list :harness 'claude :config-dir claude-dir :id id2))))
-                (should (equal (romacs-agent-history-segment-logs reloaded)
+                (should (equal (romacs-agent-history-tests--paged-logs reloaded)
                                (cons 'claude (list log1 log2)))))))
           ;; Existing manifest without `segments' derives from `renew' notes
           ;; and persists `segments' on first open.
@@ -660,9 +686,9 @@ replacement prompt branching from the first."
                                              :dir leg-dir :harness-session id1)))
             (romacs-agent--write-json (expand-file-name "manifest.json" leg-dir)
                                       (romacs-mcp--object "id" "s2" "harness" "claude" "configDir" claude-dir "harnessSession" id1))
-            (should (equal (romacs-agent--session-segments legacy)
+            (should (equal (romacs-agent--derive-legacy-segments legacy)
                            (list (list :harness 'claude :config-dir claude-dir :id id1))))
-            (should (equal (romacs-agent-history-segment-logs legacy)
+            (should (equal (romacs-agent-history-tests--paged-logs legacy)
                            (cons 'claude (list log1))))
             (should (= (length (gethash "segments" (romacs-agent--read-json (expand-file-name "manifest.json" leg-dir)))) 1)))
           ;; Legacy manifest with `renew' notes derives full chain; null id falls back.
@@ -675,10 +701,10 @@ replacement prompt branching from the first."
                                       (romacs-mcp--object "id" "s2r" "harness" "claude" "configDir" claude-dir "harnessSession" id2))
             (romacs-agent-history-tests--append-journal
              ren-j 1 "note" (romacs-mcp--object "type" "renew" "from" id1 "to" id2))
-            (should (equal (romacs-agent--session-segments renewed)
+            (should (equal (romacs-agent--derive-legacy-segments renewed)
                            (list (list :harness 'claude :config-dir claude-dir :id id1)
                                  (list :harness 'claude :config-dir claude-dir :id id2))))
-            (should (equal (romacs-agent-history-segment-logs renewed)
+            (should (equal (romacs-agent-history-tests--paged-logs renewed)
                            (cons 'claude (list log1 log2))))
             ;; A null `to' in a renew note rejects derivation (journal fallback).
             (let* ((null-dir (expand-file-name "s2n" root))
@@ -690,7 +716,7 @@ replacement prompt branching from the first."
               (romacs-agent-history-tests--append-journal
                (expand-file-name "journal.jsonl" null-dir) 1 "note"
                (romacs-mcp--object "type" "renew" "from" id1 "to" :null))
-              (should-not (romacs-agent--session-segments null-s))))
+              (should-not (romacs-agent--derive-legacy-segments null-s))))
           ;; Switched harness without recorded segments cannot be derived.
           (let* ((sw-dir (expand-file-name "s3" root))
                  (_ (make-directory sw-dir t))
@@ -699,14 +725,14 @@ replacement prompt branching from the first."
             (romacs-agent--write-json (expand-file-name "manifest.json" sw-dir)
                                       (romacs-mcp--object "id" "s3" "harness" "claude"
                                                           "startHarness" "codex" "harnessSession" id1))
-            (should-not (romacs-agent--session-segments switched))
-            (should-not (romacs-agent-history-segment-logs switched)))
+            (should-not (romacs-agent--derive-legacy-segments switched))
+            (should-not (romacs-agent-history-tests--paged-logs switched)))
           ;; Missing log file falls back (nil).
           (let* ((miss-dir (expand-file-name "s4" root))
                  (_ (make-directory miss-dir t))
                  (missing (romacs-agent--make :id "s4" :harness 'claude :config-dir claude-dir
                                               :dir miss-dir :harness-session "33333333-3333-4333-8333-333333333333")))
-            (should-not (romacs-agent-history-segment-logs missing))))
+            (should-not (romacs-agent-history-tests--paged-logs missing))))
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-history-stored-chat-opens-from-harness-log-pages ()
@@ -1491,3 +1517,48 @@ replacement prompt branching from the first."
             ;; Each round ended: one turn end after each opener.
             (should (= (cl-count 'done types) 2))))
       (delete-file file))))
+
+(ert-deftest romacs-agent-history-romacs-lookup-bounds-bytes-per-page ()
+  ;; Native incremental romacs.jsonl lookup bounds cold tail reads to one chunk,
+  ;; reads zero bytes on warm hits and repeated absent UUIDs, and reads only
+  ;; newly appended bytes after growth.
+  (skip-unless (fboundp 'romacs--agent-romacs-lookup))
+  (let* ((dir (make-temp-file "romacs-rlog-bounds-" t))
+         (rlog (expand-file-name "romacs.jsonl" dir))
+         (session (romacs-agent--make :id "rlog-bounds" :dir dir :harness 'claude :provider "claude" :cwd dir)))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'utf-8-unix)
+                (lines nil))
+            (dotimes (i 2000)
+              (let ((n (1+ i)))
+                (push (format "{\"type\":\"sent\",\"request\":%d,\"uuid\":\"u%d\"}\n" n n) lines)
+                (push (format "{\"type\":\"answer\",\"turnUuid\":\"u%d\",\"request\":\"p%d\",\"by\":\"user\",\"decision\":\"deny\",\"scope\":\"once\",\"reason\":\"deny %d\"}\n"
+                              n n n)
+                      lines)))
+            (write-region (apply #'concat (nreverse lines)) nil rlog nil 'silent))
+          (let* ((size (file-attribute-size (file-attributes rlog)))
+                 (cold (romacs--agent-romacs-lookup rlog '("u1999" "u2000") 20))
+                 (warm (romacs--agent-romacs-lookup rlog '("u1999" "u2000") 20)))
+            (should (> size 262144))
+            (should (<= (plist-get cold :scanned) 65536))
+            (should (= (plist-get warm :scanned) 0))
+            (should (equal (cdr (assoc "u2000" (plist-get warm :requests))) 2000))
+            ;; Page enrichment attaches exact request and answer without full-file Elisp parse.
+            (let* ((raw (list (list :type 'input :uuid "u2000" :text "hi")
+                              (list :type 'done)))
+                   (enriched (romacs-agent-history-enrich-session-page session raw)))
+              (should (equal (plist-get (car enriched) :request) 2000))
+              (should (cl-some (lambda (e) (equal (plist-get e :reason) "deny 2000")) enriched)))
+            ;; Absent UUID scans once to byte 0, then zero bytes on repeat.
+            (let ((miss1 (romacs--agent-romacs-lookup rlog '("missing-1") 20))
+                  (miss2 (romacs--agent-romacs-lookup rlog '("missing-2") 20)))
+              (should (> (plist-get miss1 :scanned) 0))
+              (should (= (plist-get miss2 :scanned) 0)))
+            ;; Append reads only the newly added line.
+            (let ((coding-system-for-write 'utf-8-unix))
+              (write-region "{\"type\":\"sent\",\"request\":2001,\"uuid\":\"u2001\"}\n" nil rlog t 'silent))
+            (let ((appended (romacs--agent-romacs-lookup rlog '("u2001") 20)))
+              (should (< (plist-get appended :scanned) 256))
+              (should (equal (cdr (assoc "u2001" (plist-get appended :requests))) 2001)))))
+      (delete-directory dir t))))

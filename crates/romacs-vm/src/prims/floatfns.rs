@@ -1,7 +1,9 @@
 //! The rest of GNU floatfns.c: libm functions over `extract_float`, the
 //! float-only rounding functions, and `expt`.
 use super::leaf_scalars::number;
-use super::*;
+use super::{Fault, Leaf, Out, Value};
+use crate::numbers::bignum_ops::{IntRef, IntResult};
+use num_bigint::Sign;
 
 fn libm(cx: &mut Leaf<'_>, arg: Value, f: fn(f64) -> f64) -> Out {
     let x = number(cx, arg)?;
@@ -35,7 +37,7 @@ defsubr! { name = "copysign", gnu = "floatfns.c:164", effect = Pure,
 fn copysign(cx, x1: Value, x2: Value) {
     let (f1, f2) = (cx.float_value(x1)?, cx.float_value(x2)?);
     // X1 itself when the signs already agree, as GNU avoids make_float.
-    Ok(if f1.is_sign_negative() != f2.is_sign_negative() { cx.float(-f1) } else { x1 })
+    Ok(if f1.is_sign_negative() == f2.is_sign_negative() { x1 } else { cx.float(-f1) })
 }}
 
 /// C frexp: X = SIGNIFICAND * 2^EXPONENT with |SIGNIFICAND| in [0.5, 1).
@@ -43,7 +45,7 @@ fn frexp_parts(x: f64) -> (f64, i64) {
     if x == 0.0 || !x.is_finite() { return (x, 0); }
     let (x, scale) = if x.abs() < f64::MIN_POSITIVE { (x * 2f64.powi(54), -54) } else { (x, 0) };
     let bits = x.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i64 - 1022;
+    let exponent = ((bits >> 52) & 0x7ff).cast_signed() - 1022;
     (f64::from_bits(bits & !(0x7ff << 52) | (1022 << 52)), exponent + scale)
 }
 
@@ -55,14 +57,14 @@ fn ldexp_value(mut x: f64, mut n: i64) -> f64 {
         else if n < -1022 { x *= min; n += 1022 - 53; }
     }
     let n = n.clamp(-1022, 1023);
-    x * f64::from_bits(((0x3ff + n) as u64) << 52)
+    x * f64::from_bits((0x3ff + n).cast_unsigned() << 52)
 }
 
 defsubr! { name = "frexp", gnu = "floatfns.c:182", effect = Pure,
 fn frexp(cx, x: Value) {
     let (significand, exponent) = frexp_parts(number(cx, x)?);
     let significand = cx.float(significand);
-    Ok(cx.cons(significand, Value::integer(exponent).unwrap()))
+    Ok(cx.cons(significand, Value::expect_fixnum(exponent)))
 }}
 
 defsubr! { name = "ldexp", gnu = "floatfns.c:200", effect = Pure,
@@ -73,38 +75,43 @@ fn ldexp(cx, sgnfcand: Value, exponent: Value) {
     Ok(cx.float(ldexp_value(x, e)))
 }}
 
-/// bignum.c expt_integer: an integer power, overflow-error past
-/// integer-width bits (decided before computing, from a lower bound).
-fn expt_integer(cx: &mut Leaf<'_>, base: num_bigint::BigInt, exponent: num_bigint::BigInt) -> Out {
-    use num_bigint::BigInt;
-    let (one, minus_one) = (BigInt::from(1), BigInt::from(-1));
-    if base == one { return Ok(cx.bigint(base)); }
-    if base == BigInt::from(0) {
-        return Ok(Value::integer(i64::from(exponent == BigInt::from(0))).unwrap());
+/// Only bases in -1..=1 can be raised to an arbitrarily large nonnegative
+/// exponent without exceeding the integer width. Check those before narrowing.
+fn integer_power(base: IntRef<'_>, exponent: IntRef<'_>) -> Option<IntResult> {
+    use super::bitwise::INTEGER_WIDTH;
+    if exponent.is_zero() { return Some(IntResult::from_i128(1)); }
+    let small = base.try_to_i64();
+    match small {
+        Some(n @ 0..=1) => return Some(IntResult::from_i128(n.into())),
+        Some(-1) => return Some(IntResult::from_i128(if exponent.is_odd() { -1 } else { 1 })),
+        _ => {}
     }
-    if base == minus_one {
-        let odd = (&exponent % 2u32) != BigInt::from(0);
-        return Ok(cx.bigint(if odd { minus_one } else { one }));
+    let power = u32::try_from(exponent.try_to_i64()?).ok()?;
+    if let Some(result) = small.and_then(|n| i128::from(n).checked_pow(power)) {
+        return Some(IntResult::from_i128(result));
     }
-    let symbol = cx.intern("overflow-error");
-    let overflow = || Fault::Signal(symbol, Value::NIL);
-    let e = u64::try_from(&exponent).ok().filter(|&e| {
-        (base.bits() - 1).saturating_mul(e).saturating_add(1) <= super::bitwise::INTEGER_WIDTH
-    });
-    let Some(e) = e else { return Err(overflow()) };
-    let result = base.pow(e as u32);
-    if result.bits() > super::bitwise::INTEGER_WIDTH { return Err(overflow()); }
-    Ok(cx.bigint(result))
+
+    // Reject impossible powers before allocating limbs for either operand.
+    let bits = match base {
+        IntRef::Fix(n) => u64::from(n.unsigned_abs().ilog2()) + 1,
+        IntRef::Big(n) => n.bits(),
+    };
+    if (bits - 1).saturating_mul(u64::from(power)) >= INTEGER_WIDTH { return None; }
+    let result = base.to_bigint().pow(power);
+    (result.bits() <= INTEGER_WIDTH).then(|| IntResult::from_bigint(result))
 }
 
 defsubr! { name = "expt", gnu = "floatfns.c:219", effect = Pure,
 fn expt(cx, arg1: Value, arg2: Value) {
-    let x = number(cx, arg1)?;
-    let y = number(cx, arg2)?;
-    if let (Some(base), Some(exponent)) = (cx.bigint_value(arg1), cx.bigint_value(arg2)) {
-        if exponent >= num_bigint::BigInt::from(0) { return expt_integer(cx, base, exponent); }
+    let (x, y) = (cx.number(arg1)?, cx.number(arg2)?);
+    if let (Some(base), Some(exponent)) = (x.integer(), y.integer())
+        && exponent.sign() != Sign::Minus
+    {
+        let result = integer_power(base, exponent)
+            .ok_or_else(|| Fault::Signal(cx.intern("overflow-error"), Value::NIL))?;
+        return Ok(cx.int_result(result));
     }
-    Ok(cx.float(x.powf(y)))
+    Ok(cx.float(x.to_f64().powf(y.to_f64())))
 }}
 
 defsubr! { name = "float", gnu = "floatfns.c:296", effect = Pure,

@@ -289,12 +289,61 @@
     (should-error (romacs-term "/bin/sh") :type 'romacs-keeper-unreachable)
     (should-not (get-buffer "*romacs-term*"))))
 
+(defun romacs-keeper-test--await-death (pid)
+  "Wait up to five seconds until process PID is gone or a zombie."
+  (let ((tries 500))
+    (while (and (> tries 0)
+                (let ((state (alist-get 'state (process-attributes pid))))
+                  (and state (not (equal state "Z")))))
+      (setq tries (1- tries))
+      (sleep-for 0.01))))
+
+;; romacs#161: an attach tells each failure as itself.  The socket is the
+;; one `romacs-keeper-socket' names in the session's runtime directory.  A
+;; session attached already is told so, with the keeper's pid and socket.
+;; An idle time that is no natural number is the caller's error, before
+;; any attach.  A keeper that fails the session's settings (here, killed
+;; between the attach and the configure) is named with the socket and the
+;; cause, and leaves the session detached, so a retry attaches afresh.
+(ert-deftest keeper-attach-tells-each-failure-as-itself ()
+  (let* ((dir (make-temp-file "rk" t))
+         (process-environment (cons (concat "XDG_RUNTIME_DIR=" dir) process-environment))
+         (romacs-server-name "causes")
+         (socket (romacs-keeper-socket))
+         (romacs-keeper-use-systemd nil))
+    (unwind-protect
+        (progn
+          (should (equal socket (expand-file-name "romacs/causes/keeper.sock" dir)))
+          (let ((romacs-keeper-idle-seconds "sixty"))
+            (should (eq (car (should-error (romacs-keeper-attach))) 'wrong-type-argument))
+            (should-not (romacs-keeper-attached-p)))
+          (let ((pid (plist-get (romacs-keeper-attach) :pid)))
+            (should (equal (should-error (romacs-keeper-attach))
+                           (list 'error (format "This session is attached to the keeper with pid %d at %s; detach first"
+                                                pid socket))))
+            (romacs-keeper-detach)
+            (let* ((attach (symbol-function 'romacs-keeper--attach-socket))
+                   (refused
+                    (cl-letf (((symbol-function 'romacs-keeper--attach-socket)
+                               (lambda (socket)
+                                 (prog1 (funcall attach socket)
+                                   (signal-process pid 'SIGKILL)
+                                   (romacs-keeper-test--await-death pid)))))
+                      (should-error (romacs-keeper-attach) :type 'romacs-keeper-unconfigured))))
+              (should (string-prefix-p (format "The keeper refused this session's settings: %s, " socket)
+                                       (error-message-string refused)))
+              (should-not (romacs-keeper-attached-p))
+              (should-not romacs-keeper-attachment)))
+          (should (romacs-keeper-attach)))
+      (ignore-errors (romacs-keeper-shutdown))
+      (delete-directory dir t))))
+
 (ert-deftest keeper-failed-reattach-releases-claim-for-retry-and-closes-spawned ()
   (require 'romacs-term)
   (require 'romacs-term-keep)
   (romacs-keeper-test--with
     ;; Case 1: failed reattachment releases the keeper claim so a retry can claim it.
-    (let* ((row (romacs-keeper-spawn "terminal" 3 '("/bin/sh" "-c" "sleep 30")
+    (let* ((row (romacs-keeper-spawn "terminal" romacs-term-keep-protocol-version '("/bin/sh" "-c" "sleep 30")
                                      :environment '("PATH=/usr/bin:/bin")
                                      :kept t))
            (handle (plist-get row :handle)))
@@ -319,7 +368,7 @@
             (should (eql (plist-get (romacs-keeper-test--row handle) :owner) (emacs-pid))))
         (ignore-errors (romacs-keeper-close handle 9))))
     ;; Case 2: failed newly spawned terminal closes its handle.
-    (let* ((row (romacs-keeper-spawn "terminal" 3 '("/bin/sh" "-c" "sleep 30")
+    (let* ((row (romacs-keeper-spawn "terminal" romacs-term-keep-protocol-version '("/bin/sh" "-c" "sleep 30")
                                      :environment '("PATH=/usr/bin:/bin")))
            (handle (plist-get row :handle)))
       (with-temp-buffer
@@ -340,7 +389,7 @@
     (romacs-keeper-test--with
       (should (>= (romacs-keeper-protocol-version) 2))
       ;; Spawn an ordinary UNKEPT terminal handle (matching `romacs-term-keep-open').
-      (let* ((row (romacs-keeper-spawn "terminal" 3 '("/bin/sh" "-c" "sleep 30")
+      (let* ((row (romacs-keeper-spawn "terminal" romacs-term-keep-protocol-version '("/bin/sh" "-c" "sleep 30")
                                        :environment '("PATH=/usr/bin:/bin")))
              (handle (plist-get row :handle))
              (incarnation (plist-get romacs-keeper-attachment :incarnation)))
@@ -351,8 +400,9 @@
               (with-temp-buffer
                 (setq romacs-term-handle handle
                       romacs-term-session 1)
-                (cl-letf (((symbol-function 'romacs--term-helper-version) (lambda (_s) 3))
-                          ((symbol-function 'romacs-term--successor-versions) (lambda () '(3 . 3)))
+                (cl-letf (((symbol-function 'romacs--term-helper-version) (lambda (_s) romacs-term-keep-protocol-version))
+                          ((symbol-function 'romacs-term--successor-versions)
+                           (lambda () (cons romacs-term-keep-protocol-version romacs-term-keep-protocol-version)))
                           ((symbol-function 'romacs-keeper-protocol-version) (lambda () 1))
                           ((symbol-function 'romacs-keeper-upgrade) (lambda () nil)))
                   (let ((reason (romacs-term--restart-blocker)))
@@ -385,7 +435,7 @@
                 (should-not (plist-get (romacs-keeper-test--row handle) :kept))
                 (setq romacs-term-handle nil romacs-term-session nil))
               ;; Case 3: an explicitly kept terminal retains :kept t across reattachment.
-              (let* ((kept-row (romacs-keeper-spawn "terminal" 3 '("/bin/sh" "-c" "sleep 30")
+              (let* ((kept-row (romacs-keeper-spawn "terminal" romacs-term-keep-protocol-version '("/bin/sh" "-c" "sleep 30")
                                                     :environment '("PATH=/usr/bin:/bin")
                                                     :kept t))
                      (kept-handle (plist-get kept-row :handle)))
@@ -417,7 +467,7 @@
     ;; on an explicitly kept handle 1 in a different keeper B.
     (let ((romacs-term-keep--protected nil))
       (romacs-keeper-test--with
-        (let* ((row (romacs-keeper-spawn "terminal" 3 '("/bin/sh" "-c" "sleep 30")
+        (let* ((row (romacs-keeper-spawn "terminal" romacs-term-keep-protocol-version '("/bin/sh" "-c" "sleep 30")
                                          :environment '("PATH=/usr/bin:/bin")))
                (handle (plist-get row :handle))
                (inc-a (plist-get romacs-keeper-attachment :incarnation)))
@@ -429,7 +479,7 @@
               (romacs-term--reattach-1 (list :handle handle :incarnation inc-a :session 0))))
           (should (member (cons inc-a 1) romacs-term-keep--protected))))
       (romacs-keeper-test--with
-        (let* ((row (romacs-keeper-spawn "terminal" 3 '("/bin/sh" "-c" "sleep 30")
+        (let* ((row (romacs-keeper-spawn "terminal" romacs-term-keep-protocol-version '("/bin/sh" "-c" "sleep 30")
                                          :environment '("PATH=/usr/bin:/bin")
                                          :kept t))
                (handle (plist-get row :handle)))
@@ -444,6 +494,35 @@
                   (should (plist-get (romacs-keeper-test--row handle) :kept))
                   (setq romacs-term-handle nil romacs-term-session nil)))
             (ignore-errors (romacs-keeper-close handle 9))))))))
+
+(ert-deftest keeper-planned-restart-leaves-terminal-adoption-to-the-image ()
+  (require 'romacs-term-keep)
+  (require 'romacs-checkpoint)
+  (let ((calls 0) (warm-restart-last-report nil)
+        (romacs-checkpoint--inhibit-recovery nil) (romacs-server-name nil))
+    (cl-letf (((symbol-function 'romacs-term-adopt-orphans) (lambda () (cl-incf calls))))
+      (let ((command-line-args '("romacs" "--restore" "session.image")))
+        (romacs-term--adopt-saying-why)
+        (should (zerop calls)))
+      (let ((command-line-args '("romacs")))
+        (romacs-term--adopt-saying-why)
+        (should (= calls 1))))))
+
+(ert-deftest keeper-restoring-a-terminal-requires-its-handle-and-incarnation ()
+  (require 'romacs-term)
+  (require 'romacs-term-keep)
+  (require 'warm-restart)
+  (let ((warm-restart-passive t) (warm-restart-activate-functions nil)
+        (romacs-keeper-attachment '(:incarnation "a")))
+    (with-temp-buffer
+      (setq-local romacs-term-session 1 romacs-term-handle 1)
+      (let ((name (buffer-name)))
+        (dolist (misc '((:handle 2 :incarnation "a") (:handle 1 :incarnation "b")))
+          (let ((other (romacs-term-desktop-restore nil name misc)))
+            (should-not (eq (current-buffer) other))
+            (kill-buffer other)))
+        (should (eq (current-buffer)
+                    (romacs-term-desktop-restore nil name '(:handle 1 :incarnation "a"))))))))
 
 (provide (quote romacs-keeper-tests))
 ;;; romacs-keeper-tests.el ends here

@@ -1,4 +1,4 @@
-//! Symbol names holding raw-byte characters or the characters VM2's
+//! Symbol names holding raw-byte characters or the characters Romacs's
 //! symbol-key escape uses (U+FDD0, Plane 15; crates/romacs-vm/src/symkey.rs)
 //! behave as pinned GNU 32.0.50's: looked up and uninterned by symbol or
 //! name, found by mapatoms, read back from their printed form and completed

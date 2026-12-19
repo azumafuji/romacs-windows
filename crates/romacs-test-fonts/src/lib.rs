@@ -5,17 +5,17 @@
 //! the cache, `ROMACS_TEST_FONTS_DIR` or `~/.cache/romacs-test-fonts`. A test
 //! asking for an asset the cache lacks panics and names that script.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Runtime workspace root: nextest's NEXTEST_WORKSPACE_ROOT when present,
+/// Runtime workspace root: nextest's `NEXTEST_WORKSPACE_ROOT` when present,
 /// the compile-time constant otherwise (see romacs-infra).
 pub fn workspace_root() -> PathBuf {
     std::env::var_os("NEXTEST_WORKSPACE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_WORKSPACE_DIR")))
+        .map_or_else(|| PathBuf::from(env!("CARGO_WORKSPACE_DIR")), PathBuf::from)
 }
 
 /// The cache the fetch script fills: OVERRIDE, else HOME's
@@ -74,28 +74,23 @@ fixtures! {
     /// The bitmap-only color SFNT, for exact platform selection retaining
     /// Swash's scalable color-bitmap replay path.
     noto_color_emoji_2_051 => "noto-color-emoji-2.051.ttf";
-    /// The COLRv1 build of Noto Color Emoji. Its emoji are COLR version 1
+    /// The `COLRv1` build of Noto Color Emoji. Its emoji are COLR version 1
     /// paint graphs over empty `glyf` outlines, so it draws nothing unless
     /// the rasterizer traverses `BaseGlyphList`, and the monochrome-outline
     /// fallback has nothing to show.
     noto_color_emoji_colrv1 => "noto-color-emoji-colrv1.ttf";
-    /// Nabla, a variable COLRv1 display face (axes `EDPT` and `EHLT`): its
+    /// Nabla, a variable `COLRv1` display face (axes `EDPT` and `EHLT`): its
     /// paint graph follows the resolved instance, and it carries an `SVG `
     /// table too.
     nabla_color_colrv1 => "nabla.ttf";
     /// The static M PLUS 1 Code Thin face, for nearest-weight matching
     /// without an installed Regular sibling.
     mplus_1_code_thin => "MPLUS1Code-Thin.ttf";
-    /// LXGW WenKai Nerd Font Regular 1.522, the reporter's exact family.
-    lxgw_wenkai_nerd_regular_1_522 => "lxgw-wenkai-nerd-1.522/LXGWWenKaiNerdFont-Regular.ttf";
-    /// Nerd Fonts v3.4.0 `Symbols Nerd Font Mono`, whose cmap has no ASCII,
-    /// not even U+0020.
-    symbols_nerd_font_mono_3_4_0 => "SymbolsNerdFontMono-Regular-v3.4.0.ttf";
     /// Nerd Fonts v3.4.0 `JetBrainsMono Nerd Font` Regular: a text monospace
     /// face that also carries the Nerd Font icons.
     jetbrains_mono_nerd_font_regular_3_4_0 => "JetBrainsMonoNerdFont-Regular-v3.4.0.ttf";
     /// Variable `Noto Sans Mono` (`wdth`/`wght` axes) with fvar named
-    /// instances from Thin 100 to Black 900, including SemiBold 600.
+    /// instances from Thin 100 to Black 900, including `SemiBold` 600.
     noto_sans_mono_variable => "NotoSansMono-wdth-wght.ttf";
     /// The reported dual-width fixed-pitch font from issue #516, v3.1.0.
     plemol_jp_console_nf_regular => "PlemolJPConsoleNF-Regular-v3.1.0.ttf";
@@ -172,11 +167,17 @@ pub fn bundled_iosevka() -> [PathBuf; 4] {
 }
 
 /// A Fontconfig configuration under ROOT whose only font directories are
-/// FONT_DIRS (none: only the fonts a test registers), with its cache under
-/// ROOT too; its path, for FONTCONFIG_FILE, so no host font takes part.
+/// `FONT_DIRS` (none: only the fonts a test registers), with its cache under
+/// ROOT too; its path, for `FONTCONFIG_FILE`, so no host font takes part.
+///
+/// # Errors
+/// Fails if ROOT cannot be created or the configuration cannot be written.
 pub fn isolated_fontconfig(root: &Path, font_dirs: &[&Path]) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
-    let dirs: String = font_dirs.iter().map(|dir| format!("<dir>{}</dir>", dir.display())).collect();
+    let mut dirs = String::new();
+    for dir in font_dirs {
+        write!(dirs, "<dir>{}</dir>", dir.display()).map_err(io::Error::other)?;
+    }
     let config = root.join("fonts.conf");
     fs::write(&config, format!("<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
         <fontconfig>{dirs}<cachedir>{}</cachedir></fontconfig>\n", root.join("cache").display()))?;

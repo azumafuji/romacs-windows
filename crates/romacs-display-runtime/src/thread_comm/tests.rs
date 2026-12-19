@@ -1,7 +1,4 @@
 use super::*;
-use romacs_display_protocol::{
-    ImageId, ImageStateEvent,
-};
 
 fn unpresented_pointer(x: f32, y: f32, target_frame_id: u64, action: PointerAction) -> InputEvent {
     InputEvent::PositionedPointer(PositionedPointerInput {
@@ -78,7 +75,7 @@ fn thread_comms_input_channel_roundtrip() {
             assert!(pressed);
             assert_eq!(emacs_frame_id, 0);
         }
-        other => panic!("Expected Key event, got {:?}", other),
+        other => panic!("Expected Key event, got {other:?}"),
     }
 }
 
@@ -94,7 +91,7 @@ fn thread_comms_cmd_channel_roundtrip() {
     let received = comms.cmd_rx.try_recv().unwrap();
     match received {
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {} // ok
-        other => panic!("Expected Shutdown, got {:?}", other),
+        other => panic!("Expected Shutdown, got {other:?}"),
     }
 }
 
@@ -122,13 +119,12 @@ fn thread_comms_input_channel_bounded_capacity() {
     });
     assert!(
         result.is_err(),
-        "input channel should be full after {} sends",
-        INPUT_CHANNEL_CAPACITY
+        "input channel should be full after {INPUT_CHANNEL_CAPACITY} sends"
     );
 }
 
 #[test]
-fn presentation_lifecycle_events_roundtrip_without_losing_frame_identity() {
+fn presentation_activation_roundtrips_without_losing_frame_identity() {
     let comms = ThreadComms::new();
 
     comms
@@ -138,25 +134,11 @@ fn presentation_lifecycle_events_roundtrip_without_losing_frame_identity() {
             emacs_frame_id: 0x1_0000_0000,
         })
         .unwrap();
-    comms
-        .input_tx
-        .send(InputEvent::PresentationDiscarded {
-            presentation: 42,
-            emacs_frame_id: 0x1_0000_0000,
-        })
-        .unwrap();
 
     assert!(matches!(
         comms.input_rx.try_recv().unwrap(),
         InputEvent::PresentationActivated {
             presentation: 41,
-            emacs_frame_id: 0x1_0000_0000,
-        }
-    ));
-    assert!(matches!(
-        comms.input_rx.try_recv().unwrap(),
-        InputEvent::PresentationDiscarded {
-            presentation: 42,
             emacs_frame_id: 0x1_0000_0000,
         }
     ));
@@ -186,10 +168,9 @@ fn render_comms_send_input_delivers_event() {
     let evt = emacs.input_rx.try_recv().unwrap();
     match evt {
         InputEvent::PositionedPointer(PositionedPointerInput { position, .. }) => {
-            assert_eq!(position.x, 100.0);
-            assert_eq!(position.y, 200.0);
+            assert_eq!((position.x, position.y), (100.0, 200.0));
         }
-        other => panic!("Expected PositionedPointer, got {:?}", other),
+        other => panic!("Expected PositionedPointer, got {other:?}"),
     }
 }
 
@@ -269,8 +250,7 @@ fn input_event_mouse_move_construction() {
             target: PointerTarget::Unpresented,
             action: PointerAction::Move { modifiers },
         }) => {
-            assert_eq!(position.x, 200.0);
-            assert_eq!(position.y, 300.0);
+            assert_eq!((position.x, position.y), (200.0, 300.0));
             assert_eq!(modifiers, 1);
             assert_eq!(position.target_frame_id, 42);
         }
@@ -307,7 +287,7 @@ fn input_event_pixel_scroll_uses_a_distinct_delta_variant() {
         0.0,
         0,
         PointerAction::Scroll {
-            delta: ScrollDelta::Pixels { x: 10.5, y: -25.3 },
+            delta: ScrollDelta::Pixels { x: 10.5, y: -25.3, lines: [0.0, -1.0] },
             modifiers: 0,
         },
     );
@@ -315,7 +295,7 @@ fn input_event_pixel_scroll_uses_a_distinct_delta_variant() {
         InputEvent::PositionedPointer(PositionedPointerInput {
             action: PointerAction::Scroll { delta, .. },
             ..
-        }) => assert_eq!(delta, ScrollDelta::Pixels { x: 10.5, y: -25.3 }),
+        }) => assert_eq!(delta, ScrollDelta::Pixels { x: 10.5, y: -25.3, lines: [0.0, -1.0] }),
         _ => panic!("Wrong variant"),
     }
 }
@@ -337,7 +317,7 @@ fn input_event_window_resize_construction() {
         } => {
             assert_eq!(width, 1920);
             assert_eq!(height, 1080);
-            assert_eq!(scale_factor, 1.0);
+            assert_eq!(scale_factor.to_bits(), 1.0_f64.to_bits());
             assert_eq!(emacs_frame_id, 0);
         }
         _ => panic!("Wrong variant"),
@@ -389,63 +369,6 @@ fn input_event_window_focus_construction() {
 }
 
 #[test]
-fn input_event_image_terminal_state_changed_construction() {
-    let state = ImageStateEvent::Evicted(ImageId::new(7));
-    let event = InputEvent::ImageStateChanged { event: state };
-    match event {
-        InputEvent::ImageStateChanged { event } => {
-            assert_eq!(event, state);
-        }
-        _ => panic!("Wrong variant"),
-    }
-}
-
-#[test]
-fn input_event_menu_selection_construction() {
-    let selected = InputEvent::MenuSelection {
-        index: 3,
-        token: None,
-    };
-    match selected {
-        InputEvent::MenuSelection { index, .. } => assert_eq!(index, 3),
-        _ => panic!("Wrong variant"),
-    }
-
-    let cancelled = InputEvent::MenuSelection {
-        index: -1,
-        token: None,
-    };
-    assert!(!is_lossy_input_event(&cancelled));
-    match cancelled {
-        InputEvent::MenuSelection { index, .. } => assert_eq!(index, -1),
-        _ => panic!("Wrong variant"),
-    }
-}
-
-#[test]
-fn a_file_drop_reports_the_dropped_paths_and_nothing_that_stands_in_for_a_posn() {
-    // A drop's position is GNU's `make_lispy_position` posn, resolved against
-    // the presentation the way `PositionedPointer`'s target resolves a click. If this
-    // variant regained a bare coordinate pair, the day drops are wired to a
-    // window position the nearest thing to hand would be the pointer's raw
-    // surface coordinates, which name no presentation.
-    let event = InputEvent::FileDrop {
-        paths: vec![
-            "/home/user/file.txt".to_string(),
-            "/tmp/image.png".to_string(),
-        ],
-    };
-    match event {
-        InputEvent::FileDrop { paths } => {
-            assert_eq!(paths.len(), 2);
-            assert_eq!(paths[0], "/home/user/file.txt");
-            assert_eq!(paths[1], "/tmp/image.png");
-        }
-        _ => panic!("Wrong variant"),
-    }
-}
-
-#[test]
 fn input_event_clone() {
     let original = InputEvent::Key {
         key: crate::host_types::FrontendKey::Keysym(42),
@@ -478,11 +401,10 @@ fn input_event_debug() {
         pressed: true,
         emacs_frame_id: 0,
     };
-    let debug = format!("{:?}", event);
+    let debug = format!("{event:?}");
     assert!(
         debug.contains("Key"),
-        "Debug output should contain variant name: {}",
-        debug
+        "Debug output should contain variant name: {debug}"
     );
 }
 
@@ -495,7 +417,7 @@ fn render_command_shutdown() {
     let cmd = RenderCommand::Lifecycle(LifecycleCommand::Shutdown);
     match cmd {
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {}
-        other => panic!("Expected Shutdown, got {:?}", other),
+        other => panic!("Expected Shutdown, got {other:?}"),
     }
 }
 
@@ -505,9 +427,9 @@ fn render_command_image_retire() {
     let cmd = RenderCommand::Asset(AssetCommand::ImageRetire { image });
     match cmd {
         RenderCommand::Asset(AssetCommand::ImageRetire { image: actual }) => {
-            assert_eq!(actual, image)
+            assert_eq!(actual, image);
         }
-        other => panic!("Expected ImageRetire, got {:?}", other),
+        other => panic!("Expected ImageRetire, got {other:?}"),
     }
 }
 
@@ -521,33 +443,7 @@ fn render_command_set_window_title() {
         RenderCommand::Window(WindowCommand::SetWindowTitle { title, .. }) => {
             assert_eq!(title, "Romacs - main.rs");
         }
-        other => panic!("Expected SetWindowTitle, got {:?}", other),
-    }
-}
-
-#[test]
-fn render_command_set_frame_geometry_hints() {
-    let geometry_hints = GuiFrameGeometryHints {
-        base_width: 42,
-        base_height: 58,
-        min_width: 42,
-        min_height: 58,
-        width_inc: 26,
-        height_inc: 58,
-    };
-    let cmd = RenderCommand::Window(WindowCommand::SetFrameGeometryHints {
-        frame: FrameRef::Primary,
-        geometry_hints,
-    });
-    match cmd {
-        RenderCommand::Window(WindowCommand::SetFrameGeometryHints {
-            frame,
-            geometry_hints: actual_hints,
-        }) => {
-            assert_eq!(frame.raw_id(), 0);
-            assert_eq!(actual_hints, geometry_hints);
-        }
-        other => panic!("Expected SetFrameGeometryHints, got {:?}", other),
+        other => panic!("Expected SetWindowTitle, got {other:?}"),
     }
 }
 
@@ -556,7 +452,7 @@ fn render_command_request_attention() {
     let cmd = RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: true });
     match cmd {
         RenderCommand::Window(WindowCommand::RequestAttention { urgent, .. }) => assert!(urgent),
-        other => panic!("Expected RequestAttention, got {:?}", other),
+        other => panic!("Expected RequestAttention, got {other:?}"),
     }
 }
 
@@ -565,42 +461,7 @@ fn render_command_update_visual_config() {
     let cmd = RenderCommand::Config(ConfigCommand::SetVisualConfig(VisualConfig::default()));
     match cmd {
         RenderCommand::Config(ConfigCommand::SetVisualConfig(_)) => {}
-        other => panic!("Expected SetVisualConfig, got {:?}", other),
-    }
-}
-
-#[test]
-fn render_command_create_window() {
-    let geometry_hints = GuiFrameGeometryHints {
-        base_width: 42,
-        base_height: 58,
-        min_width: 42,
-        min_height: 58,
-        width_inc: 26,
-        height_inc: 58,
-    };
-    let cmd = RenderCommand::Window(WindowCommand::CreateWindow {
-        frame: FrameRef::Frame(99),
-        width: 1024,
-        height: 768,
-        title: "New Frame".to_string(),
-        geometry_hints,
-    });
-    match cmd {
-        RenderCommand::Window(WindowCommand::CreateWindow {
-            frame,
-            width,
-            height,
-            title,
-            geometry_hints: actual_hints,
-        }) => {
-            assert_eq!(frame.raw_id(), 99);
-            assert_eq!(width, 1024);
-            assert_eq!(height, 768);
-            assert_eq!(title, "New Frame");
-            assert_eq!(actual_hints, geometry_hints);
-        }
-        other => panic!("Expected CreateWindow, got {:?}", other),
+        other => panic!("Expected SetVisualConfig, got {other:?}"),
     }
 }
 
@@ -611,102 +472,17 @@ fn render_command_destroy_window() {
     });
     match cmd {
         RenderCommand::Window(WindowCommand::DestroyWindow { frame }) => {
-            assert_eq!(frame.raw_id(), 99)
+            assert_eq!(frame.raw_id(), 99);
         }
-        other => panic!("Expected DestroyWindow, got {:?}", other),
+        other => panic!("Expected DestroyWindow, got {other:?}"),
     }
 }
 
 #[test]
 fn render_command_debug() {
     let cmd = RenderCommand::Lifecycle(LifecycleCommand::Shutdown);
-    let debug = format!("{:?}", cmd);
-    assert!(debug.contains("Shutdown"), "Debug output: {}", debug);
-}
-
-// ===================================================================
-// PopupMenuItem
-// ===================================================================
-
-#[test]
-fn popup_menu_item_construction() {
-    let item = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Command {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-            indicator: romacs_display_protocol::menu::MenuIndicator::None,
-        },
-        help: None,
-        label: "Save".to_string(),
-        shortcut: "C-x C-s".to_string(),
-        depth: 0,
-    };
-    assert_eq!(item.label, "Save");
-    assert_eq!(item.shortcut, "C-x C-s");
-    assert!(item.enabled());
-    assert!(!item.separator());
-    assert!(!item.submenu());
-    assert_eq!(item.depth, 0);
-}
-
-#[test]
-fn popup_menu_item_separator() {
-    let sep = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Separator,
-        help: None,
-        label: String::new(),
-        shortcut: String::new(),
-        depth: 0,
-    };
-    assert!(sep.separator());
-    assert!(!sep.enabled());
-}
-
-#[test]
-fn popup_menu_item_submenu() {
-    let sub = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Submenu {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-        },
-        help: None,
-        label: "Recent Files".to_string(),
-        shortcut: String::new(),
-        depth: 1,
-    };
-    assert!(sub.submenu());
-    assert_eq!(sub.depth, 1);
-}
-
-#[test]
-fn popup_menu_item_clone() {
-    let item = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Command {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-            indicator: romacs_display_protocol::menu::MenuIndicator::None,
-        },
-        help: None,
-        label: "Test".to_string(),
-        shortcut: "M-x".to_string(),
-        depth: 2,
-    };
-    let cloned = item.clone();
-    assert_eq!(cloned.label, "Test");
-    assert_eq!(cloned.depth, 2);
-}
-
-#[test]
-fn popup_menu_item_debug() {
-    let item = PopupMenuItem {
-        kind: romacs_display_protocol::menu::MenuItemKind::Command {
-            availability: romacs_display_protocol::menu::MenuAvailability::Enabled,
-            indicator: romacs_display_protocol::menu::MenuIndicator::None,
-        },
-        help: None,
-        label: "Debug".to_string(),
-        shortcut: String::new(),
-        depth: 0,
-    };
-    let debug = format!("{:?}", item);
-    assert!(debug.contains("PopupMenuItem"), "Debug output: {}", debug);
+    let debug = format!("{cmd:?}");
+    assert!(debug.contains("Shutdown"), "Debug output: {debug}");
 }
 
 // ===================================================================
@@ -752,12 +528,11 @@ fn channel_sends_multiple_input_events_in_order() {
     // Receive and verify order
     for (i, expected) in events.iter().enumerate() {
         let received = comms.input_rx.try_recv().unwrap();
-        let expected_debug = format!("{:?}", expected);
-        let received_debug = format!("{:?}", received);
+        let expected_debug = format!("{expected:?}");
+        let received_debug = format!("{received:?}");
         assert_eq!(
             expected_debug, received_debug,
-            "Event {} mismatch: expected {:?}, got {:?}",
-            i, expected_debug, received_debug
+            "Event {i} mismatch: expected {expected_debug:?}, got {received_debug:?}"
         );
     }
 
@@ -802,9 +577,9 @@ fn cross_thread_input_event_delivery() {
     let evt1 = emacs.input_rx.try_recv().unwrap();
     match evt1 {
         InputEvent::Key { key, .. } => {
-            assert_eq!(key, crate::host_types::FrontendKey::Keysym(0x61))
+            assert_eq!(key, crate::host_types::FrontendKey::Keysym(0x61));
         }
-        other => panic!("Expected Key, got {:?}", other),
+        other => panic!("Expected Key, got {other:?}"),
     }
 
     let evt2 = emacs.input_rx.try_recv().unwrap();
@@ -813,7 +588,7 @@ fn cross_thread_input_event_delivery() {
             assert_eq!(width, 1920);
             assert_eq!(height, 1080);
         }
-        other => panic!("Expected WindowResize, got {:?}", other),
+        other => panic!("Expected WindowResize, got {other:?}"),
     }
 }
 
@@ -828,7 +603,7 @@ fn cross_thread_command_delivery() {
             RenderCommand::Window(WindowCommand::SetWindowTitle { title, .. }) => {
                 assert_eq!(title, "test-title");
             }
-            other => panic!("Expected SetWindowTitle, got {:?}", other),
+            other => panic!("Expected SetWindowTitle, got {other:?}"),
         }
     });
 
@@ -861,8 +636,7 @@ fn thread_comms_cmd_channel_bounded_capacity() {
         .try_send(RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: false }));
     assert!(
         result.is_err(),
-        "cmd channel should be full after {} sends",
-        COMMAND_CHANNEL_CAPACITY
+        "cmd channel should be full after {COMMAND_CHANNEL_CAPACITY} sends"
     );
 }
 
@@ -887,15 +661,15 @@ fn channel_sends_multiple_commands_in_order() {
 
     match comms.cmd_rx.try_recv().unwrap() {
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {}
-        other => panic!("Expected Shutdown, got {:?}", other),
+        other => panic!("Expected Shutdown, got {other:?}"),
     }
     match comms.cmd_rx.try_recv().unwrap() {
         RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: false }) => {}
-        other => panic!("Expected RefreshFrameOpacity, got {:?}", other),
+        other => panic!("Expected RefreshFrameOpacity, got {other:?}"),
     }
     match comms.cmd_rx.try_recv().unwrap() {
         RenderCommand::Asset(AssetCommand::ImageRetire { image }) => assert_eq!(image.get(), 3),
-        other => panic!("Expected ImageRetire, got {:?}", other),
+        other => panic!("Expected ImageRetire, got {other:?}"),
     }
 
     assert!(comms.cmd_rx.try_recv().is_err());
@@ -977,8 +751,8 @@ fn the_seam_carries_plain_data_but_its_listed_exceptions() {
          "S2b: key receipts as a control-page word"),
         ("RenderComms", "pubinput_interrupt:Option<Arc<dynInputInterrupt>>", "S2b: the quit test on the control page"),
         ("RenderComms", "busy_completion_watch:Arc<std::sync::atomic::AtomicBool>", "S2b: the busy mark's completion on the control page"),
-        ("RenderComms", "browser_bindings:Arc<crate::browser_frames::Shared>",
-         "S4: the browser's page→surface table in a shared-memory region"),
+        ("RenderComms", "external_bindings:Arc<crate::external_frames::Shared>",
+         "S4: the (stream, producer)→surface table in a shared-memory region"),
     ];
     let (found, seen) = seam_violations(include_str!("../thread_comm.rs"),
         &["PaintScene", "RenderCommand", "InputEvent", "Fact", "Reply"], &["EmacsComms", "RenderComms", "ThreadComms"]);
@@ -988,7 +762,7 @@ fn the_seam_carries_plain_data_but_its_listed_exceptions() {
     for (name, field, by) in EXCEPTIONS {
         assert!(found.iter().any(|(known, text)| known == name && text == field), "{name}: `{field}` is gone ({by}): take it off the list");
     }
-    assert!(seen.iter().any(|name| name == "MonitorInfo") && seen.iter().any(|name| name == "WindowCommand"),
+    assert!(seen.iter().any(|name| name == "PointerPosition") && seen.iter().any(|name| name == "WindowCommand"),
             "payload types are followed: {seen:?}");
 }
 

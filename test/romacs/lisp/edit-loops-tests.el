@@ -15,7 +15,6 @@
     (flush-indirect-undo-from-base "Undo in the base leaves the indirect marker collapsed." shared)
     (flush-indirect-undo-from-view "Undo in the indirect view leaves the base marker collapsed." shared)
     (flush-point-motion-properties "Point motion ignores intangible text and leaves the following line.")
-    (how-many-search-spaces "The regexp compiler ignores search-spaces-regexp.")
     (keep-unibyte "Match data on a unibyte buffer returns integers in place of markers.")
     (replace-markers-and-undo "Undo restores the text and leaves two markers at the old match end." shared)
     (sort-hook-quits "The quit requested during sort does not signal after the three edits."))

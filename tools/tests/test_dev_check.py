@@ -3,7 +3,9 @@ import importlib.machinery
 import importlib.util
 import os
 from pathlib import Path
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -119,13 +121,13 @@ class Forecast(unittest.TestCase):
 
 class Lint(unittest.TestCase):
     def test_runtime_lisp_that_is_still_there_is_linted(self):
-        names = {'lisp/emacs-lisp/romacs-lint.el', 'lisp/session/romacs-deleted-by-the-change.el', 'lisp/simple.el',
+        names = {'lisp/elisp/tools/romacs-lint.el', 'lisp/session/romacs-deleted-by-the-change.el', 'lisp/editing/simple.el',
                  'lisp/session/README', 'crates/romacs-vm/src/gc.rs', 'lisp/packages/gnosis/gnosis.el'}
-        self.assertEqual(check.lisp_files(names, ROOT), ['lisp/emacs-lisp/romacs-lint.el', 'lisp/simple.el'])
+        self.assertEqual(check.lisp_files(names, ROOT), ['lisp/editing/simple.el', 'lisp/elisp/tools/romacs-lint.el'])
 
     def test_a_file_moved_with_its_text_unchanged_is_not_linted(self):
-        names = {'lisp/simple.el', 'lisp/emacs-lisp/romacs-lint.el'}
-        self.assertEqual(check.lisp_files(names, ROOT, {'lisp/simple.el'}), ['lisp/emacs-lisp/romacs-lint.el'])
+        names = {'lisp/editing/simple.el', 'lisp/elisp/tools/romacs-lint.el'}
+        self.assertEqual(check.lisp_files(names, ROOT, {'lisp/editing/simple.el'}), ['lisp/elisp/tools/romacs-lint.el'])
 
     def test_the_loaddefs_stage_runs_only_for_lisp_and_themes(self):
         self.assertEqual(check.loaddefs(ROOT, {'crates/romacs-vm/src/gc.rs', 'lisp/GENERATED'}),
@@ -164,6 +166,17 @@ def answer(packages=(), files=(), everything=False, harnesses=()):
             'files': {f: 'changed' for f in files}, 'harnesses': {h: 'changed' for h in harnesses}}
 
 
+def workers(steps):
+    """Each nextest command of STEPS as (PACKAGE, TEST THREADS)."""
+    return [(step[step.index('-p') + 1], step[step.index('--test-threads') + 1]) for step in steps if step[1] == 'nextest']
+
+
+def expected_workers(found, threads):
+    """FOUND's packages with THREADS workers each, one for the gate's display packages."""
+    display = check.load_gate().DISPLAY_PACKAGES
+    return [(package, '1' if package in display else str(threads)) for package, _ in found]
+
+
 class Toolchain(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -174,6 +187,32 @@ class Toolchain(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_text('#!/bin/sh\n')
             path.chmod(0o755)
+        config = self.root / '.config/environment.d/40-romacs-pins.conf'
+        config.parent.mkdir(parents=True)
+        config.write_text(f'ROMACS_TOOLCHAIN_BIN={self.root}/rust\nROMACS_GNU_SOURCE={self.root}/source\n')
+
+    def test_quick_prepares_the_shell_before_asking_git_for_paths(self):
+        git = self.root / 'rust/git'
+        git.write_text('#!/bin/sh\n[ "$ROMACS_GNU_SOURCE" = "$HOME/chosen" ]\n')
+        git.chmod(0o755)
+        env = {'HOME': str(self.root), 'PATH': '/nowhere', 'ROMACS_GNU_SOURCE': str(self.root / 'chosen')}
+        result = subprocess.run([sys.executable, '-IB', check.__file__, '--quick', '--trunk', 'HEAD'],
+                                cwd=self.root, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('quick: no focused checks selected', result.stdout)
+
+    def test_derived_checks_resolve_the_gnu_source_after_loading_pins(self):
+        tool = str(ROOT / 'tools/check-derived')
+        (self.root / '.git').mkdir()
+        with patch.dict(os.environ, HOME=str(self.root), PATH='/nowhere', clear=True), \
+             patch.dict(sys.modules), patch.object(sys, 'path', sys.path.copy()), \
+             patch.object(sys, 'argv', [tool, str(self.root)]), patch('builtins.print'), \
+             patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            sys.modules.pop('gnu_oracle', None)
+            self.assertEqual(runpy.run_path(tool)['main'](), 0)
+            self.assertEqual(os.environ.get('ROMACS_GNU_SOURCE'), str(self.root / 'source'))
+        pin, = [call.args[0] for call in run.call_args_list if 'verify-pin' in call.args[0]]
+        self.assertEqual(pin[-2:], ['--gnu', str(self.root / 'source')])
 
     def test_a_path_that_has_both_is_kept(self):
         both = str(self.root / 'both')
@@ -272,6 +311,25 @@ class Tests(unittest.TestCase):
             for name in names:
                 self.assertIn(['--bin', name], [steps[0][i:i + 2] for i in range(len(steps[0]))])
 
+    def test_display_packages_run_one_worker_beside_the_others_threads(self):
+        display = check.load_gate().DISPLAY_PACKAGES
+        self.assertIn('romacs-vm-gui', display)
+        self.assertNotIn('romacs-vm', display)
+        runs = check.plan(answer(packages=['romacs-vm', 'romacs-vm-gui', 'romacs-face']), ROOT)
+        found = workers(check.commands(runs, 8))
+        self.assertEqual(found, expected_workers(found, 8))
+        self.assertEqual([dict(found)[package] for package in ('romacs-vm', 'romacs-vm-gui', 'romacs-face')], ['8', '1', '1'])
+        self.assertEqual({threads for _, threads in workers(check.commands(runs, 1))}, {'1'})
+
+    def test_the_display_packages_are_read_from_the_gate_once(self):
+        check.gate.cache_clear()
+        self.addCleanup(check.gate.cache_clear)
+        runs = check.plan(answer(packages=['romacs-vm', 'romacs-vm-gui']), ROOT)
+        with patch.object(check, 'load_gate', wraps=check.load_gate) as gate:
+            check.commands(runs, 8)
+            check.commands(runs, 2)
+        self.assertEqual(gate.call_count, 1)
+
     def test_a_run_without_the_editor_builds_no_companion(self):
         runs = check.plan(answer(packages=['romacs-face']), ROOT)
         self.assertNotIn(check.HOST, [package for package, _, _ in runs])
@@ -340,15 +398,29 @@ class Tests(unittest.TestCase):
                          [(('romacs-vm::all', 'no_remote_references::cells_only_shrink'), ['Vm.new_field: a cell no census names'])])
 
 
+class Functions(unittest.TestCase):
+    def test_a_grown_long_function_fails(self):
+        grown = ['long_functions: lisp/ui/a.el:1: f grew to 41 code lines from 40; fix: split it']
+        with patch.object(check.smells, 'functions_held_to_base', return_value=grown):
+            self.assertEqual(check.functions(ROOT, 'beta'), ('FAIL', '1 failing function finding(s)', grown))
+
+    def test_no_finding_is_ok(self):
+        with patch.object(check.smells, 'functions_held_to_base', return_value=[]):
+            self.assertEqual(check.functions(ROOT, 'beta')[0], 'ok')
+
+
 class Report(unittest.TestCase):
     def test_failures_come_first_and_decide_the_exit(self):
-        lines, status = check.report([('forecast', 'ok', 'clean', []), ('structural', 'FAIL', '1 rule(s) broken', ['a: b'])])
-        self.assertEqual(lines, ['structural: FAIL 1 rule(s) broken', '  a: b', 'forecast: ok clean', 'dev-check: FAIL (structural)'])
+        lines, status = check.report([('forecast', 'ok', 'clean', []), ('lint', 'SKIP', 'no host', []),
+                                      ('structural', 'FAIL', '1 rule(s) broken', ['a: b'])])
+        self.assertEqual(lines, ['structural: FAIL 1 rule(s) broken', '  a: b', 'lint: SKIP no host',
+                                 'forecast: ok clean', 'dev-check: FAIL (structural)'])
         self.assertEqual(status, 1)
 
-    def test_a_stage_that_did_not_run_is_not_a_pass(self):
-        lines, status = check.report([('forecast', 'ok', 'clean', []), ('structural', 'SKIP', 'cargo is not on PATH', [])])
-        self.assertEqual((lines[-1], status), ('dev-check: INCOMPLETE (structural did not run)', 2))
+    def test_the_verdict_names_only_the_incomplete_stages(self):
+        lines, status = check.report([('forecast', 'ok', 'clean', []), ('lint', 'SKIP', 'one file unjudged', []),
+                                      ('tests', 'SKIP', 'cargo is not on PATH', [])])
+        self.assertEqual((lines[-1], status), ('dev-check: INCOMPLETE (lint, tests)', 2))
 
     def test_all_stages_passing_is_ok(self):
         self.assertEqual(check.report([('forecast', 'ok', 'clean', [])]), (['forecast: ok clean', 'dev-check: ok'], 0))
@@ -418,6 +490,63 @@ class Epoch(unittest.TestCase):
         self.git('commit', '-q', '-m', name)
 
 
+class Quick(unittest.TestCase):
+    def quick(self, *names):
+        with patch('builtins.print'):
+            return check.quick(ROOT, names, 'HEAD', None, 1)
+
+    def test_docs_and_missing_lisp_are_incomplete(self):
+        self.assertEqual(self.quick('README.md'), 2)
+        self.assertEqual(self.quick('lisp/deleted.el'), 2)
+
+    def test_suite_edit_runs_ert_without_rust(self):
+        path = 'test/romacs/lisp/line-move-tests.el'
+        with patch.object(check, 'tests', side_effect=AssertionError), patch.object(check, 'quick_ert') as stage:
+            for status, code in [('ok', 0), ('SKIP', 2), ('FAIL', 1)]:
+                stage.return_value = (status, 'ert', [])
+                self.assertEqual(self.quick(path), code)
+                stage.assert_called_with(ROOT, {path}, None)
+
+    def test_source_edit_keeps_lint_and_runs_ert(self):
+        path = 'lisp/editing/romacs-editing.el'
+        with patch.object(check, 'lint', return_value=('ok', '', [])) as lint, \
+             patch.object(check, 'quick_ert', return_value=('FAIL', '', [])) as ert:
+            self.assertEqual(self.quick(path), 1)
+            lint.assert_called_once()
+            ert.assert_called_once_with(ROOT, {path}, None)
+
+    def test_desktop_checks_propagate_results_without_rust(self):
+        with patch.object(check, 'tests', side_effect=AssertionError), patch.object(check, 'python_stage') as stage:
+            for status, code in [('ok', 0), ('SKIP', 2), ('FAIL', 1)]:
+                stage.return_value = (status, 'desktop', [])
+                self.assertEqual(self.quick('tools/install-desktop', 'README.md'), code)
+                stage.assert_called_with(ROOT, ['tools/tests/test_install_desktop.py'])
+
+    def test_focused_runs_give_display_packages_one_worker_in_one_build(self):
+        runs = [('romacs-vm', ['--lib'], 'all()'), ('romacs-vm-gui', ['--test', 'all'], 'binary_id(=romacs-vm-gui::all)'),
+                ('romacs-face', ['--lib'], 'all()')]
+        calls = []
+
+        def run(cmd, *, env, **kwargs):
+            calls.append((cmd, env))
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with tempfile.TemporaryDirectory() as tmp, patch('builtins.print'), \
+             patch.object(check, 'log_path', return_value=Path(tmp) / 'tests.log'), \
+             patch.object(check.impact, 'metadata_of', return_value={'target_directory': '/lane/target'}), \
+             patch.object(check.impact, 'quick_runs', return_value=runs), \
+             patch.dict(os.environ, CARGO_TARGET_DIR='/lane/target', CARGO_INCREMENTAL='1'), \
+             patch.object(check.subprocess, 'run', side_effect=run):
+            self.assertEqual(check.quick_rust(ROOT, ['crates/romacs-vm/src/gc.rs'], 8)[0], 'ok')
+        self.assertEqual(workers([cmd for cmd, _ in calls]), [('romacs-vm', '8'), ('romacs-vm-gui', '1'), ('romacs-face', '1')])
+        self.assertEqual({(env['CARGO_INCREMENTAL'], env['CARGO_TARGET_DIR']) for _, env in calls}, {('0', '/lane/target')})
+
+    def test_unmapped_edits_cannot_pass_on_a_python_result(self):
+        with patch.object(check, 'python_stage', return_value=('ok', 'desktop', [])), \
+             patch.object(check.impact, 'metadata_of', return_value={'workspace_root': str(ROOT), 'packages': [], 'workspace_members': []}):
+            self.assertEqual(self.quick('tools/install-desktop', 'unknown'), 2)
+
+
 class Nonincremental(unittest.TestCase):
     BINARY = 'romacs-vm::primitive_call_cost'
     NAME = 'a_cold_list_scan_costs_what_the_plain_scan_does'
@@ -441,9 +570,33 @@ class Nonincremental(unittest.TestCase):
         self.assertNotIn('every_dispatch_is_a_jump', cost[0][-1])
         self.assertEqual(cost[0][cost[0].index('--test-threads'):-2], vm[0][vm[0].index('--test-threads'):-2])
 
+    def test_split_codegen_runs_give_display_packages_one_worker(self):
+        selections = (answer(packages=['romacs-vm', 'romacs-vm-gui'], files=[self.BINARY]), answer(everything=True))
+        for selection in selections:
+            for incremental in ('1', '0'):
+                with self.subTest(everything=selection['everything'], incremental=incremental):
+                    stage, calls = self.run_stage(selection, incremental=incremental, threads=8)
+                    self.assertNotEqual(stage[0], 'FAIL', stage)
+                    nextest = [(cmd, env) for cmd, env in calls if cmd[1] == 'nextest']
+                    found = workers([cmd for cmd, _ in nextest])
+                    self.assertEqual(found, expected_workers(found, 8))
+                    nonincremental = {package for (package, _), (_, env) in zip(found, nextest) if env['CARGO_INCREMENTAL'] == '0'}
+                    self.assertTrue({'romacs-vm', 'romacs-vm-gui'} <= nonincremental, nonincremental)
+        _, calls = self.run_stage(selections[0], threads=8)
+        normal = [cmd for cmd, env in calls if cmd[1] == 'nextest' and env['CARGO_INCREMENTAL'] == '1']
+        self.assertEqual(workers(normal), [('romacs-vm', '8'), ('romacs-vm-gui', '1')])
+
+    def test_shared_nonincremental_target_for_the_gate_profile(self):
+        stage, calls = self.run_stage(answer(files=[self.BINARY]), incremental='0')
+        self.assertEqual(stage[0], 'ok')
+        self.assertEqual({env['CARGO_TARGET_DIR'] for _, env in calls}, {'/lane/target'})
+        self.assertEqual({env['CARGO_INCREMENTAL'] for _, env in calls}, {'0'})
+        costs = [cmd for cmd, _ in calls if self.EXACT in cmd[-1] and '& not (' not in cmd[-1]]
+        self.assertEqual(len(costs), 1)
+
     def test_a_change_reaching_no_cost_tests_keeps_its_normal_runs(self):
         stage, calls = self.run_stage(answer(packages=['romacs-face']))
-        self.assertEqual(stage[0], 'ok')
+        self.assertEqual((stage[0], stage[2]), ('ok', []))
         self.assertTrue(calls)
         for cmd, env in calls:
             self.assertEqual(env['CARGO_TARGET_DIR'], '/lane/target')
@@ -483,7 +636,7 @@ class Nonincremental(unittest.TestCase):
                      '     Summary [   0.1s] 1 test run: 1 passed, 0 skipped\n')
         return 0
 
-    def run_stage(self, selection, run_result=None):
+    def run_stage(self, selection, run_result=None, incremental="1", threads=1):
         calls = []
 
         def run(cmd, *, env, stdout, **kwargs):
@@ -497,46 +650,78 @@ class Nonincremental(unittest.TestCase):
              patch.object(check, 'log_path', return_value=Path(tmp) / 'tests.log'), \
              patch.object(check.impact, 'metadata_of', return_value={'target_directory': '/lane/target'}), \
              patch.object(check.impact, 'select', return_value=selection), \
-             patch.dict(os.environ, CARGO_TARGET_DIR='/lane/target', CARGO_INCREMENTAL='1'), \
+             patch.dict(os.environ, CARGO_TARGET_DIR='/lane/target', CARGO_INCREMENTAL=incremental), \
              patch.object(check.subprocess, 'run', side_effect=run):
-            stage = check.run_tests(ROOT, [], 1)
+            stage = check.run_tests(ROOT, [], threads)
         return stage, calls
 
-
-class Everything(unittest.TestCase):
-    """A change that reaches everything leaves the tests to the queue but still runs the structural
-    rules: Q's Cargo.lock change skipped every test here and bounced on four of them."""
-
-    def run_with(self, status):
-        seen = []
-        everything = {'everything': True, 'reasons': ['Cargo.lock'], 'packages': {}, 'files': {}, 'lisp': [],
-                      'filter': None, 'harnesses': {}, 'packages_to_build': [], 'leave': []}
-        saved = (check.impact.select, check.impact.metadata_of, check.execute)
-        check.impact.select = lambda names, root, meta: everything
-        check.impact.metadata_of = lambda root: {'target_directory': '/lane/target'}
-        def execute(root, runs, threads, separate, target):
-            seen.extend((runs, separate))
-            return status, Path('/dev/null'), '1 s, log x'
-        check.execute = execute
-        try:
-            return check.run_tests(ROOT, ['Cargo.lock'], 1), seen
-        finally:
-            check.impact.select, check.impact.metadata_of, check.execute = saved
-
-    def test_the_structural_rules_run_and_the_rest_is_left(self):
-        (status, summary, _), seen = self.run_with(0)
+    def test_a_change_reaching_everything_runs_structural_and_nonincremental_tests(self):
+        (status, summary, _), calls = self.run_stage(answer(everything=True))
         self.assertEqual(status, 'SKIP')
         self.assertIn('structural rules and non-incremental tests hold', summary)
-        normal, separate = seen
-        filters = ' '.join(rule for _, _, rule in normal)
+        runs = [(cmd, env['CARGO_INCREMENTAL']) for cmd, env in calls if cmd[1] == 'nextest']
+        filters = ' '.join(cmd[-1] for cmd, incremental in runs if incremental == '1')
         for rule in ('quit_polls', 'reentry_sites', 'no_remote_references'):
             self.assertIn(rule, filters)
         self.assertNotIn('package(', filters)
-        self.assertEqual({package for package, _, _ in separate}, {'romacs-vm', 'romacs-vm-gui'})
+        costs = {cmd[cmd.index('-p') + 1]: cmd[-1] for cmd, incremental in runs if incremental == '0'}
+        self.assertEqual(set(costs), {'romacs-vm', 'romacs-vm-gui'})
+        self.assertIn(self.EXACT, costs['romacs-vm'])
+        self.assertIn('scaling::batch_probes_scale_within_their_budgets', costs['romacs-vm-gui'])
 
-    def test_a_broken_structural_rule_fails_the_stage(self):
-        (status, _, _), _ = self.run_with(4)
-        self.assertEqual(status, 'FAIL')
+    def test_the_rest_is_incomplete_and_names_the_command_that_runs_it(self):
+        # romacs#385: never a pass, never "none needed"; exit 2 and the gate's command.
+        stage, _ = self.run_stage(answer(everything=True), incremental='0')
+        lines, code = check.report([('tests', *stage)])
+        self.assertEqual(code, 2)
+        self.assertIn('tests: SKIP the change reaches everything (Cargo.lock)', lines[0])
+        self.assertNotIn('none needed', '\n'.join(lines))
+        self.assertEqual(lines[1:], ['  fix: run `python3 tools/gate full` for the whole suite here',
+                                     'dev-check: INCOMPLETE (tests)'])
+
+    def test_a_failure_in_either_run_prevents_delegation(self):
+        for failing in ('1', '0'):
+            def fail_one(cmd, env, stdout, failing=failing):
+                if env['CARGO_INCREMENTAL'] == failing:
+                    return self.fail_runs(cmd, env, stdout)
+                return self.pass_run(stdout)
+
+            with self.subTest(incremental=failing):
+                stage, _ = self.run_stage(answer(everything=True), fail_one)
+                lines, code = check.report([('tests', *stage)])
+                self.assertEqual((lines[-1], code), ('dev-check: FAIL (tests)', 1))
+                self.assertNotIn('tools/gate full', '\n'.join(lines))
+
+
+class Threads(unittest.TestCase):
+    def test_a_count_below_one_or_not_a_whole_number_is_refused_before_any_work(self):
+        with tempfile.TemporaryDirectory() as home:
+            for value, said in (('0', 'must be positive: 0'), ('-1', 'must be positive: -1'),
+                                ('x', "invalid positive value: 'x'"), ('1.5', "invalid positive value: '1.5'")):
+                with self.subTest(value=value):
+                    result = subprocess.run([sys.executable, '-IB', check.__file__, '--quick', '--threads', value],
+                                            cwd=home, env={'HOME': home, 'PATH': '/nowhere'}, text=True, capture_output=True)
+                    self.assertEqual((result.returncode, result.stdout), (2, ''))
+                    self.assertIn(f'argument --threads: {said}', result.stderr)
+
+    def test_the_count_reaches_the_stages_and_defaults_to_eight(self):
+        names = ['crates/romacs-vm/src/gc.rs']
+        stage = lambda *args, **kwargs: ('ok', 'stub', [])
+        for argv, threads in (([], 8), (['--threads', '1'], 1), (['--threads', '3'], 3)):
+            with self.subTest(argv=argv), patch.object(check, 'gate'), patch('builtins.print'), \
+                 patch.object(check.git_changes, 'trunk', return_value='beta'), \
+                 patch.object(check.git_changes, 'changed', return_value=names), \
+                 patch.object(check, 'quick', return_value=0) as quick, \
+                 patch.multiple(check, forecast=stage, generated=stage, agents=stage, gaps=stage, gate_git_roots=stage,
+                                functions=stage, epoch=stage, lint=stage, loaddefs=stage), \
+                 patch.object(check.impact, 'python_files', return_value=[]), \
+                 patch.object(check, 'tests', return_value=('ok', 'stub', [])) as tests:
+                with patch.object(sys, 'argv', ['dev-check', '--quick', *argv]):
+                    self.assertEqual(check.main(), 0)
+                with patch.object(sys, 'argv', ['dev-check', *argv]):
+                    self.assertEqual(check.main(), 0)
+            quick.assert_called_once_with(check.ROOT, names, 'beta', None, threads)
+            tests.assert_called_once_with(check.ROOT, names, threads)
 
 
 if __name__ == '__main__':

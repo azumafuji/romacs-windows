@@ -8,10 +8,11 @@
 //! A body is encoded apart from the header, after the values and child
 //! functions it names, each once (`BodyRefs`), so an install leaves it
 //! pending (`PendingBody`) and decodes it when it is first called
-//! (`Vm::decode_pending`). Interned symbols are indices into the encoding's
+//! (`Functions::decode_pending`). Interned symbols are indices into the encoding's
 //! name table; an uninterned symbol is one of the encoding's own, made
 //! afresh at each install.
 use crate::compiled_lisp::codec::{Reader, Writer};
+use crate::functions::Functions;
 use crate::{Arc, CaptureBinding, CaptureLayout, CaptureSlot, Form, Function, HashMap, Name, Op, PendingBody, Result, Value, Vm, handle, prim};
 
 /// A reference to a value inside an encoding. What a `Node` indexes is the
@@ -220,7 +221,7 @@ pub(crate) fn write_form(refs: &mut impl CodeRefs, out: &mut Writer, form: &Form
         Form::Float(f) => { out.byte(1); out.u(f.to_bits()) }
         Form::Sym(s) => { out.byte(2); let i = refs.name(s); out.n(i) }
         Form::Generated(id) => {
-            let slot = *refs.vm().generated_symbols.get(id).ok_or("unknown generated symbol")?;
+            let slot = refs.vm().slots.generated_slot(*id).ok_or("unknown generated symbol")?;
             out.byte(3);
             let (Ref::Name(i) | Ref::Uninterned(i)) = refs.symbol(slot)? else { return Err("a generated symbol".into()) };
             out.n(i);
@@ -272,71 +273,55 @@ fn local_symbol(refs: &mut impl CodeRefs, slot: usize, deps: &mut Deps) -> Resul
     })
 }
 
-fn write_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, consts: &mut Vec<Value>, deps: &mut Deps) -> Result<()> {
-    let n = |out: &mut Writer, xs: &[usize]| xs.iter().for_each(|&x| out.n(x));
-    match op {
-        Op::Const(d, v) => {
-            out.byte(0);
-            n(out, &[d]);
-            let r = refs.constant(consts, v)?;
-            write_local(out, deps, r);
-        }
-        Op::Closure(d, id, site) => {
-            out.byte(11);
-            let f = refs.function(id)?;
-            n(out, &[d, deps.child(f), site]);
-        }
-        Op::Direct(d, s, start, k) => {
-            out.byte(16);
-            let s = local_symbol(refs, s, deps)?;
-            n(out, &[d, s, start, k]);
-        }
-        Op::Condition(d, v, t) => {
-            out.byte(20);
-            n(out, &[d]);
-            let r = refs.constant(consts, v)?;
-            write_local(out, deps, r);
-            n(out, &[t]);
-        }
-        op => write_plain_op(refs, out, op, deps)?,
+/// An opcode and its unsigned operands in the body format.
+fn instruction(out: &mut Writer, tag: u8, operands: &[usize]) {
+    out.byte(tag);
+    for &operand in operands {
+        out.n(operand);
     }
-    Ok(())
 }
 
-/// An op that names no value, function or cache: registers, jump targets
-/// and symbols.
-fn write_plain_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, deps: &mut Deps) -> Result<()> {
-    let n = |out: &mut Writer, xs: &[usize]| xs.iter().for_each(|&x| out.n(x));
-    let mut s = |slot: usize| local_symbol(refs, slot, deps);
+fn write_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, consts: &mut Vec<Value>, deps: &mut Deps) -> Result<()> {
+    let mut symbol = |slot| local_symbol(refs, slot, deps);
     match op {
-        Op::Move(a, b) => { out.byte(1); n(out, &[a, b]) }
-        Op::Cell(a) => { out.byte(2); n(out, &[a]) }
-        Op::ReadCell(a, b) => { out.byte(3); n(out, &[a, b]) }
-        Op::WriteCell(a, b) => { out.byte(4); n(out, &[a, b]) }
-        Op::Global(d, x) => { out.byte(5); n(out, &[d, s(x)?]) }
-        Op::SetGlobal(x, r) => { out.byte(6); n(out, &[s(x)?, r]) }
-        Op::Bind(x, r) => { out.byte(7); n(out, &[s(x)?, r]) }
-        Op::Unbind(k) => { out.byte(8); n(out, &[k]) }
-        Op::BindLate(x, r) => { out.byte(25); n(out, &[s(x)?, r]) }
-        Op::UnbindLate(r) => { out.byte(26); n(out, &[r]) }
-        Op::ReadLate(d, c, x) => { out.byte(27); n(out, &[d, c, s(x)?]) }
-        Op::WriteLate(c, x, y) => { out.byte(28); n(out, &[c, x, s(y)?]) }
-        Op::LateForwarded(d, c) => { out.byte(29); n(out, &[d, c]) }
-        Op::Jump(t) => { out.byte(9); n(out, &[t]) }
-        Op::Unless(r, t) => { out.byte(10); n(out, &[r, t]) }
-        Op::Define(x, r) => { out.byte(12); n(out, &[s(x)?, r]) }
-        Op::DefineMacro(x, r) => { out.byte(13); n(out, &[s(x)?, r]) }
-        Op::Call(d, x, start, k) => { out.byte(15); n(out, &[d, x, start, k]) }
-        Op::MapCall(d, x, start, t) => { out.byte(30); n(out, &[d, x, start, t]) }
-        Op::MapNext(start, t) => { out.byte(31); n(out, &[start, t]) }
-        Op::Sealed(d, x, start, k) => { out.byte(17); n(out, &[d, s(x)?, start, k]) }
-        Op::Return(r) => { out.byte(18); n(out, &[r]) }
-        Op::Catch(d, x, t) => { out.byte(19); n(out, &[d, x, t]) }
-        Op::PopHandlers(k) => { out.byte(21); n(out, &[k]) }
-        Op::Protect(d, c, e) => { out.byte(22); n(out, &[d, c, e]) }
-        Op::LeaveProtect(r) => { out.byte(23); n(out, &[r]) }
+        Op::Const(dst, value) => {
+            instruction(out, 0, &[dst]);
+            write_local(out, deps, refs.constant(consts, value)?);
+        }
+        Op::Move(dst, src) => instruction(out, 1, &[dst, src]),
+        Op::Cell(reg) => instruction(out, 2, &[reg]),
+        Op::ReadCell(dst, cell) => instruction(out, 3, &[dst, cell]),
+        Op::WriteCell(cell, src) => instruction(out, 4, &[cell, src]),
+        Op::Global(dst, slot) => instruction(out, 5, &[dst, symbol(slot)?]),
+        Op::SetGlobal(slot, src) => instruction(out, 6, &[symbol(slot)?, src]),
+        Op::Bind(slot, src) => instruction(out, 7, &[symbol(slot)?, src]),
+        Op::Unbind(count) => instruction(out, 8, &[count]),
+        Op::Jump(target) => instruction(out, 9, &[target]),
+        Op::Unless(reg, target) => instruction(out, 10, &[reg, target]),
+        Op::Closure(dst, id, site) => instruction(out, 11, &[dst, deps.child(refs.function(id)?), site]),
+        Op::Define(slot, src) => instruction(out, 12, &[symbol(slot)?, src]),
+        Op::DefineMacro(slot, src) => instruction(out, 13, &[symbol(slot)?, src]),
+        Op::Call(dst, fun, start, count) => instruction(out, 15, &[dst, fun, start, count]),
+        Op::Direct(dst, slot, start, count) => instruction(out, 16, &[dst, symbol(slot)?, start, count]),
+        Op::Sealed(dst, slot, start, count) => instruction(out, 17, &[dst, symbol(slot)?, start, count]),
+        Op::Return(reg) => instruction(out, 18, &[reg]),
+        Op::Catch(dst, tag, target) => instruction(out, 19, &[dst, tag, target]),
+        Op::Condition(dst, value, target) => {
+            instruction(out, 20, &[dst]);
+            write_local(out, deps, refs.constant(consts, value)?);
+            out.n(target);
+        }
+        Op::PopHandlers(count) => instruction(out, 21, &[count]),
+        Op::Protect(dst, cleanup, end) => instruction(out, 22, &[dst, cleanup, end]),
+        Op::LeaveProtect(reg) => instruction(out, 23, &[reg]),
         Op::ResumeExit => out.byte(24),
-        Op::Const(..) | Op::Closure(..) | Op::Direct(..) | Op::Condition(..) => unreachable!("write_op encodes it"),
+        Op::BindLate(slot, src) => instruction(out, 25, &[symbol(slot)?, src]),
+        Op::UnbindLate(reg) => instruction(out, 26, &[reg]),
+        Op::ReadLate(dst, cell, slot) => instruction(out, 27, &[dst, cell, symbol(slot)?]),
+        Op::WriteLate(cell, src, slot) => instruction(out, 28, &[cell, src, symbol(slot)?]),
+        Op::LateForwarded(dst, cell) => instruction(out, 29, &[dst, cell]),
+        Op::MapCall(dst, fun, start, target) => instruction(out, 30, &[dst, fun, start, target]),
+        Op::MapNext(start, target) => instruction(out, 31, &[start, target]),
     }
     Ok(())
 }
@@ -426,10 +411,11 @@ pub(crate) fn read_header(r: &mut Reader, symbols: Symbols, vm: &Vm, objects: &m
         1 => Some(read_forms(r, symbols, vm, objects)?),
         _ => return Err("bad parameter list".into()),
     };
-    let environment = read_environment(r, captures, symbols, vm)?;
+    let environment = symbols.read_environment(r, captures, &vm.symbol_names, &vm.slots)?;
     let key = read_key(r)?;
     Ok(Function { capture_mutations: vec![], code: vec![], regs, captures, arity, required, rest,
-                  sites: vec![], lazy: None, dynamic, environment, params, pending: None, key, macros: Box::default() })
+                  sites: vec![], source: None, late: Box::default(), current: None, lazy: None, dynamic, environment, params, pending: None, key, macros: Box::default(),
+                  artifact: false })
 }
 
 /// A counted list of forms at R (`write_form`), objects as `read_form`
@@ -451,53 +437,55 @@ fn read_key(r: &mut Reader) -> Result<Option<u128>> {
     }
 }
 
-fn read_environment(r: &mut Reader, captures: usize, symbols: Symbols, vm: &Vm) -> Result<Option<CaptureLayout>> {
-    match r.byte()? {
-        0 => return Ok(None),
-        1 => (),
-        _ => return Err("bad capture layout".into()),
+impl Symbols<'_> {
+    pub(crate) fn source(self, index: usize, names: &[String]) -> Option<String> {
+        self.names.get(index).map(|&slot| names[slot].clone())
     }
-    let bare_context = r.byte()? != 0;
-    let special_count = r.count()?;
-    let specials = read_specials(r, special_count, symbols)?;
-    if r.count()? != captures {
-        return Err("capture layout does not match the body".into());
-    }
-    let slots = (0..captures).map(|_| read_capture_slot(r, captures, symbols, vm)).collect::<Result<Vec<_>>>()?;
-    Ok(Some(CaptureLayout { slots, specials, bare_context }))
-}
 
-fn read_capture_slot(r: &mut Reader, captures: usize, symbols: Symbols, vm: &Vm) -> Result<CaptureSlot> {
-    let binding = match r.byte()? {
-        0 => CaptureBinding::Lexical,
-        1 => CaptureBinding::Late { shadow: None },
-        2 => {
-            let index = r.n()?;
-            if index >= captures {
-                return Err("invalid late capture shadow".into());
+    pub(crate) fn generated(self, index: usize, slots: &crate::slots::Slots) -> Option<crate::GeneratedName> {
+        self.uninterned.get(index).and_then(|&slot| slots.identity(slot))
+    }
+
+    fn read_environment(self, r: &mut Reader, captures: usize, names: &[String], slots: &crate::slots::Slots) -> Result<Option<CaptureLayout>> {
+        match r.byte()? {
+            0 => return Ok(None),
+            1 => (),
+            _ => return Err("bad capture layout".into()),
+        }
+        let bare_context = r.byte()? != 0;
+        let special_count = r.count()?;
+        let specials = read_specials(r, special_count, self)?;
+        if r.count()? != captures {
+            return Err("capture layout does not match the body".into());
+        }
+        let slots = (0..captures).map(|_| self.read_capture_slot(r, captures, names, slots)).collect::<Result<Vec<_>>>()?;
+        Ok(Some(CaptureLayout { slots, specials, bare_context }))
+    }
+
+    fn read_capture_slot(self, r: &mut Reader, captures: usize, names: &[String], slots: &crate::slots::Slots) -> Result<CaptureSlot> {
+        let binding = match r.byte()? {
+            0 => CaptureBinding::Lexical,
+            1 => CaptureBinding::Late { shadow: None },
+            2 => {
+                let index = r.n()?;
+                if index >= captures {
+                    return Err("invalid late capture shadow".into());
+                }
+                CaptureBinding::Late { shadow: Some(index) }
             }
-            CaptureBinding::Late { shadow: Some(index) }
-        }
-        _ => return Err("invalid capture binding".into()),
-    };
-    let tag = r.byte()?;
-    let name = if tag == 0 { None } else { Some(read_name(r, tag, symbols, vm)?) };
-    Ok(CaptureSlot { name, binding })
-}
+            _ => return Err("invalid capture binding".into()),
+        };
+        let tag = r.byte()?;
+        let name = if tag == 0 { None } else { Some(self.read_name(r, tag, names, slots)?) };
+        Ok(CaptureSlot { name, binding })
+    }
 
-pub(crate) fn read_name(r: &mut Reader, tag: u8, symbols: Symbols, vm: &Vm) -> Result<Name> {
-    let bad = || "compiled Lisp artifact: bad symbol";
-    match tag {
-        2 => {
-            let slot = *symbols.names.get(r.n()?).ok_or_else(bad)?;
-            Ok(Name::Source(vm.symbol_names[slot].clone()))
-        }
-        3 => {
-            let slot = *symbols.uninterned.get(r.n()?).ok_or_else(bad)?;
-            let id = vm.generated_slots.get(&slot).ok_or_else(bad)?;
-            Ok(Name::Generated(*id))
-        }
-        _ => Err(bad().into()),
+    fn read_name(self, r: &mut Reader, tag: u8, names: &[String], slots: &crate::slots::Slots) -> Result<Name> {
+        match tag {
+            2 => self.source(r.n()?, names).map(Name::Source),
+            3 => self.generated(r.n()?, slots).map(Name::Generated),
+            _ => None,
+        }.ok_or_else(|| "compiled Lisp artifact: bad symbol".into())
     }
 }
 
@@ -508,7 +496,7 @@ fn read_form(r: &mut Reader, symbols: Symbols, vm: &Vm, objects: &mut Vec<Ref>) 
     Ok(match r.byte()? {
         0 => Form::Int(r.i()?),
         1 => Form::Float(f64::from_bits(r.u()?)),
-        tag @ (2 | 3) => match read_name(r, tag, symbols, vm)? {
+        tag @ (2 | 3) => match symbols.read_name(r, tag, &vm.symbol_names, &vm.slots)? {
             Name::Source(name) => Form::Sym(name),
             Name::Generated(id) => Form::Generated(id),
         },
@@ -575,7 +563,9 @@ pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
     vm: &mut Vm, functions: Vec<Function>, refs: Vec<Option<BodyRefs>>, bytes: &Arc<Vec<u8>>,
     names: &Arc<Vec<usize>>, place: impl FnOnce(&mut Vm, &[usize]) -> Result<F>,
 ) -> Result<(Vec<usize>, F)> {
-    let ids = vm.reserve_request_artifact(functions);
+    let ids: Vec<_> = functions.into_iter()
+        .map(|f| vm.request_code.install_request(&mut vm.functions, f))
+        .collect();
     let resolve = place(vm, &ids)?;
     let mut bodies = Vec::with_capacity(refs.len());
     for (l, &id) in refs.into_iter().zip(&ids) {
@@ -601,66 +591,44 @@ pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
     Ok((ids, resolve))
 }
 
-impl Vm {
-    /// The function ID with its pending body decoded (`PendingBody`): its
-    /// code and closure sites, each operand checked as an install's are.
-    pub(crate) fn decode_pending(&self, id: usize) -> Result<Function> {
-        let f = self.functions.get(id).ok_or("invalid function")?;
-        let p = f.pending.as_deref().ok_or("function is not pending")?;
-        let mut r = Reader::new(&p.bytes[p.body.clone()]);
-        let n = r.count()?;
-        let mut sites = Vec::with_capacity(n);
-        for _ in 0..n {
-            let k = r.count()?;
-            sites.push((0..k).map(|_| r.n()).collect::<Result<Vec<_>>>()?);
+impl Functions {
+    /// Decode F's pending body without installing it. Check its
+    /// operands against this function table and the receiver's slot count.
+    pub(crate) fn decode_pending(&self, f: &Function, slots: usize) -> Result<Function> {
+        let pending = f.pending.as_deref().ok_or("function is not pending")?;
+        let mut reader = Reader::new(&pending.bytes[pending.body.clone()]);
+        let count = reader.count()?;
+        let mut sites = Vec::with_capacity(count);
+        for _ in 0..count {
+            let registers = reader.count()?;
+            sites.push((0..registers).map(|_| reader.n()).collect::<Result<Vec<_>>>()?);
         }
-        let n = r.count()?;
-        let capture_mutations = (0..n).map(|_| Ok(r.byte()? != 0)).collect::<Result<Vec<_>>>()?;
-        let n = r.count()?;
-        let mut code = Vec::with_capacity(n);
-        for _ in 0..n {
-            code.push(read_op(&mut r, p)?);
+        let capture_mutations = (0..reader.count()?).map(|_| Ok(reader.byte()? != 0)).collect::<Result<Vec<_>>>()?;
+        let count = reader.count()?;
+        let mut code = Vec::with_capacity(count);
+        for _ in 0..count {
+            code.push(read_op(&mut reader, pending)?);
         }
-        if !r.done() {
+        if !reader.done() {
             return Err(bad("body"));
         }
-        let decoded = Function { capture_mutations, code, regs: f.regs, captures: f.captures, arity: f.arity,
-                                 required: f.required, rest: f.rest, sites, lazy: None, dynamic: f.dynamic,
-                                 environment: f.environment.clone(), params: f.params.clone(), pending: None, key: f.key, macros: f.macros.clone() };
-        validate_body(&decoded, |child| self.functions.get(child).map(|f| f.captures), self.slots.len())?;
+        let decoded = Function {
+            capture_mutations, code, sites, regs: f.regs, captures: f.captures, arity: f.arity,
+            required: f.required, rest: f.rest, dynamic: f.dynamic, environment: f.environment.clone(),
+            params: f.params.clone(), key: f.key, macros: f.macros.clone(), artifact: f.artifact,
+            source: None, late: Box::default(), current: None, lazy: None, pending: None,
+        };
+        validate_body(&decoded, |child| self.get(child).map(|f| f.captures), slots)?;
         Ok(decoded)
     }
-    /// Decode function ID's body if it is still pending in a compiled-Lisp
-    /// artifact (`decode_pending`).
-    pub(super) fn materialize_pending_function(&mut self, id: usize) -> Result<()> {
-        let f = self.functions.get(id).ok_or("invalid function")?;
+    /// Install function ID's body only after it has decoded and validated.
+    pub(super) fn materialize_pending(&mut self, id: usize, slots: usize) -> Result<()> {
+        let f = self.get(id).ok_or("invalid function")?;
         if f.pending.is_some() {
-            let decoded = self.function_code(id)?;
-            self.functions.set(id, decoded);
+            let decoded = self.decode_pending(f, slots)?;
+            self.set(id, Arc::new(decoded));
         }
         Ok(())
-    }
-    /// The bytes function ID's body is held in until `function_code`
-    /// decodes it: a pending body's; none for a body held decoded.
-    pub(crate) fn function_held_bytes(&self, id: usize) -> usize {
-        self.functions
-            .get(id)
-            .and_then(|f| f.pending.as_deref())
-            .map_or(0, |p| p.body.len())
-    }
-    /// Function ID's eager code without installing it: its own, or its
-    /// pending body decoded. The function table is left as it was, so
-    /// whoever reads the code (a seed's encoding, O7m §2.1) leaves the
-    /// function's representation as it found it. A lazy body has no code yet.
-    pub(crate) fn function_code(&self, id: usize) -> Result<Arc<Function>> {
-        let f = self.functions.get(id).ok_or("invalid function")?;
-        if f.pending.is_some() {
-            Ok(Arc::new(self.decode_pending(id)?))
-        } else if f.lazy.is_some() {
-            Err("a lazily held function body".into())
-        } else {
-            Ok(Arc::clone(f))
-        }
     }
 }
 
@@ -749,7 +717,7 @@ pub(crate) fn resolve_primitive(bits: u64) -> Result<Value> {
 /// Bounds of every operand of a decoded body F, so only valid IR reaches
 /// threaded lowering. CAPTURES gives a child function's capture count; SLOTS
 /// bounds symbols.
-pub(crate) fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usize>, slots: usize) -> Result<()> {
+fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usize>, slots: usize) -> Result<()> {
     if !matches!(f.code.last(), Some(Op::Return(_) | Op::Jump(_))) {
         return Err(bad("function body"));
     }
@@ -762,33 +730,27 @@ pub(crate) fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usi
 }
 
 fn operands_valid(f: &Function, op: Op, captures: &impl Fn(usize) -> Option<usize>, slots: usize) -> bool {
-    let r = |r: usize| r < f.regs;
-    let s = |s: usize| s < slots;
-    let jump = |t: usize| t < f.code.len();
+    let reg = |index: usize| index < f.regs;
+    let jump = |target: usize| target < f.code.len();
     let window = |start: usize, n: usize| n <= 4096 && start.checked_add(n).is_some_and(|end| end <= f.regs);
     match op {
-        Op::Const(d, _) | Op::Cell(d) | Op::Return(d) | Op::LeaveProtect(d) => r(d),
-        Op::Move(d, x) | Op::ReadCell(d, x) | Op::WriteCell(d, x) => r(d) && r(x),
-        Op::ReadLate(d, x, slot) | Op::WriteLate(d, x, slot) => r(d) && r(x) && s(slot),
-        Op::BindLate(slot, d) => s(slot) && r(d),
-        Op::UnbindLate(d) => r(d),
-        Op::LateForwarded(d, x) => r(d) && r(x),
-        Op::Global(d, x) => r(d) && s(x),
-        Op::SetGlobal(x, d) | Op::Bind(x, d) | Op::Define(x, d) | Op::DefineMacro(x, d) => s(x) && r(d),
+        Op::Const(dst, _) | Op::Cell(dst) | Op::Return(dst) | Op::LeaveProtect(dst) | Op::UnbindLate(dst) => reg(dst),
+        Op::Move(dst, src) | Op::ReadCell(dst, src) | Op::WriteCell(dst, src) | Op::LateForwarded(dst, src) => reg(dst) && reg(src),
+        Op::ReadLate(dst, src, slot) | Op::WriteLate(dst, src, slot) => reg(dst) && reg(src) && slot < slots,
+        Op::Global(dst, slot) | Op::SetGlobal(slot, dst) | Op::Bind(slot, dst) | Op::BindLate(slot, dst)
+        | Op::Define(slot, dst) | Op::DefineMacro(slot, dst) => slot < slots && reg(dst),
         Op::Unbind(n) | Op::PopHandlers(n) => n <= f.code.len(),
-        Op::Protect(d, cleanup, end) => r(d) && jump(cleanup) && jump(end),
+        Op::Protect(dst, cleanup, end) => reg(dst) && jump(cleanup) && jump(end),
         Op::ResumeExit => true,
-        Op::Jump(t) => jump(t),
-        Op::Unless(d, t) => r(d) && jump(t),
-        Op::Catch(d, x, t) => r(d) && r(x) && jump(t),
-        Op::Condition(d, _, t) => r(d) && jump(t),
-        Op::Closure(d, id, site) => r(d) && f.sites.get(site).is_some_and(|regs| {
-            captures(id) == Some(regs.len()) && regs.iter().all(|x| r(*x))
+        Op::Jump(target) => jump(target),
+        Op::Unless(dst, target) | Op::Condition(dst, _, target) => reg(dst) && jump(target),
+        Op::Catch(dst, tag, target) => reg(dst) && reg(tag) && jump(target),
+        Op::Closure(dst, id, site) => reg(dst) && f.sites.get(site).is_some_and(|regs| {
+            captures(id) == Some(regs.len()) && regs.iter().copied().all(reg)
         }),
-        Op::Call(d, x, start, n) => r(d) && r(x) && window(start, n),
-        Op::MapCall(d, x, start, t) => r(d) && r(x) && window(start, 3) && jump(t),
-        Op::MapNext(start, t) => window(start, 3) && jump(t),
-        Op::Direct(d, x, start, n) => r(d) && s(x) && window(start, n),
-        Op::Sealed(d, x, start, n) => r(d) && s(x) && window(start, n),
+        Op::Call(dst, fun, start, n) => reg(dst) && reg(fun) && window(start, n),
+        Op::MapCall(dst, fun, start, target) => reg(dst) && reg(fun) && window(start, 3) && jump(target),
+        Op::MapNext(start, target) => window(start, 3) && jump(target),
+        Op::Direct(dst, slot, start, n) | Op::Sealed(dst, slot, start, n) => reg(dst) && slot < slots && window(start, n),
     }
 }

@@ -15,9 +15,12 @@
 //! - [`handle`]: names for what the long-lived side holds. Allocated
 //!   counting up, never reused; meaningful within one [`hello::Hello::epoch`].
 //! - [`region`]: large payloads by shared memory. The writer makes one
-//!   sealed memfd, passes it once, and names payloads by offset and length;
-//!   the reader copies a payload out and acknowledges it, which frees it.
+//!   sealed memfd (on macOS a shared memory object), passes it once, and
+//!   names payloads by offset and length; the reader copies a payload out
+//!   and acknowledges it, which frees it.
 //! - [`channel`]: records over a unix socket, with descriptors beside them.
+//! - [`surface`]: the `surface-frames` class, pictures a peer paints for a
+//!   Romacs surface.
 //!
 //! The last two need descriptors and sealed memory, and are there on Unix
 //! alone until Windows has a transport of its own. [`span`], what a record
@@ -41,6 +44,9 @@ pub mod record;
 #[cfg(unix)]
 pub mod region;
 pub mod span;
+pub mod surface;
+#[cfg(unix)]
+mod sys;
 
 pub use flat::{Reader, Writer};
 pub use handle::{Handle, HandleAllocator};

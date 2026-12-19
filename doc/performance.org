@@ -95,6 +95,190 @@ laziness, then parallelism. In practice:
   never edits a live buffer; it hands the main VM something ready to
   insert.
 
+* Working across frames
+
+Each visible top-level frame has a native window.  All frames use the
+same Lisp variables, functions, buffers and command loop.  For example,
+show a buffer in another window and keep the original frame selected:
+
+#+begin_src emacs-lisp
+(let ((buffer (current-buffer))
+      (peer (make-frame)))
+  (set-window-buffer (frame-selected-window peer) buffer)
+  peer)
+#+end_src
+
+An edit changes the buffer once.  Both views can show the change, each
+with its own size, scale and faces.  A child frame belongs to the window
+of its top-level parent.  Use =display-monitor-attributes-list= to find
+the frames on each output.  The call returns the latest report and asks
+for a refresh.  A frame awaiting its first location appears on the first
+output.  Reported geometry uses the full output as the work area.  It
+can be approximate on rotated displays and on fractionally scaled
+Wayland outputs without windows.
+
+Keep the buffer or frame you intend to update across a wait.  Check
+=buffer-live-p= or =frame-live-p= on return.  The user can close a
+window or use the same buffer in a different one while the command
+waits.  Use =with-current-buffer= for the update and let the user
+decide which window has focus.
+
+A write claim follows the buffer across all views.  During a wait
+such as =call-process= that does not read other processes, ordinary
+background delivery to that buffer through the default process filter
+waits too.  Bytes stay in the pipe, so a producer can block when it
+fills.  The output drains before its exit sentinel runs.  An explicit
+wait for that process can still read it.
+
+* Process filters and sentinels
+
+Between commands the host runs process output in its own turn.  If a
+filter waits in =call-process=, the editor can run keys, timers and
+other processes.  Background reads leave later bytes in that process's
+pipe and postpone its exit sentinel until the filter returns.  Keep
+filters reentrant.  An explicit read or a send needing pipe space can
+still dispatch output.
+
+A command waiting in =accept-process-output= can run its own filter.
+The background pass leaves it the channels it polled, so a filter can
+throw to the command's =catch=.  This does not reserve processes created
+later or assign all output to one of several unnamed waiters.
+
+A background callback claims free buffers it edits until its turn
+ends.  A filter inside a command's wait adds no claims to that command.
+A custom filter can write anywhere, including a buffer held by the
+command that needs its reply.  Queueing the reply behind that command
+could deadlock.  Such writes still go through.  The =process-turn=
+entry of =(romacs-turn-claim-throughs)= counts these conflicts during
+background callbacks.  Prepare an update before editing and use markers
+for positions that must survive a wait.
+
+* Commands that finish during a prompt
+
+If one command waits for a process and a second opens the minibuffer,
+the first can finish while the prompt is still open.  Its edits can
+appear in another frame before the next key.  The outer minibuffer
+allows this between key sequences, with no pending input.  A partial
+key sequence, a nested prompt or a saved window configuration can
+delay resumption.
+
+The prompt keeps the keyboard.  A command resumed in the meantime can
+inspect =active-minibuffer-window= and =minibuffer-depth=.  If it asks
+for a second prompt or tries to read a key from the keyboard without
+a timeout, it gets an error.  A timed keyboard read waits out its
+timeout.  Collect interactive arguments before starting work that
+can wait, and check that the destination still exists on return.
+
+Command history follows input order.  If a process finishes between
+=yank= and =yank-pop=, its command does not replace =yank= as
+=last-command=.  A later command's =pre-command-hook= can run before
+the waiting command's =post-command-hook=.  Keep any state those
+hooks share specific to the command or its buffer.
+
+* Evaluating a computation
+
+Interactive =eval-expression= can run a long numeric loop on a worker.
+Try evaluating this form, then open a file from the same window while
+the evaluation continues.
+
+#+begin_src emacs-lisp
+(let ((n 0))
+  (dotimes (i 1200000000) (setq n (1+ n)))
+  n)
+#+end_src
+
+The result is 1200000000.  It enters =values= when the command finishes.
+The activity mark belongs to the original buffer.  Return there to
+interrupt the evaluation with =keyboard-quit=.  An evaluation that
+inserts a value stays local.
+
+A package can choose the same wait point explicitly.
+
+#+begin_src emacs-lisp
+(romacs-compute-eval
+ '(let ((i 0) (sum 0))
+    (while (< i 1000000)
+      (setq sum (+ sum i) i (1+ i)))
+    sum))
+#+end_src
+
+Pass a lexical form.  Finish shared updates before the call and recheck
+the current buffer and any mutable inputs before using the result.
+During a worker wait, other commands and timers may run.  Quitting the
+wait cancels the job.  Worker errors, including queue refusal and worker
+loss, propagate to the caller.  Recovery never runs the job again on the
+main VM.
+
+Romacs expands and compiles the form locally.  Only a whole request
+over immediate constants, private lexical variables, branches and
+selected built-in arithmetic and comparisons can leave the VM.  A short
+loop finishes locally.  A longer eligible request starts again on a
+worker using the already compiled code.  The discarded part cannot have
+changed shared state.  A global read, a special binding or a call to an
+ordinary Lisp function keeps the form local.  A loop inside a command
+that edits a buffer gets no automatic wait.  Ordinary =eval= keeps its
+usual behavior.  For larger jobs over actual buffer contents, use
+=isolate-spawn= with an immutable snapshot.
+
+* Writing a package that waits for work
+
+Keep the live buffer on the main VM.  For a large scan, take one
+snapshot, send it to a worker and check the result against the buffer
+you started with.  Here is a complete example for a package that caches
+the number of TODOs in the accessible part of a buffer.  The scan
+illustrates the handoff.  In practice, measure whether the work saved
+outweighs freezing the text and dispatching the job.  A package that
+also runs on GNU Emacs can test =(fboundp 'isolate-spawn)= and run the
+scan locally when workers are unavailable.
+
+#+begin_src emacs-lisp
+(defvar-local my-todo-count nil
+  "Number of literal TODO matches at the last successful scan.")
+
+(defun my-count-todos ()
+  "Scan the accessible text and return its TODO count, or nil if stale."
+  (let* ((source (current-buffer))
+         (snapshot (buffer-snapshot))
+         (job (isolate-spawn
+               '(lambda (text)
+                  (let ((case-fold-search nil) (start 0) (n 0))
+                    (while (string-match "TODO" text start)
+                      (setq start (match-end 0) n (1+ n)))
+                    n))
+               (snapshot-string snapshot))))
+    (unwind-protect
+        (let ((count (isolate-await job)))
+          (when (buffer-snapshot-current-p snapshot source)
+            (with-current-buffer source
+              (when (and (= (point-min) (snapshot-begin snapshot))
+                         (= (- (point-max) (point-min))
+                            (length (snapshot-string snapshot))))
+                (setq my-todo-count count)))))
+      (unless (isolate-future-done-p job)
+        (isolate-future-cancel job)))))
+#+end_src
+
+The quoted lambda gets all its input as an argument.  A worker can
+also run a named function from a library supplied with =:require=.
+A pooled worker started from a live image sees the definitions saved
+in that image.  Send any settings changed since then explicitly.
+Results arrive frozen.  Use an integer count directly.  Use =thaw=
+before mutating a returned list.
+
+The check rejects a dead buffer, changed text, a different major mode,
+an invalidated generation or a change to any recorded buffer-local
+setting (variables requested with =:locals=).  Narrowing can change
+without an edit, so the example checks the bounds too.  A scan that
+depends on text properties should capture them with =:properties t=
+and also compare =snapshot-tick= with
+=buffer-modified-tick=.  For a change outside those checks, call
+=buffer-snapshot-invalidate= when the package changes its settings.
+
+The cleanup cancels only this job if the wait exits early.  Worker
+errors propagate.  To impose a deadline, pass a timeout in seconds to
+=isolate-await= and handle =isolate-timeout= in the caller.  To see
+which turns are currently waiting, evaluate =(romacs-turn-waits)=.
+
 * Handing results to the main VM
 
 - *Usable first, complete later.* Fetch what the user sees first (the
@@ -117,6 +301,15 @@ laziness, then parallelism. In practice:
 
 * Keeping the main VM's own work bounded
 
+- *Yield between complete chunks.* A command that needs the live VM can
+  call =(romacs-yield)= after each bounded batch.  The host can handle
+  input and redisplay before the command resumes.  Other commands can
+  read shared state and change globals, so finish updates before yielding
+  and recheck assumptions on return.  The command keeps its buffer write
+  claims.  The call returns t on resumption or nil when it cannot park
+  (including batch evaluation, an active minibuffer, =save-window-excursion=
+  and =inhibit-quit=).  Keep making progress in either case.  For independent
+  CPU work, send a snapshot to a worker instead.
 - *Yield in the timer pass.* When input is pending, stop running ripe
   timers after a small budget (8 ms) and continue them in order on the
   next pass. A flood queued as one timer per item then waits behind a key
@@ -128,6 +321,49 @@ laziness, then parallelism. In practice:
   job silently. Let the worker drive its own loop, and give every
   request a deadline with a watchdog that re-requests once and then fails
   by name.
+
+* Waiting while a library loads
+
+When a command can park, it can do so inside a top-level form in
+=eval-buffer=, a source file, a Romacs-compiled library or an autoload.
+This also works in after-load hooks.  For example, loading =ffap= can
+run a compiler to find C++ headers.  While =call-process= waits, another
+command can edit an unrelated buffer.  When the process exits, the first
+command resumes inside the form with its own dynamic bindings.  Earlier
+forms do not run again.
+
+A parkable turn can wait both while loading a top-level macro's
+definition by autoload and while running its expander.  For example,
+a top-level =(eval-when-compile (require 'foo))= can wait for another
+command to finish loading =foo=.  The expander continues after the
+wait with its own bindings and error handlers.
+
+A nested evaluator cannot park.  This still affects expansion inside
+a function being compiled and expanders represented by literal
+=lambda= lists.  A blocking call there can stall the editor.  If a file or feature
+belongs to another turn, a caller that cannot park signals an error.
+
+- *Use =require= to depend on a library.* A parkable turn requiring
+  a feature held by another turn waits for the load to finish, even if
+  the library called =provide= early.  After a failed require the waiter
+  can try loading it.  A second explicit =load= in a parkable turn waits
+  its turn and then loads the file again.  Different paths to the same
+  canonical file share the claim.
+- *Publish complete definitions.* Other turns can read global variables,
+  call functions already defined and see an early =provide= with
+  =featurep=.  Put =provide= at the end of the file.  Use =unwind-protect=
+  to clean up resources on error or quit.  A failed =require= or autoload
+  can undo redefinitions and feature announcements.  A plain =load= has
+  no such rollback.  Writes to files persist in either case.
+- *Avoid circular dependencies.* Each resource has its own queue.
+  One wait graph spans files, features and buffers.  The youngest turn
+  in a cycle signals =buffer-lock-cycle=.  For a load wait the error
+  data names the file or feature.
+- *Inspect unfinished forms.* The internal debugging aid
+  =(romacs--loads-in-progress)= reports =(FILE LINE ORDINAL BYTE)= for
+  each active top-level file form, including suspended and compiled
+  forms, in entry order across turns.  The final form leaves this list
+  before after-load hooks run.
 
 * Starting workers and subprocesses
 

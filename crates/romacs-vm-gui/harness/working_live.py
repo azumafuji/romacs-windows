@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The working thread (lisp/ui/romacs-working.el) moves while the main VM
+"""The working thread (romacs-working.el) moves while the main VM
 is busy: the render thread draws its motion, no Lisp runs for it.
 
 A native session shows a running thread at the top of a buffer, then a

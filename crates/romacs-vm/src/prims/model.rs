@@ -1,17 +1,17 @@
 //! Native 3D models drawn by the GPU renderer (lisp/graphics/romacs-model.el,
 //! prim/leaf/model.rs) and pure Rust scene validation / camera visibility
-//! shared via `romacs_display_protocol::model`.
+//! shared via `romacs_model`.
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use romacs_display_protocol::model::obj::{
+use romacs_model::obj::{
     MAX_OBJ_FILE_BYTES, ObjError, ObjLimits, ObjMesh, ObjParser, READ_CHUNK,
 };
-use romacs_display_protocol::model::scene::{
+use romacs_model::scene::{
     BarycentricError, MAX_MODEL_TRIANGLES, MAX_MODEL_VERTICES, SceneError, barycentric,
     validate_mesh_triangles,
 };
-use romacs_display_protocol::model::validate::{
+use romacs_model::validate::{
     CameraRequest, MAX_MANIFEST_BYTES, OrderedJson, SceneBudget, SceneValidationError,
     ValidatedScene, format_revision_lisp, parse_manifest, validate_scene_geometry_cancellable,
 };
@@ -20,12 +20,12 @@ use sha2::{Digest, Sha256};
 
 use super::Value;
 use super::leaf_scalars::number;
-use super::orderless::{elements, list};
+use super::orderless::elements;
 use crate::prim::{Fault, Leaf};
 
 // Whether the open display has a live GPU renderer that can draw models.
 defsubr! { name = "romacs-model--available-p", gnu = "romacs:display", effect = Reads,
-fn romacs_model_available_p(cx) { Ok(cx.model_available()) }}
+fn romacs_model_available_p(cx) -> Value { cx.model_available() }}
 
 // Create a model of MESHES, each (FILE SHA256-OR-NIL), at VIEW (YAW PITCH
 // ZOOM) on BACKGROUND (R G B in 0..1), WIDTH x HEIGHT logical pixels: its
@@ -72,10 +72,6 @@ fn romacs_model_resize(cx, id: Value, req: Value, width: Value, height: Value) {
 // Request REQ: keep model ID's last picture and stop its interaction.
 defsubr! { name = "romacs-model--freeze", gnu = "romacs:display", effect = Global,
 fn romacs_model_freeze(cx, id: Value, req: Value) { cx.model_freeze(id, req) }}
-
-// Free surface ID now: t if it was live, nil if already freed or unknown.
-defsubr! { name = "romacs-surface-destroy", gnu = "romacs:display", effect = Global,
-fn romacs_surface_destroy(cx, id: Value) { cx.surface_destroy(id) }}
 
 // Validate scene JSON FILE and all referenced OBJ geometry in one pass.
 // Optional LICENSE and SOURCE override manifest provenance.  When TARGET,
@@ -130,8 +126,7 @@ fn romacs_model_obj_triangle(cx, file: Value; optional face: Value) {
         return Ok(count);
     }
     let idx = face
-        .integer_value()
-        .and_then(|n| usize::try_from(n).ok())
+        .index_value()
         .ok_or_else(|| user_error(cx, "Invalid face index"))?;
     let tri = mesh
         .triangles
@@ -142,7 +137,7 @@ fn romacs_model_obj_triangle(cx, file: Value; optional face: Value) {
         vec3_to_lisp(cx, mesh.vertices[tri[1] as usize]),
         vec3_to_lisp(cx, mesh.vertices[tri[2] as usize]),
     ];
-    Ok(list(cx, &corners))
+    Ok(cx.list(&corners))
 }}
 
 // Return clamped compensated barycentric weights (W0 W1 W2) of POINT
@@ -232,21 +227,6 @@ fn parse_camera_args(
     Ok(Some((target_id, v, bounds)))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex_encode(digest.as_slice())
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(char::from(HEX[usize::from(b >> 4)]));
-        out.push(char::from(HEX[usize::from(b & 0xf)]));
-    }
-    out
-}
-
 fn check_parent_not_symlink(path: &Path, err_msg: &str) -> Result<(), String> {
     let dir = path.parent().ok_or_else(|| err_msg.to_owned())?;
     let meta = crate::host::symlink_metadata(dir).map_err(|_| err_msg.to_owned())?;
@@ -295,7 +275,7 @@ fn read_manifest_bytes(path: &Path) -> Result<(Vec<u8>, String), String> {
         }
         bytes.extend_from_slice(&chunk[..n]);
     }
-    let digest = sha256_hex(&bytes);
+    let digest = crate::digest::sha256_hex(&bytes);
     Ok((bytes, digest))
 }
 
@@ -385,7 +365,7 @@ fn read_and_parse_obj(
         }
         other => ModelOpError::Invalid(other.to_string()),
     })?;
-    Ok((mesh, hex_encode(hasher.finalize().as_slice())))
+    Ok((mesh, crate::digest::hex(&hasher.finalize())))
 }
 
 fn validate_scene_file(
@@ -433,7 +413,7 @@ fn validate_scene_file(
             SceneValidationError::Cancelled => ModelOpError::Cancelled,
             SceneValidationError::Invalid(msg) => ModelOpError::Invalid(msg),
         })?;
-    let revision = sha256_hex(format_revision_lisp(&hashes).as_bytes());
+    let revision = crate::digest::sha256_hex(format_revision_lisp(&hashes).as_bytes());
     Ok((validated, revision))
 }
 
@@ -452,7 +432,7 @@ fn json_to_lisp(cx: &mut Leaf<'_>, value: &OrderedJson) -> Value {
         OrderedJson::String(s) => cx.string(s),
         OrderedJson::Array(arr) => {
             let items: Vec<Value> = arr.iter().map(|v| json_to_lisp(cx, v)).collect();
-            list(cx, &items)
+            cx.list(&items)
         }
         OrderedJson::Object(entries) => {
             let mut acc = Value::NIL;
@@ -469,14 +449,14 @@ fn json_to_lisp(cx: &mut Leaf<'_>, value: &OrderedJson) -> Value {
 
 fn vec3_to_lisp(cx: &mut Leaf<'_>, v: [f64; 3]) -> Value {
     let vals = [cx.float(v[0]), cx.float(v[1]), cx.float(v[2])];
-    list(cx, &vals)
+    cx.list(&vals)
 }
 
 fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &str) -> Value {
     let manifest = json_to_lisp(cx, &OrderedJson::Object(validated.manifest.clone()));
     let rev = cx.string(revision);
     let name_vals: Vec<Value> = validated.names.iter().map(|n| cx.string(n)).collect();
-    let names = list(cx, &name_vals);
+    let names = cx.list(&name_vals);
     let centre = vec3_to_lisp(cx, validated.centre);
     let radius = cx.float(validated.radius);
     let count_vals: Vec<Value> = validated
@@ -488,7 +468,7 @@ fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &s
             cx.cons(key, num)
         })
         .collect();
-    let counts = list(cx, &count_vals);
+    let counts = cx.list(&count_vals);
     let point_vals: Vec<Value> = validated
         .points
         .iter()
@@ -498,13 +478,13 @@ fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &s
             cx.cons(key, xyz)
         })
         .collect();
-    let points = list(cx, &point_vals);
+    let points = cx.list(&point_vals);
     let view_vals: Vec<Value> = validated
         .views
         .iter()
         .map(|&v| vec3_to_lisp(cx, v))
         .collect();
-    let views = list(cx, &view_vals);
+    let views = cx.list(&view_vals);
     let plist = [
         cx.intern(":manifest"), manifest,
         cx.intern(":revision"), rev,
@@ -515,7 +495,7 @@ fn validated_to_lisp(cx: &mut Leaf<'_>, validated: &ValidatedScene, revision: &s
         cx.intern(":points"), points,
         cx.intern(":views"), views,
     ];
-    list(cx, &plist)
+    cx.list(&plist)
 }
 
 #[cfg(test)]

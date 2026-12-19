@@ -1,6 +1,7 @@
 //! A buffer's spell checking through its primitives: languages set, a
 //! region checked, marks following edits, a word accepted, checking off.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 /// A dictionary in a directory of the test's own: `hello`, `world(s)`.
 fn dictionary(name: &str) -> (std::path::PathBuf, String) {
@@ -10,10 +11,6 @@ fn dictionary(name: &str) -> (std::path::PathBuf, String) {
     std::fs::write(dir.join("t.dic"), "2\nhello\nworld/S\n").expect("dic");
     let language = format!("(list (list \"t\" {:?} {:?} nil))", dir.join("t.aff").display().to_string(), dir.join("t.dic").display().to_string());
     (dir, language)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
 }
 
 #[test]

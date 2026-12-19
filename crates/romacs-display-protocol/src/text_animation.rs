@@ -4,9 +4,11 @@
 //! parameters (lisp/ui/romacs-animate.el) and changes it only when they
 //! change; the render thread keeps the clock, the motion time and the
 //! frames.
-use crate::face::Face;
+use crate::face::{Face, FrameFaceMap};
+use crate::font::{CharFontTable, ResolvedCharGlyph};
 use crate::frame_glyphs::{DisplaySlotId, FrameGlyph, FrameGlyphBuffer};
 use crate::types::{Color, FaceId};
+use rustc_hash::FxHashMap;
 
 mod motion;
 pub use motion::{BEACON_PERIOD, LOOP_CYCLE, MARK_PERIOD, SPIN_FLOOR, MarkSample, MarkStyle, MotionOverlay, SWEEP, beacon_pulse, clear_within, flash_alpha, sweep_head};
@@ -37,7 +39,7 @@ pub struct TextAnimation {
     pub fps: u32,
     /// Whether it moves; else it shows the frame it reached.
     pub moving: bool,
-    /// Motion is off (`romacs-animation' reduced or nil): it shows its
+    /// Motion is off (`romacs-animation` reduced or nil): it shows its
     /// still frame, not the frame it reached.
     pub still: bool,
     pub kind: TextAnimationKind,
@@ -46,7 +48,7 @@ pub struct TextAnimation {
 /// What draws the cells.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TextAnimationKind {
-    /// The Romacs mark and wordmark (romacs-logo) in cells CELL_ASPECT as
+    /// The Romacs mark and wordmark (romacs-logo) in cells `CELL_ASPECT` as
     /// wide as high, a sweep of light crossing them.  A new EPOCH starts
     /// the motion over.
     Logo {
@@ -54,8 +56,11 @@ pub enum TextAnimationKind {
         epoch: u64,
         colours: LogoColours,
     },
+    /// The launch screen starts at the landing's assembled pose. Its
+    /// fallback is the still logo already laid out by the startup host.
+    LaunchLogo { colours: LogoColours },
     /// A thread in one row whose motion says how a piece of work goes
-    /// (romacs_logo::working), BEATS its progress, in COLOUR.  A new EPOCH
+    /// (`romacs_logo::working`), BEATS its progress, in COLOUR.  A new EPOCH
     /// starts it over; a new WORK or more BEATS go on from where it was.
     Working {
         work: romacs_logo::working::Work,
@@ -87,15 +92,19 @@ pub enum TextAnimationKind {
 pub struct LogoColours {
     pub mark: [u8; 3],
     pub word: [u8; 3],
+    /// Accent for the luminous ribbons around the mark, when requested.
+    #[serde(default)]
+    pub ribbon: Option<[u8; 3]>,
 }
 
 impl Default for LogoColours {
     /// The stock theme's: its accent and the logo's own wordmark grey.
     fn default() -> Self {
-        let word = romacs_logo::WORDMARK_COLOUR;
+        let [_, r, g, b] = romacs_logo::WORDMARK_COLOUR.to_be_bytes();
         Self {
             mark: [0xd4, 0x8a, 0x20],
-            word: [(word >> 16) as u8, (word >> 8) as u8, word as u8],
+            ribbon: None,
+            word: [r, g, b],
         }
     }
 }
@@ -104,14 +113,16 @@ impl TextAnimationKind {
     /// Whether the display draws it as a page scene on a GPU: the logo
     /// alone; an overlaid kind is drawn over its block (`Self::overlaid`),
     /// a working thread as its cells.
+    #[must_use]
     pub fn scened(&self) -> bool {
-        matches!(self, Self::Logo { .. })
+        matches!(self, Self::Logo { .. } | Self::LaunchLogo { .. })
     }
 
     /// Its EPOCH: a new one starts its motion over.
     #[must_use]
     pub fn epoch(&self) -> u64 {
         match *self {
+            Self::LaunchLogo { .. } => 0,
             Self::Logo { epoch, .. } | Self::Working { epoch, .. } | Self::Mark { epoch, .. }
             | Self::RuleSweep { epoch, .. } | Self::Flash { epoch, .. } | Self::Beacon { epoch, .. } => epoch,
         }
@@ -121,9 +132,10 @@ impl TextAnimationKind {
 impl TextAnimation {
     /// This animation placed on the window's laid-out rows, ROWS their
     /// starts (bytes of its published text, in order), tops (pixels below
-    /// ORIGIN_Y, the text area's top in the frame) and heights, END the byte after
+    /// `ORIGIN_Y`, the text area's top in the frame) and heights, END the byte after
     /// its last shown character: its TOP and RISE the row ANCHOR is on.  None when the rows do not show it; itself when
     /// it has no anchor.
+    #[must_use]
     pub fn placed(&self, rows: &[(usize, f32, f32)], end: usize, origin_y: f32) -> Option<Self> {
         let Some(anchor) = self.anchor else { return Some(self.clone()) };
         if anchor >= end && Some(anchor) != rows.last().map(|r| r.0) { return None; }
@@ -135,14 +147,16 @@ impl TextAnimation {
 
     /// Whether NEXT continues this one's motion rather than restarting it:
     /// the same kind in the same epoch.
+    #[must_use]
     pub fn continues(&self, next: &Self) -> bool {
         std::mem::discriminant(&self.kind) == std::mem::discriminant(&next.kind) && self.kind.epoch() == next.kind.epoch()
     }
 
     /// The cells after MOVED seconds of motion, each a character and its
     /// colour (none for an empty cell).
+    #[must_use]
     pub fn cells(&self, moved: f64) -> Vec<romacs_logo::Cell> {
-        let rgb = |[r, g, b]: [u8; 3]| (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+        let rgb = |[r, g, b]: [u8; 3]| u32::from_be_bytes([0, r, g, b]);
         match self.kind {
             TextAnimationKind::Logo { cell_aspect, .. } => {
                 let view = romacs_logo::View {
@@ -150,16 +164,19 @@ impl TextAnimation {
                     rows: self.rows as usize,
                     cell_aspect,
                 };
-                if view.valid() {
-                    romacs_logo::frame(view, moved)
-                } else {
+                if !view.valid() {
                     vec![]
+                } else if self.still {
+                    romacs_logo::frame(view, 0.0)
+                } else {
+                    romacs_logo::landing::moving_frame(view, moved)
                 }
             }
             TextAnimationKind::Working { work, beats, colour, bead, .. } => {
                 romacs_logo::working::thread(self.cols as usize, work, beats, rgb(colour), rgb(bead), moved)
             }
-            // Drawn over the block, never as cells (`Self::overlay`).
+            // Drawn over the block, leaving its laid-out fallback intact.
+            TextAnimationKind::LaunchLogo { .. } |
             TextAnimationKind::Mark { .. } | TextAnimationKind::RuleSweep { .. }
             | TextAnimationKind::Flash { .. } | TextAnimationKind::Beacon { .. } => vec![],
         }
@@ -178,110 +195,94 @@ impl TextAnimation {
 /// placed from the window's first text row and column: those of its text
 /// glyphs, which the evaluator lays out for every cell of the block.
 pub fn paint(frame: &mut FrameGlyphBuffer, animation: &TextAnimation, cells: &[romacs_logo::Cell]) {
-    let (cols, rows) = (animation.cols as usize, animation.rows as usize);
-    if cols == 0 || cells.len() != cols * rows {
+    let cols = animation.cols as usize;
+    if cols == 0 || cols.checked_mul(animation.rows as usize) != Some(cells.len()) {
         return;
     }
-    let in_window = |glyph: &FrameGlyph| text_slot(glyph, animation);
-    let Some((first_row, first_col)) = origin(frame, animation) else {
-        return;
-    };
-    let block = |slot: &DisplaySlotId| cell_of(animation, (first_row, first_col), slot);
-    // Each cell's glyph, and one glyph per row to model missing cells on.
-    let mut at: Vec<Option<usize>> = vec![None; cells.len()];
-    let mut model: Vec<Option<usize>> = vec![None; rows];
-    for (i, glyph) in frame.glyphs.iter().enumerate() {
-        if let Some(slot_id) = in_window(glyph)
-            && let Some(cell) = block(&slot_id)
+    let Some(origin) = origin(frame, animation) else { return };
+    let mut at = vec![None; cells.len()];
+    let mut models = vec![None; animation.rows as usize];
+    for (index, glyph) in frame.glyphs().enumerate() {
+        if let Some(slot) = text_slot(&glyph, animation)
+            && let Some(cell) = cell_of(animation, origin, &slot)
         {
-            at[cell] = Some(i);
-            model[cell / cols].get_or_insert(i);
+            at[cell] = Some(index);
+            models[cell / cols].get_or_insert(glyph);
         }
     }
-    let Some(base) = model
-        .iter()
-        .flatten()
-        .next()
-        .and_then(|&i| face_of(&frame.glyphs[i]))
-    else {
-        return;
-    };
-    let Some(face) = frame.faces.get(&base).cloned() else {
-        return;
-    };
-    let mut next = frame
-        .faces
-        .keys()
-        .map(|id| id.get())
-        .max()
-        .unwrap_or(0)
-        .max(crate::face::FIRST_DYNAMIC_FACE_ID)
-        + 1;
-    let mut coloured: Vec<(u32, FaceId)> = vec![];
-    // Every character's font and glyph as the evaluator's frame resolved it.
-    let mut resolved: std::collections::HashMap<char, crate::font::ResolvedCharGlyph> =
-        std::collections::HashMap::new();
-    for glyphs in frame.char_fonts.values() {
-        for (&c, &glyph) in glyphs {
-            resolved.entry(c).or_insert(glyph);
-        }
-    }
-    let char_width = frame.char_width;
-    for (cell, &(ch, colour)) in cells.iter().enumerate() {
-        let index = match at[cell] {
-            Some(index) => index,
-            None => {
-                let Some(model) = model[cell / cols] else {
-                    continue;
-                };
-                let mut glyph = frame.glyphs[model].clone();
-                if let FrameGlyph::Char { x, slot_id, .. } = &mut glyph {
-                    let col = first_col + (cell % cols) as u16;
-                    *x += (f32::from(col) - f32::from(slot_id.col)) * char_width;
-                    slot_id.col = col;
-                }
-                frame.glyphs.push(glyph);
-                frame.glyphs.len() - 1
+
+    let Some(base) = models.iter().flatten().next().and_then(face_of) else { return };
+    let Some(mut palette) = Palette::new(&frame.faces, base) else { return };
+    let resolved = resolved_chars(&frame.char_fonts);
+    let mut painted = FxHashMap::default();
+    for (row, model) in models.iter().enumerate() {
+        let Some(model) = model else { continue };
+        // Restart at the window's first column each row. Excess columns
+        // have no slot and must never wrap back to column zero.
+        let start = row * cols;
+        for (col, cell) in (origin.1..=u16::MAX).zip(start..start + cols) {
+            let (ch, colour) = cells[cell];
+            let face = colour.map_or(base, |rgb| palette.foreground(&mut frame.faces, rgb));
+            if let Some(index) = at[cell] {
+                painted.insert(index, (ch, face));
+            } else {
+                fill_cell(frame, model.clone(), col, ch, face);
             }
-        };
-        let face_id = match colour {
-            None => base,
-            Some(rgb) => match coloured.iter().find(|(c, _)| *c == rgb) {
-                Some(&(_, id)) => id,
-                None => {
-                    let id = FaceId::new(next);
-                    next += 1;
-                    frame.faces.insert(
-                        id,
-                        Face {
-                            id,
-                            foreground: Color::from_pixel(rgb),
-                            ..face.clone()
-                        },
-                    );
-                    coloured.push((rgb, id));
-                    id
-                }
-            },
-        };
-        if let FrameGlyph::Char {
-            char,
-            face_id: glyph_face,
-            ..
-        } = &mut frame.glyphs[index]
-        {
-            *char = ch;
-            *glyph_face = face_id;
+            if face != base && let Some(&glyph) = resolved.get(&ch) {
+                frame.char_fonts.entry(face).or_default().insert(ch, glyph);
+            }
         }
-        if face_id != base
-            && let Some(&glyph) = resolved.get(&ch)
-        {
-            frame
-                .char_fonts
-                .entry(face_id)
-                .or_default()
-                .insert(ch, glyph);
+    }
+    let span = painted.keys().min().map_or(0..0, |&first| first..painted.keys().max().map_or(first, |&last| last + 1));
+    frame.rows.update(span, |index, glyph| {
+        if let (Some(&(ch, face)), FrameGlyph::Char { char, face_id, .. }) = (painted.get(&index), glyph) {
+            (*char, *face_id) = (ch, face);
         }
+    });
+}
+
+/// Allocate one face per distinct foreground over the block's original face.
+struct Palette {
+    template: Face,
+    next: u32,
+    colours: FxHashMap<u32, FaceId>,
+}
+
+impl Palette {
+    fn new(faces: &FrameFaceMap, base: FaceId) -> Option<Self> {
+        let template = faces.get(&base)?.clone();
+        let last = faces.keys().map(|id| id.get()).max()?;
+        let next = last.max(crate::face::FIRST_DYNAMIC_FACE_ID) + 1;
+        Some(Self { template, next, colours: FxHashMap::default() })
+    }
+
+    fn foreground(&mut self, faces: &mut FrameFaceMap, rgb: u32) -> FaceId {
+        *self.colours.entry(rgb).or_insert_with(|| {
+            let id = FaceId::new(self.next);
+            self.next += 1;
+            faces.insert(id, Face { id, foreground: Color::from_pixel(rgb), ..self.template.clone() });
+            id
+        })
+    }
+}
+
+/// Keep the evaluator's first font and glyph for each character.
+fn resolved_chars(fonts: &CharFontTable) -> FxHashMap<char, ResolvedCharGlyph> {
+    let mut resolved = FxHashMap::default();
+    for glyphs in fonts.values() {
+        for (&ch, &glyph) in glyphs {
+            resolved.entry(ch).or_insert(glyph);
+        }
+    }
+    resolved
+}
+
+/// Give a missing cell the same metrics as the first glyph on its row.
+fn fill_cell(frame: &mut FrameGlyphBuffer, mut model: FrameGlyph, col: u16, ch: char, face: FaceId) {
+    if let FrameGlyph::Char { x, slot_id, char, face_id, .. } = &mut model {
+        *x += (f32::from(col) - f32::from(slot_id.col)) * frame.char_width;
+        (slot_id.col, *char, *face_id) = (col, ch, face);
+        frame.rows.push(model);
     }
 }
 
@@ -293,7 +294,7 @@ fn text_slot(glyph: &FrameGlyph, animation: &TextAnimation) -> Option<DisplaySlo
             row_role,
             composed: None,
             ..
-        } if row_role.is_text_row() && slot_id.window_id.get() as u64 == animation.window => Some(*slot_id),
+        } if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == animation.window => Some(*slot_id),
         _ => None,
     }
 }
@@ -307,8 +308,9 @@ fn text_slot(glyph: &FrameGlyph, animation: &TextAnimation) -> Option<DisplaySlo
 /// over text not its own (a line-number gutter, a wrapped line); none
 /// while motion is off, the evaluator's still frame showing alone.  Any
 /// other kind as it is.
+#[must_use]
 pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<TextAnimation> {
-    if let TextAnimationKind::Logo { .. } = animation.kind {
+    if animation.kind.scened() {
         return Some(animation.clone());
     }
     if animation.still {
@@ -321,10 +323,10 @@ pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Te
     // character, by row and column from the window's first.
     let mut rows: Vec<u32> = vec![];
     let mut owned = std::collections::HashSet::new();
-    for glyph in &frame.glyphs {
-        if let FrameGlyph::Char { slot_id, char, y, row_role, composed: None, .. } = glyph
+    for glyph in frame.glyphs() {
+        if let FrameGlyph::Char { slot_id, char, y, row_role, composed: None, .. } = &glyph
             && row_role.is_text_row()
-            && slot_id.window_id.get() as u64 == animation.window
+            && slot_id.window_id.get().cast_unsigned() == animation.window
         {
             if *y > top - 0.5 && *y < top + height.max(1.0) { rows.push(slot_id.row); }
             if ours(*char) { owned.insert((slot_id.row, u32::from(slot_id.col - first_col))); }
@@ -342,7 +344,7 @@ pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Te
 /// ANIMATION's window's first text row and column in FRAME, where its
 /// block is placed from.
 fn origin(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<(u32, u16)> {
-    frame.glyphs.iter().filter_map(|glyph| text_slot(glyph, animation)).fold(None, |origin: Option<(u32, u16)>, slot| {
+    frame.glyphs().filter_map(|glyph| text_slot(&glyph, animation)).fold(None, |origin: Option<(u32, u16)>, slot| {
         Some(origin.map_or((slot.row, slot.col), |(r, c)| (r.min(slot.row), c.min(slot.col))))
     })
 }
@@ -350,14 +352,14 @@ fn origin(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<(u32, u
 /// SLOT's cell in ANIMATION's block placed from ORIGIN, if it is in it.
 fn cell_of(animation: &TextAnimation, (first_row, first_col): (u32, u16), slot: &DisplaySlotId) -> Option<usize> {
     let (cols, rows) = (animation.cols as usize, animation.rows as usize);
-    let row = i64::from(slot.row) - i64::from(first_row) - i64::from(animation.top);
+    let row = usize::try_from(i64::from(slot.row) - i64::from(first_row) - i64::from(animation.top)).ok()?;
     let col = usize::from(slot.col).checked_sub(usize::from(first_col))?;
-    ((0..rows as i64).contains(&row) && col < cols).then(|| row as usize * cols + col)
+    (row < rows && col < cols).then(|| row * cols + col)
 }
 
 /// Clear ANIMATION's block in FRAME for a scene drawn over it: a cell
 /// whose face paints nothing past the frame's own background (its
-/// background, and no box, line, inverse video, stipple or gradient) is
+/// background, and no box, line, or inverse video) is
 /// taken out; any other is blanked, its face kept, as `paint` with blank
 /// cells does.  The same pixels as blanking every cell, and a frame of the
 /// block's other glyphs alone where its faces are plain, not a glyph for
@@ -367,9 +369,7 @@ pub fn clear(frame: &mut FrameGlyphBuffer, animation: &TextAnimation) {
     let in_block = |glyph: &FrameGlyph| text_slot(glyph, animation).and_then(|slot| cell_of(animation, origin, &slot)).is_some();
     let plain = motion::plain_faces(frame);
     frame.retain_glyphs(|glyph| !(in_block(glyph) && face_of(glyph).is_some_and(|id| plain.contains(&id))));
-    for glyph in &mut frame.glyphs {
-        if in_block(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; }
-    }
+    frame.edit_glyphs(|glyph| if in_block(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; });
 }
 
 fn face_of(glyph: &FrameGlyph) -> Option<FaceId> {
@@ -378,3 +378,6 @@ fn face_of(glyph: &FrameGlyph) -> Option<FaceId> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -44,7 +44,8 @@
 (declare-function romacs-keeper-handles "romacs-keeper" (&optional timeout))
 (declare-function romacs-keeper-events "romacs-keeper" ())
 (declare-function romacs-keeper-socket "romacs-keeper" (&optional name))
-(declare-function romacs-restart--command "warm-restart" ())
+(declare-function romacs-restart--command "warm-restart-launch" ())
+(declare-function romacs-checkpoint-restart-under-way-p "romacs-checkpoint" ())
 
 (defvar-local romacs-term-handle nil
   "Keeper handle of this buffer's terminal helper process, or nil.")
@@ -231,7 +232,7 @@ It keeps the program's resume command (OSC 7577) to offer, never to run."
   (let* ((handle (plist-get misc :handle))
          (unreachable nil)
          (keeper (and (condition-case err (romacs-term--keeper)
-                        (romacs-keeper-unreachable (setq unreachable (error-message-string err)) nil))
+                        (romacs-keeper-error (setq unreachable (error-message-string err)) nil))
                       (equal (plist-get romacs-keeper-attachment :incarnation) (plist-get misc :incarnation))))
          (row nil))
     (when keeper
@@ -328,11 +329,20 @@ It keeps the program's resume command (OSC 7577) to offer, never to run."
 (with-eval-after-load 'warm-restart
   (add-hook 'warm-restart-blocker-functions #'romacs-term--restart-blocker))
 
+(defun romacs-term--restore-buffer (name misc)
+  "Return NAME's buffer unless it already holds a terminal other than MISC's."
+  (with-current-buffer (get-buffer-create name)
+    (if (or (not romacs-term-session)
+            (and (eql romacs-term-handle (plist-get misc :handle))
+                 (equal (plist-get romacs-keeper-attachment :incarnation) (plist-get misc :incarnation))))
+        (current-buffer)
+      (generate-new-buffer name))))
+
 ;;;###autoload
 (defun romacs-term-desktop-restore (_file name misc)
   "Restore terminal buffer NAME from desktop metadata MISC.
 Its resume command (OSC 7577) waits for `romacs-term-resume'; nothing runs it."
-  (let ((buffer (get-buffer-create name)))
+  (let ((buffer (romacs-term--restore-buffer name misc)))
     (with-current-buffer buffer
       (romacs-term--prepare (or (plist-get misc :directory) default-directory))
       (set (make-local-variable 'romacs-term-resume-command) (plist-get misc :resume-command))
@@ -377,8 +387,12 @@ Its resume command (OSC 7577) waits for `romacs-term-resume'; nothing runs it."
 
 ;;;###autoload
 (defun romacs-term--adopt-saying-why ()
-  "Run `romacs-term-adopt-orphans', displaying any error without aborting."
-  (condition-case err (romacs-term-adopt-orphans)
+  "Adopt orphan terminals on cold startup, leaving planned restores to their image."
+  (condition-case err
+      (progn
+        (require 'romacs-checkpoint)
+        (unless (romacs-checkpoint-restart-under-way-p)
+          (romacs-term-adopt-orphans)))
     (error (romacs-term--say-error (format "Terminals a gone session left are not back: %s"
                                            (error-message-string err))))))
 

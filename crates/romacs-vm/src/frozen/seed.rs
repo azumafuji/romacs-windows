@@ -12,6 +12,7 @@
 //! is the encoding's own (`Spine`), never consed in this VM.
 use super::{Backing, HashMap, HashSet, Label, Object, Result, Value, Vm};
 use super::code::{CodeWalk, Mark, Spine, Stop};
+use crate::data::Conses;
 
 /// One entry: its kind (a symbol), its name, and the values it carries.
 struct Entry { kind: Value, name: Value, values: Vec<Value> }
@@ -71,34 +72,58 @@ impl Seed<'_> {
     /// Queue the definitions the entries walked since MARK mention, each
     /// symbol judged once, that do not cross by name.
     fn carry_mentions(&mut self, mark: Mark) {
-        let vm = self.walk.data.vm;
-        let mentions: Vec<Value> = self.walk.mentions(mark).to_vec();
-        for symbol in mentions {
+        let slots = &self.walk.data.vm.slots;
+        for &symbol in self.walk.mentions(mark) {
             let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { continue };
-            if !self.judged.insert(symbol.0) || by_name(vm, slot) { continue; }
-            self.queue.push_back(definition(vm, (self.function, self.plist), symbol, slot));
+            if !self.judged.insert(symbol.0) || by_name(slots[slot].function) { continue; }
+            self.queue.push_back(definition(&slots[slot], (self.function, self.plist), symbol));
         }
+    }
+
+    /// The seed's encoding: `(CODE-FORMAT ZYGOTE-INCARNATION ENTRIES)`.
+    fn encode(mut self, incarnation: Value) -> Result<(Vec<u8>, Vec<Refused>)> {
+        self.walk.walk(incarnation, usize::MAX).map_err(|_| "the zygote's incarnation cannot be frozen")?;
+        let mut entries = Spine::Value(Value::NIL);
+        for entry in self.kept.iter().rev() {
+            let mut list = Spine::Value(Value::NIL);
+            for &value in entry.values.iter().rev().chain([entry.name, entry.kind].iter()) {
+                list = self.walk.cons(Spine::Value(value), list);
+            }
+            entries = self.walk.cons(list, entries);
+        }
+        let format = Value::integer(i64::try_from(super::code::code_format() >> 4).map_err(|_| "code format out of range")?)?;
+        let tail = self.walk.cons(entries, Spine::Value(Value::NIL));
+        let tail = self.walk.cons(Spine::Value(incarnation), tail);
+        let root = self.walk.cons(Spine::Value(format), tail);
+        Ok((self.walk.encode(root)?, self.refused))
     }
 }
 
 /// The definition of SYMBOL, at SLOT, carried by value: one unit of its
 /// `function` entry, FILE nil, and its `plist` entry.
-fn definition(vm: &Vm, (function, plist): (Value, Value), symbol: Value, slot: usize) -> Vec<Entry> {
+fn definition(slot: &crate::Slot, (function, plist): (Value, Value), symbol: Value) -> Vec<Entry> {
     vec![
-        Entry { kind: function, name: symbol, values: vec![vm.slots[slot].function, Value::NIL] },
-        Entry { kind: plist, name: symbol, values: vec![vm.slots[slot].plist] },
+        Entry { kind: function, name: symbol, values: vec![slot.function, Value::NIL] },
+        Entry { kind: plist, name: symbol, values: vec![slot.plist] },
     ]
 }
 
-/// Whether the definition of the symbol at SLOT crosses by name, the
-/// receiver's own being the same, or by value (O7m §2.6, D3): the one
-/// place that decides it, which will read whether the cell was written
-/// since the world was restored (`romacs--written-p`). Until then, only
-/// what no load can make differently crosses by name: a void cell, and a
-/// subr.
-fn by_name(vm: &Vm, slot: usize) -> bool {
-    let function = vm.slots[slot].function;
+/// Only a void cell and a subr are independent of what the sender
+/// loaded, so only those definitions cross by name (O7m §2.6, D3).
+fn by_name(function: Value) -> bool {
     function == Value::UNBOUND || function == Value::NIL || function.tag() == 6
+}
+
+fn seed_symbol_name(names: &[String], symbol: Value) -> &str {
+    symbol.index_if(7).and_then(|i| names.get(i.checked_sub(1)?)).map_or("", String::as_str)
+}
+
+impl Conses<'_> {
+    fn seed_list(self, list: Value, max: usize) -> Result<Vec<Value>> {
+        let (items, tail) = self.take_list(list, max)?;
+        if tail != Value::NIL { return Err(format!("a seed list is circular or longer than its limit {max}")); }
+        Ok(items)
+    }
 }
 
 impl Vm {
@@ -123,8 +148,7 @@ impl Vm {
             while let Some(unit) = seed.queue.pop_front() {
                 seed.unit(unit);
             }
-            let bytes = seed.encode(incarnation)?;
-            (bytes, seed.refused)
+            seed.encode(incarnation)?
         };
         // The encoded bytes count toward the next collection, as any
         // allocation's do: the object's own funnel charges it empty.
@@ -147,25 +171,25 @@ impl Vm {
     fn seed_roots(&mut self, roots: Value, kinds: (Value, Value), limit: usize) -> Result<Vec<Vec<Entry>>> {
         let mut units = vec![];
         let mut definitions: HashMap<u64, usize> = HashMap::default();
-        for root in self.list_items(roots, limit)? {
-            let items = self.list_items(root, 3)?;
+        for root in self.conses().seed_list(roots, limit)? {
+            let items = self.conses().seed_list(root, 3)?;
             let (&kind, &name) = (items.first().ok_or("empty seed root")?, items.get(1).ok_or("seed root has no name")?);
             let file = items.get(2).copied().unwrap_or(Value::NIL);
-            let kind_name = self.seed_symbol_name(kind);
+            let kind_name = seed_symbol_name(&self.symbol_names, kind);
             if kind_name == "after-load" {
                 units.push(vec![Entry { kind, name, values: vec![file] }]);
                 continue;
             }
             let slot = name.index_if(7).and_then(|i| i.checked_sub(1)).ok_or("seed root names no symbol")?;
-            if matches!(kind_name.as_str(), "function" | "plist") && !by_name(self, slot) {
+            if matches!(kind_name, "function" | "plist") && !by_name(self.slots[slot].function) {
                 let unit = *definitions.entry(name.0).or_insert_with(|| {
-                    units.push(definition(self, kinds, name, slot));
+                    units.push(definition(&self.slots[slot], kinds, name));
                     units.len() - 1
                 });
                 if kind_name == "function" { units[unit][0].values[1] = file; }
                 continue;
             }
-            let values = match kind_name.as_str() {
+            let values = match kind_name {
                 "variable" => {
                     let base = self.indirect_variable(slot);
                     let special = if self.slot_is_special(base) { Value::TRUE } else { Value::NIL };
@@ -183,30 +207,11 @@ impl Vm {
         Ok(units)
     }
 
-    fn seed_symbol_name(&self, symbol: Value) -> String {
-        symbol.index_if(7).and_then(|i| self.symbol_names.get(i.checked_sub(1)?)).cloned().unwrap_or_default()
-    }
-
-    /// The items of LIST, no more than MAX of them: a longer or circular
-    /// list is refused.
-    fn list_items(&self, mut list: Value, max: usize) -> Result<Vec<Value>> {
-        let mut items = vec![];
-        while list != Value::NIL {
-            if items.len() == max {
-                return Err(format!("a seed list is circular or longer than its limit {max}"));
-            }
-            let (car, cdr) = self.cons_pair(list)?;
-            items.push(car);
-            list = cdr;
-        }
-        Ok(items)
-    }
-
     /// The value after KEY in the plist PLIST, or nil; no more than MAX
     /// items are read.
     fn plist_value(&self, plist: Value, key: &str, max: usize) -> Result<Value> {
-        let items = self.list_items(plist, max)?;
-        Ok(items.chunks(2).find(|pair| self.seed_symbol_name(pair[0]) == key).and_then(|pair| pair.get(1).copied()).unwrap_or(Value::NIL))
+        let items = self.conses().seed_list(plist, max)?;
+        Ok(items.chunks(2).find(|pair| seed_symbol_name(&self.symbol_names, pair[0]) == key).and_then(|pair| pair.get(1).copied()).unwrap_or(Value::NIL))
     }
 
     /// REFUSED as `(KIND NAME REASON . DETAIL)`.
@@ -214,7 +219,7 @@ impl Vm {
         let (kind, reason) = (refused.kind, refused.reason);
         let (why, detail) = match reason {
             Reason::CannotFreeze(object, path) => {
-                let kind = crate::prim::type_name(self, object);
+                let kind = crate::prim::Leaf::new(self).type_name(object);
                 let kind = self.intern(kind);
                 let path = self.refusal_path(&path);
                 ("cannot-freeze", vec![kind, path])
@@ -230,22 +235,30 @@ impl Vm {
     }
 }
 
-impl Seed<'_> {
-    /// The seed's encoding: `(CODE-FORMAT ZYGOTE-INCARNATION ENTRIES)`.
-    fn encode(&mut self, incarnation: Value) -> Result<Vec<u8>> {
-        self.walk.walk(incarnation, usize::MAX).map_err(|_| "the zygote's incarnation cannot be frozen")?;
-        let mut entries = Spine::Value(Value::NIL);
-        for entry in self.kept.iter().rev() {
-            let mut list = Spine::Value(Value::NIL);
-            for &value in entry.values.iter().rev().chain([entry.name, entry.kind].iter()) {
-                list = self.walk.cons(Spine::Value(value), list);
-            }
-            entries = self.walk.cons(list, entries);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_list_limit_precedes_a_malformed_tail() -> Result<()> {
+        let mut vm = Vm::new();
+        let dotted = vm.alloc_cons(Value::NIL, Value::TRUE);
+        let cycle = vm.alloc_cons(Value::TRUE, Value::NIL);
+        vm.conses.set_cdr(cycle.index(3)?, cycle);
+        vm.seed_build(Value::NIL, Value::NIL, 0)?;
+        let plist = vm.intern("plist");
+        let entry = vm.list_value(&[plist, plist]);
+        let single = vm.list_value(&[entry]);
+        for roots in [single, vm.freeze(single).map_err(|_| "freeze failed")?] {
+            vm.seed_build(roots, Value::NIL, 1)?;
         }
-        let format = Value::integer(i64::try_from(super::code::code_format() >> 4).map_err(|_| "code format out of range")?)?;
-        let tail = self.walk.cons(entries, Spine::Value(Value::NIL));
-        let tail = self.walk.cons(Spine::Value(incarnation), tail);
-        let root = self.walk.cons(Spine::Value(format), tail);
-        self.walk.encode(root)
+        for list in [dotted, cycle] {
+            for roots in [list, vm.freeze(list).map_err(|_| "freeze failed")?] {
+                assert_eq!(vm.seed_build(roots, Value::NIL, 1).unwrap_err(),
+                           "a seed list is circular or longer than its limit 1");
+            }
+        }
+        assert_eq!(vm.seed_build(dotted, Value::NIL, 2).unwrap_err(), vm.cons_pair(Value::TRUE).unwrap_err());
+        Ok(())
     }
 }

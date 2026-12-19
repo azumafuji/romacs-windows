@@ -971,6 +971,10 @@ assistant message chunk) or :tool (a tool call run and ended)."
             (should-not (nth 2 (romacs-agent-log--header-snapshot session))))
           ;; Queued :kind 'next item (e.g. romacs_task_watch notification) dispatches at once.
           (should (romacs-agent--goes-p session (romacs-agent-item "Build watch ended" :kind 'next)))
+          ;; A delegated task's result, its parent's wake, goes too: the
+          ;; parked turn ends only once its workers do.
+          (should (romacs-agent--goes-p session (romacs-agent-item "A done" :kind 'next
+                                                                   :messages '((:id "m" :wake (:state "sent"))))))
           (romacs-agent-send-later session "Build watch ended")
           (let ((written (last-written)))
             (should (equal (gethash "method" written) "session/prompt"))
@@ -2237,7 +2241,7 @@ reports not signed in, run without a display and with a failing browser."
   (should-not (romacs-agent--agy-promote-bg-tools '(:open-tools ("fg-1") :bg-tools ("bg-0"))))
   (let ((promo (romacs-agent--agy-promote-bg-tools
                 '(:open-tools ("fg-1" "cmd-1" "sch-1")
-                  :bg-candidates ("cmd-1" "sch-1" "bg-0")
+                  :bg-candidates (("cmd-1" . "a") ("sch-1" . "b") ("bg-0" . "c"))
                   :bg-tools ("bg-0")))))
     (should (equal (plist-get promo :open-tools) '("fg-1")))
     (should-not (plist-get promo :bg-candidates))
@@ -2261,7 +2265,7 @@ reports not signed in, run without a display and with a failing browser."
                   "status" "in_progress"
                   "args" (romacs-mcp--object "CommandLine" "sleep 30" "WaitMsBeforeAsync" 500))
           (should (equal (plist-get (romacs-agent-driver-state session) :open-tools) '("cmd-1")))
-          (should (equal (plist-get (romacs-agent-driver-state session) :bg-candidates) '("cmd-1")))
+          (should (equal (plist-get (romacs-agent-driver-state session) :bg-candidates) '(("cmd-1" . "sleep 30"))))
           (update "sessionUpdate" "agent_thought_chunk"
                   "content" (romacs-mcp--object "type" "text" "text" "Command moved to background."))
           (should-not (plist-get (romacs-agent-driver-state session) :open-tools))
@@ -2278,6 +2282,17 @@ reports not signed in, run without a display and with a failing browser."
           (should (romacs-agent--background-waiting-p session))
           (should (eq (romacs-agent-doing session) 'idle))
           (should (eq (romacs-agent-ui--state-key session) 'waiting))
+          ;; The command in the background is a running worker, its row a line
+          ;; of the chat's live view, titled by its command.
+          (let ((row (romacs-agent-ui-worker session "cmd-1")))
+            (should (equal (plist-get row :state) "running"))
+            (should (equal (plist-get row :title) "sleep 30"))
+            (should-not (plist-get row :hidden)))
+          (romacs-agent-ui--summarize-children session)
+          (should (romacs-agent-ui--workers-live-p session))
+          (let ((lines (romacs-agent-log-activity-lines (romacs-agent-children-rows session) 80)))
+            (should (string-match-p "Commands (1)" lines))
+            (should (string-match-p "sleep 30" lines)))
           (with-temp-buffer
             (romacs-agent-log-mode)
             (setq romacs-agent-log--session session
@@ -2294,6 +2309,100 @@ reports not signed in, run without a display and with a failing browser."
             (should (string-match-p "Child wake arrived"
                                     (romacs-agent--text-of (gethash "prompt" (gethash "params" written))))))
           (should-not (romacs-agent--background-waiting-p session)))))))
+
+;; Recorded from a live agy session: a turn parks on a backgrounded
+;; `cargo build --release' for minutes; agy answers its prompt only once a
+;; new one comes.  Two children's results queued meanwhile went nowhere.
+(ert-deftest romacs-agent-agy-parked-build-takes-queued-results-and-shows-its-command ()
+  (require 'romacs-agent-ui)
+  (require 'romacs-agent-log-activity)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (seen nil)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out))
+          (message (lambda (id) (append (romacs-agent-make-message id "child" (list :session "c" :name "child"))
+                                        (list :wake (list :state "completed" :chars 1))))))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "1a1a1a1a-1a1a-41a1-81a1-1a1a1a1a1a1a"))
+      (setq romacs-agent-event-functions
+            (list #'romacs-agent-ui-track-workers (lambda (_s ev) (push ev seen))))
+      (let ((prompt (romacs-agent--agy-input session "merge, then build release" 157)))
+        (romacs-agent--line session prompt)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "build" "name" "run_command" "kind" "execute"
+                "title" "set -euo pipefail" "status" "in_progress"
+                "args" (romacs-mcp--object "CommandLine" "set -euo pipefail\ncargo build --release"
+                                           "WaitMsBeforeAsync" 10000 "toolSummary" "Build the release binary"))
+        (update "sessionUpdate" "agent_thought_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Build moved to the background."))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Waiting on the --release build now."))
+        ;; Two results arrive before the attachment catches up.
+        (setf (romacs-agent-caught-up session) nil)
+        (dolist (id '("m-1" "m-2"))
+          (romacs-agent--admit session (romacs-agent-item (concat "Delegated task " id) :kind 'next
+                                                          :messages (list (funcall message id)))))
+        (should (= (length (romacs-agent-queue session)) 2))
+        (setf (romacs-agent-caught-up session) t)
+        (update "sessionUpdate" "usage_update" "used" 312014 "size" 1048576)
+        (should (romacs-agent--background-waiting-p session))
+        ;; The build runs: a worker of the session, a line of its chat.
+        (romacs-agent-ui--summarize-children session)
+        (should (string-match-p "Commands (1)[^z-a]*Build the release binary"
+                                (romacs-agent-log-activity-lines (romacs-agent-children-rows session) 80)))
+        ;; Parked, the turn takes both results, in one prompt.
+        (romacs-agent--dispatch session)
+        (should-not (romacs-agent-queue session))
+        (let ((written (last-written)))
+          (should (equal (gethash "method" written) "session/prompt"))
+          (should (string-match-p "m-1[^z-a]*m-2"
+                                  (romacs-agent--text-of (gethash "prompt" (gethash "params" written))))))
+        (echo)
+        ;; agy answers the parked prompt as the new one comes: no turn end,
+        ;; and the build still runs.
+        (setq seen nil)
+        (out "jsonrpc" "2.0" "id" (gethash "id" prompt) "result" (romacs-mcp--object "stopReason" "end_turn"))
+        (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'done)) seen))
+        (should (equal (plist-get (romacs-agent-ui-worker session "build") :state) "running"))
+        (setq seen nil)
+        (update "sessionUpdate" "tool_call_update" "toolCallId" "build" "status" "completed"
+                "rawOutput" (romacs-mcp--object "output" "Finished release"))
+        (should (equal (plist-get (romacs-agent-ui-worker session "build") :state) "completed"))
+        ;; Its end is the worker row's alone (`task-end'): no `task' event,
+        ;; which the chat would draw as a note, splitting a reply.
+        (should (cl-find-if (lambda (e) (and (eq (plist-get e :type) 'task-end) (equal (plist-get e :id) "build"))) seen))
+        (should-not (cl-find-if (lambda (e) (eq (plist-get e :type) 'task)) seen))
+        (romacs-agent-ui--summarize-children session)
+        (should-not (string-match-p "Commands"
+                                    (romacs-agent-log-activity-lines (romacs-agent-children-rows session) 80)))))))
+
+(ert-deftest romacs-agent-agy-background-command-uses-the-chat-title ()
+  (let ((input (romacs-mcp--object "command" "/usr/bin/bash -lc 'set -eo pipefail; make quick'")))
+    (should (equal (romacs-agent--agy-bg-title "run_command" input) "make quick"))
+    (puthash "description" "Check changes" input)
+    (should (equal (romacs-agent--agy-bg-title "run_command" input) "Check changes"))))
+
+(ert-deftest romacs-agent-agy-a-background-command-ends-with-its-turn ()
+  ;; A turn interrupted while its command runs: its row ends with the turn.
+  (require 'romacs-agent-ui)
+  (romacs-agent-agy-tests--with ()
+    (let ((romacs-agent-ui--children-timer 'coalesced)
+          (start (romacs-agent-agy-tests--handshake session #'last-written #'echo #'out)))
+      (echo)
+      (out "jsonrpc" "2.0" "id" (gethash "id" start)
+           "result" (romacs-agent-agy-tests--session-result "1b1b1b1b-1b1b-41b1-81b1-1b1b1b1b1b1b"))
+      (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
+      (let ((prompt (romacs-agent--agy-input session "sleep" 130)))
+        (romacs-agent--line session prompt)
+        (echo)
+        (update "sessionUpdate" "tool_call" "toolCallId" "cmd" "name" "run_command" "status" "in_progress"
+                "args" (romacs-mcp--object "CommandLine" "sleep 600"))
+        (update "sessionUpdate" "agent_message_chunk"
+                "content" (romacs-mcp--object "type" "text" "text" "Sleeping."))
+        (should (equal (plist-get (romacs-agent-ui-worker session "cmd") :state) "running"))
+        (out "jsonrpc" "2.0" "id" (gethash "id" prompt) "result" (romacs-mcp--object "stopReason" "cancelled"))
+        (should-not (equal (plist-get (romacs-agent-ui-worker session "cmd") :state) "running"))))))
 
 (ert-deftest romacs-agent-agy-bg-tool-survives-superseded-prompt-and-completes-cleanly ()
   (require 'romacs-agent-ui)
@@ -2364,6 +2473,7 @@ reports not signed in, run without a display and with a failing browser."
       (echo)
       (out "jsonrpc" "2.0" "id" (gethash "id" start)
            "result" (romacs-agent-agy-tests--session-result "19191919-1919-4191-8191-191919191919"))
+      (setq romacs-agent-event-functions (list #'romacs-agent-ui-track-workers))
       (let ((prompt (romacs-agent--agy-input session "run two jobs" 120)))
         (romacs-agent--line session prompt)
         (echo)
@@ -2376,7 +2486,10 @@ reports not signed in, run without a display and with a failing browser."
                        '("cmd-a" "cmd-b")))
         (should (romacs-agent--background-waiting-p session))
         ;; First completing wakes session (:waiting-bg nil) and keeps second in :bg-tools.
+        (should (equal (plist-get (romacs-agent-ui-worker session "cmd-a") :state) "running"))
         (update "sessionUpdate" "tool_call_update" "toolCallId" "cmd-a" "status" "completed")
+        (should (equal (plist-get (romacs-agent-ui-worker session "cmd-a") :state) "completed"))
+        (should (equal (plist-get (romacs-agent-ui-worker session "cmd-b") :state) "running"))
         (should-not (plist-get (romacs-agent-driver-state session) :waiting-bg))
         (should-not (romacs-agent--background-waiting-p session))
         (should (equal (plist-get (romacs-agent-driver-state session) :bg-tools) '("cmd-b")))
@@ -2441,7 +2554,7 @@ reports not signed in, run without a display and with a failing browser."
         (should (romacs-agent--background-waiting-p session))
         ;; Active prompt response clears :bg-tools and :bg-candidates even if tool_call_update never arrived.
         (update "sessionUpdate" "tool_call" "toolCallId" "cand-1" "name" "run_command" "status" "in_progress")
-        (should (equal (plist-get (romacs-agent-driver-state session) :bg-candidates) '("cand-1")))
+        (should (equal (plist-get (romacs-agent-driver-state session) :bg-candidates) '(("cand-1" . "run_command"))))
         (out "jsonrpc" "2.0" "id" (gethash "id" p2) "result" (romacs-mcp--object "stopReason" "end_turn"))
         (should-not (plist-get (romacs-agent-driver-state session) :bg-tools))
         (should-not (plist-get (romacs-agent-driver-state session) :bg-candidates))

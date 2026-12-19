@@ -10,25 +10,26 @@
 ;;   {"kind":"command","command":C,"mode":M,"n":N}
 ;;       how often command C ran in major mode M, written every
 ;;       `romacs-usage-log-interval' seconds and at `kill-emacs';
-;;   {"kind":"command","command":C,"mode":M,"ms":MS}
+;;   {"kind":"command","command":C,"mode":M,"ms":MS,"t":T}
 ;;       a command that took `romacs-usage-log-slow-ms' or more, from
 ;;       `pre-command-hook' to `post-command-hook' (a command that reads
-;;       input itself counts the wait);
-;;   {"kind":"error","command":C,"mode":M,"error":"(SYMBOL . MESSAGE)"}
+;;       input itself counts the wait), T when it ended, as `float-time' reads;
+;;   {"kind":"error","command":C,"mode":M,"error":"(SYMBOL . MESSAGE)","t":T}
 ;;       an error the command loop reported, through `command-error-function',
-;;       M the current buffer's major mode; "user":true besides when it is
+;;       M the current buffer's major mode, T when, as `float-time' reads
+;;       (romacs-usage-query.el reads both back); "user":true besides when it is
 ;;       the user's own (`romacs-usage-log-user-error-p': a C-g, the
 ;;       buffer's end, a refusing command);
 ;;   {"kind":"session","event":"start"|"init-done"|"kill","seconds":S}
 ;;       S seconds after `before-init-time';
-;;   {"kind":"slow","command":C,"mode":M,"n":N,"ms":TOTAL,"redisplay_ms":R,"max":MAX}
+;;   {"kind":"slow","command":C,"mode":M,"n":N,"ms":TOTAL,"redisplay_ms":R,"max":MAX,"t":T}
 ;;       commands C in mode M whose command loop (from `pre-command-hook'
 ;;       to the end of `post-command-hook', its other functions too) and
 ;;       the redisplay after it (the first: the frame's snapshot, layout
 ;;       and paint's submission, as the host times it) took
 ;;       `romacs-usage-log-slow-loop-ms' or more together: how many, their
 ;;       loops' total, their redisplays' total and the longest of the two
-;;       together, written with the counts.  A redisplay is charged to its
+;;       together, written with the counts at T.  A redisplay is charged to its
 ;;       command at the next command's start, or at a write after it ran.
 ;;   {"kind":"blocks","command":C,"mode":M,"site":S,"n":N}
 ;;       waits command C's turn, ending in major mode M, blocked on in place
@@ -313,7 +314,7 @@ post-command run, which ends no command of its depth, counts nothing."
                                   (max (aref open 1) (or read-ended 0)))
         (when (>= ms romacs-usage-log-slow-ms)
           (romacs-usage-log--push :kind "command" :command (symbol-name command)
-                                  :mode (romacs-usage-log--name mode) :ms (round ms)))))))
+                                  :mode (romacs-usage-log--name mode) :ms (round ms) :t (float-time)))))))
 
 (defun romacs-usage-log--scrub (text)
   "TEXT in at most 200 characters, or <file> if it has a slash: no regexp
@@ -362,7 +363,7 @@ The first of its kind carries the backtrace its signal left, if one was taken."
                           (aref capture 2))))
         (setq romacs-usage-log--capture nil)
         (let ((record (list :kind "error" :command command :mode (romacs-usage-log--name major-mode)
-                            :error (romacs-usage-log--error-text data))))
+                            :error (romacs-usage-log--error-text data) :t (float-time))))
           ;; The user's own, apart: `romacs-usage-log-user-error-p'.
           (when (romacs-usage-log-user-error-p data) (setq record (append record (list :user t))))
           (when frames
@@ -436,7 +437,7 @@ or repeated, or there is no display."
                    (push (json-serialize (list :kind "slow" :command (substring key 0 space)
                                                :mode (substring key (1+ space)) :n (aref slot 0)
                                                :ms (round (aref slot 1)) :redisplay_ms (round (aref slot 3))
-                                               :max (round (aref slot 2))))
+                                               :max (round (aref slot 2)) :t (float-time)))
                          counts)))
                romacs-usage-log--slow)
       (clrhash romacs-usage-log--slow)
@@ -543,14 +544,12 @@ names one and the session is interactive."
       (let ((coding-system-for-write 'utf-8-unix) (file (expand-file-name "session.json" (car session))))
         (write-region (concat (json-serialize record :null-object :null :false-object :false) "\n") nil file nil 'silent)))))
 
+(declare-function romacs-build-record "romacs-build" (directory))
+
 (defun romacs-usage-log--build ()
-  "The build this process runs: its runtime's build.json commit and binary hash."
-  (let* ((root (or (getenv "ROMACS_RUNTIME_ROOT") invocation-directory))
-         (file (and root (expand-file-name "build.json" root)))
-         (build (and file (file-readable-p file)
-                     (ignore-errors (with-temp-buffer
-                                      (insert-file-contents file)
-                                      (json-parse-buffer :object-type 'plist :null-object nil))))))
+  "The running build's commit and binary digest for the session log."
+  (require 'romacs-build)
+  (let ((build (romacs-build-record (or (getenv "ROMACS_RUNTIME_ROOT") invocation-directory))))
     (list :commit (or (plist-get build :commit) :null) :binary_sha256 (or (plist-get build :binary_sha256) :null))))
 
 (defun romacs-usage-log--prune (root kept)

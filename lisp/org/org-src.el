@@ -36,7 +36,7 @@
 
 (require 'cl-lib)
 (require 'ob-comint)
-(require 'org-macs)
+(require 'org-fold-fast)
 (require 'org-compat)
 (require 'org-keys)
 
@@ -164,7 +164,7 @@ the existing edit buffer."
   :package-version '(Org . "8.0")
   :type 'boolean)
 
-(defcustom org-src-window-setup 'reorganize-frame
+(defcustom org-src-window-setup 'split-window-below
   "How the source code edit buffer should be displayed.
 Possible values for this option are:
 
@@ -234,6 +234,20 @@ The shells are associated with `sh-mode'."
     ("sqlite" . sql)
     ("toml" . conf-toml)
     ("shell" . sh)
+    ;; Each language whose grammar Romacs ships edits in its tree-sitter
+    ;; mode: through its regex mode, which `major-mode-remap-defaults'
+    ;; turns into the ts mode as a visited file's (romacs-ts-modes.el),
+    ;; or directly where Romacs has no regex mode for it.
+    ("html" . mhtml)
+    ("json" . js-json)
+    ("go" . go-ts)
+    ("kotlin" . kotlin-ts)
+    ("rust" . rust-ts)
+    ("ts" . typescript-ts)
+    ("typescript" . typescript-ts)
+    ("tsx" . tsx-ts)
+    ("yaml" . yaml-ts)
+    ("yml" . yaml-ts)
     ,@(org-src--get-known-shells))
   "Alist mapping languages to their major mode.
 
@@ -693,12 +707,15 @@ as `org-src-fontify-natively' is non-nil."
 	        (erase-buffer)
 	        ;; Add string and a final space to ensure property change.
 	        (insert string " "))
-	      (unless (eq major-mode lang-mode) (funcall lang-mode))
+	      (unless (org-fold-fast--same-major-mode-p major-mode lang-mode)
+                (funcall lang-mode))
               (setq native-tab-width tab-width)
               (font-lock-ensure)
 	      (let ((pos (point-min)) next
 	            ;; Difference between positions here and in org-buffer.
-	            (offset (- start (point-min))))
+	            (offset (- start (point-min)))
+                    (props (append '(font-lock-face face syntax-table)
+                                   font-lock-extra-managed-props)))
 	        (while (setq next (next-property-change pos))
 	          ;; Handle additional properties from font-lock, so as to
 	          ;; preserve, e.g., composition.
@@ -707,7 +724,7 @@ as `org-src-fontify-natively' is non-nil."
                   ;; space and the remapping between 'font-lock-face and 'face
                   ;; text properties may thus not be set.  See commit
                   ;; 453d634bc.
-	          (dolist (prop (append '(font-lock-face face syntax-table) font-lock-extra-managed-props))
+	          (dolist (prop props)
 		    (let ((new-prop (get-text-property pos prop)))
                       (when new-prop
                         (if (not (eq prop 'invisible))
@@ -762,25 +779,12 @@ as `org-src-fontify-natively' is non-nil."
                     (backtrace-to-string (backtrace-get-frames 'backtrace)))))))
     ;; Add Org faces.
     (let ((src-face (nth 1 (assoc-string lang org-src-block-faces t))))
-      (when (or (facep src-face) (listp src-face))
+      (when (and src-face (or (facep src-face) (listp src-face)))
         (font-lock-append-text-property start end 'face src-face))
       (font-lock-append-text-property start end 'face 'org-block))
     ;; Display native tab indentation characters as spaces
     (when native-tab-width
-      (save-excursion
-        (goto-char start)
-        (let ((indent-offset
-	       (if (org-src-preserve-indentation-p) 0
-	         (+ (progn (backward-char)
-                           (org-current-text-indentation))
-	            org-src-content-indentation))))
-          (while (re-search-forward "^[ ]*\t" end t)
-            (let* ((b (and (eq indent-offset (move-to-column indent-offset))
-                           (point)))
-                   (e (progn (skip-chars-forward "\t") (point)))
-                   (s (and b (make-string (* (- e b) native-tab-width) ? ))))
-              (when (and b (< b e)) (add-text-properties b e `(display ,s)))
-              (forward-char))))))
+      (org-fold-fast--fontify-src-tabs start end native-tab-width))
     (add-text-properties
      start end
      '(font-lock-fontified t fontified t font-lock-multiline t))
@@ -1043,6 +1047,23 @@ Raise an error when current buffer is not a source editing buffer."
   (unless (org-src-edit-buffer-p) (error "Not in a source buffer"))
   org-src--source-type)
 
+(defvar-local org-src--split-window nil
+  "Window created by `org-src--switch-in-split' for this edit buffer, or nil.")
+(put 'org-src--split-window 'permanent-local t)
+
+(defun org-src--switch-in-split (buffer context side)
+  "Switch to BUFFER in a window split off the selected one on SIDE.
+On exit (CONTEXT `exit'), delete the selected window only when this edit
+buffer created it.  A window too small to split shows BUFFER itself, and
+an existing window is never deleted on exit."
+  (if (eq context 'exit)
+      (when (and (eq (selected-window) org-src--split-window) (not (one-window-p)))
+        (ignore-errors (delete-window)))
+    (let ((window (ignore-errors (split-window nil nil side))))
+      (when window (select-window window))
+      (with-current-buffer buffer (setq-local org-src--split-window window))))
+  (pop-to-buffer-same-window buffer))
+
 (defun org-src-switch-to-buffer (buffer context)
   "Switch to BUFFER considering CONTEXT and `org-src-window-setup'."
   (pcase org-src-window-setup
@@ -1054,16 +1075,8 @@ Raise an error when current buffer is not a source editing buffer."
      (let ((cur-win (selected-window)))
        (switch-to-buffer-other-window buffer)
        (when (eq context 'exit) (quit-restore-window cur-win))))
-    (`split-window-below
-     (if (eq context 'exit)
-	 (delete-window)
-       (select-window (split-window-vertically)))
-     (pop-to-buffer-same-window buffer))
-    (`split-window-right
-     (if (eq context 'exit)
-	 (delete-window)
-       (select-window (split-window-horizontally)))
-     (pop-to-buffer-same-window buffer))
+    (`split-window-below (org-src--switch-in-split buffer context 'below))
+    (`split-window-right (org-src--switch-in-split buffer context 'right))
     (`other-frame
      (pcase context
        (`exit

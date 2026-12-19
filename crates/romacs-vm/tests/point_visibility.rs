@@ -1,17 +1,21 @@
 //! Point visibility on both axes, over the layout that paints: after
-//! every step of point_visibility.el's randomized command sequences (long,
+//! every step of `point_visibility.el`'s randomized command sequences (long,
 //! short, tabbed and wide lines; split, narrow and divided windows;
-//! truncation, line numbers, `auto-hscroll-mode', `hscroll-margin',
-//! `hscroll-step', `scroll-margin' and `scroll-conservatively' varied),
+//! truncation, line numbers, `auto-hscroll-mode`, `hscroll-margin`,
+//! `hscroll-step`, `scroll-margin` and `scroll-conservatively` varied),
 //! every window's cursor lies inside its text area, and each window's
 //! hscroll, start, point and body width are pinned GNU X11's
-//! (point_visibility.gnu, child_frames_oracle.py --probe). Romacs runs
+//! (`point_visibility.gnu`, `child_frames_oracle.py --probe`). Romacs runs
 //! GNU's Lisp on a window-system frame 100 columns by 24 lines of its
 //! real font, laid out by romacs-layout as the GUI lays it out.
+use romacs_display_protocol::px;
 use romacs_vm::Vm;
 use std::{cell::RefCell, rc::Rc};
+include!("support/eval.rs");
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the display host and printer on its own VM")]
 mod gui_probe;
+use gui_probe::forms;
 
 struct Engine(Rc<RefCell<romacs_layout::LayoutEngine>>);
 impl romacs_vm::LayoutHost for Engine {
@@ -51,8 +55,8 @@ impl Session {
         let snapshot = self.vm.frame_snapshot(self.width, self.height).unwrap();
         let selected = self.vm.selected_window_id().unwrap();
         self.presentation += 1;
-        let color = romacs_display_protocol::Color::from_pixel(0xffffff);
-        let (frame, ends) = self.engine.borrow_mut().layout_frame(&snapshot, self.presentation, Some((selected, color))).unwrap();
+        let color = romacs_display_protocol::Color::from_pixel(0xff_ff_ff);
+        let (frame, ends) = self.engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), self.presentation, Some((selected, color))).unwrap();
         self.vm.display_apply_layout(&ends).unwrap();
         let mut outside = vec![];
         for (placed, end) in snapshot.windows.iter().zip(&ends) {
@@ -60,21 +64,19 @@ impl Session {
             assert!(s.header_line.is_none(), "the probe shows no header lines");
             // The text area, placed at its origin, and the right fringe a
             // cursor after a full row shows in (`overflow-newline-into-fringe').
-            let (x0, y0) = (placed.x as f32, placed.y as f32);
-            let (x1, y1) = (x0 + (s.width + s.chrome.right_fringe) as f32, y0 + end.body_height);
-            for c in frame.window_cursors.iter().filter(|c| c.window_id.get() == s.id as i64) {
+            let (x0, y0) = (px::of(placed.x), px::of(placed.y));
+            let (x1, y1) = (x0 + px::of(s.width + s.chrome.right_fringe), y0 + end.body_height);
+            let id = i64::try_from(s.id).unwrap();
+            for c in frame.window_cursors.iter().filter(|c| c.window_id.get() == id) {
                 if c.x < x0 || c.y < y0 || c.x + c.width > x1 + 0.01 || c.y + c.height > y1 + 0.01 {
                     outside.push(format!("window {}: cursor ({}, {}) {}x{} outside ({x0}, {y0})-({x1}, {y1})", s.id, c.x, c.y, c.width, c.height));
                 }
             }
         }
-        let shown = frame.window_cursors.iter().any(|c| c.window_id.get() == selected as i64);
+        let selected = i64::try_from(selected).unwrap();
+        let shown = frame.window_cursors.iter().any(|c| c.window_id.get() == selected);
         (outside, shown)
     }
-}
-
-fn forms(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with(';'))
 }
 
 #[test]
@@ -82,31 +84,31 @@ fn point_stays_visible_and_scrolls_as_pinned_gnu() {
     replay(include_str!("point_visibility.el"), include_str!("point_visibility.gnu"), 500);
 }
 
-/// scroll_invisible.el: C-n past the window's end and C-p past its start
+/// `scroll_invisible.el`: C-n past the window's end and C-p past its start
 /// over invisible lines (text properties, overlays, an invisibility spec;
 /// whole lines and a heading's folded subtree) scroll as GNU's
-/// try_scrolling does, or recentre where it does, for `scroll-conservatively'
-/// 0, 5 and 101 and `scroll-margin' 0 and 3.
+/// `try_scrolling` does, or recentre where it does, for `scroll-conservatively`
+/// 0, 5 and 101 and `scroll-margin` 0 and 3.
 #[test]
 fn scrolling_past_invisible_text_as_pinned_gnu() {
     replay(include_str!("scroll_invisible.el"), include_str!("scroll_invisible.gnu"), 2000);
 }
 
-/// format_mode_line.el: `format-mode-line' of another buffer reads that
+/// `format_mode_line.el`: `format-mode-line` of another buffer reads that
 /// buffer's point, not the selected window's.
 #[test]
 fn format_mode_line_of_another_buffer_as_pinned_gnu() {
     replay(include_str!("format_mode_line.el"), include_str!("format_mode_line.gnu"), 0);
 }
 
-/// pre_redisplay.el: `pre-redisplay-function' and its hook run with the
-/// windows GNU's prepare_menu_bars passes, under `inhibit-redisplay'.
+/// `pre_redisplay.el`: `pre-redisplay-function` and its hook run with the
+/// windows GNU's `prepare_menu_bars` passes, under `inhibit-redisplay`.
 #[test]
 fn pre_redisplay_function_runs_as_pinned_gnu() {
     replay(include_str!("pre_redisplay.el"), include_str!("pre_redisplay.gnu"), 30);
 }
 
-/// unibyte_window.el: a window shows a unibyte buffer, visited literally
+/// `unibyte_window.el`: a window shows a unibyte buffer, visited literally
 /// or made unibyte while shown, its raw bytes as escapes: motion,
 /// scrolling, edits and narrowing keep every position as GNU's.
 #[test]
@@ -114,9 +116,9 @@ fn a_window_shows_a_unibyte_buffer_as_pinned_gnu() {
     replay(include_str!("unibyte_window.el"), include_str!("unibyte_window.gnu"), 400);
 }
 
-/// hidden_tail.el: `window-end', with and without UPDATE, ends at the last
+/// `hidden_tail.el`: `window-end`, with and without UPDATE, ends at the last
 /// row showing text, so M-> recentres when text hidden to the buffer's end
-/// follows that row, and `recenter' counts the rows shown; an edit leaves
+/// follows that row, and `recenter` counts the rows shown; an edit leaves
 /// the end stale, and UPDATE walks to ZV.
 #[test]
 fn window_end_and_recentring_over_a_hidden_tail_as_pinned_gnu() {
@@ -141,11 +143,11 @@ fn a_collection_changes_no_recorded_display() {
     replay_stressed(include_str!("pre_redisplay.el"), include_str!("pre_redisplay.gnu"), 30, 100);
 }
 
-/// Replay PROBE's forms, painting at each `pv-step', against GNU's
+/// Replay PROBE's forms, painting at each `pv-step`, against GNU's
 /// ANSWERS; at least LEAST steps run.
 fn replay(probe: &str, answers: &str, least: usize) { replay_stressed(probe, answers, least, 0) }
 
-/// `replay' collecting at every STRESSth Lisp entry.
+/// `replay` collecting at every `STRESS`th Lisp entry.
 fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
     assert_eq!(forms(probe).count(), forms(answers).count(), "the .gnu answers are stale: rerun child_frames_oracle.py --probe");
     let mut s = session();
@@ -172,11 +174,10 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
         } else {
             printed
         };
-        // Wide characters' widths are the fonts'; near-move one-rule / forced-start
-        // nearest-row / fractional-height recenter steps are accepted divergences.
+        // Wide characters' widths are the fonts'; near-move one-rule / fractional-height recenter steps are accepted divergences.
         let exotic = sequence.starts_with("wide-") || EXOTIC.contains(&sequence) || EXOTIC_STEPS.contains(&(sequence, line))
             || sequence.contains("-0-") || sequence.contains("-5-")
-            || prev.contains("(rp-force ") || line.contains("(rp-shrink 0.8) (rp-recenter nil)") || prev.contains("(rp-shrink 0.8) (rp-recenter nil)");
+            || line.contains("(rp-shrink 0.8) (rp-recenter nil)") || prev.contains("(rp-shrink 0.8) (rp-recenter nil)");
         if !exotic && !same_but_fringe_cursors(expected, &actual) { mismatches.push(format!("{sequence} {line}\n  GNU    {expected}\n  Romacs {actual}")); }
         prev = line;
     }
@@ -186,11 +187,10 @@ fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
 }
 
 
-/// Sequences whose motion or point-visibility rule is an accepted divergence:
-/// ellipsis rows, `auto-hscroll-mode' `current-line', near-move scrolling under
-/// `scroll-conservatively' 0/5 (one rule scrolls just enough within a window's
-/// height), and forced-start nearest-row point placement (`sequence-19').
-const EXOTIC: [&str; 16] = ["sequence-2", "sequence-11", "sequence-19", "sequence-23",
+/// These sequences cover accepted differences in ellipsis rows,
+/// `auto-hscroll-mode` set to `current-line`, and moves within a window's
+/// height with `scroll-conservatively` set to 0 or 5.
+const EXOTIC: [&str; 15] = ["sequence-2", "sequence-11", "sequence-23",
     "literal-nil-0", "literal-t-0", "toggled-nil-0", "toggled-t-0", "multibyte-nil-0", "multibyte-t-0",
     "row-ellipsis-0", "row-ellipsis-101", "row-overlay-ellipsis-0", "row-overlay-ellipsis-101",
     "mid-line-ellipsis-0", "mid-line-ellipsis-101"];
@@ -228,9 +228,9 @@ fn same_but_fringe_cursors(expected: &str, actual: &str) -> bool {
 
 fn eval(s: &mut Session, form: &str) -> String { gui_probe::printed(&mut s.vm, form) }
 
-/// Under `auto-hscroll-mode' `current-line', an explicit scroll scrolls
+/// Under `auto-hscroll-mode` `current-line`, an explicit scroll scrolls
 /// every row; once point moves, rows but point's go back to
-/// `min_hscroll' (0) even where point's own hscroll stands.
+/// `min_hscroll` (0) even where point's own hscroll stands.
 #[test]
 fn moving_point_after_an_explicit_scroll_unscrolls_the_other_rows() {
     let mut s = session();
@@ -248,7 +248,7 @@ fn moving_point_after_an_explicit_scroll_unscrolls_the_other_rows() {
     assert_eq!(hscroll(&mut s), romacs_layout_input::Hscroll { rows: 0, point_row: 10 * column });
 }
 
-/// `window-line-height' reads point's row, not the empty rows below the
+/// `window-line-height` reads point's row, not the empty rows below the
 /// text (GNU's cursor row).
 #[test]
 fn window_line_height_reads_points_row_above_the_empty_ones() {
@@ -263,7 +263,7 @@ fn window_line_height_reads_points_row_above_the_empty_ones() {
     assert_eq!(eval(&mut s, "(car (window-line-height))"), line);
 }
 
-/// `window-old-point' is a marker that edits move, and a window
+/// `window-old-point` is a marker that edits move, and a window
 /// configuration saves and restores it, as GNU's (pinned GNU X11: (51 51)
 /// and (50 50)).
 #[test]
@@ -280,7 +280,7 @@ fn window_old_point_moves_with_edits_and_window_configurations() {
 }
 
 /// A scroll moves a window's old point with its point, keeping an explicit
-/// hscroll's hold; an old point inserts as `window-point-insertion-type'
+/// hscroll's hold; an old point inserts as `window-point-insertion-type`
 /// says, its saved copy too (pinned GNU X11: (102 102 10) and (51 51)).
 #[test]
 fn scrolling_and_insertion_move_the_old_point_as_gnus() {
@@ -301,7 +301,7 @@ fn scrolling_and_insertion_move_the_old_point_as_gnus() {
 }
 
 /// A window's first display scrolls to show point past its right edge,
-/// and raising `hscroll-margin' around a point that does not move scrolls
+/// and raising `hscroll-margin` around a point that does not move scrolls
 /// again.
 #[test]
 fn first_display_and_margin_changes_scroll_without_point_moving() {
@@ -334,14 +334,14 @@ fn first_display_and_margin_changes_scroll_without_point_moving() {
 #[test]
 fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"run-on\"))
         (dolist (c '(?a ?b ?c ?d ?e)) (insert (make-string 70 c) \"\\n\"))
         (insert \"f\")
         (setq buffer-display-table (make-display-table) truncate-lines nil word-wrap nil)
         (aset buffer-display-table ?\\n [32])
         (goto-char 356)
-        (list (vertical-motion -1) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -1) (point)))");
     assert_eq!(found.as_deref(), Ok("(-1 214)"));
 }
 
@@ -350,13 +350,13 @@ fn rows_over_newlines_shown_as_spaces_do_not_add_up_by_line() {
 #[test]
 fn rows_over_an_overlay_string_do_not_add_up_by_line() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"before\"))
         (insert \"q\\na\\nbXc\\n\")
         (overlay-put (make-overlay 6 7) 'before-string (make-string 150 ?s))
         (setq truncate-lines nil word-wrap nil)
         (goto-char 6)
-        (list (vertical-motion -3) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -3) (point)))");
     assert_eq!(found.as_deref(), Ok("(-3 1)"));
 }
 
@@ -366,7 +366,7 @@ fn rows_over_an_overlay_string_do_not_add_up_by_line() {
 #[test]
 fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
     let mut s = session();
-    let found = s.vm.eval_source("(progn
+    let found = eval_display(&mut s.vm, "(progn
         (switch-to-buffer (get-buffer-create \"replayed\"))
         (insert \"q\\na\\nbc\\nd\")
         (setq buffer-display-table (make-display-table) truncate-lines nil word-wrap nil)
@@ -374,7 +374,7 @@ fn a_reseat_delivers_the_overlay_string_a_walk_passed() {
         (aset buffer-display-table ?\\r [10])
         (overlay-put (make-overlay 5 6) 'before-string \"\\r\")
         (goto-char 6)
-        (list (vertical-motion -2) (point)))").and_then(|v| v.display());
+        (list (vertical-motion -2) (point)))");
     assert_eq!(found.as_deref(), Ok("(-1 1)"));
 }
 
@@ -398,7 +398,7 @@ fn window_line_height_is_nil_until_redisplay() {
 /// line is cut from the published snapshot with only the faces it uses,
 /// so a truncated window costs as a wrapped one does.
 #[test]
-#[ignore]
+#[ignore = "manual cursor motion scaling probe, run single-threaded"]
 fn cursor_motion_per_key_with_many_faces() {
     for (faces, runs) in [(50usize, 1usize), (2000, 1), (2000, 2000)] {
         for truncate in ["nil", "t"] {

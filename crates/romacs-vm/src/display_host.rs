@@ -3,10 +3,13 @@
 //! fonts it draws with. The VM asks synchronously, as it asks the layout
 //! host; no Lisp value crosses. The display opens once the session leaves
 //! the batch chain, so a world, captured before that, never holds it.
-use crate::Vm;
+use crate::{Value, Vm};
 
 mod models;
 mod documents;
+mod key_edges;
+mod surface_streams;
+mod surface_pointer;
 pub(crate) use models::Surfaces;
 
 /// An installed font face: GNU's font-entity, with styles in font.c's
@@ -15,13 +18,13 @@ pub(crate) use models::Surfaces;
 pub struct FontEntity {
     pub foundry: Option<String>,
     pub family: String,
-    /// font.c weight_table: 80 regular, 200 bold.
+    /// font.c `weight_table`: 80 regular, 200 bold.
     pub weight: i64,
-    /// font.c slant_table: 100 normal, 200 italic, 210 oblique.
+    /// font.c `slant_table`: 100 normal, 200 italic, 210 oblique.
     pub slant: i64,
-    /// font.c width_table: 100 normal.
+    /// font.c `width_table`: 100 normal.
     pub width: i64,
-    /// FONT_SPACING_*: 0 proportional, 90 dual, 100 mono, 110 charcell.
+    /// `FONT_SPACING_*`: 0 proportional, 90 dual, 100 mono, 110 charcell.
     pub spacing: Option<i64>,
     pub registry: String,
     pub file: String,
@@ -43,7 +46,7 @@ pub struct OpenedFont {
     pub otf: std::sync::Arc<(OtfTable, OtfTable)>,
 }
 
-/// A glyph as text_extents measures it, in whole pixels.
+/// A glyph as `text_extents` measures it, in whole pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlyphMetrics {
     pub code: u32,
@@ -58,7 +61,7 @@ pub struct GlyphMetrics {
 /// (None the default), each with its feature tags.
 pub type OtfTable = Vec<(String, Vec<(Option<String>, Vec<String>)>)>;
 
-/// What `list-fonts' asks for: each given property must match.
+/// What `list-fonts` asks for: each given property must match.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FontQuery {
     pub family: Option<String>,
@@ -83,31 +86,32 @@ pub struct FaceFont {
 
 impl FaceFont {
     /// The request as a hashable key.
+    #[must_use]
     pub fn key(&self) -> (String, u32, u16, bool, u16) {
         (self.family.clone(), self.pixel_size.to_bits(), self.weight, self.italic, self.width)
     }
 }
 
-/// `DisplayHost::finish_decode''s error when the wait was quit.
+/// `DisplayHost::finish_decode`'s error when the wait was quit.
 pub const DECODE_QUIT: &str = "quit";
 
 /// The embedder's window system, asked synchronously.
 pub trait DisplayHost {
-    /// The `window-system' symbol's name for frames on this display.
+    /// The `window-system` symbol's name for frames on this display.
     fn window_system(&self) -> &str;
-    /// The display's name, as GNU's frame `display' parameter.
+    /// The display's name, as GNU's frame `display` parameter.
     fn display_name(&self) -> String;
     /// Installed faces matching QUERY, in the platform's order.
     fn list_fonts(&mut self, query: &FontQuery) -> Vec<FontEntity>;
     /// FAMILY's fonts (any family's for None) for repeated matching: a host
     /// may keep them, since asking its font database is the slow part of
-    /// `display-supports-face-attributes-p'. `list_fonts' stays live.
+    /// `display-supports-face-attributes-p`. `list_fonts` stays live.
     fn family_fonts(&mut self, family: Option<&str>) -> std::rc::Rc<Vec<FontEntity>> {
         std::rc::Rc::new(self.list_fonts(&FontQuery { family: family.map(str::to_owned), ..Default::default() }))
     }
     /// Installed family names.
     fn font_families(&mut self) -> Vec<String>;
-    /// ENTITY opened at PIXEL_SIZE, if it opens.
+    /// ENTITY opened at `PIXEL_SIZE`, if it opens.
     fn open_font(&mut self, entity: &FontEntity, pixel_size: i64) -> Option<OpenedFont>;
     /// The font and glyph code the frame draws CH with in a face asking for
     /// FACE's font, as painting resolves it, its weight, slant and width
@@ -115,9 +119,9 @@ pub trait DisplayHost {
     fn char_font(&mut self, face: &FaceFont, ch: char) -> Option<(OpenedFont, u32)>;
     /// CH in FONT: its glyph code and metrics; None when FONT lacks it.
     fn glyph_metrics(&mut self, _font: &OpenedFont, _ch: char) -> Option<GlyphMetrics> { None }
-    /// Forget every font opened (Fclear_font_cache).
+    /// Forget every font opened (`Fclear_font_cache`).
     fn clear_font_cache(&mut self) {}
-    /// Adopt STATE: `char_font' answers by its rules from here on.
+    /// Adopt STATE: `char_font` answers by its rules from here on.
     fn set_fontsets(&mut self, _state: std::sync::Arc<romacs_layout_input::FontsetState>) {}
     /// The font a fontset's def was realized to, opened.
     fn opened_def_font(&mut self, _font: &romacs_layout_input::OpenedDefFont) -> Option<OpenedFont> { None }
@@ -126,11 +130,14 @@ pub trait DisplayHost {
     /// inactive, negative leaving its opacity alone, raised to LIMIT,
     /// `frame-alpha-lower-limit'.
     fn set_frame_alpha(&mut self, _frame: u64, _alpha: [f32; 2], _limit: f32) {}
+    /// Ask the native window of the frame the display knows as FRAME to
+    /// be STATE: a `fullscreen` setter (pgtkfns.c `pgtk_set_fullscreen`).
+    fn set_frame_fullscreen(&mut self, _frame: u64, _state: romacs_display_protocol::FrameFullscreen) {}
     /// Show CONFIG, the visual configuration Lisp asked for
-    /// (`romacs--effect-set'): cursor motion, transitions, effects.
+    /// (`romacs--effect-set`): cursor motion, transitions, effects.
     fn set_visual_config(&mut self, _config: &romacs_display_protocol::VisualConfig) {}
     /// Debug: make the display lose its GPU device as a driver reset would,
-    /// so its device-loss recovery runs (`romacs--debug-lose-device'). Whether
+    /// so its device-loss recovery runs (`romacs--debug-lose-device`). Whether
     /// the request reached a display that has a device to lose.
     fn lose_device(&mut self) -> bool { false }
     /// What a launch is doing, for the screen it shows until its first
@@ -139,9 +146,12 @@ pub trait DisplayHost {
     /// when it counts, FAILED when it failed.  Whether a screen took it:
     /// past the first frame, or with none, a host ignores it.
     fn startup_progress(&mut self, _stage: &str, _label: &str, _count: Option<(u64, u64)>, _failed: bool) -> bool { false }
-    /// Decode QUERY's image as GNU's loaders do (`load_img'), keeping its
-    /// pixels under the facts' id until `release_image'.  An error is the
-    /// loader's message; the image then shows as a placeholder.
+    /// Decode QUERY's image as GNU's loaders do (`load_img`), keeping its
+    /// pixels under the facts' id until `release_image`.
+    ///
+    /// # Errors
+    /// Returns the loader's message if decoding fails or the display does
+    /// not support images. The image then shows as a placeholder.
     fn decode_image(&mut self, _query: crate::ImageQuery) -> Result<crate::ImageFacts, String> {
         Err("images are not supported on this display".into())
     }
@@ -149,13 +159,18 @@ pub trait DisplayHost {
     fn release_image(&mut self, _id: u64) {}
     /// Start decoding QUERY for display: the image's facts at once, PENDING
     /// when the host sized it without decoding (its pixels and final facts
-    /// follow through `finished_decodes'), else after a decode here.
+    /// follow through `finished_decodes`), else after a decode here.
+    ///
+    /// # Errors
+    /// Returns the loader's message if it cannot start or complete the decode.
     fn begin_decode(&mut self, query: crate::ImageQuery) -> Result<crate::ImageFacts, String> {
         self.decode_image(query)
     }
-    /// Wait for image ID's pending decode: its final facts, or the loader's
-    /// error.  QUIT says when to give up (`C-g'); then the error is
-    /// [`DECODE_QUIT`].
+    /// Wait for image ID's pending decode and return its final facts.
+    ///
+    /// # Errors
+    /// Returns [`DECODE_QUIT`] on quit, the loader's message on failure,
+    /// or an error when there is no pending decode.
     fn finish_decode(&mut self, _id: u64, _quit: &dyn Fn() -> bool) -> Result<crate::ImageFacts, String> {
         Err("no pending decode".into())
     }
@@ -199,8 +214,47 @@ pub trait DisplayHost {
     fn bind_browser_surface(&mut self, _page: u64, _id: u32) -> Result<(), String> {
         Err(NO_MODELS.into())
     }
-    /// Drop browser PAGE's paints and free its surface.
-    fn unbind_browser_surface(&mut self, _page: u64) {}
+    /// Attach STREAM, a socket to a process that paints pictures for
+    /// surfaces (`surface-frames`), to the display: its stream id.
+    /// # Errors
+    /// The display's refusal (none, or busy); STREAM is closed.
+    #[cfg(unix)]
+    fn attach_surface_stream(&mut self, _stream: std::os::unix::net::UnixStream) -> Result<u64, String> {
+        Err(NO_MODELS.into())
+    }
+    /// Detach stream STREAM: its producers' paints are dropped and its
+    /// socket closed. Whether it was attached.
+    /// # Errors
+    /// The display's refusal (busy); the stream stays attached.
+    fn detach_surface_stream(&mut self, _stream: u64) -> Result<bool, String> { Ok(false) }
+    /// Whether stream STREAM is attached, not since detached: only an
+    /// attached stream's end is Lisp's to hear.
+    fn surface_stream_attached(&mut self, _stream: u64) -> bool { false }
+    /// Draw PRODUCER's paints on stream STREAM as surface ID, from its
+    /// next paint on.
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was bound.
+    fn bind_external_surface(&mut self, _stream: u64, _producer: u64, _id: u32) -> Result<(), String> {
+        Err(NO_MODELS.into())
+    }
+    /// Drop PRODUCER's paints on stream STREAM; its surface keeps its
+    /// last picture.
+    fn unbind_external_surface(&mut self, _stream: u64, _producer: u64) {}
+    /// Send each key's press and release as a key edge (ON) or not: the
+    /// selected buffer's `romacs-key-edge-events`.
+    fn set_key_edges(&mut self, _on: bool) {}
+    /// Send the pointer over surfaces (ON) or not: the selected buffer's
+    /// `romacs-surface-pointer-function`.
+    fn set_surface_pointers(&mut self, _on: bool) {}
+    /// Capture the pointer for SURFACE as GENERATION; the display answers
+    /// with a `capture` surface pointer event of that generation. A
+    /// capture asked for before and not yet taken is superseded, never
+    /// answered: its generation, if any.
+    /// # Errors
+    /// The display's refusal (no renderer, or busy); nothing was sent.
+    fn capture_pointer(&mut self, _surface: u32, _generation: u64) -> Result<Option<u64>, String> { Err(NO_MODELS.into()) }
+    /// Let any pointer capture go for REASON.
+    fn release_pointer(&mut self, _reason: romacs_display_protocol::surface_pointer::PointerResetReason) {}
     /// Lisp's request for document view ID.
     /// # Errors
     /// The display's refusal (no renderer, or busy); nothing was sent.
@@ -256,47 +310,68 @@ pub(crate) struct Display {
     pub font_objects: FontObjects,
     /// The native surfaces Lisp holds on this display.
     pub surfaces: Surfaces,
+    /// Whether the display was told to send key edges (`set_key_edges`).
+    pub key_edges: bool,
+    /// Whether it was told to send the pointer over surfaces.
+    pub surface_pointers: bool,
+    /// The last pointer capture asked of it: each request's own number.
+    pub capture_generation: u64,
 }
 
 impl Vm {
+    /// The special event between commands follows the same binding as
+    /// one returned to a read by `host_input`. No event outlives the call.
+    fn dispatch_display_event(&mut self, event: Value) -> crate::Result<()> {
+        // REENTRY(call_prepared_source_raw, clean): the event is only the call's argument and no heap value is used after it
+        self.call_prepared_source_raw("(lambda (event) (romacs--run-special-event event))", &[event])?;
+        Ok(())
+    }
+
+    fn event_text(&mut self, text: &str) -> Value {
+        self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
+    }
+
+    fn optional_float(&mut self, value: Option<f32>) -> Value {
+        value.map_or(Value::NIL, |value| self.allocate_float(f64::from(value)))
+    }
+
+    fn event_modifiers(&mut self, bits: u32) -> Value {
+        let names = romacs_display_protocol::key_edge::modifier_names(bits);
+        names.into_iter().rev().fold(Value::NIL, |tail, name| {
+            let modifier = self.intern(name);
+            self.alloc_cons(modifier, tail)
+        })
+    }
+
     /// Attach (Some) or detach (None) the embedder's window system. It
     /// stays closed, the frame an initial-terminal frame, until
     /// [`Vm::open_display`].
     pub fn set_display_host(&mut self, host: Option<Box<dyn DisplayHost>>) {
         // Another display's font-objects are none of this one's.
         let objects = self.slot(crate::prim::FONT_OBJECTS);
-        self.set_var(objects, crate::Value::NIL);
+        self.set_var(objects, Value::NIL);
         // Nor are the pane headers it painted: their bands and click maps.
         self.pane_headers = crate::display::HeaderParts::default();
-        let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default() });
-        self.ui_set(display, |ui| &mut ui.display);
+        let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default(), key_edges: false, surface_pointers: false, capture_generation: 0 });
+        self.ui.set(display, |ui| &mut ui.display);
     }
     /// Put the frame on the attached display, as GNU's window-system
     /// initialization does: from here `framep' and `window-system' answer
     /// the display's backend. False when no display is attached.
     pub fn open_display(&mut self) -> bool {
-        // What Lisp asked for before the display opened shows on it.
-        let visual = (*self.visual != romacs_display_protocol::VisualConfig::default()).then(|| (*self.visual).clone());
-        self.with_display(|display| {
-            display.open = true;
-            if let Some(visual) = &visual { display.host.set_visual_config(visual); }
-        }).is_some()
+        self.ui.open_display()
     }
     /// Whether frames show fringes: on an open display, and in an owner,
     /// whose frames are laid out for its master's display with none open
     /// here (`WindowState::laid_for_display`).
     pub(crate) fn fringes_shown(&self) -> bool {
-        self.window_system_open() || self.window_state.laid_for_display
-    }
-    /// Whether the frame is on an open display: GNU's FRAME_WINDOW_P.
-    pub(crate) fn window_system_open(&self) -> bool {
-        self.ui_ref(|ui| ui.display.as_ref().is_some_and(|display| display.open)).unwrap_or(false)
+        self.ui.window_system_open() || self.window_state.laid_for_display
     }
     /// GNU's frame type: the open display's backend symbol, else t.
-    pub(crate) fn frame_type(&mut self) -> crate::Value {
-        match self.with_window_system_host(|host| host.window_system().to_owned()) {
+    pub(crate) fn frame_type(&mut self) -> Value {
+        match self.ui.with_window_system(|host| host.window_system().to_owned()) {
             Some(name) => self.intern(&name),
-            None => crate::Value::TRUE,
+            None => Value::TRUE,
         }
     }
 }

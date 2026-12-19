@@ -85,8 +85,8 @@ fn quiet_interiors() -> usize {
 /// takes the general call.
 #[test]
 fn a_quiet_notice_lets_an_interior_insertion_take_the_quiet_path() {
-    let state = r#"(list (buffer-string) (point) (marker-position m-at) (marker-position m-at-t)
-                         buffer-undo-list (buffer-modified-p) n1-calls)"#;
+    let state = r"(list (buffer-string) (point) (marker-position m-at) (marker-position m-at-t)
+                         buffer-undo-list (buffer-modified-p) n1-calls)";
     let run = |edit: &str| {
         let mut vm = vm();
         vm.eval_source(r#"(progn (insert "aé€bcd") (undo-boundary) (goto-char 3)
@@ -118,4 +118,18 @@ fn an_insertion_with_undo_on_prepares_once() {
         }
         assert_eq!(vm.eval_source("n1-calls").unwrap().as_integer().unwrap(), 2, "{at}: the due notice was made");
     }
+}
+
+#[test]
+fn the_notice_follows_a_mutated_definition_even_on_a_dotted_plist() {
+    let mut vm = vm();
+    assert_eq!(calls(&mut vm, r#"(insert "a")"#), 1);
+    let edit = r#"(let ((f 'undo-auto--undoable-change))
+                    (setplist f (cons 'romacs--undo-auto-definition
+                                      (cons (symbol-function f) 'tail)))
+                    (insert "b"))"#;
+    assert_eq!(calls(&mut vm, edit), 1);
+    let change = r#"(setcar (symbol-plist 'undo-auto--undoable-change) 'other)
+                    (insert "c")"#;
+    assert_eq!(calls(&mut vm, change), 2);
 }

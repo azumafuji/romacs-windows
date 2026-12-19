@@ -5,7 +5,7 @@
 mod installed;
 use std::process::Command;
 
-const FORMS: &str = r###"
+const FORMS: &str = r##"
 (list (subr-type (symbol-function 'car)) (subr-native-lambda-list (symbol-function 'car)) (subr-type (symbol-function 'if)))
 (list (condition-case e (subr-type 3) (error e)) (condition-case e (subr-native-lambda-list 'car) (error e)))
 (list (charset-id-internal 'ascii) (charset-id-internal 'unicode) (charset-id-internal 'iso-8859-1) (condition-case e (charset-id-internal) (error e)) (condition-case e (charset-id-internal 'nope) (error e)))
@@ -52,7 +52,7 @@ const FORMS: &str = r###"
 (progn (require 'window-tool-bar) (stringp (window-tool-bar-string)))
 (let* ((a (nth 2 (memory-use-counts))) (keep (lambda () 42))) (list (functionp keep) (> (- (nth 2 (memory-use-counts)) a) 0)))
 (with-temp-buffer (defvar memcount-probe 1) (let ((a (nth 3 (memory-use-counts)))) (make-local-variable 'memcount-probe) (- (nth 3 (memory-use-counts)) a)))
-"###;
+"##;
 
 #[test]
 fn runtime_builtins_match_pinned_gnu() {
@@ -76,7 +76,7 @@ fn runtime_builtins_match_pinned_gnu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `suspend-emacs' stops the process group, between its two hooks, as
+/// `suspend-emacs` stops the process group, between its two hooks, as
 /// keyboard.c does. No oracle: GNU reads its terminal's size here and has
 /// none in batch.
 #[test]
@@ -90,10 +90,8 @@ fn suspend_emacs_stops_between_its_hooks() {
     let run = |binary: &str| {
         let child = Command::new(binary).args(["-Q", "--batch", "--eval", form]).current_dir(&dir).env("HOME", &dir)
             .stdout(std::process::Stdio::piped()).process_group(0).spawn().unwrap();
-        let stat = format!("/proc/{}/stat", child.id());
-        let stopped = || std::fs::read_to_string(&stat).is_ok_and(|text| text.rsplit(") ").next().unwrap_or("").starts_with('T'));
         let started = std::time::Instant::now();
-        while !stopped() {
+        while !stopped(child.id()) {
             assert!(started.elapsed().as_secs() < 30, "{binary} did not stop");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -103,4 +101,17 @@ fn suspend_emacs_stops_between_its_hooks() {
         String::from_utf8(output.stdout).unwrap()
     };
     assert_eq!(run(installed::romacs()), "before\nafter\nnil");
+}
+
+/// Whether process PID is stopped, by its /proc state.
+#[cfg(target_os = "linux")]
+fn stopped(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| text.rsplit(") ").next().unwrap_or("").starts_with('T'))
+}
+
+/// Whether process PID is stopped, by ps(1)'s state: macOS has no /proc.
+#[cfg(target_os = "macos")]
+fn stopped(pid: u32) -> bool {
+    Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim_start().starts_with('T'))
 }

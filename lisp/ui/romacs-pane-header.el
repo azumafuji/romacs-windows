@@ -23,7 +23,7 @@
 (require 'romacs-ui-faces)
 (declare-function romacs--pane-header-text "crates/romacs-vm/src/prims/bars.rs" ())
 (declare-function romacs-chrome-apply "romacs-chrome" (&rest _))
-(declare-function romacs-icon "romacs-icons" (name &optional face))
+(declare-function romacs-icon "romacs-icons-roles" (name &optional face))
 (declare-function romacs-icons-for-mode "romacs-icons" (mode))
 (declare-function flymake-diagnostics "flymake" (&optional beg end))
 (declare-function flymake-diagnostic-type "flymake" (diag))
@@ -79,6 +79,8 @@
   "Another pane's modified glyph: a softer amber.")
 (defface romacs-pane-header-state '((t :inherit bold))
   "An editor state (macro, overwrite, recursive edit).")
+(defface romacs-pane-header-insert '((t :inherit romacs-ui-success :weight bold))
+  "The active pane's Insert state.")
 (defface romacs-pane-header-state-pill '((t))
   "The pill an editor state shows on.")
 (defface romacs-pane-header-error '((t :inherit error))
@@ -152,10 +154,6 @@ brighter already."
 
 (defvar romacs-pane-header-style)
 
-(defun romacs-pane-header--light-p (bg)
-  "Whether BG, #rrggbb, is a light background."
-  (> (car (romacs-color-oklab bg)) 0.5))
-
 (defun romacs-pane-header--grounds (colours)
   "The backgrounds header text shows on for COLOURS' :style, a plist:
 :active, the focused pane's (a `pill' header's frame and tab, a `strip'
@@ -203,7 +201,7 @@ inactive bands, low in chroma whatever the mode line's tint, unless
 COLOURS gives either; and
 :rule, a whisper of a hairline (1.6:1, as `romacs-ui-rule')."
   (let* ((bg (plist-get colours :bg)) (fg (plist-get colours :fg))
-         (light (romacs-pane-header--light-p bg))
+         (light (romacs-ui-faces-light-p bg))
          (band (lambda (contrast fallback &optional toward)
                  (or (romacs-color-band bg (or toward fg) contrast) (romacs-color-mix bg fg fallback))))
          (given (plist-get colours :strips)))
@@ -237,20 +235,13 @@ at 2.2:1 on the pill."
       (romacs-pane-header-float-border :foreground ,border))))
 
 (defun romacs-pane-header-faces-derive (colours)
-  "The header faces' attributes from COLOURS, a plist as
-`romacs-pane-header-colours' gives: (FACE ATTRIBUTE VALUE...) each.  Every
-foreground reads at 4.5:1 on each ground it shows on
-\(`romacs-pane-header--grounds').  The focused pane is never dimmed, its
-name read at 7:1, ahead of every other; another pane's name still reads
-at 4.5:1 once pane dim blends it, and its details, the counts and the
-states at 3:1 (an inactive pane's text, WCAG's incidental), so a light
-theme's red and amber stay colours; on a dark theme, where pane dim
-costs less, its details at 4.8:1 (4.3:1 dimmed).  Another pane's name
-is a step brighter than its details, so it leads.  The states are kept
-apart in hue (`romacs-ui-faces-states'): the modified dot a warning
-amber on every theme, at 3:1 on its tab, a graphic's bar; another
-pane's, on a dark theme, a muted amber near 3.8:1, never brighter than
-the focused pane's."
+  "Derive (FACE ATTRIBUTE VALUE...) entries from COLOURS.
+Use the plist returned by `romacs-pane-header-colours'.  Keep the focused
+name at 7:1 contrast and other names at 4.5:1 after dimming.  On inactive
+panes, aim for 3:1 for details and state marks after dimming.  Dark themes
+raise detail contrast to 4.8:1 before dimming and 4.3:1 after it.
+Keep state hues distinct and the modified dot amber at 3:1 or better.
+On dark themes mute an inactive dot toward 3.8:1 so the focused one leads."
   (when (and (plist-get colours :bg) (plist-get colours :fg))
     (let* ((colours (romacs-pane-header--surfaces (romacs-ui-faces-states colours)))
            (bg (plist-get colours :bg)) (fg (plist-get colours :fg))
@@ -260,7 +251,7 @@ the focused pane's."
            (warning (let ((theirs (plist-get colours :warning)))
                       (if (and theirs (> (romacs-pane-header--chroma theirs) romacs-pane-header--grey)) theirs
                         (romacs-ui-hue-colour 75 bg fg 4.5))))
-           (light (romacs-pane-header--light-p bg))
+           (light (romacs-ui-faces-light-p bg))
            (grounds (romacs-pane-header--grounds colours))
            (active (plist-get grounds :active)) (inactive (plist-get grounds :inactive)) (shared (plist-get grounds :shared))
            ;; The focused pane's text, never dimmed.
@@ -305,9 +296,7 @@ the focused pane's."
 A theme's own spec for one still wins, as does one set by hand
 \(`face-modified'); a display without colours keeps their inherited specs."
   (pcase-dolist (`(,face . ,attributes) (romacs-pane-header-faces-derive (romacs-pane-header-colours)))
-    (let ((spec `((t ,@(cl-loop for (key value) on attributes by #'cddr when value append (list key value))))))
-      (unless (or (get face 'face-modified) (equal spec (get face 'face-defface-spec)))
-        (face-spec-set face spec 'face-defface-spec)))))
+    (unless (get face 'face-modified) (romacs-faces-derive face attributes))))
 
 ;;;; Segment state
 
@@ -446,6 +435,16 @@ the headers stale when it changed: every buffer's when ALL or not LOCAL."
     (map-keymap (lambda (ev b) (when (and b (not (consp ev))) (push (key-description (vector ev)) keys))) map)
     (concat (unless (string-empty-p g) (concat g " ")) (string-join (nreverse keys) " ") " ")))
 
+(defun romacs-pane-header-editing-state ()
+  "Return the styled name of the current Evil state, or nil."
+  (when-let* ((state (bound-and-true-p evil-state)))
+    (propertize (concat " " (upcase (symbol-name state)) " ")
+                'face (pcase state
+                        ('insert 'romacs-pane-header-insert)
+                        ('visual 'font-lock-keyword-face)
+                        ('emacs 'romacs-pane-header-dim)
+                        (_ 'romacs-pane-header-state)))))
+
 (defun romacs-pane-header--search ()
   "The active incremental search's match count, or nil."
   (when (and (bound-and-true-p isearch-mode) (natnump isearch-lazy-count-current)
@@ -543,7 +542,9 @@ its middle, or at its end where it starts with `*' or holds a space."
   :type 'natnum :set (lambda (s v) (set-default-toplevel-value s v) (force-mode-line-update t)))
 
 (defcustom romacs-pane-header-segments
-  '(tab right-align state selection
+  '(tab right-align
+    (editing :function romacs-pane-header-editing-state :on (evil-state) :priority 95)
+    state selection
     (search :function romacs-pane-header--search :on (lazy-count-update-hook isearch-mode-end-hook) :priority 90)
     (repeat :var romacs-pane-header-repeat :priority 60)
     global-mode

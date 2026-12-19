@@ -34,28 +34,41 @@ fi
 prefix=${prefixes[0]}
 
 export HOME=$work/home XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config \
-    XDG_DATA_HOME=$work/data XDG_RUNTIME_DIR=$work/run TMPDIR=$work/tmp
+    XDG_STATE_HOME=$work/state XDG_DATA_HOME=$work/data XDG_RUNTIME_DIR=$work/run TMPDIR=$work/tmp
 unset ROMACS_RUNTIME_ROOT ROMACS_LISP_DIR WAYLAND_DISPLAY DISPLAY
 
 bash "$repo/tools/check-installed-runtime.sh" "$prefix" "$repo"
+for notice in COPYING NOTICE; do
+    cmp "$repo/$notice" "$prefix/$notice"
+done
 
-for helper in romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-browser romacs-mail romacs-remote; do
-    if [ ! -x "$prefix/bin/$helper" ]; then
+for helper in romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-browser romacs-mail romacs-remote romacs-relay romacs-attach-tool; do
+    if [ ! -f "$prefix/bin/$helper" ] || [ ! -x "$prefix/bin/$helper" ]; then
         echo "smoke-release: FAIL missing executable $prefix/bin/$helper" >&2
         exit 1
     fi
 done
 echo "smoke-release: all release binaries are present in $prefix/bin"
 
+# The launcher and the Lisp runtime both identify the release being packaged.
+version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml")
+actual=$("$prefix/bin/romacs" --version)
+if [ -z "$version" ] || [ "$actual" != "Romacs $version" ]; then
+    echo "smoke-release: FAIL expected Romacs $version from --version" >&2
+    exit 1
+fi
+
 # GNU Lisp loaded from the tree, and charset maps read from its etc/.
-expected="$prefix/share/romacs/etc/charsets t"
+expected="$prefix/share/romacs/etc/charsets t $version"
 actual=$("$prefix/bin/romacs" -Q --batch --eval \
-    "(progn (require 'subr-x) (princ (format \"%s %s\" (car charset-map-path) (fboundp 'string-join))))")
+    "(progn (require 'subr-x) (princ (format \"%s %s %s\" (car charset-map-path) (fboundp 'string-join) (romacs-version))))")
 if [ "$actual" != "$expected" ]; then
     echo "smoke-release: FAIL --batch printed '$actual', not '$expected'" >&2
     exit 1
 fi
 echo "smoke-release: --batch evaluates GNU Lisp from $prefix/share/romacs"
+
+timeout 120 python3 -B "$repo/tools/ci/smoke-companions.py" "$prefix"
 
 # The default face falls back to some system font without Iosevka; nothing
 # else says so.  (The icon font is in the binary: crates/romacs-icon-font.)

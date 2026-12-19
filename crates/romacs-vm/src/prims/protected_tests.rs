@@ -1,5 +1,5 @@
-//! `Step::Protected`, GNU's internal_condition_case for native code, through
-//! its test primitive `romacs--t2-protected` (protected_call_test.rs): each
+//! `Step::Protected`, GNU's `internal_condition_case` for native code, through
+//! its test primitive `romacs--t2-protected` (`protected_call_test.rs`): each
 //! member is called under the conditions given; one that signals is
 //! reported as `(caught CONDITION . DATA)` and the walk goes on.
 use crate::Vm;

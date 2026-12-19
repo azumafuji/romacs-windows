@@ -1,14 +1,14 @@
-//! The digests of fns.c `secure-hash': MD5, SHA-1 and SHA-2 from their
+//! The digests of fns.c `secure-hash`: MD5, SHA-1 and SHA-2 from their
 //! crates, and SHA-3 (FIPS 202) over Keccak-f[1600] here, as gnulib's
 //! sha3.c computes it.
 
 const RC: [u64; 24] = [
-    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
-    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
-    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
-    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
-    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
-    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+    0x0000_0000_0000_0001, 0x0000_0000_0000_8082, 0x8000_0000_0000_808a, 0x8000_0000_8000_8000,
+    0x0000_0000_0000_808b, 0x0000_0000_8000_0001, 0x8000_0000_8000_8081, 0x8000_0000_0000_8009,
+    0x0000_0000_0000_008a, 0x0000_0000_0000_0088, 0x0000_0000_8000_8009, 0x0000_0000_8000_000a,
+    0x0000_0000_8000_808b, 0x8000_0000_0000_008b, 0x8000_0000_0000_8089, 0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002, 0x8000_0000_0000_0080, 0x0000_0000_0000_800a, 0x8000_0000_8000_000a,
+    0x8000_0000_8000_8081, 0x8000_0000_0000_8080, 0x0000_0000_8000_0001, 0x8000_0000_8000_8008,
 ];
 /// The rho rotations along the pi lane order.
 const RHO: [u32; 24] = [1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44];
@@ -83,25 +83,34 @@ impl<D: sha2::Digest + Clone> Hmac<D> {
 }
 
 /// RFC 8018 PBKDF2's first block under HMAC-D, which BLOCK is D's block size:
-/// SCRAM's Hi(str, salt, i) (RFC 5802).
-fn pbkdf2_block<D: sha2::Digest + Clone>(block: usize, password: &[u8], salt: &[u8], iterations: u64) -> Vec<u8> {
+/// SCRAM's Hi(str, salt, i) (RFC 5802), with STOP asked every
+/// `PBKDF2_RUN` iterations.
+fn pbkdf2_block<D: sha2::Digest + Clone>(block: usize, password: &[u8], salt: &[u8], iterations: u64, stop: &dyn Fn() -> bool)
+    -> Result<Vec<u8>, crate::quit::Stopped> {
     let hmac = Hmac::<D>::new(block, password);
     let mut u = hmac.mac(&[salt, &1u32.to_be_bytes()].concat());
     let mut result = u.clone();
-    for _ in 1..iterations {
+    for i in 1..iterations {
+        if i % PBKDF2_RUN == 0 && stop() { return Err(crate::quit::Stopped); }
         u = hmac.mac(&u);
         result.iter_mut().zip(&u).for_each(|(byte, next)| *byte ^= next);
     }
-    result
+    Ok(result)
 }
 
+/// Iterations between two looks at a stop: a millisecond or so.
+const PBKDF2_RUN: u64 = 1 << 10;
+
 /// PBKDF2's first block for PASSWORD and SALT under ALGORITHM's HMAC, the
-/// SHA-1 and SHA-2 ones SCRAM names; ITERATIONS is at least 1.
-pub(crate) fn pbkdf2_hmac(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64) -> Option<Vec<u8>> {
+/// SHA-1 and SHA-2 ones SCRAM names; ITERATIONS is at least 1. STOP is
+/// asked between runs of iterations (a quit probe): None for no such
+/// algorithm.
+pub(crate) fn pbkdf2_hmac_until(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64, stop: &dyn Fn() -> bool)
+    -> Option<Result<Vec<u8>, crate::quit::Stopped>> {
     Some(match algorithm {
-        "sha1" => pbkdf2_block::<sha1::Sha1>(64, password, salt, iterations),
-        "sha256" => pbkdf2_block::<sha2::Sha256>(64, password, salt, iterations),
-        "sha512" => pbkdf2_block::<sha2::Sha512>(128, password, salt, iterations),
+        "sha1" => pbkdf2_block::<sha1::Sha1>(64, password, salt, iterations, stop),
+        "sha256" => pbkdf2_block::<sha2::Sha256>(64, password, salt, iterations, stop),
+        "sha512" => pbkdf2_block::<sha2::Sha512>(128, password, salt, iterations, stop),
         _ => return None,
     })
 }
@@ -117,16 +126,11 @@ pub(crate) fn hmac(algorithm: &str, key: &[u8], message: &[u8]) -> Option<Vec<u8
     })
 }
 
-/// The digest of BYTES under ALGORITHM, a `secure-hash-algorithms' name.
-pub(crate) fn digest(algorithm: &str, bytes: &[u8]) -> Option<Vec<u8>> {
-    digest_until(algorithm, bytes, &|| false).map(|digest| digest.expect("never stopped"))
-}
-
 /// Bytes hashed between two looks at a stop: a millisecond or two.
 const CHUNK: usize = 1 << 20;
 
-/// `digest`, hashed a chunk at a time with STOP asked between chunks (a
-/// quit probe): None for no such algorithm.
+/// Hash BYTES in chunks, checking STOP for quit between chunks.
+/// Return None for an unknown `secure-hash-algorithms` name.
 pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> bool) -> Option<Result<Vec<u8>, crate::quit::Stopped>> {
     fn chunked<D: sha2::Digest>(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Vec<u8>, crate::quit::Stopped> {
         let mut digest = D::new();
@@ -151,10 +155,35 @@ pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> boo
     })
 }
 
+/// BYTES in lower-case hex, two digits a byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// Read exactly 32 hexadecimal bytes. World keys accept either case.
+pub(crate) fn parse_sha256(text: &[u8]) -> Option<[u8; 32]> {
+    if text.len() != 64 { return None; }
+    let mut digest = [0; 32];
+    data_encoding::HEXLOWER_PERMISSIVE.decode_mut(text, &mut digest).ok()?;
+    Some(digest)
+}
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
+}
+
+/// BYTES' SHA-256 in lower-case hex.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&sha256(bytes))
+}
+
 #[cfg(test)]
 mod pbkdf2_tests {
-    use super::pbkdf2_hmac;
-    fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+    fn pbkdf2_hmac(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64) -> Option<Vec<u8>> {
+        super::pbkdf2_hmac_until(algorithm, password, salt, iterations, &|| false).and_then(Result::ok)
+    }
+    use super::hex;
 
     // RFC 6070's PBKDF2-HMAC-SHA1 vectors (dkLen 20).
     #[test]
@@ -179,12 +208,13 @@ mod pbkdf2_tests {
         assert_eq!(pbkdf2_hmac("sha1", &long, b"salt", 2), pbkdf2_hmac("sha1", &{ use sha2::Digest; sha1::Sha1::digest(long).to_vec() }, b"salt", 2));
     }
 
-    // The largest count SCRAM accepts (`sasl-scram-max-iterations').
+    // The largest count SCRAM accepts (`sasl-scram-max-iterations'), in
+    // the thread's CPU time: a loaded machine's wall clock counts others'.
     #[test]
     fn the_largest_count_stays_a_fraction_of_a_second() {
-        let start = std::time::Instant::now();
+        let start = crate::host::thread_cpu_time();
         pbkdf2_hmac("sha1", b"password", b"salt", 100_000).unwrap();
-        let took = start.elapsed();
+        let took = crate::host::thread_cpu_time().saturating_sub(start);
         eprintln!("pbkdf2 sha1 100000 iterations: {took:?}");
         assert!(took.as_millis() < 1000, "{took:?}");
     }

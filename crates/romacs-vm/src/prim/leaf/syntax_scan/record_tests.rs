@@ -36,7 +36,7 @@ fn reads(text: &str, scan: &str, inhibited: bool) -> (usize, String, i64) {
     (reads, value, scans)
 }
 
-/// fontify-el chunk 137's shape: a COUNT 1 `scan-sexps' from an opener
+/// fontify-el chunk 137's shape: a COUNT 1 `scan-sexps` from an opener
 /// whose match lies past the first leaf boundary after the scan's handover
 /// to the index, 827 characters into its leaf, and a variant with the
 /// match on the leaf's last byte. The indexed scan reads what the plain one
@@ -61,10 +61,10 @@ fn a_match_inside_a_leaf_is_read_once() {
     }
 }
 
-/// A floor assignment of `last_good' that stores the value it had: one
-/// opener, then 6,000 word characters. `(scan-lists 1 10000 0)' reads the
-/// opener at the floor, setting `last_good' to 1, which it was already;
-/// `(scan-lists 0 10000 0)' starts with `last_good' 0 at the same key. Both
+/// A floor assignment of `last_good` that stores the value it had: one
+/// opener, then 6,000 word characters. `(scan-lists 1 10000 0)` reads the
+/// opener at the floor, setting `last_good` to 1, which it was already;
+/// `(scan-lists 0 10000 0)` starts with `last_good` 0 at the same key. Both
 /// signal the same error as the plain scanner, the second folding the
 /// first leaf on what the first recorded (Sol's S1c B1).
 #[test]
@@ -119,7 +119,7 @@ fn sub_leaf(step: usize, callback: &str) -> String {
         (list cold warm (plist-get stats :leaf-scans) (plist-get (romacs-syntax-summaries-stats) :skipped) (plist-get stats :joins))))"#)
 }
 
-/// What SHOWN, a `sub_leaf' value, says.
+/// What SHOWN, a `sub_leaf` value, says.
 struct SubLeaf {
     /// The cold and warm scans' values.
     values: String,
@@ -158,7 +158,7 @@ fn a_leaf_read_across_stops_for_lisp_is_recorded() {
 
 /// Callbacks that change what a pending leaf read means: a touch over the
 /// text the second leaf's read has read (the first is read before the scan
-/// hands over to the index), a `modify-syntax-entry' on the same table,
+/// hands over to the index), a `modify-syntax-entry` on the same table,
 /// and a quit. The scans, cold and warm, give what the plain scanner gives; the
 /// touch and the write refuse joins that a callback changing nothing
 /// makes.
@@ -238,16 +238,16 @@ fn a_reentrant_suspension_is_not_joined() {
     let text = r#"(insert (make-string 2048 ? ) "; ) (\n) (x" (make-string 5000 ?x))
       (modify-syntax-entry ?\; "<" table) (modify-syntax-entry ?\n ">" table) (set-syntax-table table)
       (set (make-local-variable 'parse-sexp-lookup-properties) t) (set (make-local-variable 'syntax-propertize--done) 2059)"#;
-    let callback = |inner: &str| format!(r#"(fset 'internal--syntax-propertize
+    let callback = |inner: &str| format!(r"(fset 'internal--syntax-propertize
         (lambda (_)
           (if inside nil
             (let ((inside t)) (condition-case nil {inner} (error nil)))
-            (setq syntax-propertize--done (point-max)))))"#);
-    let same = format!(r#"(let ((table (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st)) (inside nil))
+            (setq syntax-propertize--done (point-max)))))");
+    let same = format!(r"(let ((table (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st)) (inside nil))
       (with-temp-buffer {text}
         {}
         (let ((outer (condition-case err (scan-lists 1 10001 1) (error err))))
-          (list outer (scan-lists 1 2 1) (scan-lists 1 2 1) (plist-get (romacs-syntax-summaries-stats) :joins)))))"#,
+          (list outer (scan-lists 1 2 1) (scan-lists 1 2 1) (plist-get (romacs-syntax-summaries-stats) :joins)))))",
         callback("(let ((parse-sexp-ignore-comments t)) (scan-lists 1 10000 1))"));
     // The values, and the reads joined across a stop: the outer run's read
     // is not joined; with no inner scan, it is.
@@ -274,7 +274,7 @@ fn a_reentrant_suspension_is_not_joined() {
 /// keeps a leaf read at a stop for Lisp, then stops on the check's
 /// mismatch, must still use up the read's id. Buffer A: 4,499 spaces, a
 /// closer, 500 spaces, and a descriptor at 1500 changed in place to a
-/// closer (the ledger's divergence, which the check sees) with the
+/// closer (the test suppresses its write notification) with the
 /// frontier at 2400; restored, A means what it did. Buffer B: A's text
 /// with an opener at 2300, its frontier at 2400, and a callback that
 /// switches to A and moves A's frontier to the end, so B's rerun goes on
@@ -289,16 +289,25 @@ fn a_diagnostic_stop_uses_up_its_reads_id() {
     }
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
+    // Give the checker a real stale summary, even though a normal setcar
+    // now invalidates it. The two scans and both reruns are unmodified.
+    let cell = vm.eval_source_raw(r"(progn
+      (setq diagnostic-table (make-char-table 'syntax-table) diagnostic-cell (cons 1 nil))
+      (set-char-table-parent diagnostic-table (standard-syntax-table))
+      (aset diagnostic-table ?x diagnostic-cell)
+      diagnostic-cell)").unwrap();
+    vm.conses.watch.unwatch(cell.index_if(3).unwrap(), crate::list_index::Kind::SyntaxTable as usize);
     let value = vm.eval_source_raw(r#"(let ((a (get-buffer-create "a")) (b (get-buffer-create "b"))
-          (descriptor (cons 1 nil)) (switched nil))
+          (st diagnostic-table) (descriptor diagnostic-cell) (switched nil))
       (mapc (lambda (buffer)
         (with-current-buffer buffer
-          (insert (concat (make-string 2299 ? ) (if (eq buffer b) "(" " ") (make-string 2199 ? ) ")" (make-string 500 ? )))
+          (insert (concat (make-string 1499 ? ) (if (eq buffer a) "x" " ") (make-string 799 ? )
+                          (if (eq buffer b) "(" " ") (make-string 2199 ? ) ")" (make-string 500 ? )))
+          (set-syntax-table st)
           (set (make-local-variable 'parse-sexp-lookup-properties) t)
           (set (make-local-variable 'syntax-propertize--done) (point-max))))
         (list a b))
       (set-buffer a)
-      (put-text-property 1500 1501 'syntax-table descriptor)
       (narrow-to-region 1 2500)
       (condition-case nil (scan-lists 1 10000 1) (scan-error nil))
       (widen)
@@ -325,8 +334,8 @@ fn a_diagnostic_stop_uses_up_its_reads_id() {
 /// frontier to the end. A stop at 2200 leaves the touch after the text read
 /// in its leaf, which is then recorded across the stop; a stop at 2400
 /// leaves it inside the text read, and the leaf is recorded by no one. The
-/// scan and a warm `(scan-lists 1 1 1)' after it give the plain scanner's
-/// values (pinned GNU's: tests/syntax_lists.rs covers those shapes).
+/// scan and a warm `(scan-lists 1 1 1)` after it give the plain scanner's
+/// values (pinned GNU's: `tests/syntax_lists.rs` covers those shapes).
 #[test]
 fn a_touch_is_inside_a_pending_read_only_below_where_it_read_to() {
     if !own_process("record_tests::a_touch_is_inside_a_pending_read_only_below_where_it_read_to") {
@@ -357,7 +366,7 @@ fn a_touch_is_inside_a_pending_read_only_below_where_it_read_to() {
 }
 
 /// A read kept for a rerun that never comes (the callback quit) is dropped
-/// when the VM is brought to rest for an image (`Vm::forget_kept_reads`):
+/// when the VM is brought to rest for an image (`Table::forget_kept_reads`):
 /// no image holds one.
 #[test]
 fn a_kept_read_is_dropped_at_rest() {
@@ -369,8 +378,8 @@ fn a_kept_read_is_dropped_at_rest() {
       (set (make-local-variable 'syntax-propertize--done) 3500)
       (fset 'internal--syntax-propertize (lambda (_) (throw 'out nil)))
       (catch 'out (scan-sexps 1 1)))"#).unwrap();
-    assert_eq!(vm.forget_kept_reads(), 1, "the quit left a kept read");
-    assert_eq!(vm.forget_kept_reads(), 0, "dropped");
+    assert_eq!(vm.objects.forget_kept_reads(), 1, "the quit left a kept read");
+    assert_eq!(vm.objects.forget_kept_reads(), 0, "dropped");
 }
 
 /// What `syntax_lists.rs`'s fixed cases once bounded by "at most one leaf

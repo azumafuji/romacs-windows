@@ -2,12 +2,26 @@
 //! and VM-level fringe/divider/mode-line/pane-header queries.
 use romacs_core::window_geometry::{self, CellSize, PlanNode, Rect, SplitAxis, TopFrameChrome};
 
-use super::{HeaderPlacement, ROOT, placement::{self, PaneWant}};
+use super::{HeaderPlacement, ROOT, Window, placement::{self, PaneWant}};
 use crate::{Result, Value, Vm, coordinates, data::Object, known::Known};
+
+/// A box in pixels: (x, y, width, height).
+type PixelBox = (u32, u32, u32, u32);
 
 struct TopFrameLayout {
     bands: window_geometry::TopFrameBands,
-    geometry: Vec<(Value, u32, u32, u32, u32)>,
+    geometry: Vec<(Value, Rect)>,
+}
+
+impl Window {
+    pub(super) fn rect(&self) -> Rect {
+        Rect::new(self.x, self.y, self.width, self.height)
+    }
+
+    pub(super) fn set_rect(&mut self, rect: Rect) {
+        (self.x, self.y, self.width, self.height) = (rect.x, rect.y, rect.width, rect.height);
+        self.viewport.current = false;
+    }
 }
 
 impl Vm {
@@ -28,7 +42,7 @@ impl Vm {
     /// height `window--resize-mini-window` prepared (its new pixel size)
     /// while it and the root window's prepared size still fill their height.
     pub(crate) fn resize_mini_window_internal(&mut self, window: Value) -> Result<()> {
-        let w = self.decode_window(window, true, false)?;
+        let w = self.decode_window(window, super::WindowReq::Live)?;
         let frame = self.window(w)?.frame;
         let (minibuffer, root) = { let f = self.frame(frame)?; (f.minibuffer, f.root) };
         if minibuffer != w { return Err("Not a valid minibuffer window".into()); }
@@ -71,10 +85,9 @@ impl Vm {
         width: u32,
         height: u32,
     ) -> Result<Vec<romacs_layout_input::PlacedWindowSnapshot>> {
-        // REENTRY(resize_root_window, clean): its size is plain; the root window is read again from the frame after it
-        self.resize_root_window(frame, width, height)?;
+        // REENTRY(resize_root, clean): its size is plain; the frame is found again by its id after it
+        self.resize_root(frame, width, height)?;
         let root = self.frame_of_id(frame)?;
-        self.set_top_frame_geometry(root, width, height, self.window_state.line, self.window_state.column)?;
         let mut ids = vec![];
         self.frame_window_ids(root, &mut ids)?;
         let mini = self.frame(root)?.minibuffer;
@@ -101,7 +114,7 @@ impl Vm {
         let w = self.window(v)?;
         let shown_in = match self.minibuffer_host(self.top_frame(w.frame)) { Some(host) if w.mini => host, _ => w.frame };
         let frame = self.frame(shown_in).map_or([0, 0], |f| f.fringes);
-        Ok([w.fringes[0].unwrap_or(frame[0]), w.fringes[1].unwrap_or(frame[1])])
+        Ok([w.fringes.widths[0].unwrap_or(frame[0]), w.fringes.widths[1].unwrap_or(frame[1])])
     }
 
     /// `set_window_fringes` (window.c:8544): WIDTHS take effect when the text
@@ -116,22 +129,22 @@ impl Vm {
         let update = window_geometry::evaluate_fringe_update(
             w.width,
             [w.left_margin, w.right_margin],
-            w.fringes,
+            w.fringes.widths,
             new,
             frame,
             column,
         );
         let mut changed = false;
         if update.fits {
-            w.fringes = new;
+            w.fringes.widths = new;
             changed = update.widths_changed;
-            if let Some(persistent) = persistent { w.fringes_persistent = persistent; }
+            if let Some(persistent) = persistent { w.fringes.persistent = persistent; }
         }
-        if outside != w.fringes_outside_margins {
-            w.fringes_outside_margins = outside;
+        if outside != w.fringes.outside_margins {
+            w.fringes.outside_margins = outside;
             changed = true;
         }
-        if changed { w.end_valid = false; }
+        if changed { w.viewport.current = false; }
         Ok(changed)
     }
 
@@ -156,8 +169,8 @@ impl Vm {
         let Ok(f) = self.frame(w.frame) else { return Ok([0, 0]) };
         let root = self.window(f.root)?;
         Ok(window_geometry::window_dividers(
-            Rect::new(w.x, w.y, w.width, w.height),
-            Rect::new(root.x, root.y, root.width, root.height),
+            w.rect(),
+            root.rect(),
             w.mini,
             f.parent != Value::NIL,
             f.dividers,
@@ -185,7 +198,7 @@ impl Vm {
             let buffer_id = if busy_badge {
                 let window = self.window(v)?;
                 let (buffer, mini) = (window.buffer, window.mini);
-                if mini { None } else { self.busy_buffer_id(buffer) }
+                if mini { None } else { self.assign_busy_buffer_id(buffer) }
             } else {
                 None
             };
@@ -207,7 +220,7 @@ impl Vm {
     /// The live window ID as a frame snapshot shows it, with its text
     /// area's box `(x, y, width, height)`; None when it is gone or has no
     /// lines.
-    pub(crate) fn shown_leaf(&mut self, id: u64) -> Result<Option<(Value, (u32, u32, u32, u32))>> {
+    pub(crate) fn shown_leaf(&mut self, id: u64) -> Result<Option<(Value, PixelBox)>> {
         let Some(v) = self.live_window(id) else { return Ok(None) };
         if self.window(v)?.height == 0 { return Ok(None); }
         let insets = self.window_text_insets(v)?;
@@ -215,7 +228,7 @@ impl Vm {
         // Its pane header is painted over the top of its box, apart.
         let tab = self.window_tab_line_height(v)?;
         let w = self.window(v)?;
-        let rect = window_geometry::text_area_rect(Rect::new(w.x, w.y, w.width, w.height), insets, below);
+        let rect = window_geometry::text_area_rect(w.rect(), insets, below);
         Ok(Some((v, (rect.x, rect.y + tab, rect.width, rect.height.saturating_sub(tab)))))
     }
 
@@ -283,25 +296,14 @@ impl Vm {
         });
         let mut geometry = vec![];
         let root = self.frame(frame)?.root;
-        let r = bands.root_rect;
-        if self.plan_window_geometry(root, r.x, r.y, r.width, r.height, (bands.growth.0, 0), cell.line, cell.column, &mut geometry).is_err() {
+        if self.plan_window_geometry(root, bands.root_rect, (bands.growth.0, 0), cell, &mut geometry).is_err() {
             return Ok(None);
         }
-        let Some(&(_, _, _, width, height)) = geometry.iter().find(|g| g.0 == window) else { return Ok(None) };
+        let Some((_, rect)) = geometry.into_iter().find(|(v, _)| *v == window) else { return Ok(None) };
         let insets = self.window_text_insets(window)?;
         let [_, below] = self.window_dividers(window)?;
-        let height = height.saturating_sub(self.window_tab_line_height(window)?);
-        Ok(Some(window_geometry::stable_body_cells(width, height, insets, below, !self.headers_own_mode_line(window), cell)))
-    }
-
-    /// GNU `window-normal-size` of V along an axis, when it is a number.
-    fn normal_size(&self, v: Value, horizontal: bool) -> Result<Option<f64>> {
-        let w = self.window(v)?;
-        let normal = if horizontal { w.normal_cols } else { w.normal_lines };
-        Ok(match self.object_if(normal) {
-            Some(Object::Float(f)) => Some(*f),
-            _ => normal.as_integer().ok().map(|n| n as f64),
-        })
+        let height = rect.height.saturating_sub(self.window_tab_line_height(window)?);
+        Ok(Some(window_geometry::stable_body_cells(rect.width, height, insets, below, !self.headers_own_mode_line(window), cell)))
     }
 
     /// The leaf ids of window V's subtree, in tree order, onto OUT.
@@ -325,7 +327,7 @@ impl Vm {
         let mut leaves = vec![];
         self.window_leaves(self.frame(root)?.root, &mut leaves)?;
         for v in leaves {
-            self.window_mut(v)?.end_valid = false;
+            self.window_mut(v)?.viewport.current = false;
         }
         self.display_state.version += 1;
         let height = self.top_geometry(root)?.height;
@@ -338,7 +340,7 @@ impl Vm {
     /// Top-level frame ROOT's tab bar lines, none on a frame without a
     /// window system; each is the frame's line tall.
     pub(crate) fn tab_bar_lines(&self, root: Value) -> u32 {
-        if !self.window_system_open() { return 0; }
+        if !self.ui.window_system_open() { return 0; }
         self.frame(root).map_or(0, |f| f.tab_bar_lines)
     }
 
@@ -361,7 +363,7 @@ impl Vm {
             Ok(f) if f.parent == Value::NIL && !mini && live => f.pane_header,
             _ => return Ok(HeaderPlacement::Legacy),
         };
-        let window_system = self.window_system_open();
+        let window_system = self.ui.window_system_open();
         if !window_system || params.style == crate::frame::PaneHeaderStyle::None { return Ok(HeaderPlacement::Legacy); }
         let header_line = self.raw_header_line_format(window)? != Value::NIL;
         let want = self.buffer_pane_want(buffer);
@@ -374,16 +376,16 @@ impl Vm {
     /// `romacs-pane-header-float-modes`, `embed` for one whose header line
     /// it shows), which never overrides a choice.
     fn buffer_pane_want(&mut self, buffer: Value) -> PaneWant {
-        let want_of = |vm: &mut Self, name: &str| {
-            let slot = vm.slot(name);
+        let want_of = |vm: &mut Self, k: crate::known::Known| {
+            let slot = vm.known_slot(k);
             match vm.value_in_buffer(slot, buffer).unwrap_or(Value::UNBOUND) {
                 Value::NIL => PaneWant::Never,
                 Value::TRUE => PaneWant::Below,
                 v => PaneWant::named(v.index_if(7).and_then(|i| i.checked_sub(1)).and_then(|s| vm.symbol_names.get(s)).map(String::as_str)),
             }
         };
-        match want_of(self, "romacs-pane-header") {
-            PaneWant::Auto => match want_of(self, "romacs-pane-header--derived") {
+        match want_of(self, crate::known::Known::PaneHeader) {
+            PaneWant::Auto => match want_of(self, crate::known::Known::PaneHeaderDerived) {
                 derived @ (PaneWant::Float | PaneWant::Embed) => derived,
                 _ => PaneWant::Auto,
             },
@@ -423,7 +425,7 @@ impl Vm {
         let (mini, buffer) = (w.mini, w.buffer);
         let parameter = w.parameters.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |(_, v)| *v);
         if mini || parameter == none { return Ok(Value::NIL); }
-        let format = if parameter != Value::NIL { parameter } else { self.value_in_buffer(slot, buffer)? };
+        let format = if parameter == Value::NIL { self.value_in_buffer(slot, buffer)? } else { parameter };
         Ok(if format == Value::UNBOUND { Value::NIL } else { format })
     }
 
@@ -446,12 +448,18 @@ impl Vm {
         Ok((format != Value::NIL && format != Value::UNBOUND).then_some(format))
     }
 
-    /// The display's device scale is SCALE (a HiDPI output's 2): images
-    /// realize anew at it. Whether it changed.
+    /// Set the selected frame's output scale. Whether it changed.
     pub fn set_device_scale(&mut self, scale: f32) -> bool {
+        self.set_root_scale(self.selected_root_id(), scale)
+    }
+
+    /// Each native window follows its own output. A late resize of a
+    /// deleted frame leaves the surviving windows alone.
+    pub fn set_root_scale(&mut self, id: u64, scale: f32) -> bool {
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        if scale == self.window_state.device_scale { return false; }
-        self.window_state.device_scale = scale;
+        let Ok(native) = self.frame_of_id(id).and_then(|frame| self.top_geometry_mut(frame)) else { return false };
+        if native.device_scale.to_bits() == scale.to_bits() { return false; }
+        native.device_scale = scale;
         // Every window publishes again, its images decoded at the new scale.
         self.display_state.free_realized_faces();
         true
@@ -459,6 +467,10 @@ impl Vm {
 
     /// Lay the selected frame's top-level frame out WIDTH by HEIGHT native
     /// pixels, with canonical characters `line_height` by `column_width`.
+    ///
+    /// # Errors
+    /// Returns an error if the frame cannot be initialized or its windows
+    /// do not fit the requested size.
     pub fn set_frame_geometry(
         &mut self,
         width: u32,
@@ -468,6 +480,21 @@ impl Vm {
     ) -> Result<()> {
         self.ensure_windows()?;
         self.set_top_frame_geometry(self.selected_top_frame(), width, height, line_height, column_width)
+    }
+
+    /// Lay the top-level frame whose id is ID out WIDTH by HEIGHT native
+    /// pixels, whichever frame is selected, at the canonical characters:
+    /// window.el resizes its root window first (`resize_root_window`).
+    ///
+    /// # Errors
+    /// Returns an error for an unknown or child frame, or if resizing its windows fails.
+    pub fn resize_root(&mut self, id: u64, width: u32, height: u32) -> Result<()> {
+        self.root_of_id(id)?;
+        let (line, column) = (self.window_state.line, self.window_state.column);
+        // REENTRY(resize_root_window, clean): its size is plain; the frame is found again by its id after it
+        self.resize_root_window(id, width, height)?;
+        let root = self.frame_of_id(id)?;
+        self.set_top_frame_geometry(root, width, height, line, column)
     }
 
     /// The canonical character cell: its height (the frame's line) and
@@ -523,15 +550,15 @@ impl Vm {
         let root = self.frame(root_frame)?.root;
         let mut bands = window_geometry::plan_top_frame_bands(chrome);
         let mut geometry = vec![];
-        let r = bands.root_rect;
-        let planned = self.plan_window_geometry(root, r.x, r.y, r.width, r.height, bands.growth, chrome.cell.line, chrome.cell.column, &mut geometry);
+        let planned = self.plan_window_geometry(root, bands.root_rect, bands.growth, chrome.cell, &mut geometry);
         if planned.is_err() && bands.mini_height > chrome.cell.line {
             // A mini-window the root windows cannot make room for keeps one
             // line (window.c grow_mini_window, bug#69140).
             self.top_geometry_mut(root_frame)?.mini_lines = 1;
             let fallback_height = chrome.inner_height - chrome.cell.line - bands.tab_bar_height;
             geometry.clear();
-            self.plan_window_geometry(root, 0, bands.root_rect.y, chrome.inner_width, fallback_height, (bands.growth.0, 0), chrome.cell.line, chrome.cell.column, &mut geometry)?;
+            let rect = Rect::new(0, bands.root_rect.y, chrome.inner_width, fallback_height);
+            self.plan_window_geometry(root, rect, (bands.growth.0, 0), chrome.cell, &mut geometry)?;
             bands.mini_height = chrome.cell.line;
             bands.mini_rect = (!chrome.hosted_mini).then(|| Rect::new(0, chrome.inner_height - chrome.cell.line, chrome.inner_width, chrome.cell.line));
         } else {
@@ -539,7 +566,7 @@ impl Vm {
         }
         if let Some(mini_rect) = bands.mini_rect {
             let mini = self.frame(root_frame)?.minibuffer;
-            geometry.push((mini, mini_rect.x, mini_rect.y, mini_rect.width, mini_rect.height));
+            geometry.push((mini, mini_rect));
         }
         Ok(TopFrameLayout { bands, geometry })
     }
@@ -556,16 +583,7 @@ impl Vm {
             let native = self.top_geometry_mut(root_frame)?;
             native.mini_reserved = layout.bands.mini_height;
         }
-        for (v, x, y, w, h) in layout.geometry {
-            let window = self.window_mut(v)?;
-            if (window.x, window.y, window.width, window.height) != (x, y, w, h) {
-                window.end_valid = false;
-            }
-            window.x = x;
-            window.y = y;
-            window.width = w;
-            window.height = h;
-        }
+        self.apply_window_geometry(layout.geometry)?;
         {
             let native = self.top_geometry_mut(root_frame)?;
             (native.width, native.height) = (native_width, native_height);
@@ -595,12 +613,12 @@ impl Vm {
     }
 
     fn resize_root_along(&mut self, frame: u64, delta: i64, horizontal: bool) -> Result<()> {
+        const RESIZE: &str = "(lambda (root delta horizontal ignore) (and (fboundp 'window--resize-root-window) (progn (window--resize-root-window root delta horizontal ignore t) t)))";
         let w = self.window(self.root_window_of_id(frame)?)?;
         let size = i64::from(if horizontal { w.width } else { w.height }) + delta;
         let edge = if horizontal { w.x } else { w.y };
         let (Ok(size), false, false) = (u32::try_from(size), delta == 0, w.live()) else { return Ok(()) };
-        const RESIZE: &str = "(lambda (root delta horizontal ignore) (and (fboundp 'window--resize-root-window) (progn (window--resize-root-window root delta horizontal ignore t) t)))";
-        let axis = if horizontal { Value::TRUE } else { Value::NIL };
+        let axis = Value::from_bool(horizontal);
         for ignore in [Value::NIL, Value::TRUE] {
             let root = self.root_window_of_id(frame)?;
             // REENTRY(call_prepared_source_raw, clean): its arguments are rooted by the call; the root window is read again from the host frame after it
@@ -620,7 +638,7 @@ impl Vm {
         let index = values.len();
         values.push(v);
         let w = self.window(v)?;
-        let normal_lines = self.normal_size(v, false)?;
+        let normal_lines = self.number_value(w.normal_lines);
         let mut children = Vec::with_capacity(w.children.len());
         for &c in &w.children {
             children.push(self.build_plan_node(c, values)?);
@@ -629,7 +647,7 @@ impl Vm {
             index,
             width: w.width,
             height: w.height,
-            axis: SplitAxis::from_horizontal(w.horizontal),
+            axis: SplitAxis::from_horizontal(w.horizontal()),
             normal_lines,
             children,
         })
@@ -637,37 +655,38 @@ impl Vm {
 
     /// Plan V's subtree in the rect, delegating pure geometry math to
     /// `romacs_core::window_geometry::plan_subtree_geometry`.
-    #[expect(clippy::too_many_arguments, reason = "matches existing frame.rs/window callers for subtree planning")]
     pub(crate) fn plan_window_geometry(
         &self,
         v: Value,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
+        rect: Rect,
         growth: (i64, i64),
-        line: u32,
-        column: u32,
-        out: &mut Vec<(Value, u32, u32, u32, u32)>,
+        cell: CellSize,
+        out: &mut Vec<(Value, Rect)>,
     ) -> Result<()> {
         let mut values = Vec::new();
         let tree = self.build_plan_node(v, &mut values)?;
         let mut placed = Vec::with_capacity(values.len());
-        window_geometry::plan_subtree_geometry(
-            &tree,
-            Rect::new(x, y, width, height),
-            growth,
-            CellSize { line, column },
-            &mut placed,
-        )
-        .map_err(|_| "frame resize would violate safe window minimum".to_string())?;
-        for item in placed {
-            let r = item.rect;
-            out.push((values[item.index], r.x, r.y, r.width, r.height));
+        window_geometry::plan_subtree_geometry(&tree, rect, growth, cell, &mut placed)
+            .map_err(|_| "frame resize would violate safe window minimum".to_string())?;
+        out.extend(placed.into_iter().map(|item| (values[item.index], item.rect)));
+        Ok(())
+    }
+
+    /// Top-level and child frames retain the last painted ends of windows
+    /// whose position and size have not changed.
+    pub(crate) fn apply_window_geometry(&mut self, geometry: Vec<(Value, Rect)>) -> Result<()> {
+        for (v, rect) in geometry {
+            let window = self.window_mut(v)?;
+            if window.rect() != rect { window.set_rect(rect); }
         }
         Ok(())
     }
 
+    /// Publish the final visible positions and rows of the painted windows.
+    ///
+    /// # Errors
+    /// Rejects the whole journal if a window is no longer live or a
+    /// position cannot be mapped back to its buffer.
     pub fn display_apply_layout(&mut self, ends: &[crate::WindowEnd]) -> Result<()> {
         // Validate the complete journal before publishing any per-window end.
         let (mut changes, mut bytes) = (vec![], vec![]);
@@ -688,8 +707,7 @@ impl Vm {
             let Object::Window(w) = self.objects.entry_mut(index) else {
                 unreachable!()
             };
-            w.end_distance = distance;
-            w.end_valid = true;
+            w.viewport.record_end(distance);
         }
         Ok(())
     }

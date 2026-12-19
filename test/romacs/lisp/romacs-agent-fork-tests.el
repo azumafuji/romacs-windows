@@ -155,5 +155,71 @@ start launched, its manifest written."
     (should (string-match-p "send it a message first"
                             (cadr (should-error (romacs-agent-fork source) :type 'user-error))))))
 
+(ert-deftest romacs-agent-fork-refork-folds-a-note-written-before-its-replay ()
+  ;; Its supervisor wrote the fork note and exited before this server read
+  ;; it back: a resume then folds that record, which lets the note go and
+  ;; moves :forked on, and journals no second "Forked again".
+  (romacs-agent-fork-tests--with 'claude ()
+    (let* ((romacs-agent--held-notes (make-hash-table :test #'equal))
+           (fork (romacs-agent-fork source))
+           (journal (expand-file-name "journal.jsonl" (romacs-agent-dir fork)))
+           (notes (lambda () (with-temp-buffer
+                               (insert-file-contents journal)
+                               (how-many "\"type\":\"fork\"" (point-min) (point-max))))))
+      (should (equal (plist-get (romacs-agent-options fork) :forked) (list (romacs-agent-id source) 1)))
+      (should (= (funcall notes) 1))
+      ;; The source goes on; the fork's resume queues how far it now goes.
+      (setf (romacs-agent-seq source) 2)
+      (cl-letf (((symbol-function 'romacs-agent--note)
+                 (lambda (session note)
+                   (let ((held (copy-hash-table note)))
+                     (puthash "romacsNote" (romacs-agent--uuid) held)
+                     (puthash (romacs-agent-id session) (list held) romacs-agent--held-notes)))))
+        (romacs-agent--refork fork))
+      ;; Its supervisor writes it and exits; nothing of it is replayed here.
+      (let ((record (romacs-mcp--object "seq" (1+ (romacs-agent-seq fork)) "t" 3
+                                        "note" (car (gethash (romacs-agent-id fork) romacs-agent--held-notes)))))
+        (write-region (concat (romacs-agent--json record) "\n") nil journal t 'silent))
+      (should (= (funcall notes) 2))
+      (should (= (romacs-agent-held-notes-count) 1))
+      (romacs-agent--refork fork)
+      (should (= (funcall notes) 2))
+      (should (zerop (romacs-agent-held-notes-count)))
+      (should (equal (plist-get (romacs-agent-options fork) :forked) (list (romacs-agent-id source) 2))))))
+
+(ert-deftest romacs-agent-fork-refork-replaces-a-fork-note-never-written ()
+  ;; A resume tried again before any run wrote its fork note: one note
+  ;; still, the newer, not two.
+  (romacs-agent-fork-tests--with 'claude ()
+    (let* ((romacs-agent--held-notes (make-hash-table :test #'equal))
+           (fork (romacs-agent-fork source)))
+      (cl-letf (((symbol-function 'romacs-agent--ensure-host) #'ignore))
+        (setf (romacs-agent-seq source) 2)
+        (romacs-agent--refork fork)
+        (setf (romacs-agent-seq source) 3)
+        (romacs-agent--refork fork))
+      (let ((held (gethash (romacs-agent-id fork) romacs-agent--held-notes)))
+        (should (= (length held) 1))
+        (should (= (gethash "seq" (car held)) 3))
+        (should (= (gethash "after" (car held)) 1))))))
+
+(ert-deftest romacs-agent-fork-refork-moves-a-first-note-never-written ()
+  ;; Its first fork note still held, nothing journaled (no :forked), its
+  ;; source goes on: the note queued says how far it goes now.
+  (romacs-agent-fork-tests--with 'claude ()
+    (let ((romacs-agent--held-notes (make-hash-table :test #'equal)))
+      (cl-letf (((symbol-function 'romacs-agent--note)
+                 (lambda (session note)
+                   (push (copy-hash-table note) (gethash (romacs-agent-id session) romacs-agent--held-notes))))
+                ((symbol-function 'romacs-agent--ensure-host) #'ignore))
+        (let ((fork (romacs-agent-fork source)))
+          (should-not (plist-get (romacs-agent-options fork) :forked))
+          (setf (romacs-agent-seq source) 2)
+          (romacs-agent--refork fork)
+          (let ((held (gethash (romacs-agent-id fork) romacs-agent--held-notes)))
+            (should (= (length held) 1))
+            (should (= (gethash "seq" (car held)) 2))
+            (should (= (gethash "after" (car held)) 0))))))))
+
 (provide 'romacs-agent-fork-tests)
 ;;; romacs-agent-fork-tests.el ends here

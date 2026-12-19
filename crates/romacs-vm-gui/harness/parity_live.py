@@ -23,9 +23,12 @@ import tempfile
 import time
 
 from live_oracle import stop
+import private_runtime
 
 HARNESS = Path(__file__).resolve().parent
 ROOT = HARNESS.parents[2]
+sys.path.insert(0, str(ROOT / 'tools/lib'))
+import lisp_layout  # noqa: E402
 PROBE = HARNESS / 'parity_probe.el'
 # The gate's headless tools: labwc, wlr-randr, wtype.
 TOOLS = os.environ.get('ROMACS_HEADLESS_TOOLS', '/nix/store/klrgwbvpwd7napzdhacw1nhj8xmpbpdc-romacs-gate-headless-tools/bin')
@@ -33,12 +36,12 @@ GRID = (120, 33)  # the root window's body columns and lines in both frames
 # Romacs's interactive defaults off (VM2-OOB-DEFAULTS), in an init that GNU
 # also loads; a -Q session never turns them on.
 ROMACS_DEFAULTS_OFF = "(when (fboundp 'romacs-defaults-mode) (romacs-defaults-mode -1))\n"
-# Completion as GNU's engine has it after loading lisp/completion/romacs-completion-defaults.el,
+# Completion as GNU's engine has it after loading romacs-completion-defaults,
 # which lacks the fzf style and romacs-complete, set in both engines' inits:
 # Romacs's own defaults complete with fzf (ledger/divergences VM2-FZF-DEFAULT) in
 # romacs-complete's layer (VM2-COMPLETE-DEFAULT), and these harnesses compare
 # GNU's completion, displayed by fido-vertical.  Romacs's other interactive
-# defaults (lisp/session/romacs-defaults.el, VM2-OOB-DEFAULTS) go off with their
+# defaults (romacs-defaults, VM2-OOB-DEFAULTS) go off with their
 # switch, so both engines edit with GNU's values; Romacs shows GNU's mode
 # line in each window (VM2-MODE-LINE).
 GNU_COMPLETION = ("(setq completion-styles '(basic partial-completion emacs22)\n"
@@ -145,6 +148,16 @@ def plist(items):
 
 def lisp_string(text):
     return json.dumps(text, ensure_ascii=False)
+
+
+def gnu_setup():
+    """The settings Romacs's --loadup makes before the user's init, for GNU's
+    init: no chrome Romacs lacks, its scroll-conservatively (romacs-startup)
+    and its completion defaults."""
+    defaults = lisp_layout.library(ROOT, 'romacs-completion-defaults')
+    return ('(menu-bar-mode -1) (tool-bar-mode -1) (scroll-bar-mode -1)\n'
+            '(setq scroll-conservatively 101)\n'
+            f'(load {lisp_string(str(defaults))} nil t)\n')
 
 
 # --- an engine session -------------------------------------------------------
@@ -285,32 +298,32 @@ class Engine:
         self.tools = tools
         (self.root / 'labwc').mkdir()
         (self.root / 'labwc/rc.xml').write_text(RC_XML)
-        log = (self.root / 'compositor.log').open('w')
         # The compositor's socket goes in the root, whose path is short
         # enough to bind (108 bytes); its clients name it whole.
         socket_path = len(os.fsencode(str(self.root / 'wayland-0')))
         if socket_path > SOCKET_PATH_MAX:
             raise RuntimeError(f'{self.name} compositor: socket path {socket_path} > {SOCKET_PATH_MAX} bytes '
                                f'under {self.root}; give a shorter work directory')
-        self.processes.append(subprocess.Popen([f'{tools}/labwc', '-C', str(self.root / 'labwc')],
-                                               env=dict(self.env, XDG_RUNTIME_DIR=str(self.root)),
-                                               stdout=log, stderr=log))
-        socket = wait(lambda: next((p for p in self.root.glob('wayland-*') if p.is_socket()), None),
-                      15, f'{self.name} compositor', self.processes[0])
-        self.env['WAYLAND_DISPLAY'] = str(socket)
-        self.randr(1280, 900)
-        self.processes.append(subprocess.Popen([f'{tools}/wtype', '-s', '86400000', '-k', 'Shift_L'],
-                                               env=self.env, stdout=log, stderr=log))
+        with (self.root / 'compositor.log').open('w') as log:
+            self.processes.append(subprocess.Popen([f'{tools}/labwc', '-C', str(self.root / 'labwc')],
+                                                   env=private_runtime.compositor_env(self.env, self.root),
+                                                   stdout=log, stderr=log))
+            socket = wait(lambda: next((p for p in self.root.glob('wayland-*') if p.is_socket()), None),
+                          15, f'{self.name} compositor', self.processes[0])
+            self.env['WAYLAND_DISPLAY'] = str(socket)
+            self.randr(1280, 900)
+            self.processes.append(subprocess.Popen([f'{tools}/wtype', '-s', '86400000', '-k', 'Shift_L'],
+                                                   env=self.env, stdout=log, stderr=log))
         time.sleep(.3)
         self.started = time.time()
-        output = (self.root / 'engine.log').open('w')
         if self.editor_runtime:
             self.env['XDG_RUNTIME_DIR'] = str(self.editor_runtime)
         # Its own process group, which `stop' ends whole: a wrapper such as
         # `perf stat' passes no signal on to the editor it runs.
-        self.process = subprocess.Popen(self.argv, env=self.env, cwd=self.root / 'work', preexec_fn=ptraceable,
-                                        stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                        start_new_session=True)
+        with (self.root / 'engine.log').open('w') as output:
+            self.process = subprocess.Popen(self.argv, env=self.env, cwd=self.root / 'work', preexec_fn=ptraceable,
+                                            stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                            start_new_session=True)
         self.processes.append(self.process)
         return self
 
@@ -480,19 +493,17 @@ def private_tree(engine, base, tools, prefix=None):
     directory and the compositor environment, named PREFIX (default
     ENGINE-) and a random suffix.  Returns (ROOT, HOME, ENV).
     The editor's runtime directory is ROOT/run, apart from HOME and the
-    work directory as /run/user is on a real system: a file under it is a
-    memory-only file to the editor (lisp/session/romacs-ram-files.el), with
-    no backup, no auto-save and no place in a restart's session image.
-    Engine keeps the compositor's socket in ROOT, four bytes shorter."""
+    work directory; Engine keeps the compositor's socket in ROOT
+    (private_runtime)."""
     root = Path(tempfile.mkdtemp(prefix=prefix or f'{engine}-', dir=base))
     root.chmod(0o700)
     home = root / 'home'
-    for directory in ('home', 'work', 'probe', 'tmp', 'run', 'home/.config', 'home/.cache', 'home/.local/share',
+    for directory in ('home', 'work', 'probe', 'tmp', 'home/.config', 'home/.cache', 'home/.local/share',
                       'home/.local/state'):
         (root / directory).mkdir(parents=True)
-    (root / 'run').chmod(0o700)
+    private_runtime.editor_runtime(root)
     env = {'PATH': f'{tools}:{os.environ["PATH"]}', 'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1',
-           'XDG_RUNTIME_DIR': str(root / 'run'), 'XDG_CONFIG_HOME': str(home / '.config'),
+           **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / '.config'),
            'XDG_CACHE_HOME': str(home / '.cache'), 'XDG_DATA_HOME': str(home / '.local/share'),
            'XDG_STATE_HOME': str(home / '.local/state'), 'TMPDIR': str(root / 'tmp'),
            'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',

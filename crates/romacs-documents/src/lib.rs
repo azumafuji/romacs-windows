@@ -39,7 +39,7 @@ mod select;
 #[cfg(not(windows))]
 mod worker;
 
-pub use engine::{Engine, JobHandle};
+pub use engine::{Engine, JobHandle, Lease};
 pub use error::Error;
 pub use lines::{lines, within};
 

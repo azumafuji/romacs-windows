@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent sessions (lisp/agents/romacs-agent.el, romacs-agent-host, the
+"""Agent sessions (romacs-agent.el, romacs-agent-host, the
 reconnecting romacs-mcp relay) in a private headless labwc, HOME, XDG and
 TMPDIR, with fake_harness.py speaking Claude Code's stream-json in place of
 `claude' (no model is called).
@@ -25,9 +25,10 @@ TMPDIR, with fake_harness.py speaking Claude Code's stream-json in place of
              unknown' and romacs_call_outcome says `unknown', and it ran
              once; a call made while no server listens is `not executed'
              and has no effect.
-  budget     `(while t)' under budgetMs 1000 is quit within 1.1 s, and the
-             next command is not; C-g during a 10 s agent evaluation quits
-             it at once.
+  budget     `(while t)' under budgetMs 1000 is quit within 1.1 s, its
+             answer saying the deadline fired (romacs#237), and the next
+             command is not; C-g during a 10 s agent evaluation quits it at
+             once.
   unit       with the user manager, a session's unit ends a grandchild the
              harness started when the session stops.
   host       the supervisor alone: a harness writing 4 MB and exiting
@@ -683,7 +684,7 @@ def budget(args, base):
         quit['seconds'] = quit['t'] - pressed
         result = {'budget_seconds': round(spent['seconds'], 3), 'budget_server_ms': server_ms, 'budget_text': spent['text'][:80], 'next_command': after,
                   'cg_seconds': round(quit['seconds'], 3), 'cg_text': quit['text'][:80]}
-        result['ok'] = (server_ms is not None and server_ms < 1100 and 'Quit' in spent['text'] and after == '2000000'
+        result['ok'] = (server_ms is not None and server_ms < 1100 and spent['text'].startswith('Deadline:') and after == '2000000'
                         and quit['seconds'] < .5 and 'Quit' in quit['text'])
         return result
     finally:
@@ -1135,6 +1136,8 @@ def tour(work, delegate_target):
         ('romacs_orchestrator_capabilities', {}, lambda t: '"codex"' in t and '"providers"' in t),
         ('romacs_limits', {}, lambda t: '"harnesses"' in t),
         ('romacs_dev_guide', {'query': 'car'}, lambda t: 'car' in t),
+        # This session's errors and slow commands, grouped: an answer even with no usage log.
+        ('romacs_usage_query', {}, lambda t: '"errors"' in t and '"slow"' in t and '"noise"' in t),
         # A plan of loading one Lisp file: what it would do, nothing loaded.
         ('romacs_live_update', {'files': [str(work / 'tour-live.el')], 'plan': True},
          lambda t: '"plan":true' in t and 'tour-live.el' in t),
@@ -2697,6 +2700,7 @@ def mcp_tour(args, base):
                 'romacs_task_list': {},
                 'romacs_live_update': {'files': [str(a.work / 'tour-live.el')], 'plan': True},
                 'romacs_live_test': {'worktree': str(TREE), 'modules': ['romacs-live-tour-none']},
+                'romacs_usage_query': {},
             }
             answered, errors, protocol, silent = {}, {}, {}, []
 
@@ -4866,7 +4870,7 @@ def png(path, width, height, hue):
 
 
 def chat_images(args, base):
-    """Images in the chat as links to their files (lisp/agents/romacs-agent-log-images.el),
+    """Images in the chat as links to their files (romacs-agent-log-images.el),
     by real keys: C-c C-a with a screenshot in the clipboard links the saved
     file, copying nothing; with an image of no file, saves it once in the
     screenshots directory; a link pasted in shows its image too.  The

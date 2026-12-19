@@ -3,7 +3,7 @@
 //! "status": N}`, which a launcher keeping stderr records (romacs-sessions
 //! shows it). Once a session starts ([`install`]): a Rust panic on any
 //! thread is said on stderr and written to a crash report in
-//! $XDG_STATE_HOME/romacs/crashes, and an ERROR-level tracing event (winit's
+//! `$XDG_STATE_HOME/romacs/crashes`, and an ERROR-level tracing event (winit's
 //! lost Wayland connection, wgpu's lost device) is said on stderr as
 //! `romacs-error: {"target": T, "message": M}`, the last one kept for the
 //! detail of an end the display caused.
@@ -30,8 +30,8 @@ impl Exit {
 }
 
 /// Say END's line and end the process with its status.
-pub fn finish(end: Exit) -> ! {
-    eprintln!("{}", end.line());
+pub fn finish(end: &Exit) -> ! {
+    romacs_vm_gui::stderr::line(&end.line());
     // The render thread's counters, for a harness that names a file.
     if let Some(path) = std::env::var_os("ROMACS_FRAME_STATS") {
         let _ = std::fs::write(path, format!("{:#?}\n", romacs_display_runtime::frame_metrics_snapshot()));
@@ -62,7 +62,6 @@ pub fn session(host: Result<RenderLoopExit, RenderLoopError>, verdict: Verdict) 
     match host {
         Err(RenderLoopError::EventLoop(error)) => Exit::new("display-lost", with_last_error(error), 1),
         Err(RenderLoopError::StartupInterrupted(error)) => Exit::new("display-startup-failed", with_last_error(error), 1),
-        Err(RenderLoopError::Preparation(error)) => evaluator(Exit::new("display-preparation-failed", error, 1)),
         Ok(RenderLoopExit::Finished(Some(RenderShutdownReason::NativeWindowDestroyed))) =>
             Exit::new("window-destroyed", with_last_error("the native window was destroyed".into()), 1),
         Ok(RenderLoopExit::Finished(Some(RenderShutdownReason::GpuLost))) =>
@@ -78,7 +77,6 @@ pub fn session(host: Result<RenderLoopExit, RenderLoopError>, verdict: Verdict) 
 /// waiting for: it sends it before it lets the loop end.
 pub fn evaluator_ended(host: &Result<RenderLoopExit, RenderLoopError>) -> bool {
     matches!(host, Ok(RenderLoopExit::Finished(Some(RenderShutdownReason::EvaluatorShutdown) | None)))
-        || matches!(host, Err(RenderLoopError::Preparation(_)))
 }
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -93,23 +91,23 @@ pub fn installed() -> bool { INSTALLED.load(Ordering::Relaxed) }
 
 /// The session's panic report and ERROR events, from here on.
 pub fn install() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::Layer;
     if INSTALLED.swap(true, Ordering::Relaxed) { return; }
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
         let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
         let site = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        let payload = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
+        let payload = info.payload().downcast_ref::<&str>().map(ToString::to_string)
             .or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         let report = write_report(&thread, &site, &std::backtrace::Backtrace::force_capture().to_string());
         romacs_vm::host::event_line("romacs-panic", &json!({"thread": thread, "site": site,
-            "report": report.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|e| format!("not written: {e}"))}));
-        *LAST_PANIC.lock().unwrap_or_else(|e| e.into_inner()) =
+            "report": report.as_ref().map_or_else(|e| format!("not written: {e}"), |p| p.display().to_string())}));
+        *LAST_PANIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(format!("thread {thread} panicked at {site}: {}", truncate(&payload, 300)));
     }));
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-    use tracing_subscriber::Layer;
     // The root glyph pass's GPU durations, which ROMACS_GPU_FRAME_TIMING asks for.
     let gpu_timing = (std::env::var_os("ROMACS_GPU_FRAME_TIMING").as_deref() == Some(std::ffi::OsStr::new("1"))).then(|| {
         tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_ansi(false)
@@ -123,12 +121,12 @@ pub fn install() {
 
 /// The end a panic on WHOSE thread made, from the last panic said.
 pub fn panicked(whose: &str) -> Exit {
-    let panic = LAST_PANIC.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let panic = LAST_PANIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     Exit::new("panic", format!("{whose}: {}", panic.as_deref().unwrap_or("no panic report")), 101)
 }
 
 fn with_last_error(detail: String) -> String {
-    match LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+    match LAST_ERROR.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() {
         Some(error) => format!("{detail}; last error: {error}"),
         None => detail,
     }
@@ -138,7 +136,7 @@ fn truncate(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
-/// The crash report romacs-sessions lists: $XDG_STATE_HOME/romacs/crashes/
+/// The crash report romacs-sessions lists: `$XDG_STATE_HOME/romacs/crashes/`
 /// panic-UNIXNS-PID.txt. The payload stays on stderr only.
 fn write_report(thread: &str, site: &str, backtrace: &str) -> std::io::Result<std::path::PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from)
@@ -147,7 +145,7 @@ fn write_report(thread: &str, site: &str, backtrace: &str) -> std::io::Result<st
         .ok_or_else(|| std::io::Error::other("no XDG_STATE_HOME or HOME"))?;
     let dir = state.join("romacs/crashes");
     std::fs::create_dir_all(&dir)?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = dir.join(format!("panic-{now}-{}.txt", std::process::id()));
     std::fs::write(&path, report_text(thread, site, backtrace, now))?;
     Ok(path)
@@ -159,7 +157,7 @@ fn report_text(thread: &str, site: &str, backtrace: &str, now: u128) -> String {
             std::process::id(), env!("CARGO_PKG_VERSION"), std::env::current_exe().ok())
 }
 
-/// ERROR events on stderr, the last kept (`with_last_error').
+/// ERROR events on stderr, the last kept (`with_last_error`).
 struct ErrorLines;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLines {
@@ -170,7 +168,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLines {
         if ERRORS_SAID.fetch_add(1, Ordering::Relaxed) < ERRORS_TO_SAY {
             romacs_vm::host::event_line("romacs-error", &json!({"target": target, "message": message.0}));
         }
-        *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{target}: {}", truncate(&message.0, 500)));
+        *LAST_ERROR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("{target}: {}", truncate(&message.0, 500)));
     }
 }
 
@@ -221,10 +219,6 @@ mod tests {
         let silent = session(host(), Verdict::Running);
         assert_eq!((silent.reason, silent.status), ("render-loop-ended", 1), "never a silent 0");
         assert_eq!(session(Ok(RenderLoopExit::Finished(None)), Verdict::Running).status, 1);
-        let failed = session(Err(RenderLoopError::Preparation("no frame".into())), ended("evaluator-error", 1));
-        assert_eq!(failed.reason, "evaluator-error");
-        assert_eq!(session(Err(RenderLoopError::Preparation("no frame".into())), Verdict::Running).reason,
-                   "display-preparation-failed");
     }
 
     #[test]

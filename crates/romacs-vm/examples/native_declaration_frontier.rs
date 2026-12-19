@@ -25,7 +25,7 @@ fn main() {
             "{}",
             serde_json::json!({"file": file, "ok": result.is_ok(), "error": result.as_ref().err(), "report": vm.load_report()})
         );
-        if !result.is_ok() {
+        if result.is_err() {
             break;
         }
     }

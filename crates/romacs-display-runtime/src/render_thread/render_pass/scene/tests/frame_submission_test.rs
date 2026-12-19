@@ -3,27 +3,28 @@
 use super::*;
 
 fn stripe(x: f32, color: Color) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.set_frame_identity(
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W), px::of(H));
+    crate::render_thread::place_frame(
+        &mut frame,
         DisplayFrameId::new(42),
         DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     frame.background = Color::BLACK;
     frame.background_alpha = 1.0;
-    frame.set_face(
+    frame.set_face_with_font(
         FaceId::new(1),
         Color::WHITE,
         Some(color),
+        "monospace",
         400,
         false,
+        14.0,
         0,
         None,
         0,
@@ -31,8 +32,9 @@ fn stripe(x: f32, color: Color) -> FrameGlyphBuffer {
         0,
         None,
     );
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_stretch(x, 0.0, 16.0, H as f32, color, FaceId::new(1), false);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    frame_b.add_stretch((x, 0.0, frame_b.slot_row(0.0)), (16.0, px::of(H)), color, FaceId::new(1), romacs_display_protocol::frame_glyphs::StretchLook::default());
     frame
 }
 
@@ -53,13 +55,13 @@ fn two_passes(
     draw_root(
         renderer,
         render,
-        &first.create_view(&Default::default()),
+        &first.create_view(&wgpu::TextureViewDescriptor::default()),
         &stripe(8.0, Color::RED),
     );
     draw_root(
         renderer,
         render,
-        &second.create_view(&Default::default()),
+        &second.create_view(&wgpu::TextureViewDescriptor::default()),
         &stripe(64.0, Color::BLUE),
     );
     if one_frame {
@@ -74,7 +76,7 @@ fn frame_passes_share_one_submission_without_overwriting_earlier_uploads() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for frame submission regression");
     let mut render =
-        GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+        GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let (first_alone, second_alone, standalone_submits) =
         two_passes(&mut renderer, &mut render, false);
     assert_eq!(standalone_submits, 2);
@@ -105,7 +107,7 @@ fn empty_frame_makes_no_submission_and_flush_keeps_it_open() {
     let mut renderer =
         romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for frame submission regression");
     let mut render =
-        GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+        GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let before = renderer.queue_submit_count();
     renderer.begin_frame_submission();
     renderer.finish_frame_submission();
@@ -117,7 +119,7 @@ fn empty_frame_makes_no_submission_and_flush_keeps_it_open() {
     draw_root(
         &mut renderer,
         &mut render,
-        &first.create_view(&Default::default()),
+        &first.create_view(&wgpu::TextureViewDescriptor::default()),
         &stripe(8.0, Color::RED),
     );
     // A surface-loss path submits what it drew before dropping its target.
@@ -126,7 +128,7 @@ fn empty_frame_makes_no_submission_and_flush_keeps_it_open() {
     draw_root(
         &mut renderer,
         &mut render,
-        &second.create_view(&Default::default()),
+        &second.create_view(&wgpu::TextureViewDescriptor::default()),
         &stripe(64.0, Color::BLUE),
     );
     assert_eq!(

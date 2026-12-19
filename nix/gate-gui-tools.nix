@@ -10,25 +10,35 @@ let
   '';
 in
 {
-  gnu-x11 = (pkgs.emacs.override {
-    withPgtk = false;
-    withX = true;
-    withGTK3 = false;
-    withXwidgets = false;
-    withNativeCompilation = false;
-    toolkit = "lucid";
-  }).overrideAttrs (_: {
-    pname = "romacs-gnu-x11";
-    version = "32.0.50";
-    src = gnuSource;
-    patches = [];
-  });
+  gnu-x11 =
+    (pkgs.emacs.override {
+      withPgtk = false;
+      withX = true;
+      withGTK3 = false;
+      withXwidgets = false;
+      withNativeCompilation = false;
+      toolkit = "lucid";
+    }).overrideAttrs
+      (_: {
+        pname = "romacs-gnu-x11";
+        version = "32.0.50";
+        src = gnuSource;
+        patches = [ ];
+      });
   fontconfig = pkgs.makeFontsConf {
-    fontDirectories = [ pkgs.dejavu_fonts pkgs.ubuntu-classic ];
+    fontDirectories = [
+      pkgs.dejavu_fonts
+      pkgs.ubuntu-classic
+    ];
   };
   display-tools = pkgs.buildEnv {
     name = "romacs-gate-display-tools";
-    paths = [ westonWithEgl xserver pkgs.xauth pkgs.xdpyinfo ];
+    paths = [
+      westonWithEgl
+      xserver
+      pkgs.xauth
+      pkgs.xdpyinfo
+    ];
     pathsToLink = [ "/bin" ];
   };
 }

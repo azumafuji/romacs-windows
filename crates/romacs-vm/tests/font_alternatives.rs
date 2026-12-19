@@ -1,8 +1,6 @@
 use romacs_vm::Vm;
-
-fn evaluate(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as evaluate;
 
 #[test]
 fn family_setter_returns_transformed_copy_without_writing_configuration() {
@@ -40,7 +38,7 @@ fn family_validation_errors_and_copy_precedence() {
 #[test]
 fn family_cycles_signal_original_spine_before_conversion() {
     let mut vm = Vm::new();
-    assert_eq!(evaluate(&mut vm, r#"
+    assert_eq!(evaluate(&mut vm, r"
       (let* ((outer (list (list 42))) (inner (list 42)))
         (setcdr outer outer)
         (setcdr inner inner)
@@ -48,7 +46,7 @@ fn family_cycles_signal_original_spine_before_conversion() {
           (condition-case e (internal-set-alternative-font-family-alist outer)
             (error (list (car e) (eq (car (cdr e)) outer))))
           (condition-case e (internal-set-alternative-font-family-alist (list inner))
-            (error (list (car e) (eq (car (cdr e)) inner))))))"#),
+            (error (list (car e) (eq (car (cdr e)) inner))))))"),
       "((circular-list t) (circular-list t))", "FAMILY_CYCLE_DATA_ORIGINAL_SPINE");
 }
 
@@ -124,7 +122,7 @@ fn family_raw_root_is_return_identity_traced_and_live_for_snapshot() {
     let returned = vm.eval_source(r#"(setq family-result
       (let ((obarray (obarray-make)))
         (internal-set-alternative-font-family-alist '(("PrivateFont")))))"#).unwrap().root();
-    assert!(returned.get(&vm).unwrap().eq(vm.font_alternative_family_root()), "FAMILY_RAW_ROOT_EXACT_RETURN_IDENTITY");
+    assert!(returned.get(&vm).unwrap() == vm.font_alternative_family_root(), "FAMILY_RAW_ROOT_EXACT_RETURN_IDENTITY");
     drop(returned);
     assert_eq!(vm.font_alternative_family_root().display().unwrap(), "((PrivateFont))");
     vm.collect_garbage();
@@ -185,10 +183,10 @@ fn registry_setter_matches_pinned_gnu() {
         "'((\"A\" ?B 66))", "'((foo))", "'((\"A\" . tail))", "'((\"A\") . tail)",
         "'((\"A\") 42 (sym))", "(list (list \"ÉCOLE\" \"Λ\"))",
     ] {
-        let source = format!(r#"(prin1-to-string (condition-case e
+        let source = format!(r"(prin1-to-string (condition-case e
             (let* ((input {input}) (result (internal-set-alternative-font-registry-alist input)))
               (list result (and result (eq input result)) (and (consp result) (consp (car result)) (eq (car input) (car result))) input))
-          (error e)))"#);
+          (error e)))");
         let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(princ {source})")]).output().unwrap();
         assert!(output.status.success(), "{input}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();

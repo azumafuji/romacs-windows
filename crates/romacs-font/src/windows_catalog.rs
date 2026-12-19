@@ -23,8 +23,9 @@
 //! checked through a sample character of a few scripts' languages
 //! (`lang_samples`), not orthographies.
 use romacs_display_protocol::font::FontSlantKind;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One face, projected to what scoring and replay need.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -420,23 +421,81 @@ pub(crate) struct ListSpec {
     pub langs: Vec<String>,
 }
 
+type StyleOrderKey = (u16, FontSlantKind, u16, [u8; 4]);
+
 /// A listing for a [`ListSpec`], which answers for any character.
 pub(crate) struct FaceList {
     /// Each face by its database ID, which stays its own when the catalog
     /// changes, as a Fontconfig listing keeps its own font set.
     faces: Vec<(fontdb::ID, ListedFace)>,
+    orders: Mutex<FxHashMap<StyleOrderKey, Arc<[usize]>>>,
+    empty_chars: Mutex<FxHashSet<char>>,
 }
 
 impl FaceList {
-    /// The listed faces having CH.
-    pub fn covering(&self, ch: char) -> Vec<ListedFace> {
+    fn new(faces: Vec<(fontdb::ID, ListedFace)>) -> Self {
+        Self {
+            faces,
+            orders: Mutex::new(FxHashMap::default()),
+            empty_chars: Mutex::new(FxHashSet::default()),
+        }
+    }
+
+    /// Face indices sorted in GNU style-score order for `(weight, slant, width)`
+    /// under `selection_order`, cached once per distinct style key.
+    pub fn style_order(
+        &self,
+        weight: u16,
+        slant: FontSlantKind,
+        width: u16,
+        selection_order: romacs_layout_input::FontSelectionState,
+    ) -> Arc<[usize]> {
+        let key = (weight, slant, width, selection_order.shifts());
+        let mut orders = self.orders.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(order) = orders.get(&key) {
+            return Arc::clone(order);
+        }
+        let mut ranked: Vec<((u32, u32), usize)> = self
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(index, (_, face))| {
+                let score = crate::style::style_score(
+                    0, weight, slant, width, face.weight, face.slant, face.width,
+                )
+                .ordered(selection_order);
+                (score, index)
+            })
+            .collect();
+        ranked.sort_unstable();
+        let order: Arc<[usize]> = ranked.into_iter().map(|(_, index)| index).collect();
+        orders.insert(key, Arc::clone(&order));
+        order
+    }
+
+    /// The first position `>= start` in `order` whose face covers `ch`,
+    /// borrowing the [`ListedFace`] without cloning.
+    pub fn next_covering(&self, order: &[usize], start: usize, ch: char) -> Option<(usize, &ListedFace)> {
+        if start >= order.len() {
+            return None;
+        }
+        if start == 0 && self.empty_chars.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&ch) {
+            return None;
+        }
         let mut state = serialize();
         let index: HashMap<fontdb::ID, usize> = state.faces.iter().enumerate().map(|(i, entry)| (entry.id, i)).collect();
-        self.faces
-            .iter()
-            .filter(|(id, _)| index.get(id).is_some_and(|&i| state.covers(i, u32::from(ch))))
-            .map(|(_, face)| face.clone())
-            .collect()
+        let ch_u32 = u32::from(ch);
+        for (pos, &face_idx) in order.iter().enumerate().skip(start) {
+            let (id, face) = &self.faces[face_idx];
+            if index.get(id).is_some_and(|&i| state.covers(i, ch_u32)) {
+                return Some((pos, face));
+            }
+        }
+        drop(state);
+        if start == 0 {
+            self.empty_chars.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(ch);
+        }
+        None
     }
 }
 
@@ -445,14 +504,14 @@ pub(crate) fn list_constrained(spec: &ListSpec) -> Option<FaceList> {
     let mut state = serialize();
     if spec.foundry.is_some() {
         // No face has a foundry here: a spec that names one lists nothing.
-        return Some(FaceList { faces: Vec::new() });
+        return Some(FaceList::new(Vec::new()));
     }
     let mut chars = spec.chars.clone();
     for lang in &spec.langs {
         chars.extend_from_slice(lang_samples(lang));
     }
     let listed = state.listed(spec.family.as_deref(), &chars);
-    Some(FaceList { faces: listed.into_iter().map(|(index, face)| (state.faces[index].id, face)).collect() })
+    Some(FaceList::new(listed.into_iter().map(|(index, face)| (state.faces[index].id, face)).collect()))
 }
 
 /// Every family the catalog lists, each once, in catalog order.

@@ -8,7 +8,7 @@
 ;; server, what turning framing off gives back, and the agent protocol's
 ;; connection (romacs-agent-rpc.el) on it.  The framer's byte cases
 ;; (partial frames, limits, UTF-8 and CRLF split across reads) are its
-;; Rust tests (crates/romacs-vm/src/framing_tests.rs).
+;; Rust tests (crates/romacs-vm/src/framing/tests.rs).
 
 ;;; Code:
 
@@ -144,6 +144,35 @@ PROCESS, a listener, has no output of its own to wait for."
           (should (equal said "progress\n"))
           (process-framing-tests--until process (lambda () (equal said "progress\nanswer\n"))))
       (delete-process process))))
+
+;; A send that quits leaves the rest queued for the next send to its
+;; process, as GNU's write_queue: no wait writes it meanwhile, and the
+;; next send writes it before its own bytes (romacs#427).  The child reads
+;; only once the send has quit, its first pipeful all it gets until then.
+(ert-deftest process-framing-a-quit-send-leaves-the-rest-to-the-next ()
+  (let* ((gate (make-temp-name (expand-file-name "pf-quit-" temporary-file-directory)))
+         (size (* 1024 1024))
+         (got 0)
+         (last nil)
+         (process (make-process :name "process-framing-quit" :noquery t :connection-type 'pipe
+                                :command (list "sh" "-c" (format "while [ ! -e %s ]; do sleep 0.02; done; exec cat" gate))
+                                :coding 'no-conversion
+                                :filter (lambda (_p s) (setq got (+ got (length s)) last (substring s -1))))))
+    (unwind-protect
+        (progn
+          (run-at-time 0.1 nil (lambda () (setq quit-flag t)))
+          (should (eq (condition-case nil (process-send-string process (make-string size ?z)) (quit 'quit)) 'quit))
+          (write-region "" nil gate)
+          (let ((unsent (romacs-process-unsent-bytes process)))
+            (should (> unsent 0))
+            (accept-process-output nil 1.5)
+            (should (= (romacs-process-unsent-bytes process) unsent))
+            (should (= got (- size unsent))))
+          (process-send-string process "X")
+          (process-framing-tests--until process (lambda () (= got (1+ size))))
+          (should (equal last "X")))
+      (delete-process process)
+      (ignore-errors (delete-file gate)))))
 
 ;; A send that fills the pipe still reads what the child writes meanwhile,
 ;; and its filter runs, as in GNU's send_process: a child blocked writing
@@ -347,6 +376,32 @@ PROCESS, a listener, has no output of its own to wait for."
           (should (< sent 1000))
           (should-not (process-live-p process)))
       (delete-process process))))
+
+;; romacs#324's reproduction: 8 MiB to a local socket peer that stopped
+;; reading is held, never waited for, and written once the peer reads.
+(ert-deftest process-framing-a-send-to-an-unread-socket-never-waits ()
+  (let* ((socket (make-temp-name (expand-file-name "pf-unread-" temporary-file-directory)))
+         (conn nil)
+         (got 0)
+         (server (make-network-process :name "process-framing-unread" :family 'local :service socket
+                                       :server t :noquery t :coding 'no-conversion
+                                       :log (lambda (_server p _m) (setq conn p))))
+         (client (make-network-process :name "process-framing-unread-peer" :family 'local :service socket
+                                       :noquery t :coding 'no-conversion
+                                       :filter (lambda (_p s) (setq got (+ got (length s))))))
+         (chunk (make-string (* 64 1024) ?x)))
+    (unwind-protect
+        (progn
+          (process-framing-tests--until server (lambda () conn))
+          (stop-process client)
+          (dotimes (_ 128) (romacs-process-send-nowait conn chunk))
+          (should (> (romacs-process-unsent-bytes conn) 0))
+          (continue-process client)
+          (process-framing-tests--until server (lambda () (= got (* 128 64 1024))))
+          (should (= (romacs-process-unsent-bytes conn) 0)))
+      (delete-process client)
+      (delete-process server)
+      (ignore-errors (delete-file socket)))))
 
 (provide 'process-framing-tests)
 ;;; process-framing-tests.el ends here

@@ -88,11 +88,12 @@ one saying `hang' with a hundred such chunks, and no end; one saying
     (or (funcall pred) (ert-fail (list 'timeout (or what "condition"))))))
 
 (defun romacs-agent-cold-tests--drop (session)
-  "Let SESSION's attachment go, with no reattach, and forget SESSION."
+  "Wait for the host to release SESSION's attachment, then forget SESSION."
   (cl-letf (((symbol-function 'romacs-agent--reattach-later) #'ignore))
     (let ((process (romacs-agent-connection session)))
-      (when (process-live-p process) (delete-process process))
-      (romacs-agent-cold-tests--wait (lambda () (not (process-live-p (romacs-agent-connection session)))) 5 "drop")))
+      (should (process-live-p process))
+      (process-send-eof process))
+    (romacs-agent-cold-tests--wait (lambda () (null (romacs-agent-connection session))) 5 "host detach"))
   (remhash (romacs-agent-id session) romacs-agent--sessions))
 
 (defun romacs-agent-cold-tests--turns (session prompts)
@@ -534,9 +535,8 @@ held."
         (should (= (length delivered) 1))))))
 
 (ert-deftest romacs-agent-catch-up-redraws-and-wakes-once-it-is-over ()
-  "A delegated session replayed in many drain turns redraws nothing, wakes
-no parent and writes no manifest while it replays, and redraws once when
-it catches up."
+  "Replay quietly, redraw once at catch-up and once on settlement.
+Putting the settled harness to sleep must leave the views alone."
   (romacs-agent-cold-tests--with (:options (:parent "p0000000-1111-4111-8111-111111111111" :wake "all"))
     (romacs-agent-cold-tests--turns session (mapcar #'number-to-string (number-sequence 1 10)))
     (romacs-agent-cold-tests--legacy dir)
@@ -549,7 +549,10 @@ it catches up."
                                    2 "drop settled")
     (romacs-agent-cold-tests--parent 'idle)
     (let* ((redraws nil) (scheduled 0) (writes 0) (slices 0) (records 0) (delivered nil)
-           (hook (lambda () (push (if (and session (romacs-agent-caught-up session)) 'after 'during) redraws)))
+           (hook (lambda ()
+                   (push (cond ((not (and session (romacs-agent-caught-up session))) 'during)
+                               ((romacs-agent-settled-p session) 'settled)
+                               (t 'after)) redraws)))
            (romacs-agent-ui-changed-hook (cons hook romacs-agent-ui-changed-hook))
            (romacs-agent--drain-turn 0))
       (cl-letf* ((record (symbol-function 'romacs-agent--record))
@@ -576,10 +579,14 @@ it catches up."
         (romacs-agent-cold-tests--wait (lambda () (romacs-agent-caught-up session)) 10 "catch-up")
         (romacs-agent-cold-tests--wait (lambda () (memq 'after redraws)) 2 "the redraw")
         (romacs-agent-cold-tests--wait (lambda () delivered) 3 "the parent's wake")
-        (accept-process-output nil 0.3))
+        (romacs-agent-cold-tests--wait
+         (lambda () (and (memq 'settled redraws) (null (romacs-agent-connection session))
+                         (null romacs-agent-ui--children-timer)))
+         3 "the settlement redraw and supervisor shutdown"))
       (should (> records 50))
       (should (> slices 10))
-      (should (equal redraws '(after)))
+      (should (romacs-agent-settled-p session))
+      (should (equal redraws '(settled after)))
       (should (= scheduled 0))
       (should (equal delivered '(after)))
       (should (= writes 0))

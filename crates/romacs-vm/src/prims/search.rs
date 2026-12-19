@@ -1,5 +1,6 @@
 //! GNU search.c match-register translation, in character coordinates.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
+use crate::regexp::{register_position, register_value};
 
 defsubr! { name = "match-data--translate", gnu = "search.c:3062", effect = Global,
 fn match_data_translate(cx, n: Value) {
@@ -8,22 +9,25 @@ fn match_data_translate(cx, n: Value) {
     Ok(Value::NIL)
 }}
 
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
-
 // A buffer replacement is replace_range with its hooks, undo and match-data
 // adjustment (`romacs--replace-range'), the case conversion of the new text
 // (`upcase-region' or `upcase-initials-region' from the match's adjusted
 // start), then point after the new text. Registers between the steps:
 //   [SUB, NEWPOINT, CASE]
 defsubr! { name = "replace-match", gnu = "search.c:2344", effect = Global,
-fn replace_match(cx, newtext: Value; optional fixedcase: Value, literal: Value, string: Value, subexp: Value) -> Step {
+fn replace_match(cx, newtext: Value; optional fixedcase: Value, literal: Value, string: Value, subexp: Value) -> Next {
     if string != Value::NIL {
         return Ok(Step::Done(cx.replace_match(newtext, fixedcase, literal, string, subexp)?));
     }
     let (sub, start, end, case, text) = cx.buffer_replacement(newtext, fixedcase, literal, subexp)?;
-    let newpoint = start + cx.string_view(text)?.chars;
-    let args = vec![fixnum(start as i64), fixnum(end as i64), text, Value::TRUE];
-    let saved = vec![fixnum(sub as i64), fixnum(newpoint as i64), fixnum(i64::from(case))];
+    let newpoint = start + cx.string_shape(text)?.0;
+    let args = vec![
+        register_value(start).map_err(Fault::Error)?,
+        register_value(end).map_err(Fault::Error)?,
+        text,
+        Value::TRUE,
+    ];
+    let saved = vec![Value::expect_fixnum(sub), Value::expect_fixnum(newpoint), Value::expect_fixnum(case)];
     Ok(Step::Call { f: cx.intern("romacs--replace-range"), args, then: replaced, saved })
 }}
 
@@ -33,16 +37,15 @@ fn replaced(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         Some(2) => "upcase-initials-region",
         _ => return moved(cx, Value::NIL, saved),
     };
-    let sub = saved[0].integer_value().expect("subexpression") as usize;
+    let sub = saved[0].saved_index();
     // A hook that ran a search may have left SUB unmatched, which
     // validate_region refuses as GNU's -1 start.
-    let start = cx.match_group(sub).map_or(-1, |(start, _)| start as i64);
-    let args = vec![fixnum(start), saved[1], Value::NIL];
+    let start = cx.match_group(sub).map_or(-1, |(start, _)| register_position(start));
+    let args = vec![Value::expect_fixnum(start), saved[1], Value::NIL];
     Ok(Step::Call { f: cx.intern(function), args, then: moved, saved: saved.to_vec() })
 }
 
-// move_if_not_intangible: point to the end of the replacement. VM2 has no
-// intangible text, so `inhibit-point-motion-hooks' changes nothing here.
+// A modification hook can narrow the buffer before point moves.
 fn moved(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let (_, begv, zv) = cx.point_extent()?;
     cx.goto_char_position(saved[1].integer_value().expect("newpoint").clamp(begv, zv))?;
@@ -58,17 +61,14 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     let start = if start_pos == Value::NIL { 0 } else {
         start_pos.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start_pos))?
     };
-    if start < 0 || start as usize > len {
-        return Err(Fault::Range1(start_pos));
-    }
-    let start = start as usize;
+    let start = usize::try_from(start).ok().filter(|&at| at <= len).ok_or_else(|| Fault::Range1(start_pos))?;
     if needle.len() > len - start { return Ok(Value::NIL); }
     // The needle's bytes as they lie, re-encoded only when its
     // representation differs from the haystack's.
     let pattern: std::borrow::Cow<'_, [u8]> = if multibyte && !needle.is_multibyte() && !needle.bytes().is_ascii() {
         let mut pattern = Vec::new();
-        for code in needle.chars() {
-            let code = if code >= 128 { code + crate::lstring::BYTE8_OFFSET } else { code };
+        for &byte in needle.bytes() {
+            let code = romacs_regex::emacs_char::unibyte_to_char(byte);
             let mut encoded = [0; 5];
             let width = crate::lstring::char_string(code, &mut encoded);
             pattern.extend_from_slice(&encoded[..width]);
@@ -77,10 +77,8 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     } else if !multibyte && needle.is_multibyte() {
         let mut pattern = Vec::new();
         for code in needle.chars() {
-            if code < 128 { pattern.push(code as u8); }
-            else if code >= crate::lstring::BYTE8_OFFSET + 128 {
-                pattern.push((code - crate::lstring::BYTE8_OFFSET) as u8);
-            } else { return Ok(Value::NIL); }
+            if code >= 128 && !romacs_regex::emacs_char::char_byte8_p(code) { return Ok(Value::NIL); }
+            pattern.push(romacs_regex::emacs_char::char_to_byte8(code));
         }
         pattern.into()
     } else {
@@ -91,15 +89,20 @@ fn string_search(cx, needle: Value, haystack: Value; optional start_pos: Value) 
     // the characters before it with the canonical GNU decoder (raw-byte
     // characters, surrogates and five-byte characters are characters here).
     let rest = cx.string_view_from(haystack, start)?;
-    let found = if pattern.is_empty() { Some(0) } else {
-        rest.bytes().windows(pattern.len()).position(|window| window == &*pattern)
+    let found = match *pattern {
+        [byte] => memchr::memchr(byte, rest.bytes()),
+        _ => memchr::memmem::find(rest.bytes(), &pattern),
     };
     Ok(match found {
         None => Value::NIL,
         Some(offset) => {
             let before = crate::lstring::StrView { bytes: &rest.bytes()[..offset], chars: 0, multibyte };
-            Value::integer(i64::try_from(start + before.chars().count()).expect("a string index is a fixnum")).unwrap()
+            Value::expect_fixnum(start + before.chars().count())
         }
     })
 }}
 
+defsubr! { name = "set-match-data", gnu = "search.c:2949", effect = Global,
+fn set_match_data(cx, list: Value; optional reseat: Value) {
+    cx.set_match_data(list, reseat)
+}}

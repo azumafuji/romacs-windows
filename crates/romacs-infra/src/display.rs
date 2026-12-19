@@ -1,11 +1,10 @@
 //! Deterministic, isolated display sessions for GUI test suites.
 //!
-//! Extracted verbatim from romacs-gui-tests' harness so every suite (GUI
-//! today, perf and others next) mounts the same environment: an Xvfb over
-//! loopback TCP with no `/tmp` lock, or a weston-headless compositor with a
-//! private runtime directory, each owned by the caller's artifact root and
-//! torn down deterministically.  See `DisplaySession` for the ownership
-//! contract.
+//! Each suite mounts the same environment: an Xvfb over loopback TCP with
+//! no `/tmp` lock, a headless labwc compositor with a private runtime
+//! directory, or a rootful Xwayland over an abstract socket, each owned by
+//! the caller's artifact root and torn down deterministically. See
+//! [`DisplaySession`] for the ownership contract.
 
 use std::fs;
 use std::io;
@@ -15,8 +14,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The display tool NAME (`Xvfb', `xauth', `xdpyinfo', `weston'): from
-/// `ROMACS_DISPLAY_TOOLS', the directory the gate puts on its PATH, when that
+/// The display tool NAME (`Xvfb`, `xauth`, `xdpyinfo`): from
+/// `ROMACS_DISPLAY_TOOLS`, the directory the gate puts on its PATH, when that
 /// is set, else from PATH. The host's own display server is never assumed.
 pub fn display_tool(name: &str) -> Command {
     let tools = std::env::var_os("ROMACS_DISPLAY_TOOLS").map(PathBuf::from);
@@ -34,59 +33,32 @@ fn spawned<T>(name: &str, spawned: io::Result<T>) -> io::Result<T> {
     })
 }
 
-/// Output resolution and compositor scale are one test environment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaylandOutput {
-    Standard,
-    HiDpi4k,
-    HiDpi8k,
-}
-
-/// Normal tests avoid background rasterization. The patterned profile exists
-/// to exercise genuine compositor startup latency in presentation regressions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WestonDesktop {
-    Solid,
-    DefaultPattern,
-}
-
 #[derive(Debug)]
 pub struct DisplaySession {
     child: Option<Child>,
     env: Vec<(String, String)>,
     cleanup_dir: Option<PathBuf>,
-    runtime_directory: Option<RuntimeDirectory>,
     /// Keeps a `/proc/<pid>/fd/<n>` runtime address valid for the session's
     /// lifetime: the address resolves through this open descriptor, so the
-    /// File must outlive every consumer of the env.  Sway sessions use this
-    /// directly; weston sessions hold theirs inside [`RuntimeDirectory`].
+    /// File must outlive every consumer of the env.
     _held_directory: Option<fs::File>,
 }
 
 impl DisplaySession {
+    #[must_use]
     pub fn env(&self) -> &[(String, String)] {
         &self.env
     }
 
     /// Launch a client with its own home and only this session's display.
+    ///
+    /// # Errors
+    /// Fails if the private client directories cannot be created or secured.
     pub fn isolated_command(&self, root: &Path, program: &str) -> io::Result<Command> {
         let mut command = isolated_command(root, program)?;
         command.envs(self.env.iter().filter(|(_, value)| !value.is_empty())
             .map(|(key, value)| (key, value)));
         Ok(command)
-    }
-
-    /// The degenerate session: no owned process and no environment, for
-    /// scenarios that run on the machine's current desktop (macOS, Windows)
-    /// rather than a harness-owned display.
-    pub fn current_desktop() -> Self {
-        Self {
-            child: None,
-            env: Vec::new(),
-            cleanup_dir: None,
-            runtime_directory: None,
-            _held_directory: None,
-        }
     }
 }
 
@@ -121,382 +93,22 @@ impl Drop for DisplaySession {
         if let Some(path) = self.cleanup_dir.take() {
             let _ = fs::remove_dir_all(path);
         }
-        self.runtime_directory.take();
     }
 }
 
-/// An owned compositor runtime, independent of the user's desktop and TMPDIR.
-#[derive(Debug)]
-struct RuntimeDirectory {
-    path: PathBuf,
-    address: PathBuf,
-    _directory: fs::File,
-}
-
-impl RuntimeDirectory {
-    fn new(artifact_root: &Path) -> io::Result<Self> {
-        fs::create_dir_all(artifact_root)?;
-        let mut nonce = [0_u8; 8];
-        getrandom::fill(&mut nonce).map_err(io::Error::other)?;
-        let path = artifact_root.join(format!(
-            "wayland-runtime-{:016x}",
-            u64::from_ne_bytes(nonce)
-        ));
-        fs::create_dir(&path)?;
-        let opened = (|| {
-            set_owner_only_dir_permissions(&path)?;
-            let directory = fs::File::open(&path)?;
-            cfg_select! {
-                target_os = "linux" => {
-                    use std::os::fd::AsRawFd;
-                    // /proc follows the held directory, so long checkout paths
-                    // cannot exceed sockaddr_un's limit. No global env mutation.
-                    let address = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), directory.as_raw_fd()));
-                }
-                _ => { let address = path.clone(); }
-            }
-            Ok(Self {
-                path: path.clone(),
-                address,
-                _directory: directory,
-            })
-        })();
-        if opened.is_err() {
-            let _ = fs::remove_dir(&path);
-        }
-        opened
-    }
-}
-
-impl Drop for RuntimeDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-pub fn start_weston_headless(
-    artifact_root: &Path,
-    output: WaylandOutput,
-) -> io::Result<DisplaySession> {
-    start_weston_with_desktop(artifact_root, output, WestonDesktop::Solid)
-}
-
-pub fn start_weston_with_desktop(
-    artifact_root: &Path,
-    output: WaylandOutput,
-    desktop: WestonDesktop,
-) -> io::Result<DisplaySession> {
-    let (width, height, scale) = match output {
-        WaylandOutput::Standard => (1280, 800, 1),
-        // Weston takes logical dimensions: this produces a 3840x2160 output.
-        WaylandOutput::HiDpi4k => (1920, 1080, 2),
-        WaylandOutput::HiDpi8k => (3840, 2160, 2),
-    };
-    let runtime_directory = RuntimeDirectory::new(artifact_root)?;
-    let runtime_dir = &runtime_directory.address;
-    fs::create_dir_all(artifact_root)?;
-    let log_path = artifact_root.join("weston-headless.log");
-
-    let socket = format!("romacs-infra-weston-{}", std::process::id());
-    let mut command = display_tool("weston");
-    match desktop {
-        WestonDesktop::Solid => {
-            command
-                .arg("--config")
-                .arg(crate::crate_root!().join("fixtures/weston-headless.ini"));
-        }
-        WestonDesktop::DefaultPattern => {
-            command.arg("--no-config");
-        }
-    }
-    let mut child = spawned("weston", command
-        .arg("--backend=headless")
-        .arg("--renderer=pixman")
-        .arg(format!("--socket={socket}"))
-        .arg("--idle-time=0")
-        .arg(format!("--width={width}"))
-        .arg(format!("--height={height}"))
-        .arg(format!("--scale={scale}"))
-        // Deliberately no `--fake-seat`.  It only exists in newer weston, and
-        // the ubuntu-24.04 runner ships weston 13.0.0, where it is a fatal
-        // `unhandled option: --fake-seat` that kills the compositor before it
-        // creates its socket -- so the harness's 5s wait lapsed and every
-        // Wayland scenario failed at startup rather than composing.
-        //
-        // Nothing here needs the seat either: the weston backend is used only
-        // for composition and geometry scenarios, and the tests that actually
-        // synthesise input (`native_scrolling`) run on sway instead.  Measured
-        // with weston 15: passing and omitting the flag give identical results
-        // across every weston scenario, so the option bought nothing and cost
-        // the whole Wayland half of this suite on the runner.  If a scenario
-        // ever does need a seat, probe `weston --help` for the option rather
-        // than assuming it, or it will break the runner again.
-        .arg(format!("--log={}", log_path.display()))
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn())?;
-
-    let socket_path = runtime_dir.join(&socket);
-    if wait_for_path(&socket_path, Duration::from_secs(5)) {
-        Ok(DisplaySession {
-            child: Some(child),
-            env: vec![
-                ("XDG_RUNTIME_DIR".to_string(), path_to_string(runtime_dir)),
-                ("WAYLAND_DISPLAY".to_string(), socket),
-                locale_pin(),
-            ],
-            cleanup_dir: None,
-            runtime_directory: Some(runtime_directory),
-            _held_directory: None,
-        })
-    } else {
-        let _ = child.kill();
-        let _ = child.wait();
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!(
-                "weston did not create Wayland socket {}; log: {}",
-                socket_path.display(),
-                read_log_tail(&log_path)
-            ),
-        ))
-    }
-}
-
-/// Log file name a bench session writes below its artifact root. One file per
-/// `WestonBenchSession::start` call: a launch retry overwrites it, so the
-/// retained log is the attempt that produced the outcome.
-pub const WESTON_BENCH_LOG_FILE: &str = "weston-bench.log";
-
-/// Geometry and protocol policy for one [`WestonBenchSession`].
+/// Start an isolated 1280 by 800 display.
 ///
-/// Reproducibility contract: every field is pinned by the caller (a scenario
-/// spec), never inherited from the machine. A bench session therefore renders
-/// identically on a developer laptop and on the perf runner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WestonBenchConfig {
-    pub width: u32,
-    pub height: u32,
-    /// Also expose the compositor's Xwayland display. Romacs connects over
-    /// Wayland directly; X11-only GNU Emacs builds need this to run beside it
-    /// in cross-editor comparisons.
-    pub xwayland: bool,
-    pub desktop: WestonDesktop,
-}
-
-/// One benchmark display session: a headless weston compositor whose whole
-/// environment is owned by the caller's artifact root, plus the connection
-/// environment clients must receive.
-///
-/// Ownership: dropping the session kills the compositor and removes its
-/// private `XDG_RUNTIME_DIR`. The launch-flake retry policy (fresh compositor
-/// per attempt) belongs to the caller: drop and start again.
-#[derive(Debug)]
-pub struct WestonBenchSession {
-    session: DisplaySession,
-    wayland_display: String,
-    x_display: Option<String>,
-    artifact_root: PathBuf,
-}
-
-impl WestonBenchSession {
-    /// Start one compositor and wait until it can accept clients: the
-    /// Wayland socket exists, and when [`WestonBenchConfig::xwayland`] is
-    /// set, weston has reported its X server on a display.
-    pub fn start(artifact_root: &Path, config: WestonBenchConfig) -> io::Result<Self> {
-        if config.width == 0 || config.height == 0 {
-            return Err(io::Error::other(
-                "bench display dimensions must be positive",
-            ));
-        }
-        fs::create_dir_all(artifact_root)?;
-        let runtime_directory = RuntimeDirectory::new(artifact_root)?;
-        let runtime_dir = runtime_directory.address.clone();
-        let log_path = artifact_root.join(WESTON_BENCH_LOG_FILE);
-        let log = fs::File::create(&log_path)?;
-
-        let socket = format!("romacs-infra-bench-{}", std::process::id());
-        let mut command = display_tool("weston");
-        match config.desktop {
-            WestonDesktop::Solid => {
-                command.arg("--config").arg(
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/weston-headless.ini"),
-                );
-            }
-            WestonDesktop::DefaultPattern => {
-                command.arg("--no-config");
-            }
-        }
-        let child = spawned("weston", command
-            .arg("--backend=headless")
-            // GL exposes the GPU-backed Wayland surface capabilities clients
-            // need to select a hardware adapter. Pixman made Romacs choose
-            // llvmpipe even on hosts with a working discrete Vulkan GPU.
-            .arg("--renderer=gl")
-            // Xwayland is opt-in because only X11 clients need it; when absent
-            // the session has no X server to wait for or tear down.
-            .args(config.xwayland.then_some("--xwayland"))
-            .arg("--width")
-            .arg(config.width.to_string())
-            .arg("--height")
-            .arg(config.height.to_string())
-            .arg("--idle-time=0")
-            .arg(format!("--socket={socket}"))
-            .env("XDG_RUNTIME_DIR", &runtime_dir)
-            .stdout(Stdio::null())
-            // The same log carries weston's own diagnostics and the Xwayland
-            // display announcement the wait below parses.
-            .stderr(Stdio::from(log))
-            .spawn())?;
-
-        let mut pending = PendingBenchSession {
-            child: Some(child),
-            runtime_directory: Some(runtime_directory),
-        };
-        let socket_path = runtime_dir.join(&socket);
-        if !wait_for_path(&socket_path, Duration::from_secs(5)) {
-            pending.kill();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "weston did not create Wayland socket {}; log: {}",
-                    socket_path.display(),
-                    read_log_tail(&log_path)
-                ),
-            ));
-        }
-        let x_display = if config.xwayland {
-            match wait_for_xwayland_display(&log_path, Duration::from_secs(5)) {
-                Some(display) => Some(display),
-                None => {
-                    pending.kill();
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!(
-                            "weston did not report an Xwayland display in {}; log: {}",
-                            log_path.display(),
-                            read_log_tail(&log_path)
-                        ),
-                    ));
-                }
-            }
-        } else {
-            None
-        };
-        let mut session = pending.into_session();
-        session
-            .env
-            .push(("XDG_RUNTIME_DIR".to_string(), path_to_string(&runtime_dir)));
-        session.env.push(("WAYLAND_DISPLAY".to_string(), socket));
-        if let Some(display) = &x_display {
-            session.env.push(("DISPLAY".to_string(), display.clone()));
-        }
-        session.env.push(locale_pin());
-        let wayland_display = session
-            .env
-            .iter()
-            .find(|(name, _)| name == "WAYLAND_DISPLAY")
-            .map(|(_, value)| value.clone())
-            .expect("WAYLAND_DISPLAY was just pushed");
-        Ok(Self {
-            session,
-            wayland_display,
-            x_display,
-            artifact_root: artifact_root.to_path_buf(),
-        })
-    }
-
-    pub fn env(&self) -> &[(String, String)] {
-        &self.session.env
-    }
-
-    pub fn wayland_display(&self) -> &str {
-        &self.wayland_display
-    }
-
-    /// The `:N` display of the session's Xwayland server, when requested.
-    pub fn x_display(&self) -> Option<&str> {
-        self.x_display.as_deref()
-    }
-
-    /// The caller-owned directory holding this session's log.
-    pub fn artifact_root(&self) -> &Path {
-        &self.artifact_root
-    }
-}
-
-/// Own every partially-started bench resource until the socket (and optional
-/// Xwayland display) hand ownership to a live [`WestonBenchSession`].
-#[derive(Debug)]
-struct PendingBenchSession {
-    child: Option<Child>,
-    runtime_directory: Option<RuntimeDirectory>,
-}
-
-impl PendingBenchSession {
-    fn kill(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-
-    fn into_session(mut self) -> DisplaySession {
-        DisplaySession {
-            child: self.child.take(),
-            env: Vec::new(),
-            cleanup_dir: None,
-            runtime_directory: self.runtime_directory.take(),
-            _held_directory: None,
-        }
-    }
-}
-
-impl Drop for PendingBenchSession {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-/// Poll weston's log for its Xwayland readiness line and return the display.
-///
-/// Weston prints `xserver listening on display :N` once its embedded X
-/// server accepts connections, which is the compositor's own readiness
-/// statement — polling it avoids guessing a display number or sleeping.
-fn wait_for_xwayland_display(log_path: &Path, timeout: Duration) -> Option<String> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(display) = xwayland_display_from_log(log_path) {
-            return Some(display);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-}
-
-fn xwayland_display_from_log(log_path: &Path) -> Option<String> {
-    let contents = fs::read_to_string(log_path).ok()?;
-    const MARKER: &str = "xserver listening on display ";
-    let line = contents.lines().rfind(|line| line.contains(MARKER))?;
-    let start = line.find(MARKER)? + MARKER.len();
-    let display: String = line[start..]
-        .chars()
-        .take_while(|character| character.is_ascii_digit() || *character == ':')
-        .collect();
-    (display.starts_with(':') && display.len() > 1).then_some(display)
-}
-
+/// # Errors
+/// Returns the setup or startup error from [`start_xvfb_with_size`].
 pub fn start_xvfb(artifact_root: &Path) -> io::Result<DisplaySession> {
     start_xvfb_with_size(artifact_root, 1280, 800)
 }
 
 /// An isolated framebuffer large enough for every pixel of a scaled compositor.
+///
+/// # Errors
+/// Fails for a zero dimension or when no private display can be prepared,
+/// started and reached with its own authority file.
 pub fn start_xvfb_with_size(
     artifact_root: &Path,
     width: u32,
@@ -585,7 +197,7 @@ fn add_cookie(authority: &Path, display: &str) -> io::Result<()> {
     getrandom::fill(&mut cookie).map_err(|error| {
         io::Error::other(format!("failed to create Xauthority cookie: {error}"))
     })?;
-    let cookie = cookie.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let cookie = format!("{:032x}", u128::from_be_bytes(cookie));
     let xauth = spawned("xauth", display_tool("xauth")
         .arg("-f")
         .arg(authority)
@@ -637,7 +249,6 @@ impl PendingXvfbSession {
             child: self.child.take(),
             env,
             cleanup_dir: self.cleanup_dir.take(),
-            runtime_directory: None,
             _held_directory: None,
         }
     }
@@ -653,30 +264,6 @@ impl Drop for PendingXvfbSession {
             let _ = fs::remove_dir_all(cleanup_dir);
         }
     }
-}
-
-/// Start a headless sway compositor for scenarios that synthesise input.
-///
-/// `artifact_root` is the caller-owned directory that holds the session's
-/// artifacts; sway's config and log land beside them, and the directory
-/// doubles as the XDG runtime (addressed through /proc so long checkout
-/// paths cannot exceed sockaddr_un's limit).  `config` is sway
-/// configuration text — resolution, seats, and focus policy are scenario
-/// policy, not harness mechanics. Software rendering is the portable default;
-/// set `ROMACS_GUI_SWAY_RENDERER=gles2` (and, if needed,
-/// `WLR_RENDER_DRM_DEVICE`) for hardware performance measurements.
-pub fn start_sway(artifact_root: &Path, config: &str) -> io::Result<DisplaySession> {
-    fs::create_dir_all(artifact_root)?;
-    set_owner_only_dir_permissions(artifact_root)?;
-    let config_path = artifact_root.join("sway.conf");
-    fs::write(&config_path, config)?;
-    let program = std::env::var_os("ROMACS_GUI_SWAY").unwrap_or_else(|| "sway".into());
-    let renderer =
-        std::env::var("ROMACS_GUI_SWAY_RENDERER").unwrap_or_else(|_| "pixman".to_owned());
-    fs::write(artifact_root.join("sway-renderer-request"), &renderer)?;
-    let mut command = Command::new(&program);
-    command.args(["--unsupported-gpu", "--config"]).arg(config_path);
-    start_headless_wlroots(artifact_root, command, "sway", &renderer)
 }
 
 /// A headless Wayland session with a seat for native clipboard tests.
@@ -763,6 +350,7 @@ pub fn start_xwayland(
 
 /// The files an X server on display NUMBER would make below TMP: its
 /// socket and its lock.
+#[cfg(target_os = "linux")]
 fn x_display_files(tmp: &Path, number: u32) -> [PathBuf; 2] {
     [tmp.join(format!(".X11-unix/X{number}")), tmp.join(format!(".X{number}-lock"))]
 }
@@ -889,12 +477,12 @@ fn wait_for_wlroots_socket(
         }
         if let Some(socket) = fs::read_dir(artifact_root)?
             .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|p| {
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-                matches!(name, Some(n) if n.starts_with("wayland-") && !n.ends_with(".lock"))
+            .map(|entry| entry.file_name())
+            .find(|name| {
+                name.to_string_lossy().starts_with("wayland-")
+                    && Path::new(name).extension().is_none_or(|ext| ext != "lock")
             })
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .map(|name| name.to_string_lossy().into_owned())
         {
             return Ok(socket);
         }
@@ -923,7 +511,6 @@ impl PendingWlrootsSession {
             child: self.child.take(),
             env,
             cleanup_dir: None,
-            runtime_directory: None,
             _held_directory: Some(held),
         }
     }
@@ -980,17 +567,6 @@ fn wait_for_authenticated_x11_display(
     Ok(false)
 }
 
-fn wait_for_path(path: &Path, timeout: Duration) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        if path.exists() {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    path.exists()
-}
-
 fn set_owner_only_dir_permissions(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -1019,12 +595,10 @@ fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The locale every display session pins into its environment.  A session
-/// started under the C locale leaks coding-default divergence between the
-/// editors (the mode line's mule-info renders GNU `=--` vs Romacs `U==`
-/// before the engine fix, and font/coding behavior still follows the
-/// ambient locale elsewhere), and a runner that comes up without LANG puts
-/// every scenario there.  `LC_ALL` outranks LANG/LANGUAGE in POSIX
+/// The locale every display session pins into its environment.
+///
+/// Runners that come up without `LANG` default to the C locale, which changes
+/// coding and font behavior. `LC_ALL` outranks `LANG`/`LANGUAGE` in POSIX
 /// precedence, so one assignment pins every consumer of the session env.
 fn locale_pin() -> (String, String) {
     ("LC_ALL".to_string(), "C.UTF-8".to_string())
@@ -1091,56 +665,5 @@ mod xwayland_tests {
         let _ = bystander.kill();
         let _ = bystander.wait();
         assert!(rebound.is_ok(), "abstract address released despite live bystander: {rebound:?}");
-    }
-}
-
-#[cfg(test)]
-mod bench_tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    fn weston_available() -> bool {
-        display_tool("weston")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    }
-
-    #[test]
-    fn bench_session_starts_and_env_carries_the_socket() {
-        if !weston_available() {
-            return;
-        }
-        let root = tempfile::tempdir().expect("temp artifact root");
-        let session = WestonBenchSession::start(
-            root.path(),
-            WestonBenchConfig {
-                width: 800,
-                height: 600,
-                xwayland: true,
-                desktop: WestonDesktop::Solid,
-            },
-        )
-        .expect("bench session starts");
-        assert!(
-            session
-                .wayland_display()
-                .starts_with("romacs-infra-bench-")
-        );
-        let display = session.x_display().expect("xwayland display reported");
-        assert!(display.starts_with(':'));
-        let env: BTreeMap<&str, &str> = session
-            .env()
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
-        assert_eq!(env.get("WAYLAND_DISPLAY"), Some(&session.wayland_display()));
-        assert_eq!(env.get("DISPLAY"), Some(&display));
-        assert!(env.get("XDG_RUNTIME_DIR").is_some_and(|p| !p.is_empty()));
-        assert_eq!(env.get("LC_ALL"), Some(&"C.UTF-8"));
-        assert!(root.path().join(WESTON_BENCH_LOG_FILE).is_file());
-        drop(session);
     }
 }

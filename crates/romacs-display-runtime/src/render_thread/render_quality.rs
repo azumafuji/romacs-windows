@@ -1,181 +1,67 @@
-//! Render-backend facts and product quality policy.
-//!
-//! Adapter classification is a fact about the active wgpu device.  Quality is
-//! a product decision derived from that fact and the exact configuration the
-//! user requested.  Keeping those concepts separate prevents render, asset,
-//! and scheduling call sites from inventing their own `DeviceType::Cpu`
-//! behavior.
-
-use std::num::NonZeroU16;
+//! Whether the adapter is a software rasterizer, and what that turns off.
 
 use romacs_display_protocol::VisualConfig;
+use std::time::Duration;
 
-/// Coarse cost class of the active adapter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AdapterClass {
-    /// No wgpu adapter has been selected yet.
-    Pending,
-    Hardware,
-    /// A software rasterizer reported by wgpu as `DeviceType::Cpu`.
-    Software,
-}
-
-/// Immutable facts projected from the active renderer backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The active adapter: a software rasterizer (wgpu's `DeviceType::Cpu`) or
+/// not. No adapter yet counts as hardware.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct RenderBackendProfile {
-    adapter_class: AdapterClass,
+    pub(super) software: bool,
 }
 
 impl RenderBackendProfile {
-    pub(super) const fn pending() -> Self {
-        Self {
-            adapter_class: AdapterClass::Pending,
-        }
-    }
-
+    #[cfg(test)]
     pub(super) const fn hardware() -> Self {
-        Self {
-            adapter_class: AdapterClass::Hardware,
-        }
+        Self { software: false }
     }
 
+    #[cfg(test)]
     pub(super) const fn software() -> Self {
-        Self {
-            adapter_class: AdapterClass::Software,
-        }
+        Self { software: true }
     }
 
     pub(super) fn from_device_type(device_type: wgpu::DeviceType) -> Self {
-        if device_type == wgpu::DeviceType::Cpu {
-            Self::software()
-        } else {
-            Self::hardware()
-        }
-    }
-
-    pub(super) const fn adapter_class(self) -> AdapterClass {
-        self.adapter_class
+        Self { software: device_type == wgpu::DeviceType::Cpu }
     }
 }
 
-impl Default for RenderBackendProfile {
-    fn default() -> Self {
-        Self::pending()
-    }
-}
-
-/// Effective quality mode selected for the active backend.
+/// What the renderer draws for an adapter and the visual config asked for:
+/// a software adapter keeps editor correctness and draws no dynamic effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum QualityMode {
-    Full,
-    /// Hard compatibility mode for a wgpu software adapter: preserve editor
-    /// correctness and static presentation while suppressing the current
-    /// GPU/offscreen effect families and their standing demand.
-    SoftwareCompatibility,
-}
-
-/// Whether an explicitly requested full-frame shader can be installed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FramePostDisposition {
-    Enabled,
-    SuppressedByQualityPolicy,
-}
-
-impl FramePostDisposition {
-    pub(super) const fn is_enabled(self) -> bool {
-        matches!(self, Self::Enabled)
-    }
-}
-
-/// Immutable decisions needed to execute one committed frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RenderFeaturePlan {
-    pub(super) apply_frame_post: bool,
-}
-
-/// One negotiated policy is the source of truth for configuration, frame
-/// planning, scheduler eligibility, and asset capability.
-#[derive(Debug, Clone, PartialEq)]
 pub(super) struct RenderQualityPolicy {
-    profile: RenderBackendProfile,
-    mode: QualityMode,
-    effective_visual_config: VisualConfig,
+    software: bool,
+    face_transition: Option<Duration>,
 }
 
 impl RenderQualityPolicy {
     pub(super) fn negotiate(profile: RenderBackendProfile, requested: &VisualConfig) -> Self {
-        let mode = if profile.adapter_class() == AdapterClass::Software {
-            QualityMode::SoftwareCompatibility
-        } else {
-            QualityMode::Full
-        };
-        Self {
-            profile,
-            mode,
-            effective_visual_config: requested.clone(),
-        }
-    }
-
-    pub(super) const fn profile(&self) -> RenderBackendProfile {
-        self.profile
-    }
-
-    pub(super) const fn mode(&self) -> QualityMode {
-        self.mode
+        let motion = &requested.motion;
+        let dynamic = !profile.software || forced_layer_animation();
+        let face_transition = (dynamic && !motion.reduced && motion.face_transition_ms > 0)
+            .then(|| Duration::from_millis(u64::from(motion.face_transition_ms)));
+        Self { software: profile.software, face_transition }
     }
 
     pub(super) const fn allows_dynamic_effects(&self) -> bool {
-        matches!(self.mode, QualityMode::Full)
+        !self.software
     }
 
-    /// Policy-owned scheduler rate for dynamic visual work. `None` is the
-    /// software-compatibility bound: no standing animation demand. Keeping
-    /// the rate decision here prevents a future retained effect from silently
-    /// inheriting full display cadence at an unrelated lifecycle call site.
-    pub(super) const fn dynamic_animation_rate(
-        &self,
-        display_rate: NonZeroU16,
-    ) -> Option<NonZeroU16> {
-        match self.mode {
-            QualityMode::Full => Some(display_rate),
-            QualityMode::SoftwareCompatibility => None,
-        }
+    /// How long text that changes face in place takes to settle; None where
+    /// it changes at once: motion reduced, 0 ms, or a software adapter
+    /// (unless `ROMACS_LAYER_ANIMATION` forces motion, as for layers).
+    pub(super) const fn face_transition(&self) -> Option<Duration> {
+        self.face_transition
     }
+}
 
-    pub(super) const fn frame_post_disposition(&self) -> FramePostDisposition {
-        match self.mode {
-            QualityMode::Full => FramePostDisposition::Enabled,
-            QualityMode::SoftwareCompatibility => FramePostDisposition::SuppressedByQualityPolicy,
-        }
-    }
-
-    /// One predicate owns both execution and continuous scheduler demand for
-    /// the installed post shader, so suppression cannot stop drawing while
-    /// accidentally leaving its clock alive (or vice versa).
-    pub(super) const fn frame_post_active(&self, installed: bool) -> bool {
-        self.frame_post_disposition().is_enabled() && installed
-    }
-
-    /// A renderer-global post pipeline creates demand only for windows with a
-    /// complete retained presentation. Otherwise an `AwaitingContent` result
-    /// would be re-requested forever by the standing clock.
-    pub(super) const fn frame_post_scheduler_active(
-        &self,
-        installed: bool,
-        window_has_presentation: bool,
-    ) -> bool {
-        self.frame_post_active(installed) && window_has_presentation
-    }
-
-    pub(super) const fn effective_visual_config(&self) -> &VisualConfig {
-        &self.effective_visual_config
-    }
-
-    pub(super) fn plan_frame(&self, frame_post_installed: bool) -> RenderFeaturePlan {
-        RenderFeaturePlan {
-            apply_frame_post: self.frame_post_active(frame_post_installed),
-        }
-    }
+/// Whether `ROMACS_LAYER_ANIMATION` is 1 or more: motion on a renderer that
+/// would otherwise draw none (a software adapter, a headless harness).
+fn forced_layer_animation() -> bool {
+    static FORCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| {
+        std::env::var("ROMACS_LAYER_ANIMATION").ok().and_then(|v| v.parse::<f32>().ok()).is_some_and(|n| n >= 1.0)
+    })
 }
 
 #[cfg(test)]

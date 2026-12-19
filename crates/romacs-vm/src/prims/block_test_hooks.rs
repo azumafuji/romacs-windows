@@ -1,6 +1,6 @@
 //! Test-only, compiled under the `test-hooks` feature alone (build.rs
 //! `source_gate`) and never shipped. Not in GNU.
-use super::*;
+use super::{Fault, Integer, Value};
 
 // (romacs--test-block SECONDS READY): write the file READY, then sleep
 // SECONDS in Rust, polling nothing and retrying a signal's EINTR. It exists
@@ -17,9 +17,9 @@ fn romacs_test_block(cx, seconds: Integer, ready: Value) {
 
 // (romacs--test-request-collection): ask for a full collection at the next
 // ordinary safepoint, as frozen regions under id pressure do
-// (src/catching_tests.rs).
+// (src/gc/catching_tests.rs).
 defsubr! { name = "romacs--test-request-collection", gnu = "romacs:test", effect = Global,
-fn romacs_test_request_collection(cx) {
+fn romacs_test_request_collection(cx) -> Value {
     cx.request_region_collect();
-    Ok(Value::NIL)
+    Value::NIL
 }}

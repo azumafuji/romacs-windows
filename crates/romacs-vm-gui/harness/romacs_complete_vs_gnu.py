@@ -30,6 +30,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -104,7 +105,7 @@ def run_romacs(binary, root, directory, out, log_path, timeout):
     (home / 'config' / 'romacs' / 'init.el').write_text(
         f'(romacs-complete-mode 1)\n(load {json.dumps(str(DRIVER))} nil t)\n')
     env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home), 'LANG': 'C.UTF-8',
-           'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+           **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
            'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
            'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root),
            'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',
@@ -117,13 +118,13 @@ def run_romacs(binary, root, directory, out, log_path, timeout):
     with (root / 'compositor.log').open('w') as clog, log_path.open('w') as log:
         try:
             compositor = subprocess.Popen([shutil.which('labwc', path=env['PATH']) or live.LABWC, '-C', str(config)],
-                                          env=env, stdout=clog, stderr=clog)
+                                          env=private_runtime.compositor_env(env, root), stdout=clog, stderr=clog)
             deadline = time.monotonic() + 15
             while not any(p.is_socket() for p in root.glob('wayland-*')):
                 if time.monotonic() > deadline:
                     raise RuntimeError('no compositor socket')
                 time.sleep(.1)
-            env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+            env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
             process = subprocess.Popen([str(binary), '--loadup'], env=env, cwd=directory,
                                        stdin=subprocess.DEVNULL, stdout=log, stderr=log)
             process.wait(timeout)

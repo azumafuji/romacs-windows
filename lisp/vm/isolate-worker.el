@@ -118,23 +118,38 @@ the spawner settles the job from the death that follows."
   (unless (romacs--isolate-terminated-p)
     (list 'error (list 'quit nil nil '(quit)))))
 
+(defun romacs--isolate-last (list)
+  "Return the last cons cell of LIST, or nil."
+  (while (cdr list) (setq list (cdr list)))
+  list)
+
 (defun romacs--isolate-note-control-frames ()
   "Take every frame that arrived: interrupts, bye and messages now, jobs
 onto the queue."
-  (let (frame)
+  (let ((d-tail 'unset)
+        (f-tail 'unset)
+        (i-tail 'unset)
+        frame)
     (while (setq frame (romacs--isolate-take 0))
       (let ((kind (car frame)))
-        (cond ((eq kind 'job)
-               (setq romacs--isolate-deferred (nconc romacs--isolate-deferred (list frame))))
-              ;; A job that could not be read is answered in its turn.
-              ((and (eq kind 'frame-error) (eq (car (nth 2 frame)) 'job))
-               (setq romacs--isolate-deferred (nconc romacs--isolate-deferred (list frame))))
+        (cond ((or (eq kind 'job)
+                   (and (eq kind 'frame-error) (eq (car (nth 2 frame)) 'job)))
+               ;; A job that could not be read is answered in its turn.
+               (when (eq d-tail 'unset) (setq d-tail (romacs--isolate-last romacs--isolate-deferred)))
+               (let ((cell (list frame)))
+                 (if d-tail (setcdr d-tail cell) (setq romacs--isolate-deferred cell))
+                 (setq d-tail cell)))
               ((eq kind 'fork)
-               (setq romacs--isolate-forks (nconc romacs--isolate-forks (list (nth 1 frame)))))
+               (when (eq f-tail 'unset) (setq f-tail (romacs--isolate-last romacs--isolate-forks)))
+               (let ((cell (list (nth 1 frame))))
+                 (if f-tail (setcdr f-tail cell) (setq romacs--isolate-forks cell))
+                 (setq f-tail cell)))
               ;; A message that could not be read arrives as its frame.
               ((memq kind '(message text frame-error))
-               (let ((message (if (eq kind 'message) (nth 2 frame) frame)))
-                 (setq romacs--isolate-inbox (nconc romacs--isolate-inbox (list message)))))
+               (when (eq i-tail 'unset) (setq i-tail (romacs--isolate-last romacs--isolate-inbox)))
+               (let ((cell (list (if (eq kind 'message) (nth 2 frame) frame))))
+                 (if i-tail (setcdr i-tail cell) (setq romacs--isolate-inbox cell))
+                 (setq i-tail cell)))
               ((eq kind 'interrupt)
                ;; For a job not yet run; one running took it at a safepoint.
                (push (nth 1 frame) romacs--isolate-cancelled))

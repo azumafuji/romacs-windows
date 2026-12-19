@@ -1,8 +1,8 @@
 //! Orderless matching (lisp/completion/romacs-orderless.el) and minibuffer.el's
 //! candidate sorts, each over a whole candidate list in one call.
-use super::*;
-use crate::orderless::Style;
-use crate::prim::leaf::{OrderlessPass, OrderlessSpec};
+use super::{Fault, Leaf, Value};
+use crate::prim::leaf::{NativeSpec, OrderlessPass, OrderlessSpec};
+use romacs_core::orderless::Style;
 use std::collections::HashMap;
 
 // The CANDIDATES that match every one of COMPONENTS, matched as the
@@ -22,7 +22,7 @@ fn romacs_orderless_filter(cx, candidates: Value, components: Value, ignore_case
             kept.push(candidate);
         }
     }
-    Ok(list(cx, &kept))
+    Ok(cx.list(&kept))
 }}
 
 // orderless--highlight over STRINGS: each component's spans get face N mod
@@ -42,12 +42,12 @@ fn romacs_orderless_highlight(cx, components: Value, strings: Value, ignore_case
             let Some(&face) = faces.get(i % faces.len().max(1)) else { break };
             for (start, end) in spans.into_iter().flatten() {
                 let edit = crate::buffer::PropertyEdit::Face { face, append: false };
-                cx.property_begin(&edit, number(start), number(end), string)?;
+                cx.property_begin(&edit, Value::expect_fixnum(start), Value::expect_fixnum(end), string)?;
             }
         }
         out.push(string);
     }
-    Ok(list(cx, &out))
+    Ok(cx.list(&out))
 }}
 
 // minibuffer--sort-by-length-alpha: shorter first, then `string<'; stable.
@@ -64,7 +64,7 @@ fn romacs_sort_by_length_alpha(cx, elems: Value) {
     })));
     if let Some(fault) = failed { return Err(fault); }
     let sorted: Vec<Value> = keyed.into_iter().map(|(_, elem)| elem).collect();
-    Ok(list(cx, &sorted))
+    Ok(cx.list(&sorted))
 }}
 
 // minibuffer--sort-by-position: ELEMS by the first position of an `equal'
@@ -80,18 +80,10 @@ fn romacs_sort_by_history(cx, hist: Value, elems: Value) {
         .collect();
     keyed.sort_by_key(|&(position, _)| position);
     let sorted: Vec<Value> = keyed.into_iter().map(|(_, elem)| elem).collect();
-    Ok(list(cx, &sorted))
+    Ok(cx.list(&sorted))
 }}
 
-pub(super) fn number(n: usize) -> Value {
-    Value::integer(n as i64).unwrap()
-}
-
-pub(super) fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
-    values.iter().rev().fold(Value::NIL, |tail, &value| cx.cons(value, tail))
-}
-
-/// LIST's elements, through FOR_EACH_TAIL.
+/// LIST's elements, through `FOR_EACH_TAIL`.
 pub(super) fn elements(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fault> {
     let (mut tail, mut slow, mut steps, mut out) = (list, list, 0, vec![]);
     while let Some((element, _)) = cx.pair(tail) {
@@ -102,7 +94,7 @@ pub(super) fn elements(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Ve
     Ok(out)
 }
 
-/// What `equal' compares of a string: its characters.  Non-strings have
+/// What `equal` compares of a string: its characters.  Non-strings have
 /// none (they never take a history position).
 fn text_key(cx: &mut Leaf<'_>, value: Value) -> Option<(Vec<u8>, bool)> {
     let view = cx.string_view(value).ok()?;
@@ -124,7 +116,7 @@ fn pass(cx: &mut Leaf<'_>, components: Value, ignore_case: Value) -> std::result
     cx.orderless_pass(specs, ignore_case != Value::NIL)
 }
 
-fn native(cx: &mut Leaf<'_>, style: Value, text: Value) -> std::result::Result<Option<(Style, Vec<Vec<u32>>)>, Fault> {
+fn native(cx: &mut Leaf<'_>, style: Value, text: Value) -> std::result::Result<Option<NativeSpec>, Fault> {
     let style = match cx.symbol_name(style)?.as_str() {
         "literal" => Style::Literal,
         "literal-prefix" => Style::LiteralPrefix,

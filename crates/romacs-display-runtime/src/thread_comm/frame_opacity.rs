@@ -75,6 +75,15 @@ impl FrameOpacityState {
         self.frames.get(&frame).map(|state| state.applied)
     }
 
+    /// A frame with no control keeps its current opacity.
+    #[expect(clippy::float_cmp, reason = "a change of even one step from 1.0 requires a new composition target")]
+    pub(crate) fn update(&self, frame: u64, current: &mut f32) -> bool {
+        let Some(alpha) = self.applied(frame) else { return false };
+        if alpha == *current { return false; }
+        *current = alpha;
+        true
+    }
+
     fn highlight(&self) -> Option<u64> {
         // GNU x_frame_rehighlight resolves one hop, falling back to the
         // focused frame when its redirect is absent or no longer live.

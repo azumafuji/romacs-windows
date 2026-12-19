@@ -1,8 +1,8 @@
-//! A menu item's `:filter' that changes the keymaps being walked, as
-//! `set-transient-map' does when it pushes a map onto the composed
-//! `overriding-terminal-local-map', against pinned GNU in batch: the key is
+//! A menu item's `:filter` that changes the keymaps being walked, as
+//! `set-transient-map` does when it pushes a map onto the composed
+//! `overriding-terminal-local-map`, against pinned GNU in batch: the key is
 //! bound to the filter's result, as GNU's one-pass lookup finds it, in
-//! `key-binding', `lookup-key' over the active maps and a keyboard macro.
+//! `key-binding`, `lookup-key` over the active maps and a keyboard macro.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

@@ -32,7 +32,7 @@ const INLINE: u32 = 16;
 
 /// SOURCE, a pipe table, as a grid at most WIDTH columns wide (at least
 /// 6), each character as many columns as COLUMNS says. When
-/// DESCRIPTIVE_LINKS is true, labelled links show their label alone; KNOWN
+/// `DESCRIPTIVE_LINKS` is true, labelled links show their label alone; KNOWN
 /// tells whether a reference label is defined outside SOURCE.
 /// None when SOURCE holds no table.
 pub(crate) fn grid(source: &str, width: usize, descriptive_links: bool, known: &dyn Fn(&str) -> bool, columns: &dyn Fn(char) -> usize) -> Option<Grid> {
@@ -110,7 +110,7 @@ fn draw(out: &mut Out, rows: &[Vec<Cell>], first: usize, widths: &[usize], colum
 
 /// CELL as it reads rendered, its width what it shows: the marks around
 /// its inline elements (emphasis, strike, code) left out, as
-/// `romacs-markdown-hide-markup' hides them, and when DESCRIPTIVE_LINKS
+/// `romacs-markdown-hide-markup` hides them, and when `DESCRIPTIVE_LINKS`
 /// is true, each labelled link's parser-owned syntax ranges left out.
 fn shown(cell: Cell, descriptive_links: bool) -> Cell {
     let hidden = |r: &Run| {
@@ -124,12 +124,19 @@ fn shown(cell: Cell, descriptive_links: bool) -> Cell {
     if drops.is_empty() {
         return cell;
     }
+    if !drops.is_sorted_by_key(|d| d.start) {
+        drops.sort_unstable_by_key(|d| d.start);
+    }
     // Where each byte of the cell lands in what it shows.
     let mut text = String::with_capacity(cell.text.len());
     let mut moved = vec![0; cell.text.len() + 1];
+    let mut drop_idx = 0;
     for (at, c) in cell.text.char_indices() {
         moved[at] = text.len();
-        if !drops.iter().any(|d| d.contains(&at)) {
+        while drop_idx < drops.len() && drops[drop_idx].end <= at {
+            drop_idx += 1;
+        }
+        if drops.get(drop_idx).is_none_or(|d| d.start > at) {
             text.push(c);
         }
     }
@@ -208,19 +215,18 @@ fn carry(spans: &mut Vec<Span>, runs: &[Run], piece: Range<usize>, at: usize) {
 /// no table. The source's other lines (around the table) are left out.
 pub(crate) fn align(source: &str, columns: &dyn Fn(char) -> usize) -> Option<String> {
     let source = &source[super::FrontMatter::read(source).end()..];
-    let rows = rows(source, &|_| false);
-    let aligns = alignments(source)?;
+    let (aligns, rows) = align_rows(source)?;
     let count = rows.iter().map(Vec::len).max()?.max(aligns.len());
     let width = |s: &str| s.chars().map(columns).sum::<usize>();
     let widths: Vec<usize> = (0..count)
-        .map(|i| rows.iter().filter_map(|r| r.get(i)).map(|c| width(&c.text)).max().unwrap_or(0).max(3))
+        .map(|i| rows.iter().filter_map(|r| r.get(i)).map(|c| width(c)).max().unwrap_or(0).max(3))
         .collect();
     let mut out = String::new();
     let line = |cells: Vec<String>| format!("| {} |\n", cells.join(" | "));
     for (r, row) in rows.iter().enumerate() {
         let cells = (0..count)
             .map(|i| {
-                let text = row.get(i).map_or("", |c| c.text.as_str());
+                let text = row.get(i).map_or("", String::as_str);
                 let pad = widths[i].saturating_sub(width(text));
                 match aligns.get(i).copied().unwrap_or(pulldown_cmark::Alignment::None) {
                     pulldown_cmark::Alignment::Right => format!("{}{text}", " ".repeat(pad)),
@@ -247,12 +253,28 @@ pub(crate) fn align(source: &str, columns: &dyn Fn(char) -> usize) -> Option<Str
     Some(out)
 }
 
-/// The column alignments of SOURCE's first table.
-fn alignments(source: &str) -> Option<Vec<pulldown_cmark::Alignment>> {
-    Parser::new_ext(source, super::spans::options()).find_map(|event| match event {
-        Event::Start(Tag::Table(aligns)) => Some(aligns),
-        _ => None,
-    })
+/// Alignments and trimmed cell texts of SOURCE's first table, in one parse.
+fn align_rows(source: &str) -> Option<(Vec<pulldown_cmark::Alignment>, Vec<Vec<String>>)> {
+    let mut aligns = None;
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut in_table = false;
+    for (event, range) in Parser::new_ext(source, super::spans::options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Table(a)) if aligns.is_none() => {
+                aligns = Some(a);
+                in_table = true;
+            }
+            Event::End(pulldown_cmark::TagEnd::Table) if in_table => break,
+            Event::Start(Tag::TableHead | Tag::TableRow) if in_table => rows.push(Vec::new()),
+            Event::Start(Tag::TableCell) if in_table => {
+                if let Some(row) = rows.last_mut() {
+                    row.push(cell_text(source, range).1);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some((aligns?, rows))
 }
 
 /// SOURCE's table rows, header first: each cell's text and inline runs.
@@ -261,14 +283,21 @@ fn rows(source: &str, known: &dyn Fn(&str) -> bool) -> Vec<Vec<Cell>> {
     let all = runs(&parsed.spans);
     let mut rows: Vec<Vec<Cell>> = Vec::new();
     let mut in_table = false;
+    let mut run_cursor = 0;
+    let mut hide_cursor = 0;
     for (event, range) in Parser::new_ext(source, super::spans::options()).into_offset_iter() {
         match event {
             Event::Start(Tag::Table(_)) if rows.is_empty() => in_table = true,
-            Event::End(pulldown_cmark::TagEnd::Table) => in_table = false,
+            Event::End(pulldown_cmark::TagEnd::Table) if in_table => {
+                in_table = false;
+                if !rows.is_empty() {
+                    break;
+                }
+            }
             Event::Start(Tag::TableHead | Tag::TableRow) if in_table => rows.push(Vec::new()),
             Event::Start(Tag::TableCell) if in_table => {
                 if let Some(row) = rows.last_mut() {
-                    row.push(cell(source, range, &all, &parsed.link_hide));
+                    row.push(cell(source, range, &all, &mut run_cursor, &parsed.link_hide, &mut hide_cursor));
                 }
             }
             _ => {}
@@ -277,21 +306,106 @@ fn rows(source: &str, known: &dyn Fn(&str) -> bool) -> Vec<Vec<Cell>> {
     rows
 }
 
-/// The cell at RANGE of SOURCE, trimmed, with the inline kinds of ALL
-/// (the source's runs) and link-hide spans over it.
-fn cell(source: &str, range: Range<usize>, all: &[Run], link_hide: &[Range<usize>]) -> Cell {
+/// Trimmed body range and tab-expanded text of a table cell at RANGE.
+fn cell_text(source: &str, range: Range<usize>) -> (Range<usize>, String) {
     let raw = &source[range.clone()];
     let lead = raw.len() - raw.trim_start().len();
     let body = (range.start + lead)..(range.start + lead + raw.trim().len());
-    let text = source[body.clone()].replace('\t', " ");
-    let runs = all.iter().filter(|r| r.start < body.end && r.end > body.start).filter_map(|r| {
-        let kinds: Vec<Kind> = r.kinds.iter().copied().filter(|k| !matches!(k, Kind::Table | Kind::TableHeader)).collect();
-        (!kinds.is_empty()).then(|| Run { start: r.start.max(body.start) - body.start, end: r.end.min(body.end) - body.start, kinds })
-    }).collect();
-    let link_hide = link_hide
-        .iter()
-        .filter(|r| r.start < body.end && r.end > body.start)
-        .map(|r| (r.start.max(body.start) - body.start)..(r.end.min(body.end) - body.start))
-        .collect();
+    (body.clone(), source[body].replace('\t', " "))
+}
+
+/// The cell at RANGE of SOURCE, trimmed, with the inline kinds of ALL
+/// (the source's runs) and link-hide spans over it.
+fn cell(
+    source: &str,
+    range: Range<usize>,
+    all: &[Run],
+    run_cursor: &mut usize,
+    link_hide: &[Range<usize>],
+    hide_cursor: &mut usize,
+) -> Cell {
+    let (body, text) = cell_text(source, range);
+    let runs = slice_runs(all, run_cursor, &body);
+    let link_hide = slice_ranges(link_hide, hide_cursor, &body);
     Cell { text, runs, link_hide }
+}
+
+/// Inline runs from sorted disjoint ALL intersecting BODY, advancing CURSOR.
+fn slice_runs(all: &[Run], cursor: &mut usize, body: &Range<usize>) -> Vec<Run> {
+    if *cursor > 0 && all[*cursor - 1].end > body.start {
+        *cursor = all.partition_point(|r| r.end <= body.start);
+    }
+    while *cursor < all.len() && all[*cursor].end <= body.start {
+        *cursor += 1;
+    }
+    let mut out = Vec::new();
+    for r in &all[*cursor..] {
+        if r.start >= body.end {
+            break;
+        }
+        if r.end > body.start {
+            let kinds: Vec<Kind> = r.kinds.iter().copied().filter(|k| !matches!(k, Kind::Table | Kind::TableHeader)).collect();
+            if !kinds.is_empty() {
+                out.push(Run { start: r.start.max(body.start) - body.start, end: r.end.min(body.end) - body.start, kinds });
+            }
+        }
+    }
+    out
+}
+
+/// Ranges from sorted disjoint RANGES intersecting BODY, advancing CURSOR.
+fn slice_ranges(ranges: &[Range<usize>], cursor: &mut usize, body: &Range<usize>) -> Vec<Range<usize>> {
+    if *cursor > 0 && ranges[*cursor - 1].end > body.start {
+        *cursor = ranges.partition_point(|r| r.end <= body.start);
+    }
+    while *cursor < ranges.len() && ranges[*cursor].end <= body.start {
+        *cursor += 1;
+    }
+    let mut out = Vec::new();
+    for r in &ranges[*cursor..] {
+        if r.start >= body.end {
+            break;
+        }
+        if r.end > body.start {
+            out.push((r.start.max(body.start) - body.start)..(r.end.min(body.end) - body.start));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn narrow(_: char) -> usize {
+        1
+    }
+
+    #[test]
+    fn align_handles_alignments_tabs_front_matter_and_ragged_rows() {
+        let src = "---\ntitle: t\n---\n\n| a | b\tc | d |\n|:---|---:|:---:|\n| 1 | 222 |\n";
+        let aligned = align(src, &narrow).expect("table");
+        assert_eq!(
+            aligned,
+            "| a   | b c |  d  |\n| :-- | --: | :-: |\n| 1   | 222 |     |\n"
+        );
+        assert!(align("no table here\n", &narrow).is_none());
+    }
+
+    #[test]
+    fn large_table_grid_and_align_preserve_inline_runs_and_links() {
+        use std::fmt::Write;
+        let mut src = String::from("| H1 | H2 | H3 | H4 |\n|---|---|---|---|\n");
+        for i in 0..200 {
+            let _ = writeln!(src, "| **b{i}** | `c{i}\\|x` | [l{i}](https://e.org/{i}) | ~~s{i}~~ |");
+        }
+        let g = grid(&src, 120, true, &|_| false, &narrow).expect("grid");
+        assert!(g.text.contains("| b0 "));
+        assert!(g.text.contains("| b199 "));
+        assert!(g.text.contains(" l199 "));
+        assert!(!g.text.contains("https://e.org/199"));
+        let a = align(&src, &narrow).expect("align");
+        assert!(a.contains("**b199**"));
+        assert!(a.contains("[l199](https://e.org/199)"));
+    }
 }

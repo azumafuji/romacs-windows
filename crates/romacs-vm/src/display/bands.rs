@@ -1,8 +1,15 @@
 //! Mode-line and header-line band formatting, `format-mode-line`, band slice
 //! conversion, stretch resolution, and band face selection.
 use super::{FaceTable, TableRef, mode_line};
+use std::fmt::Write;
+use std::collections::hash_map::Entry;
 use crate::{Form, Result, Value, Vm, coordinates::ByteOffset, data::{self, Object}, properties::Key};
 use romacs_layout_input::{BandStretches, FaceHandle, FaceRun, Stretch, StretchWidth, TextSlice};
+
+/// Values over byte ranges.
+type Ranged<T> = Vec<(std::ops::Range<usize>, T)>;
+/// A projected form's object, or the form itself (by address) to evaluate.
+type Identity = std::result::Result<Value, *const Form>;
 
 /// The bands redisplay built for a window, before their faces.
 #[derive(Default)]
@@ -12,7 +19,7 @@ pub(super) struct Bands {
 }
 
 /// A mode-line band as a text slice whose faces index TABLE, and the
-/// stretches its runs of SPACES make (`Vm::band_spaces').
+/// stretches its runs of SPACES make (`Vm::band_spaces`).
 pub(super) fn band_slice(vm: &Vm, table: &FaceTable, band: mode_line::Band, base: &str, spaces: &[(std::ops::Range<usize>, StretchWidth)]) -> (TextSlice, Vec<Stretch>) {
     let (utf8, runs, stretches) = shown_band(&band.text, band.runs, spaces);
     (TextSlice { extends: vec![],
@@ -25,14 +32,14 @@ pub(super) fn band_slice(vm: &Vm, table: &FaceTable, band: mode_line::Band, base
 }
 
 /// A band's text as the display shows it, with its face runs moved to
-/// match: a C0 control character or DEL as `^X` (`ctl-arrow'), a C1 one as
+/// match: a C0 control character or DEL as `^X` (`ctl-arrow`), a C1 one as
 /// its octal escape, as GNU's display of a mode or header line shows them;
-/// each run of SPACES, the characters a `(space ...)' display replaces, as
-/// one placeholder space, the stretch at its byte. `format-mode-line'
+/// each run of SPACES, the characters a `(space ...)` display replaces, as
+/// one placeholder space, the stretch at its byte. `format-mode-line`
 /// keeps them; a subject with a control character in a header line is
 /// drawn, never refused.
-pub(super) fn shown_band<T>(text: &str, runs: Vec<(std::ops::Range<usize>, T)>, spaces: &[(std::ops::Range<usize>, StretchWidth)])
-                 -> (String, Vec<(std::ops::Range<usize>, T)>, Vec<Stretch>) {
+pub(super) fn shown_band<T>(text: &str, runs: Ranged<T>, spaces: &[(std::ops::Range<usize>, StretchWidth)])
+                 -> (String, Ranged<T>, Vec<Stretch>) {
     if spaces.is_empty() && !text.chars().any(char::is_control) {
         return (text.to_owned(), runs, vec![]);
     }
@@ -53,7 +60,7 @@ pub(super) fn shown_band<T>(text: &str, runs: Vec<(std::ops::Range<usize>, T)>, 
         }
         match c {
             '\u{0}'..='\u{1f}' | '\u{7f}' => { shown.push('^'); shown.push(char::from((c as u8) ^ 0x40)); }
-            c if c.is_control() => shown.push_str(&format!("\\{:o}", c as u32)),
+            c if c.is_control() => { let _ = write!(shown, "\\{:o}", u32::from(c)); }
             c => shown.push(c),
         }
     }
@@ -65,7 +72,7 @@ pub(super) fn shown_band<T>(text: &str, runs: Vec<(std::ops::Range<usize>, T)>, 
 
 impl Vm {
     /// The format WINDOW's mode-line band expands, converted: GNU's
-    /// (`window_mode_line_format') for a window that wants one.
+    /// (`window_mode_line_format`) for a window that wants one.
     pub(super) fn window_band_format(&mut self, window: Value) -> Result<Option<Form>> {
         if !self.window_wants_mode_line(window)? { return Ok(None); }
         let value = self.window_mode_line_format(window)?.unwrap_or(Value::NIL);
@@ -73,8 +80,8 @@ impl Vm {
     }
     /// The mode line, or with HEADER the header line, WINDOW paints now
     /// and its face: the last painted band while it still has one, else one
-    /// row of the band's face, else none (CURRENT_MODE_LINE_HEIGHT,
-    /// CURRENT_HEADER_LINE_HEIGHT).
+    /// row of the band's face, else none (`CURRENT_MODE_LINE_HEIGHT`,
+    /// `CURRENT_HEADER_LINE_HEIGHT`).
     pub(crate) fn painted_band(&mut self, window: Value, header: bool) -> Result<(Option<TextSlice>, FaceHandle, Vec<Stretch>)> {
         let w = self.window(window)?;
         let id = w.id;
@@ -101,16 +108,19 @@ impl Vm {
     }
     // A format can call format-mode-line again from :eval. Each call roots
     // its window, buffer and saved selection in slots of its own depth.
-    #[inline(always)]
     fn format_mode_line_roots(&mut self, window: Value, buffer: Value, face: Value) -> Result<[usize; 5]> {
-        let depth = (0..).find(|d| { let slot = self.slot(&format!("#:vm2-format-mode-line-{d}")); self.var(slot) == Value::UNBOUND }).unwrap();
+        // Each occupied depth has a distinct slot. One more must be free.
+        let depth = (0..=self.slots.len()).find(|d| {
+            let slot = self.slot(&format!("#:vm2-format-mode-line-{d}"));
+            self.var(slot) == Value::UNBOUND
+        }).ok_or("no free mode line root")?;
         let slots = ["", "-buffer", "-face", "-selected", "-current"]
             .map(|suffix| self.slot(&format!("#:vm2-format-mode-line-{depth}{suffix}")));
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] = slots;
+        let selected = self.selected_window_value()?;
         self.set_var(root, window);
         self.set_var(buffer_slot, buffer);
         self.set_var(face_slot, face);
-        let selected = self.selected_window_value()?;
         self.set_var(saved_window, selected);
         self.set_var(saved_buffer, self.buffer_cell());
         Ok(slots)
@@ -130,10 +140,10 @@ impl Vm {
             return Err(self.signal_error("wrong-type-argument", &[predicate, window], "Wrong type argument: windowp".into()));
         }
         // GNU's `w->contents': an internal window's first child.
-        let buffer = if buffer != Value::NIL { buffer } else {
+        let buffer = if buffer == Value::NIL {
             let w = self.window(window)?;
             w.children.first().copied().unwrap_or(w.buffer)
-        };
+        } else { buffer };
         if !matches!(self.object_if(buffer), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
             let predicate = self.intern("bufferp");
             return Err(self.signal_error("wrong-type-argument", &[predicate, buffer], "Wrong type argument: bufferp".into()));
@@ -147,12 +157,12 @@ impl Vm {
     /// WINDOW's band (the selected window by default) for BUFFER (WINDOW's
     /// by default), with WINDOW selected and BUFFER current meanwhile, by
     /// the engine that builds the band. FACE nil gives the characters only
-    /// the faces their `:propertize' gives; t, the window's mode-line face;
+    /// the faces their `:propertize` gives; t, the window's mode-line face;
     /// another face, that face where they have none and appended where they
     /// have one; an integer, no properties. Batch formats nothing.
     pub(crate) fn format_mode_line(&mut self, args: &[Value]) -> Result<Value> {
         let (format, face, window, buffer) = self.resolve_format_mode_line_args(args)?;
-        let noninteractive = self.slot("noninteractive");
+        let noninteractive = self.known_slot(crate::known::Known::Noninteractive);
         let target = if face.integer_value().is_some() || matches!(self.object_if(face), Some(Object::Bignum(_))) {
             mode_line::Target::NoProp
         } else {
@@ -172,7 +182,6 @@ impl Vm {
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] =
             self.format_mode_line_roots(window, buffer, face)?;
         let format = self.mode_line_form(format);
-        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
             let height = self.window(window)?.height.saturating_sub(self.window_state.line + below);
@@ -182,10 +191,9 @@ impl Vm {
             let state = self.mode_line_state(root, buffer_slot, height)?;
             self.mode_line_expand(&format, &state, target)
         })();
-        self.display_state.formatting_band -= 1;
         // unwind_format_mode_line: the old selection, if it lives, then the old current buffer.
         let old = self.var(saved_window);
-        if self.window(old).is_ok_and(|w| w.live()) { self.select_window_value(old, false)?; }
+        if self.window(old).is_ok_and(super::super::window::Window::live) { self.select_window_value(old, false)?; }
         if self.buffer_state(self.var(saved_buffer)).is_ok_and(|b| b.live) {
             self.set_buffer_cell(self.var(saved_buffer));
         }
@@ -218,10 +226,10 @@ impl Vm {
         let (header_line, header) = slice(self, bands.header_line, header_face)?;
         Ok((mode_line, header_line, BandStretches { header_line: header, mode_line: mode }))
     }
-    /// The runs of BAND a `display' property shows as a stretch, each run
+    /// The runs of BAND a `display` property shows as a stretch, each run
     /// of pieces sharing one value once (a display replaces all the text it
     /// covers), its width as GNU's display of the band of the window ROOT
-    /// holds computes it (`Leaf::band_stretch'). Another display shows the
+    /// holds computes it (`Leaf::band_stretch`). Another display shows the
     /// text.
     fn band_spaces(&mut self, root: usize, band: &mode_line::Band) -> Result<Vec<(std::ops::Range<usize>, StretchWidth)>> {
         let mut props: Vec<&(std::ops::Range<usize>, mode_line::Projected)> = band.props.iter()
@@ -231,10 +239,10 @@ impl Vm {
         // A run is the adjacent pieces whose value is one object: a string's
         // own property is the object it carries (split at every face or
         // help boundary), a `:propertize''s the datum all its pieces share.
-        let identity = |vm: &mut Vm, form: &std::sync::Arc<Form>| -> Result<std::result::Result<Value, *const Form>> {
+        let identity = |vm: &mut Vm, form: &std::sync::Arc<Form>| -> Result<Identity> {
             Ok(match &**form { Form::Object(object) => Ok(object.value(vm)?), _ => Err(std::sync::Arc::as_ptr(form)) })
         };
-        let mut runs: Vec<(std::ops::Range<usize>, &std::sync::Arc<Form>, std::result::Result<Value, *const Form>)> = vec![];
+        let mut runs: Vec<(std::ops::Range<usize>, &std::sync::Arc<Form>, Identity)> = vec![];
         for (range, projected) in props {
             let Some((_, form)) = projected.iter().find(|(name, _)| *name == "display") else { continue };
             let id = identity(self, form)?;
@@ -257,7 +265,7 @@ impl Vm {
             self.set_var(slot, cell);
         }
         let (window, specs) = (self.var(root), self.var(slot));
-        let widths = crate::prim::band_stretches(self, window, specs).unwrap_or_default();
+        let widths = crate::prim::Leaf::new(self).band_stretches(window, specs).unwrap_or_default();
         self.set_var(slot, Value::UNBOUND);
         Ok(runs.into_iter().zip(widths).filter_map(|((range, _, _), width)| Some((range, width?))).collect())
     }
@@ -294,9 +302,9 @@ impl Vm {
                 for (name, form) in projected.iter() {
                     let property = self.intern_property_key(name);
                     let key = (std::sync::Arc::as_ptr(form), *name);
-                    let value = match made.get(&key) {
-                        Some(&value) => value,
-                        None => { let value = self.ml_prop_value(form)?; made.insert(key, value); value }
+                    let value = match made.entry(key) {
+                        Entry::Occupied(entry) => *entry.get(),
+                        Entry::Vacant(entry) => *entry.insert(self.ml_prop_value(form)?),
                     };
                     self.put_mode_line_prop(self.var(slot), range.start..range.end, property, value)?;
                 }
@@ -337,13 +345,13 @@ impl Vm {
         self.mirror_shown(buffer)?;
         // `buffer-name', not a search of every symbol for its registry slot.
         let buffer_name = self.buffer_state(buffer)?.name.clone().unwrap_or_default();
-        let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
+        let start = self.marker_position_value(self.window(window)?.start)?.index_value().unwrap_or(1);
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
         let point = if self.window(window)?.buffer == buffer {
-            self.window_point_value(window)?.as_integer()? as usize
+            self.window_point_value(window)?.index_value().ok_or("integer required")?
         } else {
-            self.buffer_point_position(buffer)? as usize
+            usize::try_from(self.buffer_point_position(buffer)?).map_err(|_| "position out of range")?
         };
         let rule = self.width_rule()?;
         let (_, displayed) = self.window_rows(text_height);
@@ -351,8 +359,7 @@ impl Vm {
         let frame_cols = (frame_width / self.window_state.column.max(1)).max(1) as usize;
         // keyboard.el's Frecursive_edit keeps it.
         let command_loop_level = self.names.get("romacs--command-loop-level")
-            .and_then(|&slot| self.var(slot).integer_value())
-            .map_or(0, |level| level.max(0) as usize);
+            .and_then(|&slot| self.var(slot).index_value()).unwrap_or(0);
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
         };

@@ -18,9 +18,9 @@ fn columns(data: &[u8], y: u32, fill: [u8; 4]) -> Vec<u32> {
 #[test]
 fn overlays_draw_over_the_root_and_a_child_frame_at_its_origin_and_clip() {
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = FrameGlyphBuffer::with_size(96.0, 64.0);
-    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut root, DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
     root.motion_overlays.push(rule(Rect::new(0.0, 56.0, 40.0, 8.0), [255, 0, 0]));
     render.set_current_frame(Some(root.clone()));
     let mut child = picture(43, 42, 64.0);
@@ -51,9 +51,9 @@ fn overlays_draw_over_the_root_and_a_child_frame_at_its_origin_and_clip() {
 #[test]
 fn a_faded_childs_overlays_fade_with_it_once() {
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = FrameGlyphBuffer::with_size(96.0, 64.0);
-    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut root, DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
     render.set_current_frame(Some(root.clone()));
     let mut child = picture(43, 42, 64.0);
     child.motion_overlays.push(rule(Rect::new(4.0, 30.0, 40.0, 8.0), [0, 0, 255]));
@@ -81,9 +81,9 @@ fn a_dismissed_childs_ghost_fades_with_its_overlays_then_draws_nothing() {
     use romacs_display_protocol::frame_time::observe_platform_now;
     use std::time::Duration;
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = FrameGlyphBuffer::with_size(96.0, 64.0);
-    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut root, DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
     render.set_current_frame(Some(root.clone()));
     let mut child = picture(43, 42, 64.0);
     child.motion_overlays.push(rule(Rect::new(4.0, 30.0, 40.0, 8.0), [0, 0, 255]));
@@ -137,26 +137,27 @@ fn a_dismissed_childs_ghost_keeps_its_animations_frozen_mark() {
     use romacs_display_protocol::text_animation::{MarkStyle, TextAnimation};
     use std::time::Duration;
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     let mut root = FrameGlyphBuffer::with_size(96.0, 64.0);
-    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut root, DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
     render.set_current_frame(Some(root.clone()));
     // The card: window 7's text "ab R cd" on a row at Y 16.
     let mut card = picture(43, 42, 64.0);
     card.char_width = 8.0;
-    card.set_draw_context(DisplayWindowId::new(7), GlyphRowRole::Text, None);
+    let mut card_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut card);
+    card_b.set_draw_context(DisplayWindowId::new(7), GlyphRowRole::Text, None);
     for (c, ch) in (0u16..).zip("ab R cd".chars()) {
-        card.add_char_on_row(ch, (f32::from(c) * 8.0, 16.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
-        if let Some(FrameGlyph::Char { byte, .. }) = card.glyphs.last_mut() { *byte = Some(u32::from(c)); }
+        card_b.add_char(ch, (f32::from(c) * 8.0, 16.0, 3), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+        card_b.edit_last_glyph(|glyph| if let FrameGlyph::Char { byte, .. } = glyph { *byte = Some(u32::from(c)); });
     }
     let chars = |frame: &FrameGlyphBuffer| -> String {
-        frame.glyphs.iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
+        frame.glyph_list().iter().filter_map(|g| match g { FrameGlyph::Char { char, .. } => Some(*char), _ => None }).collect()
     };
     let mark = TextAnimationKind::Mark { style: MarkStyle::Spin, epoch: 1, colour: [255; 3], accent: [0; 3] };
     let badge = TextAnimation { window: 7, top: 0, cols: 2, rows: 1, anchor: Some(3), rise: Some((16.0, 16.0)), row_byte: Some(3),
                                 fps: 30, moving: true, still: false, kind: mark };
     render.compositor.text_animations.replace(vec![(1, badge)]);
-    render.compositor.text_animations.prepare_scenes(&root, true, &mut renderer);
+    render.compositor.text_animations.prepare_scenes(&root, true, None, &mut renderer);
     render.compositor.child_frames.set_motion(true);
     assert!(render.update_child_frame(card));
     let start = observe_platform_now();
@@ -189,13 +190,13 @@ fn only_a_child_drawn_on_the_target_by_a_pass_that_succeeds_is_recorded() {
     use romacs_display_protocol::frame_time::observe_platform_now;
     use std::time::Duration;
     let mut renderer = romacs_renderer_wgpu::gpu_policy::test_gpu::renderer(W, H).expect("GPU required for overlays");
-    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0, false);
+    let mut render = GuiFrameRenderState::new(42, renderer.device(), 1.0);
     // A root larger than the target it is drawn on.
     let mut root = FrameGlyphBuffer::with_size(400.0, 400.0);
-    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut root, DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
     render.set_current_frame(Some(root.clone()));
     let mut away = picture(43, 42, 64.0);
-    away.set_frame_identity(DisplayFrameId::new(43), DisplayFrameId::new(42), 200.0, 200.0, 1, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut away, DisplayFrameId::new(43), DisplayFrameId::new(42), 200.0, 200.0, 1, 0.0, Color::BLACK, 1.0);
     render.compositor.child_frames.set_motion(true);
     assert!(render.update_child_frame(away));
     let start = observe_platform_now();
@@ -211,11 +212,11 @@ fn only_a_child_drawn_on_the_target_by_a_pass_that_succeeds_is_recorded() {
     // A pass that fails: the opaque child draws, the translucent one has no
     // opacity picture to composite through.
     let mut root = FrameGlyphBuffer::with_size(96.0, 64.0);
-    root.set_frame_identity(DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut root, DisplayFrameId::new(42), DisplayFrameId::new(0), 0.0, 0.0, 0, 0.0, Color::BLACK, 1.0);
     render.set_current_frame(Some(root.clone()));
     assert!(render.update_child_frame(picture(44, 42, 32.0)));
     let mut over = picture(45, 42, 32.0);
-    over.set_frame_identity(DisplayFrameId::new(45), DisplayFrameId::new(42), 40.0, 8.0, 2, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(&mut over, DisplayFrameId::new(45), DisplayFrameId::new(42), 40.0, 8.0, 2, 0.0, Color::BLACK, 1.0);
     assert!(render.update_child_frame(over));
     render.compositor.child_frames.advance_reveals(shown);
     render.compositor.child_frames.advance_reveals(shown.plus(Duration::from_millis(200)));

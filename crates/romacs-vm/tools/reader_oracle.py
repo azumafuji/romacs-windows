@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Fresh-process GNU reader oracle. --replay never resolves or runs GNU.
 
-Record: --vm2 BIN --gnu /usr/bin/emacs --gnu-root ../gnu-emacs-ref --record FILE
-Replay: --vm2 BIN --replay FILE
+Record: --romacs BIN --gnu-root "$ROMACS_GNU_SOURCE" --record FILE
+Replay: --romacs BIN --replay FILE
 GNU source implementation: src/lread.c read_char_escape/read_string_literal;
 src/eval.c Ffunction. Fixtures store actual GNU results, not inferred values.
 """
-import tempfile as _portable_tempfile
-from pathlib import Path as _PortablePath
 import argparse
 import hashlib
 import json
@@ -15,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from bench import gnu_identity
 
 
 def cases():
@@ -65,29 +64,43 @@ def run_gnu(binary, source, env):
 def run_vm(binary, source, env):
     p = subprocess.run([binary, '--gc-floor', '1', '--eval-stream'], input=json.dumps({'source': source}) + '\n', env=env, text=True, capture_output=True, timeout=20)
     if p.returncode:
-        raise RuntimeError(f'VM2 exited {p.returncode} for {source}: {p.stderr}')
+        raise RuntimeError(f'Romacs exited {p.returncode} for {source}: {p.stderr}')
     response = json.loads(p.stdout)
     return response.get('result'), response.get('error')
 
 
+def record(binary, root, env):
+    oracle = gnu_identity(binary)
+    revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+    if revision != oracle['revision']:
+        raise SystemExit(f"--gnu-root is at {revision}, pinned GNU is at {oracle['revision']}")
+    lread = (root / 'src/lread.c').read_bytes()
+    return {
+        'protocol': 'reader-integers-and-forms-v1',
+        'gnu_revision': revision,
+        'lread_sha256': hashlib.sha256(lread).hexdigest(),
+        'rows': [{'source': source, 'expected': run_gnu(oracle['path'], source, env)}
+                 for source in cases()],
+    }
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--vm2', required=True)
-    parser.add_argument('--gnu', default='/usr/bin/emacs')
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    binary = parser.add_mutually_exclusive_group(required=True)
+    binary.add_argument('--romacs', metavar='BIN', help='path to romacs-vm')
+    binary.add_argument('--vm2', dest='romacs', help=argparse.SUPPRESS)
+    parser.add_argument('--gnu', help='absolute path to the pinned GNU binary for recording')
     parser.add_argument('--gnu-root', type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--record', type=Path)
     mode.add_argument('--replay', type=Path)
     args = parser.parse_args()
-    root = os.environ.get('TMPDIR', str(_PortablePath(_portable_tempfile.gettempdir()) / ''))
-    with tempfile.TemporaryDirectory(prefix='reader-oracle-', dir=root) as home:
+    with tempfile.TemporaryDirectory(prefix='reader-oracle-') as home:
         env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
         if args.record:
             if not args.gnu_root:
                 parser.error('--record requires --gnu-root')
-            revision = subprocess.check_output(['git', '-C', str(args.gnu_root), 'rev-parse', 'HEAD'], text=True).strip()
-            lread = args.gnu_root / 'src/lread.c'
-            fixture = {'protocol': 'reader-integers-and-forms-v1', 'gnu_revision': revision, 'lread_sha256': hashlib.sha256(lread.read_bytes()).hexdigest(), 'rows': [{'source': source, 'expected': run_gnu(args.gnu, source, env)} for source in cases()]}
+            fixture = record(args.gnu, args.gnu_root, env)
             args.record.parent.mkdir(parents=True, exist_ok=True)
             args.record.write_text(json.dumps(fixture, indent=2, ensure_ascii=False) + '\n')
         else:
@@ -96,7 +109,7 @@ def main():
             raise RuntimeError('unknown oracle protocol')
         failures = []
         for row in fixture['rows']:
-            value, error = run_vm(args.vm2, row['source'], env)
+            value, error = run_vm(args.romacs, row['source'], env)
             if error is not None or value != row['expected']:
                 failures.append(dict(row, actual=value, error=error))
         print(json.dumps({'cases': len(fixture['rows']), 'passed': len(fixture['rows']) - len(failures), 'failures': failures}, ensure_ascii=False, indent=2))

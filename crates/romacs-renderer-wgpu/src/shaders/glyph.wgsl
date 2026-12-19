@@ -12,15 +12,6 @@ struct VertexOutput {
     @location(1) color: vec4<f32>,
 }
 
-struct Uniforms {
-    screen_size: vec2<f32>,
-    time: f32,
-    content_alpha: f32,
-}
-
-@group(0) @binding(0)
-var<uniform> uniforms: Uniforms;
-
 @group(1) @binding(0)
 var glyph_texture: texture_2d<f32>;
 @group(1) @binding(1)
@@ -29,10 +20,7 @@ var glyph_sampler: sampler;
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    let p = in.position;
-    let x = (p.x / uniforms.screen_size.x) * 2.0 - 1.0;
-    let y = 1.0 - (p.y / uniforms.screen_size.y) * 2.0;
-    out.clip_position = vec4<f32>(x, y, 0.0, 1.0);
+    out.clip_position = to_clip_space(in.position);
     out.tex_coords = in.tex_coords;
     out.color = in.color;
     return out;
@@ -40,7 +28,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let alpha = textureSample(glyph_texture, glyph_sampler, in.tex_coords).r * uniforms.content_alpha;
+    let coverage = textureSample(glyph_texture, glyph_sampler, in.tex_coords).r;
+    let alpha = coverage * draw_opacity(in.clip_position.xy);
     // Gamma-correct compositing: swash rasterizes glyphs as linear coverage.
     // The GPU blends in sRGB space with pre-multiplied alpha, which darkens
     // mid-coverage anti-aliased edges.  Convert foreground to approximate

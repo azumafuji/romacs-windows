@@ -13,6 +13,7 @@
 use super::{TextAnimation, TextAnimationKind};
 use crate::face::FaceAttributes;
 use crate::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
+use crate::px;
 use crate::types::{FaceId, Rect};
 use std::f64::consts::TAU;
 use std::time::Duration;
@@ -49,9 +50,8 @@ fn ease_in_out(t: f64) -> f64 {
 }
 
 /// A smooth 0 to 1 and back over PERIOD seconds, 0 at MOVED 0.
-#[expect(clippy::cast_possible_truncation, reason = "a share from 0 to 1")]
 fn breath(moved: f64, period: f64) -> f32 {
-    (0.5 - 0.5 * (TAU * moved / period).cos()) as f32
+    px::narrow(0.5 - 0.5 * (TAU * moved / period).cos())
 }
 
 /// How the mark shows after MOVED seconds of motion.
@@ -76,7 +76,6 @@ impl MarkSample {
 
     /// STYLE's mark after MOVED seconds.
     #[must_use]
-    #[expect(clippy::cast_possible_truncation, reason = "a share from 0 to 1")]
     pub fn at(style: MarkStyle, moved: f64) -> Self {
         match style {
             MarkStyle::Glitch => {
@@ -87,7 +86,7 @@ impl MarkSample {
                 Self { alpha: 0.55 + 0.45 * (1.0 - b), tint: 0.35 * b, ..Self::STILL }
             }
             MarkStyle::Spin => {
-                let face = (TAU * moved / MARK_PERIOD).cos().abs() as f32;
+                let face = px::narrow((TAU * moved / MARK_PERIOD).cos().abs());
                 let edge = (1.0 - face).powi(6);
                 Self { width: face.max(SPIN_FLOOR), alpha: 1.0 - 0.2 * edge, glint: 0.6 * face.powi(16) + 0.25 * edge, ..Self::STILL }
             }
@@ -105,22 +104,20 @@ fn seconds(moved: f64) -> Duration {
 /// looping one moves at one pace, entering as it leaves, so it reads as
 /// work going on.
 #[must_use]
-#[expect(clippy::cast_possible_truncation, reason = "a share of a rule's length")]
 pub fn sweep_head(moved: f64, looping: bool) -> Option<f32> {
     if looping {
-        return Some((-0.2 + 1.4 * moved.rem_euclid(LOOP_CYCLE) / LOOP_CYCLE) as f32);
+        return Some(px::narrow(-0.2 + 1.4 * moved.rem_euclid(LOOP_CYCLE) / LOOP_CYCLE));
     }
-    (0.0..SWEEP).contains(&moved).then(|| (-0.2 + 1.4 * ease_in_out(moved / SWEEP)) as f32)
+    (0.0..SWEEP).contains(&moved).then(|| px::narrow(-0.2 + 1.4 * ease_in_out(moved / SWEEP)))
 }
 
 /// A flash's opacity after MOVED seconds of its DURATION (milliseconds):
 /// from `FLASH_ALPHA` easing out to nothing.
 #[must_use]
-#[expect(clippy::cast_possible_truncation, reason = "a share from 0 to 1")]
 pub fn flash_alpha(moved: f64, duration: u32) -> f32 {
     let d = f64::from(duration.max(1)) / 1000.0;
     let rest = 1.0 - (moved / d).clamp(0.0, 1.0);
-    FLASH_ALPHA * (rest * rest * rest) as f32
+    FLASH_ALPHA * px::narrow(rest * rest * rest)
 }
 
 /// The beacon's breath after MOVED seconds (0 to 1).
@@ -195,17 +192,16 @@ impl TextAnimation {
     /// that character's glyph and its row's height; None where FRAME does
     /// not show it.
     #[must_use]
-    #[expect(clippy::cast_precision_loss, reason = "a block is a few rows tall")]
     pub fn anchored_block(&self, frame: &FrameGlyphBuffer) -> Option<(Rect, Option<Rect>, f32)> {
         let (top, height) = self.rise?;
         let byte = self.row_byte?;
-        let (x, y, width, clip) = frame.glyphs.iter().find_map(|glyph| match glyph {
+        let (x, y, width, clip) = frame.glyphs().find_map(|glyph| match &glyph {
             FrameGlyph::Char { slot_id, row_role, x, y, width, clip_rect, byte: Some(b), .. }
                 if *b == byte && row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == self.window
                     && *y > top - 0.5 && *y < top + height.max(1.0) => Some((*x, *y, *width, *clip_rect)),
             _ => None,
         })?;
-        let rect = Rect::new(x, top, self.laid_width(frame, (x, y), width), height * self.rows.max(1) as f32);
+        let rect = Rect::new(x, top, self.laid_width(frame, (x, y), width), height * px::of(self.rows.max(1)));
         Some((rect, clip, height))
     }
 
@@ -216,9 +212,8 @@ impl TextAnimation {
     /// width) as many as its width holds CELLs, so a block over a tab ends
     /// where its last character does.  A window's text scale, not the
     /// frame's first window, sizes its columns.
-    #[expect(clippy::cast_precision_loss, reason = "a block is a few cells across")]
     fn laid_width(&self, frame: &FrameGlyphBuffer, (x, y): (f32, f32), cell: f32) -> f32 {
-        let mut row: Vec<(f32, f32, bool)> = frame.glyphs.iter().filter_map(|glyph| match glyph {
+        let mut row: Vec<(f32, f32, bool)> = frame.glyphs().filter_map(|glyph| match &glyph {
             FrameGlyph::Char { slot_id, row_role, x: gx, y: gy, width, .. }
             | FrameGlyph::Stretch { slot_id, row_role, x: gx, y: gy, width, .. }
                 if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == self.window
@@ -226,7 +221,7 @@ impl TextAnimation {
             _ => None,
         }).collect();
         row.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut left = self.cols.max(1) as f32;
+        let mut left = px::of(self.cols.max(1));
         let mut right = x;
         for (gx, end, stretch) in row {
             if left <= 0.0 { break; }
@@ -263,9 +258,7 @@ pub fn clear_within(frame: &mut FrameGlyphBuffer, window: u64, rect: Rect) {
     };
     let plain = plain_faces(frame);
     frame.retain_glyphs(|glyph| !(inside(glyph) && char_face(glyph).is_some_and(|id| plain.contains(&id))));
-    for glyph in &mut frame.glyphs {
-        if inside(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; }
-    }
+    frame.edit_glyphs(|glyph| if inside(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; });
 }
 
 /// The faces of FRAME that paint nothing past its own background.
@@ -274,8 +267,7 @@ pub(super) fn plain_faces(frame: &FrameGlyphBuffer) -> std::collections::HashSet
         | FaceAttributes::INVERSE | FaceAttributes::BOX;
     let background = frame.background;
     frame.faces.iter()
-        .filter(|(_, face)| face.background == background && !face.attributes.intersects(decorated)
-                && face.stipple.is_none() && face.background_gradient.is_none())
+        .filter(|(_, face)| face.background == background && !face.attributes.intersects(decorated))
         .map(|(id, _)| *id).collect()
 }
 

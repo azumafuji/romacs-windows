@@ -1,10 +1,10 @@
-use super::*;
+use super::{fs, generate_primitives, generate_variable_sites, rust_files};
 
 struct Fixture(std::path::PathBuf);
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let base = env::temp_dir().join(format!("vm2-attribution-{}-{name}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("romacs-attribution-{}-{name}", std::process::id()));
         fs::create_dir(&base).unwrap();
         Self(base)
     }
@@ -14,7 +14,8 @@ impl Fixture {
         let out = root.join("out");
         fs::create_dir_all(root.join("src/prims/tests")).unwrap();
         fs::create_dir(&out).unwrap();
-        fs::write(root.join("src/lib.rs"), "static PRIMITIVES: &[()] = &[];").unwrap();
+        fs::create_dir(root.join("src/legacy_prim")).unwrap();
+        fs::write(root.join("src/legacy_prim/registry.rs"), "legacy! { Car = \"car\", (1, Some(1)); }").unwrap();
         for (file, name, ident) in [
             ("domain.rs", "z-production", "production"),
             ("early.rs", "y-production", "early"),
@@ -25,7 +26,7 @@ impl Fixture {
                 "defsubr! {{ name = \"{name}\", gnu = \"fns.c:1\", effect = Pure, fn {ident}(cx) {{ Ok(Value::NIL) }} }}"
             )).unwrap();
         }
-        generate_primitives(&root, &out);
+        generate_primitives(&root, &out, &rust_files(&root.join("src")));
         (
             fs::read_to_string(out.join("prims_mods.rs")).unwrap(),
             fs::read_to_string(out.join("generated_prims.rs")).unwrap(),
@@ -126,4 +127,27 @@ fn actual_test_image_preserves_production_manifest_ordinals() {
             "production ordinal {ordinal}"
         );
     }
+}
+
+#[test]
+fn variable_sites_exclude_tests_and_follow_literal_and_named_lists() {
+    let base = Fixture::new("variables");
+    let root = base.0.join("tests/checkout");
+    let src = root.join("src");
+    fs::create_dir_all(src.join("tests")).unwrap();
+    fs::write(src.join("tests/fixtures.rs"), r#"fn probe() { declare_special_raw("test-only"); }"#).unwrap();
+    fs::write(src.join("latest.rs"), r#"
+        #[cfg(test)] mod tests { fn probe() { declare_special_raw("skipped"); } }
+        const NAMES: &[&str] = &["one", "two"];
+        fn install() {
+            declare_special_raw("direct");
+            for name in NAMES { declare_special_raw(name); }
+            for (var, _) in [("three", 0), ("four", 1)] { declare_special_raw(var); }
+        }
+    "#).unwrap();
+    generate_variable_sites(&root, &base.0, &rust_files(&src));
+    let sites = fs::read_to_string(base.0.join("variable_sites.rs")).unwrap();
+    let names: Vec<_> = sites.lines().filter_map(|line| line.trim().strip_prefix("(\""))
+        .map(|entry| entry.split('"').next().unwrap()).collect();
+    assert_eq!(names, ["direct", "one", "two", "three", "four"]);
 }

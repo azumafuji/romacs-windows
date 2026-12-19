@@ -2,17 +2,12 @@
 //! Lisp's values checked and turned into the host's (`crate::browser_host`),
 //! and the host's answers made plain lists. The waits are in
 //! `browser_wait.rs`.
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Value, natural_number};
 use crate::browser_host::{BrowserButton, BrowserDownloadAction, BrowserEvent, BrowserField, BrowserGo, BrowserKey, BrowserMouse, BrowserOpen, BrowserPageState, BrowserPointer, BrowserStatus};
 use crate::prim::Out;
 use std::path::PathBuf;
 
 type R<T> = std::result::Result<T, Fault>;
-
-/// VALUE as a page id.
-pub(crate) fn page_id(value: Value) -> R<u64> {
-    value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
-}
 
 fn dimension(value: Value) -> R<u32> {
     value.integer_value().and_then(|n| u32::try_from(n).ok()).map(|n| n.max(1)).ok_or_else(|| Fault::Wrong("natnump", value))
@@ -62,7 +57,7 @@ impl Leaf<'_> {
     /// runtime among DIRS, or nil.
     pub(crate) fn browser_cef_runtime(&mut self, dirs: Value) -> Out {
         let dirs = self.browser_dirs(dirs)?;
-        let found = self.vm.with_browser_host(|host| host.cef_runtime(&dirs)).map_err(Fault::Error)?;
+        let found = self.vm.ui.with_browser(|host| host.cef_runtime(&dirs)).map_err(Fault::Error)?;
         Ok(found.map_or(Value::NIL, |dir| self.browser_text(&dir.to_string_lossy())))
     }
 
@@ -80,24 +75,24 @@ impl Leaf<'_> {
         let (cef_path, profile, helper) = self.browser_open_plist(plist)?;
         let open = BrowserOpen { url: self.string_text(url)?, width: dimension(size.0)?, height: dimension(size.1)?,
                                  scale: self.browser_scale(scale)?, hidden: hidden != Value::NIL, cef_path, profile, helper };
-        let id = self.vm.with_browser_host(|host| host.open(&open)).map_err(Fault::Error)?.map_err(Fault::Error)?;
+        let id = self.vm.ui.with_browser(|host| host.open(&open)).map_err(Fault::Error)?.map_err(Fault::Error)?;
         Value::integer(i64::try_from(id).map_err(|e| Fault::Error(e.to_string()))?).map_err(Fault::Error)
     }
 
     /// F on the browser host, its error signalled; nil.
     pub(crate) fn browser_do(&mut self, f: impl FnOnce(&mut dyn crate::BrowserHost) -> Result<(), String>) -> Out {
-        self.vm.with_browser_host(|host| f(host)).map_err(Fault::Error)?.map_err(Fault::Error)?;
+        self.vm.ui.with_browser(|host| f(host)).map_err(Fault::Error)?.map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
     pub(crate) fn browser_navigate(&mut self, id: Value, url: Value) -> Out {
-        let (page, url) = (page_id(id)?, self.string_text(url)?);
+        let (page, url) = (natural_number(id)?, self.string_text(url)?);
         self.browser_do(|host| host.navigate(page, &url))
     }
 
     /// `romacs-browser--go` ID HOW, HOW one of back, forward, reload, stop.
     pub(crate) fn browser_go(&mut self, id: Value, how: Value) -> Out {
-        let page = page_id(id)?;
+        let page = natural_number(id)?;
         let go = match self.symbol_name_ref(how)? {
             "back" => BrowserGo::Back,
             "forward" => BrowserGo::Forward,
@@ -127,7 +122,7 @@ impl Leaf<'_> {
     /// `romacs-browser--key` ID EVENT &optional EDITING: press EVENT's key
     /// on the page.
     pub(crate) fn browser_key(&mut self, id: Value, event: Value, editing: Value) -> Out {
-        let (page, key) = (page_id(id)?, self.browser_event_key(event, editing != Value::NIL)?);
+        let (page, key) = (natural_number(id)?, self.browser_event_key(event, editing != Value::NIL)?);
         let Some(key) = key else { return Ok(Value::NIL) };
         self.browser_do(|host| host.key(page, &key))
     }
@@ -158,7 +153,7 @@ impl Leaf<'_> {
     /// (X, Y) of page ID's view, in CSS pixels, with MODS, a list of
     /// `shift`, `control` and `meta`.
     pub(crate) fn browser_mouse(&mut self, id: Value, action: Value, (x, y): (Value, Value), mods: Value) -> Out {
-        let (page, action, x, y) = (page_id(id)?, self.browser_pointer(action)?, coordinate(x)?, coordinate(y)?);
+        let (page, action, x, y) = (natural_number(id)?, self.browser_pointer(action)?, coordinate(x)?, coordinate(y)?);
         let mods = self.vm.list_values(mods).map_err(|_| Fault::Wrong("listp", mods))?;
         let names = mods.into_iter().map(|m| self.symbol_name(m)).collect::<R<Vec<String>>>()?;
         let has = |name: &str| names.iter().any(|m| m == name);
@@ -169,25 +164,26 @@ impl Leaf<'_> {
     /// `romacs-browser--bind-surface` ID: a fresh surface on the open
     /// display that page ID's paints draw as, or nil with no display.
     pub(crate) fn browser_bind_surface(&mut self, id: Value) -> Out {
-        let page = page_id(id)?;
-        let surface = self.vm.with_display(|display| -> R<Option<u32>> {
+        let page = natural_number(id)?;
+        let surface = self.vm.ui.with_display(|display| -> R<Option<u32>> {
             if !display.open { return Ok(None) }
             let surface = display.surfaces.allocate();
             display.host.bind_browser_surface(page, surface).map_err(Fault::Error)?;
             display.surfaces.insert(surface, 0);
             Ok(Some(surface))
         }).transpose()?.flatten();
-        surface.map_or(Ok(Value::NIL), |surface| Value::integer(i64::from(surface)).map_err(Fault::Error))
+        surface.map_or(Ok(Value::NIL), |surface| Value::integer(surface).map_err(Fault::Error))
     }
 
-    /// `romacs-browser--unbind-surface` ID SURFACE: page ID's paints are
-    /// dropped and SURFACE freed.
+    /// `romacs-browser--unbind-surface` ID SURFACE: SURFACE, which page
+    /// ID's paints draw as, is freed after the next frame, and what it
+    /// showed unbound with it.
     pub(crate) fn browser_unbind_surface(&mut self, id: Value, surface: Value) -> Out {
-        let page = page_id(id)?;
+        natural_number(id)?;
         let surface = surface.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", surface))?;
-        self.vm.with_display(|display| {
+        self.vm.ui.with_display(|display| {
             if display.surfaces.remove(surface) {
-                display.host.unbind_browser_surface(page);
+                display.host.free_surface(surface);
             }
         });
         Ok(Value::NIL)
@@ -195,19 +191,19 @@ impl Leaf<'_> {
 
     /// `romacs-browser--text` ID STRING: type STRING into the page.
     pub(crate) fn browser_type_text(&mut self, id: Value, text: Value) -> Out {
-        let (page, text) = (page_id(id)?, self.string_text(text)?);
+        let (page, text) = (natural_number(id)?, self.string_text(text)?);
         self.browser_do(|host| host.text(page, &text))
     }
 
     pub(crate) fn browser_resize(&mut self, id: Value, width: Value, height: Value, scale: Value) -> Out {
-        let (page, width, height, scale) = (page_id(id)?, dimension(width)?, dimension(height)?, self.browser_scale(scale)?);
+        let (page, width, height, scale) = (natural_number(id)?, dimension(width)?, dimension(height)?, self.browser_scale(scale)?);
         self.browser_do(|host| host.resize(page, width, height, scale))
     }
 
     /// `romacs-browser-page-state` ID: the mirror's plist, never waiting.
     pub(crate) fn browser_page_state(&mut self, id: Value) -> Out {
-        let page = page_id(id)?;
-        let state = self.vm.with_browser_host(|host| host.page_state(page)).map_err(Fault::Error)?.map_err(Fault::Error)?;
+        let page = natural_number(id)?;
+        let state = self.vm.ui.with_browser(|host| host.page_state(page)).map_err(Fault::Error)?.map_err(Fault::Error)?;
         Ok(self.browser_state_plist(&state))
     }
 
@@ -221,11 +217,10 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn browser_state_plist(&mut self, state: &BrowserPageState) -> Value {
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let (url, title, progress) = (self.browser_text(&state.url), self.browser_text(&state.title), self.float(f64::from(state.progress)));
-        self.browser_plist(vec![(":url", url), (":title", title), (":loading", flag(state.loading)), (":progress", progress),
-                                (":can-go-back", flag(state.can_go_back)), (":can-go-forward", flag(state.can_go_forward)),
-                                (":editable-focus", flag(state.editable_focus)), (":dead", flag(state.dead))])
+        self.browser_plist(vec![(":url", url), (":title", title), (":loading", Value::from_bool(state.loading)), (":progress", progress),
+                                (":can-go-back", Value::from_bool(state.can_go_back)), (":can-go-forward", Value::from_bool(state.can_go_forward)),
+                                (":editable-focus", Value::from_bool(state.editable_focus)), (":dead", Value::from_bool(state.dead))])
     }
 
     /// N as a Lisp integer, a bignum past the fixnums: a server's word
@@ -267,14 +262,14 @@ impl Leaf<'_> {
 
     /// `romacs-browser--take-events`: each queued event (ID TYPE . PLIST), drained.
     pub(crate) fn browser_take_events(&mut self) -> Value {
-        let events = self.vm.with_browser_host(crate::BrowserHost::take_events).unwrap_or_default();
+        let events = self.vm.ui.with_browser(crate::BrowserHost::take_events).unwrap_or_default();
         let values: Vec<Value> = events.iter().map(|event| self.browser_event_value(event)).collect();
         self.vm.list_value(&values)
     }
 
     /// `romacs-browser--answer` PROMPT OK VALUES: answer the prompt.
     pub(crate) fn browser_answer(&mut self, prompt: Value, ok: Value, values: Value) -> Out {
-        let prompt = page_id(prompt)?;
+        let prompt = natural_number(prompt)?;
         let items = self.vm.list_values(values).map_err(|_| Fault::Wrong("listp", values))?;
         let values = items.into_iter().map(|value| self.string_text(value)).collect::<R<Vec<String>>>()?;
         self.browser_do(|host| host.answer(prompt, ok != Value::NIL, &values))
@@ -282,7 +277,7 @@ impl Leaf<'_> {
 
     /// `romacs-browser--download` ID ACTION, ACTION one of cancel, pause, resume.
     pub(crate) fn browser_download(&mut self, id: Value, action: Value) -> Out {
-        let download = page_id(id)?;
+        let download = natural_number(id)?;
         let action = match self.symbol_name_ref(action)? {
             "cancel" => BrowserDownloadAction::Cancel,
             "pause" => BrowserDownloadAction::Pause,
@@ -294,16 +289,15 @@ impl Leaf<'_> {
 
     /// `romacs-browser-status`: the helper as the session knows it.
     pub(crate) fn browser_status(&mut self) -> Out {
-        let status = self.vm.with_browser_host(crate::BrowserHost::status)
+        let status = self.vm.ui.with_browser(crate::BrowserHost::status)
             .unwrap_or_else(|error| BrowserStatus { error: Some(error), ..BrowserStatus::default() });
         let mut text = |value: &Option<String>| value.as_deref().map_or(Value::NIL, |text| self.browser_text(text));
         let (dir, version, note, error) = (text(&status.cef_dir), text(&status.cef_version), text(&status.note), text(&status.error));
         let headless = text(&status.headless);
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let count = |n: Result<i64, std::num::TryFromIntError>| Value::integer(n.unwrap_or(i64::MAX)).map_err(Fault::Error);
         let (pages, paints) = (count(i64::try_from(status.pages))?, count(i64::try_from(status.paints))?);
         let dropped = count(i64::try_from(status.paints_dropped))?;
-        Ok(self.browser_plist(vec![(":running", flag(status.running)), (":starting", flag(status.starting)), (":pages", pages),
+        Ok(self.browser_plist(vec![(":running", Value::from_bool(status.running)), (":starting", Value::from_bool(status.starting)), (":pages", pages),
                                    (":cef-dir", dir), (":cef-version", version), (":note", note), (":headless", headless),
                                    (":paints", paints), (":paints-dropped", dropped), (":error", error)]))
     }

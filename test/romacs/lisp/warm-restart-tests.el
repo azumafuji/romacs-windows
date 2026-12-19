@@ -2097,3 +2097,196 @@ and wait for it to end."
       (delete-directory dir-a t)
       (delete-directory dir-b t)
       (delete-directory warm-restart-directory t))))
+
+(define-derived-mode warm-restart-tests--skip-mode fundamental-mode "Skip")
+
+(ert-deftest warm-restart-handler-skip-declines-without-rescue ()
+  (let* ((dir (make-temp-file "romacs-wr-skip-" t))
+         (buffers (make-hash-table :test #'equal))
+         (warm-restart--problems nil))
+    (unwind-protect
+        (progn
+          (let ((desktop-buffer-mode-handlers
+                 (cons (cons 'warm-restart-tests--skip-mode
+                             (lambda (_file _name _misc)
+                               (when (eq warm-restart-handler-skipped 'armed)
+                                 (setq warm-restart-handler-skipped t))
+                               nil))
+                       desktop-buffer-mode-handlers)))
+            (warm-restart--restore-buffer
+             (list :id "s1" :name "wr-skipped-chat" :strategy 'handler :mode 'warm-restart-tests--skip-mode
+                   :misc '(:session "s1" :draft "") :point 1 :directory dir)
+             [] buffers)
+            (should-not (gethash "s1" buffers :missing))
+            (should (warm-restart--keep-p '(:buffers 0 :skipped 1 :records 2)))
+            (should-not (get-buffer "wr-skipped-chat"))
+            (should-not warm-restart--problems)
+            (should-not warm-restart-handler-skipped))
+          (let ((desktop-buffer-mode-handlers
+                 (cons (cons 'warm-restart-tests--skip-mode #'ignore) desktop-buffer-mode-handlers)))
+            (warm-restart--restore-buffer
+             (list :id "s2" :name "wr-failed-chat" :strategy 'handler :mode 'warm-restart-tests--skip-mode
+                   :misc '(:session "s2" :draft "unsaved") :point 1 :directory dir)
+             [] buffers)
+            (should (buffer-live-p (get-buffer "wr-failed-chat")))
+            (should warm-restart--problems)))
+      (when-let* ((b (get-buffer "wr-skipped-chat")))
+        (with-current-buffer b (set-buffer-modified-p nil))
+        (kill-buffer b))
+      (when-let* ((b (get-buffer "wr-failed-chat")))
+        (with-current-buffer b (set-buffer-modified-p nil))
+        (kill-buffer b))
+      (delete-directory dir t))))
+
+(defvar romacs-org-chrome--heading-overlays)
+
+(defun warm-restart-tests--write-view (file name)
+  "Write an image with edits to FILE and an indirect view NAME, then kill both."
+  (with-temp-file file (insert "disk\n"))
+  (with-current-buffer (find-file-noselect file)
+    (buffer-enable-undo)
+    (goto-char (point-max))
+    (insert "line  \n")
+    (undo-boundary)
+    (goto-char 4)
+    (with-current-buffer (clone-indirect-buffer name nil) (text-mode) (goto-char 2)))
+  (prog1 (warm-restart-write)
+    (with-current-buffer (get-file-buffer file) (set-buffer-modified-p nil) (kill-buffer))))
+
+(ert-deftest warm-restart-indirect-modes-preserve-base-edits-even-after-wake ()
+  (dolist (startup '(nil t))
+    (let* ((warm-restart-directory (make-temp-file "warm-base-" t))
+           (file (expand-file-name "base.el" warm-restart-directory))
+           (name (generate-new-buffer-name "wr-view"))
+           (expected (if startup "disk\nline  \nnew  \n" "disk\nline  \n"))
+           (trimmed nil))
+      (unwind-protect
+          (save-window-excursion
+            (let* ((image (warm-restart-tests--write-view file name))
+                   (text-mode-hook (list #'delete-trailing-whitespace (lambda () (setq trimmed (buffer-string))))))
+              (warm-restart-tests--restore-image image startup)
+              (when startup
+                (with-current-buffer (get-file-buffer file)
+                  (save-excursion (goto-char (point-max)) (insert "new  \n") (undo-boundary))))
+              (with-current-buffer name
+                (should (eq (and warm-restart--deferred t) startup))
+                (warm-restart--wake (current-buffer))
+                (should (eq major-mode 'text-mode))
+                (should (eq (get-file-buffer file) (buffer-base-buffer)))
+                (should (= (point) 2))
+                (should (equal trimmed (if startup "disk\nline\nnew\n" "disk\nline\n")))
+                (should (equal (buffer-string) expected))))
+            (with-current-buffer (get-file-buffer file)
+              (should (equal (buffer-string) expected))
+              (should (buffer-modified-p))
+              (should (= (point) 4))
+              (undo-only)
+              (should (equal (buffer-string) (if startup "disk\nline  \n" "disk\n")))))
+        (when-let* ((base (get-file-buffer file)))
+          (with-current-buffer base (set-buffer-modified-p nil) (kill-buffer)))
+        (delete-directory warm-restart-directory t)))))
+
+(ert-deftest warm-restart-a-deferred-mode-must-not-replace-carried-text-or-undo ()
+  (let* ((warm-restart--defer t)
+         (text-mode-hook (list (lambda () (erase-buffer) (insert "template"))))
+         (record (list :id "text" :mode 'text-mode :strategy 'text :name "wr-delayed"
+                       :blob 0 :point 2 :modified t :directory temporary-file-directory))
+         (buffers (make-hash-table :test #'equal)))
+    (unwind-protect
+        (progn
+          (warm-restart--restore-buffer record ["draft"] buffers)
+          (with-current-buffer (gethash "text" buffers)
+            (should warm-restart--deferred)
+            (buffer-enable-undo)
+            (goto-char (point-max))
+            (insert "!")
+            (undo-boundary)
+            (warm-restart--wake (current-buffer))
+            (should (eq major-mode 'text-mode))
+            (should (equal (buffer-string) "draft!"))
+            (should (buffer-modified-p))
+            (undo-only)
+            (should (equal (buffer-string) "draft"))))
+      (when-let* ((buffer (gethash "text" buffers)))
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer)))))
+
+(ert-deftest warm-restart-a-carried-hexl-view-is-already-encoded ()
+  (require 'hexl)
+  (let* ((view "00000000: 5a62 6364                                Zbcd\n")
+         (record (list :id "hex" :mode 'hexl-mode :strategy 'text :name "wr-hex"
+                       :blob 0 :point 1 :modified t :directory temporary-file-directory))
+         (buffers (make-hash-table :test #'equal)))
+    (unwind-protect
+        (progn
+          (warm-restart--restore-buffer record (vector view) buffers)
+          (with-current-buffer (gethash "hex" buffers)
+            (should (eq major-mode 'hexl-mode))
+            (should (= hexl-max-address 15))
+            (should (equal (buffer-string) view))))
+      (when-let* ((buffer (gethash "hex" buffers)))
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer)))))
+
+(ert-deftest warm-restart-a-modified-file-keeps-mode-overlays-on-carried-text ()
+  ;; Carried text must be inserted before file and major modes run so
+  ;; evaporating mode overlays (Org chrome, tables) are built on the final
+  ;; text rather than erased by `warm-restart--put-text'.
+  (require 'org-display)
+  (require 'org-table-display)
+  (let* ((dir (make-temp-file "romacs-wr-org-" t))
+         (file (expand-file-name "notes.org" dir))
+         (carried "#+title: Notes\n\n* Section\n\n| A | B |\n|---+---|\n| 1 | 2 |\n")
+         (record (list :id "org-f" :name "notes.org" :strategy 'file :file file
+                       :mode 'org-mode :point 1 :blob 0 :modified t :directory dir))
+         (org-presentation t))
+    (unwind-protect
+        (progn
+          (write-region "#+title: Old\n\n* Disk\n" nil file nil 'silent)
+          (let ((warm-restart--defer nil) (warm-restart--problems nil))
+            (warm-restart--restore-buffer record (vector carried) (make-hash-table :test #'equal)))
+          (save-window-excursion
+            (switch-to-buffer (get-file-buffer file))
+            (romacs-org-table--windows-changed (selected-frame))
+            (should (equal (buffer-string) carried))
+            (should (buffer-modified-p))
+            (should org-display--active)
+            (let ((ovs (overlays-in (point-min) (point-max))))
+              (font-lock-ensure)
+              (should (eq (get-text-property 10 'face) 'org-document-title))
+              (should (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'heading)) ovs))
+              (should (cl-some (lambda (o) (overlay-get o 'romacs-org-table)) ovs)))
+            (should (cl-every #'overlay-buffer romacs-org-chrome--heading-overlays))))
+      (when-let* ((b (get-file-buffer file)))
+        (with-current-buffer b (set-buffer-modified-p nil))
+        (kill-buffer b))
+      (delete-directory dir t))))
+
+(ert-deftest warm-restart-a-text-buffer-keeps-mode-overlays-on-carried-text ()
+  ;; Non-file text buffers (including ones reusing an existing buffer already
+  ;; in the target major mode) initialize their mode after inserting carried text.
+  (require 'org-display)
+  (require 'org-table-display)
+  (let* ((dir (make-temp-file "romacs-wr-org-txt-" t))
+         (name "*wr-org-text*")
+         (carried "#+title: Scratch\n\n* Topic\n\n| K | V |\n|---+---|\n| x | y |\n")
+         (record (list :id "org-t" :name name :strategy 'text :mode 'org-mode
+                       :point 1 :blob 0 :modified t :directory dir))
+         (org-presentation t))
+    (unwind-protect
+        (progn
+          (with-current-buffer (get-buffer-create name) (org-mode))
+          (let ((warm-restart--defer nil) (warm-restart--problems nil))
+            (warm-restart--restore-buffer record (vector carried) (make-hash-table :test #'equal)))
+          (save-window-excursion
+            (switch-to-buffer name)
+            (romacs-org-table--windows-changed (selected-frame))
+            (should (equal (buffer-string) carried))
+            (should (buffer-modified-p))
+            (let ((ovs (overlays-in (point-min) (point-max))))
+              (should (cl-some (lambda (o) (eq (overlay-get o 'romacs-org-chrome) 'heading)) ovs))
+              (should (cl-some (lambda (o) (overlay-get o 'romacs-org-table)) ovs)))))
+      (when-let* ((b (get-buffer name)))
+        (with-current-buffer b (set-buffer-modified-p nil))
+        (kill-buffer b))
+      (delete-directory dir t))))

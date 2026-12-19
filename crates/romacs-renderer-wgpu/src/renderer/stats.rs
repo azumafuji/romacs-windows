@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default)]
@@ -17,8 +17,9 @@ pub struct GlyphRenderStats {
     pub cache_hits: usize,
     pub cache_misses: usize,
     pub page_evictions: usize,
-    /// GPU vertex-buffer allocations this frame (arena growth events).
-    /// Zero in steady state; nonzero only while arenas grow to high water.
+    /// GPU buffers created since the previous frame: vertex-arena growth
+    /// and draw-parameter snapshots. Zero in steady state; nonzero only
+    /// while arenas grow to high water or the target's size changes.
     pub buffers_created: usize,
     /// Text rows tessellated this frame.
     pub rows_tessellated: usize,
@@ -39,6 +40,7 @@ thread_local! {
 }
 
 impl GlyphRenderStats {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -118,14 +120,8 @@ impl GlyphRenderStats {
 }
 
 pub(crate) fn stats_enabled() -> bool {
-    static ENABLED: AtomicBool = AtomicBool::new(false);
-    static INITIALIZED: AtomicBool = AtomicBool::new(false);
-    if !INITIALIZED.load(Ordering::Relaxed) {
-        let enabled = std::env::var("ROMACS_RENDER_STATS")
-            .map(|v| v != "0" && !v.is_empty())
-            .unwrap_or(false);
-        ENABLED.store(enabled, Ordering::Relaxed);
-        INITIALIZED.store(true, Ordering::Relaxed);
-    }
-    ENABLED.load(Ordering::Relaxed)
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var("ROMACS_RENDER_STATS").is_ok_and(|v| v != "0" && !v.is_empty())
+    });
+    *ENABLED
 }

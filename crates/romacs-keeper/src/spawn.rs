@@ -11,22 +11,82 @@
 //! file covers them safely: `fork` and everything the child does before
 //! its `execve` ([`Plan::child`]), and a signal that rustix's `Signal`
 //! cannot name ([`signal`]): realtime signals and 0.
+//!
+//! On macOS a child is named by a [`Pidfd`] that is a kqueue watching its
+//! exit, with its pid ([`crate::sys`]).
 
 use std::ffi::CString;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, WaitOptions, WaitStatus};
-use rustix::pty::OpenptFlags;
+use rustix::process::{Pid, Signal, WaitOptions, WaitStatus};
+#[cfg(target_os = "linux")]
+use rustix::process::WaitIdStatus;
 
 pub use crate::spec::{End, Spec, Status};
+
+/// A descriptor that names one process and polls readable once it has
+/// exited. On Linux a pidfd, which names the process without its pid. On
+/// macOS a kqueue watching the process's exit, beside its pid: signals and
+/// waits go by the pid while the queue says the process has not exited,
+/// and a process that has not exited is not reaped, so its pid is its own.
+#[derive(Debug)]
+pub struct Pidfd {
+    fd: OwnedFd,
+    /// 0 for a Linux peer outside the keeper's pid namespace, which only
+    /// its pidfd names.
+    pid: i32,
+}
+
+impl Pidfd {
+    /// Watch the process PID: the caller's unreaped child, or a process
+    /// that cannot yet have exited and been reaped.
+    ///
+    /// # Errors
+    /// A pid that is not a process's, or the system's refusal.
+    pub fn open(pid: i32) -> io::Result<Self> {
+        Ok(Self { fd: crate::sys::process_fd(self::pid(pid)?)?, pid })
+    }
+
+    /// The descriptor FD made for process PID, by [`Pidfd::open`] or by
+    /// the kernel, as the keeper's table carries it across an exec.
+    #[must_use]
+    pub fn adopt(pid: i32, fd: OwnedFd) -> Self { Self { fd, pid } }
+
+    /// The process's pid.
+    #[must_use]
+    pub fn pid(&self) -> i32 { self.pid }
+
+    /// The descriptor itself.
+    #[must_use]
+    pub fn descriptor(&self) -> &OwnedFd { &self.fd }
+
+    /// Another descriptor for the same process.
+    ///
+    /// # Errors
+    /// The system's refusal to duplicate the descriptor.
+    pub fn try_clone(&self) -> io::Result<Self> { Ok(Self { fd: self.fd.try_clone()?, pid: self.pid }) }
+}
+
+impl AsFd for Pidfd {
+    fn as_fd(&self) -> BorrowedFd<'_> { self.fd.as_fd() }
+}
+
+impl AsRawFd for Pidfd {
+    fn as_raw_fd(&self) -> RawFd { self.fd.as_raw_fd() }
+}
+
+/// The descriptor alone, which polls readable once the process exits.
+impl From<Pidfd> for OwnedFd {
+    fn from(pidfd: Pidfd) -> Self { pidfd.fd }
+}
 
 /// A spawned child: the spawner is its parent and holds these.
 pub struct Child {
     pub pid: i32,
-    /// Names the child without its pid: signals and waits go through it.
-    pub pidfd: OwnedFd,
+    /// Names the child: signals and waits go through it.
+    pub pidfd: Pidfd,
     /// The spawner's ends, in the order of the spec's kept slots.
     pub fds: Vec<OwnedFd>,
 }
@@ -47,12 +107,7 @@ fn restarting<T>(mut call: impl FnMut() -> rustix::io::Result<T>) -> io::Result<
 
 fn pid(raw: i32) -> io::Result<Pid> { Pid::from_raw(raw).ok_or_else(|| io::ErrorKind::InvalidInput.into()) }
 
-fn pipe() -> io::Result<(OwnedFd, OwnedFd)> { Ok(rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?) }
-
-fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
-    use rustix::net::{AddressFamily, SocketFlags, SocketType};
-    Ok(rustix::net::socketpair(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None)?)
-}
+use crate::sys::{pipe, socketpair};
 
 /// A pty's master and slave, sized: what `openpty` does, close-on-exec.
 /// The master is opened as the C library's `posix_openpt` opens it, not by
@@ -63,17 +118,22 @@ fn pty(size: (u16, u16)) -> io::Result<(OwnedFd, OwnedFd)> {
     let master = rustix::fs::open(c"/dev/ptmx", OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC, Mode::empty())?;
     rustix::pty::grantpt(&master)?;
     rustix::pty::unlockpt(&master)?;
-    let slave = rustix::pty::ioctl_tiocgptpeer(&master, OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
+    let slave = crate::sys::pty_slave(&master)?;
     let _ = rustix::termios::tcsetwinsize(&slave, rustix::termios::Winsize { ws_row: size.1, ws_col: size.0, ws_xpixel: 0, ws_ypixel: 0 });
     Ok((master, slave))
 }
 
-/// The child's ends by descriptor number, and the spawner's.
-type Ends = (Vec<(RawFd, OwnedFd)>, Vec<OwnedFd>);
+#[derive(Default)]
+struct Ends {
+    targets: Vec<(RawFd, OwnedFd)>,
+    kept: Vec<OwnedFd>,
+    controlling_pty: Option<RawFd>,
+}
 
 /// The child's and the spawner's ends for each slot of SPEC.
 fn ends(spec: &Spec) -> io::Result<Ends> {
-    let (mut theirs, mut ours, mut slave) = (Vec::new(), Vec::new(), None::<OwnedFd>);
+    let mut ends = Ends::default();
+    let mut slave = None::<OwnedFd>;
     for &(fd, end) in &spec.fds {
         let fd = RawFd::try_from(fd).map_err(|_| io::ErrorKind::InvalidInput)?;
         let (child, parent) = match end {
@@ -86,13 +146,17 @@ fn ends(spec: &Spec) -> io::Result<Ends> {
             } else {
                 let (master, s) = pty(spec.pty_size)?;
                 slave = Some(s.try_clone()?);
+                ends.controlling_pty = spec.setsid.then_some(fd);
                 (s, Some(master))
             },
         };
-        theirs.push((fd, child));
-        ours.extend(parent);
+        ends.targets.push((fd, child));
+        ends.kept.extend(parent);
     }
-    Ok((theirs, ours))
+    // Close the gaps in one pass after dup2. A stable sort preserves the
+    // last write to a repeated target. Our slots stay in spec order.
+    ends.targets.sort_by_key(|(target, _)| *target);
+    Ok(ends)
 }
 
 fn c_strings(items: &[Vec<u8>]) -> io::Result<Vec<CString>> {
@@ -113,34 +177,35 @@ pub fn spawn(spec: &Spec) -> io::Result<Child> {
     }
     let pointers = |items: &[CString]| items.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
     let (argv, env) = (pointers(&argv), pointers(&env));
-    let (theirs, ours) = ends(spec)?;
+    let Ends { targets, kept, controlling_pty } = ends(spec)?;
     let (report, failure) = pipe()?;
-    // The child moves its descriptors above every number it must fill.
-    let floor = theirs.iter().map(|(fd, _)| *fd).max().unwrap_or(2).max(2) + 1;
-    let pty = spec.fds.iter().zip(&theirs).find(|((_, end), _)| *end == End::Pty).map(|(_, (_, fd))| fd.as_raw_fd());
-    let plan = Plan { spec, cwd: &cwd, argv: &argv, env: &env, theirs: &theirs, failure: failure.as_raw_fd(), floor, pty };
+    let floor = targets.last().map_or(2, |(fd, _)| *fd).max(2) + 1;
+    let plan = Plan {
+        spec, cwd: &cwd, argv: &argv, env: &env, targets, failure, floor, controlling_pty,
+        table: crate::sys::descriptor_table_size(),
+    };
     let raw = plan.fork()?;
-    drop((failure, theirs));
     let child = pid(raw)?;
     // PID is this process's unreaped child, so the number cannot have been reused.
-    let pidfd = rustix::process::pidfd_open(child, rustix::process::PidfdFlags::empty()).map_err(io::Error::from);
-    // The pipe closes at the exec: end of file is success, four bytes are
-    // the child's errno, and anything else is a failure of the report.
-    let mut errno = [0u8; 4];
-    let reported = match restarting(|| rustix::io::read(&report, &mut errno)) {
-        Ok(0) => Ok(()),
-        Ok(4) => Err(io::Error::from_raw_os_error(i32::from_ne_bytes(errno))),
-        Ok(_) => Err(io::ErrorKind::UnexpectedEof.into()),
-        Err(error) => Err(error),
-    };
-    match (reported, pidfd) {
-        (Ok(()), Ok(pidfd)) => Ok(Child { pid: raw, pidfd, fds: ours }),
-        (reported, pidfd) => {
+    let pidfd = crate::sys::process_fd(child).map(|fd| Pidfd { fd, pid: raw });
+    match (exec_report(&report), pidfd) {
+        (Ok(()), Ok(pidfd)) => Ok(Child { pid: raw, pidfd, fds: kept }),
+        (Err(error), _) | (_, Err(error)) => {
             // Kill and reap this process's own child.
             let _ = rustix::process::kill_process(child, Signal::KILL);
-            let _ = restarting(|| rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty()));
-            Err(reported.err().or(pidfd.err()).unwrap_or_else(|| io::ErrorKind::Other.into()))
+            let _ = restarting(|| rustix::process::waitpid(Some(child), WaitOptions::empty()));
+            Err(error)
         }
+    }
+}
+
+/// The pipe closes at exec. Before then the child writes only its errno.
+fn exec_report(report: &OwnedFd) -> io::Result<()> {
+    let mut errno = [0u8; 4];
+    match restarting(|| rustix::io::read(report, &mut errno))? {
+        0 => Ok(()),
+        4 => Err(io::Error::from_raw_os_error(i32::from_ne_bytes(errno))),
+        _ => Err(io::ErrorKind::UnexpectedEof.into()),
     }
 }
 
@@ -150,17 +215,19 @@ struct Plan<'a> {
     cwd: &'a CString,
     argv: &'a [*const libc::c_char],
     env: &'a [*const libc::c_char],
-    theirs: &'a [(RawFd, OwnedFd)],
-    failure: RawFd,
+    targets: Vec<(RawFd, OwnedFd)>,
+    failure: OwnedFd,
     floor: RawFd,
-    pty: Option<RawFd>,
+    controlling_pty: Option<RawFd>,
+    /// The descriptor table's size, read before the fork.
+    table: i32,
 }
 
 impl Plan<'_> {
     /// Fork: the child becomes the program ([`Self::child`]), and the
-    /// parent gets its pid.
+    /// parent drops the child's pipe and descriptors before reading the report.
     #[expect(unsafe_code, reason = "fork: see the SAFETY comment")]
-    fn fork(&self) -> io::Result<i32> {
+    fn fork(self) -> io::Result<i32> {
         // SAFETY: fork in a possibly threaded process: the child runs only
         // `Plan::child`, which makes system calls alone (no allocation, no
         // lock, no unwinding) on memory prepared before the fork, and ends
@@ -188,76 +255,75 @@ impl Plan<'_> {
     /// enum where the spec carries a number.
     #[expect(unsafe_code, reason = "the child's system calls: see the SAFETY comment")]
     fn child(&self) -> ! {
-        let mut report = self.failure;
-        macro_rules! fail { ($errno:expr) => {{
-            let errno: i32 = $errno;
-            libc::write(report, (&raw const errno).cast(), 4);
-            libc::_exit(127)
-        }}; }
-        macro_rules! check { ($call:expr) => { if $call < 0 { fail!(*libc::__errno_location()) } }; }
-        macro_rules! safely { ($call:expr) => { if let Err(error) = $call { fail!(error.raw_os_error()) } }; }
-        // SAFETY: after fork, in the child: system calls only, on values
-        // prepared before the fork and descriptors this process owns. The
-        // pointers given to execve are NUL-terminated strings and
-        // null-terminated arrays that outlive the call.
+        // SAFETY: the child makes only system calls on data prepared
+        // before fork. Every source is duplicated before dup2 can replace
+        // one. After that only target numbers are read, and execve or
+        // _exit never drops the replaced owners. The NUL-terminated
+        // strings and null-terminated pointer arrays outlive execve.
         // UNSAFE(raw descriptor moves, signal dispositions and execve: rustix's are unsafe)
         unsafe {
-            for signal in 1..=64 {
+            let fail = |pipe, errno: i32| -> ! {
+                libc::write(pipe, (&raw const errno).cast(), 4);
+                libc::_exit(127)
+            };
+            let check = |pipe, result| {
+                if result < 0 { fail(pipe, crate::sys::errno()); }
+                result
+            };
+            for signal in 1..=crate::sys::LAST_SIGNAL {
                 libc::signal(signal, libc::SIG_DFL);
             }
-            if self.spec.setsid { safely!(rustix::process::setsid()); }
-            // Above every target, so no dup2 below overwrites a source.
-            let failure = libc::fcntl(self.failure, libc::F_DUPFD_CLOEXEC, self.floor);
-            check!(failure);
-            report = failure;
+            let failure = self.failure.as_raw_fd();
+            if self.spec.setsid && let Err(error) = rustix::process::setsid() { fail(failure, error.raw_os_error()); }
+
+            // Move the report pipe first, then all sources above every
+            // target, before dup2 can overwrite any of them.
+            let duplicate = |fd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, self.floor);
+            let report = check(failure, duplicate(failure));
             let mut moved = [0; 64];
-            if self.theirs.len() > moved.len() { fail!(libc::E2BIG) }
-            for (index, (_, fd)) in self.theirs.iter().enumerate() {
-                moved[index] = libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, self.floor);
-                check!(moved[index]);
+            if self.targets.len() > moved.len() { fail(report, libc::E2BIG); }
+            for (slot, (_, fd)) in moved.iter_mut().zip(&self.targets) {
+                *slot = check(report, duplicate(fd.as_raw_fd()));
             }
-            let mut pty = -1;
-            for (index, (target, fd)) in self.theirs.iter().enumerate() {
-                check!(libc::dup2(moved[index], *target));
-                if Some(fd.as_raw_fd()) == self.pty && pty < 0 { pty = *target; }
+            for (source, (target, _)) in moved.iter().zip(&self.targets) {
+                check(report, libc::dup2(*source, *target));
             }
-            if self.spec.setsid && pty >= 0 { check!(libc::ioctl(pty, libc::TIOCSCTTY, 0)); }
-            // Close all but the targets (dup2 cleared their close-on-exec)
-            // and the report pipe, which closes at the exec.
+            if let Some(pty) = self.controlling_pty { check(report, libc::ioctl(pty, crate::sys::TIOCSCTTY, 0)); }
+
+            // The report pipe comes last and closes at exec.
             let mut low = 0;
-            loop {
-                let mut next = failure;
-                for (target, _) in self.theirs { if *target >= low && *target < next { next = *target; } }
-                if next > low { libc::close_range(low.cast_unsigned(), (next - 1).cast_unsigned(), 0); }
-                if next == failure { break; }
-                low = next + 1;
+            for keep in self.targets.iter().map(|(fd, _)| *fd).chain([report]) {
+                if low < keep { crate::sys::close_between(low, (keep - 1).cast_unsigned(), self.table); }
+                low = keep + 1;
             }
-            libc::close_range((failure + 1).cast_unsigned(), u32::MAX, 0);
-            safely!(rustix::process::chdir(self.cwd.as_c_str()));
-            rustix::process::umask(rustix::fs::Mode::from_raw_mode(self.spec.umask));
+            crate::sys::close_between(low, u32::MAX, self.table);
+
+            if let Err(error) = rustix::process::chdir(self.cwd.as_c_str()) { fail(report, error.raw_os_error()); }
+            rustix::process::umask(crate::sys::mode(self.spec.umask));
             for &(resource, soft, hard) in &self.spec.limits {
-                check!(libc::setrlimit(resource as _, &libc::rlimit { rlim_cur: soft, rlim_max: hard }));
+                check(report, libc::setrlimit(resource as _, &libc::rlimit { rlim_cur: soft, rlim_max: hard }));
             }
             let mut mask: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&raw mut mask);
-            for signal in 1..=64 {
+            for signal in 1..=crate::sys::LAST_SIGNAL {
                 if self.spec.sigmask >> (signal - 1) & 1 == 1 { libc::sigaddset(&raw mut mask, signal); }
             }
-            check!(libc::sigprocmask(libc::SIG_SETMASK, &raw const mask, std::ptr::null_mut()));
+            check(report, libc::sigprocmask(libc::SIG_SETMASK, &raw const mask, std::ptr::null_mut()));
             libc::execve(self.argv[0], self.argv.as_ptr(), self.env.as_ptr());
-            fail!(*libc::__errno_location())
+            fail(report, crate::sys::errno())
         }
     }
 }
 
 impl Status {
-    fn of_wait(status: WaitStatus) -> Self {
+    pub(crate) fn of_wait(status: WaitStatus) -> Self {
         if let Some(code) = status.exit_status() { return Status::Exited(code); }
         if let Some(signal) = status.terminating_signal() { return Status::Signaled(signal); }
         status.stopping_signal().map_or(Status::Continued, Status::Stopped)
     }
 
-    fn of_waitid(status: &WaitIdStatus) -> Self {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn of_waitid(status: &WaitIdStatus) -> Self {
         if let Some(code) = status.exit_status() { return Status::Exited(code); }
         if let Some(signal) = status.terminating_signal() { return Status::Signaled(signal); }
         status.stopping_signal().or(status.trapping_signal()).map_or(Status::Continued, Status::Stopped)
@@ -267,10 +333,7 @@ impl Status {
 /// The change of state of the child PIDFD names, if one is pending. Never
 /// blocks; an exit reaps the child.
 #[must_use]
-pub fn wait(pidfd: &OwnedFd) -> Option<Status> {
-    let options = WaitIdOptions::NOHANG | WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::CONTINUED;
-    rustix::process::waitid(WaitId::PidFd(pidfd.as_fd()), options).ok().flatten().map(|status| Status::of_waitid(&status))
-}
+pub fn wait(pidfd: &Pidfd) -> Option<Status> { crate::sys::wait_process(pidfd.as_fd(), pidfd.pid) }
 
 /// Any child's change of state, if one is pending: its pid and new status.
 /// Never blocks; an exit reaps the child. Only for a process that is the
@@ -289,13 +352,13 @@ pub fn wait_any() -> Option<(i32, Status)> {
 ///
 /// # Errors
 /// The system's refusal; `ESRCH` once the process is gone.
-pub fn signal(pidfd: &OwnedFd, group: Option<i32>, signal: i32) -> io::Result<()> {
+pub fn signal(pidfd: &Pidfd, group: Option<i32>, signal: i32) -> io::Result<()> {
     // The pidfd names one process for good; the group call is made by the
     // unreaped leader's parent, so the pid still names that group.
     match (Signal::from_named_raw(signal), group) {
         (Some(named), Some(leader)) => Ok(rustix::process::kill_process_group(pid(leader)?, named)?),
-        (Some(named), None) => Ok(rustix::process::pidfd_send_signal(pidfd, named)?),
-        (None, group) => signal_by_number(pidfd.as_fd(), group, signal),
+        (Some(named), None) => crate::sys::signal_process(pidfd.as_fd(), pidfd.pid, named),
+        (None, group) => signal_by_number(pidfd, group, signal),
     }
 }
 
@@ -303,18 +366,14 @@ pub fn signal(pidfd: &OwnedFd, group: Option<i32>, signal: i32) -> io::Result<()
 /// realtime signal, or 0, which only asks whether the process is there.
 /// rustix makes one only by an unsafe constructor, so the system calls are
 /// made directly.
-#[expect(unsafe_code, reason = "kill and pidfd_send_signal by number: see the SAFETY comment")]
-fn signal_by_number(pidfd: std::os::fd::BorrowedFd<'_>, group: Option<i32>, signal: i32) -> io::Result<()> {
+#[expect(unsafe_code, reason = "kill by number: see the SAFETY comment")]
+fn signal_by_number(pidfd: &Pidfd, group: Option<i32>, signal: i32) -> io::Result<()> {
     // A leader is a pid, as for a named signal: never 0, which would name
     // the keeper's own group.
-    let group = group.map(pid).transpose()?;
-    // SAFETY: both calls take integers and a null siginfo, no memory of
-    // this process.
+    let Some(leader) = group.map(pid).transpose()? else {
+        return crate::sys::signal_process_by_number(pidfd.as_fd(), pidfd.pid, signal);
+    };
+    // SAFETY: kill takes integers, no memory of this process.
     // UNSAFE(rustix makes a signal it does not name only by an unsafe constructor)
-    os(unsafe {
-        match group {
-            Some(leader) => libc::kill(-leader.as_raw_nonzero().get(), signal),
-            None => libc::c_int::from(libc::syscall(libc::SYS_pidfd_send_signal, pidfd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0) < 0).wrapping_neg(),
-        }
-    }).map(drop)
+    os(unsafe { libc::kill(-leader.as_raw_nonzero().get(), signal) }).map(drop)
 }

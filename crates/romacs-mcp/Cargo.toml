@@ -22,6 +22,9 @@ serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 # Denied, not forbidden, for host_windows.rs's `inherit_flag` alone
 # (`#[expect(unsafe_code)]`): main.rs, relay.rs, host_unix.rs and host_ring
 # forbid it, and host.rs on every system but Windows.

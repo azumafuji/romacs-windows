@@ -1,5 +1,5 @@
 //! GNU eval.c evaluation-depth storage and emergency reserve contract.
-use super::*;
+use super::{Builder, Form, Result, Value, Vm};
 
 const MAX_DEPTH: &str = "max-lisp-eval-depth";
 const RESERVE: &str = "lisp-eval-depth-reserve";
@@ -100,7 +100,7 @@ pub(crate) fn grown<T>(run: impl FnOnce() -> T) -> T {
 
 /// The current native stack pointer, read without a call so the threaded
 /// handlers keep their sibling calls.
-#[inline(always)]
+#[inline]
 pub(super) fn stack_pointer() -> usize {
     let sp: usize;
     // SAFETY: the instruction copies the stack pointer into a register and
@@ -117,8 +117,8 @@ pub(super) fn stack_pointer() -> usize {
     sp
 }
 
-/// The address below which fewer than NATIVE_STACK_HEADROOM bytes remain on
-/// the current stack segment; usize::MAX (refuse) when the bound is unknown.
+/// The address below which fewer than `NATIVE_STACK_HEADROOM` bytes remain on
+/// the current stack segment; `usize::MAX` (refuse) when the bound is unknown.
 /// Valid for the segment it is computed on: each engine computes its own.
 pub(super) fn native_stack_floor() -> usize {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -172,28 +172,31 @@ impl Vm {
             return None;
         }
         let buffer = self.buffer_cell().object_index_if()?;
-        Some(crate::variable_runtime::LocalEntry { buffer, at: self.local_at(buffer, symbol)?.ok()? })
+        self.objects.local_entry(buffer, symbol)
     }
-    /// `max-lisp-eval-depth' as evaluation reads it: the current buffer's
+    /// `max-lisp-eval-depth` as evaluation reads it: the current buffer's
     /// binding (its local one, else the C storage).
     pub(super) fn eval_limit(&mut self) -> i64 {
         match self.eval_limit_local() {
-            Some(local) => self.local_value(local).integer_value().unwrap_or(0),
+            Some(local) => self.objects.local_value(local).integer_value().unwrap_or(0),
             None => self.forwarded.eval_limit(),
         }
     }
     fn set_eval_limit(&mut self, limit: i64) {
         match self.eval_limit_local() {
-            Some(local) => self.store_local(local.buffer, self.forwarded.eval_limit_symbol, Ok(local.at), crate::variable_runtime::LocalStore::Set(Value::integer(limit).expect("eval depth limit is a fixnum"))),
+            Some(local) => self.set_local(local, self.forwarded.eval_limit_symbol, Value::expect_fixnum(limit)),
             None => self.forwarded.set_integer(MAX_DEPTH, limit),
         }
     }
     /// GNU eval.c:2604-2609: limits below 100 are raised, not merely read as 100.
     pub(super) fn eval_depth_limit(&mut self) -> usize {
         let old = self.eval_limit();
-        let limit = if (self.mutator.eval_depth as u128) > old.max(0) as u128 && old < 100 { 100 } else { old };
-        if limit != old { self.set_eval_limit(limit); }
-        usize::try_from(limit).unwrap_or(0)
+        let limit = usize::try_from(old).unwrap_or(0);
+        if old < 100 && self.mutator.eval_depth > limit {
+            self.set_eval_limit(100);
+            return 100;
+        }
+        limit
     }
 
     /// Check an already incremented depth; entry/exit ownership stays with the engine.
@@ -216,10 +219,6 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn check_eval_depth_cold(&mut self) -> Result<()> {
-        let limit = if self.forwarded.eval_limit_symbol == usize::MAX { self.forwarded.eval_limit() } else { self.eval_limit() };
-        if limit >= 100 && usize::try_from(limit).is_ok_and(|limit| self.mutator.eval_depth <= limit) {
-            return Ok(());
-        }
         if self.mutator.eval_depth > self.eval_depth_limit() {
             Err("excessive-lisp-nesting".into())
         } else {
@@ -262,6 +261,7 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forwarded;
 
     /// A compile on a small thread (256 KiB; Windows's main thread has
     /// 1 MiB), called from Rust so that no engine grows the stack first: a
@@ -464,6 +464,8 @@ mod tests {
     fn limit_clamps_and_checks_strict_boundary() {
         let mut vm = Vm::new();
         limits(&mut vm, -2, 200);
+        assert_eq!(vm.eval_depth_limit(), 0);
+        assert_eq!(number(&mut vm, MAX_DEPTH), -2);
         vm.mutator.eval_depth = 99;
         assert_eq!(vm.eval_depth_limit(), 100, "DEPTH_CLAMP");
         assert_eq!(number(&mut vm, "max-lisp-eval-depth"), 100);

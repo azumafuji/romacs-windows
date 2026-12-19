@@ -1,8 +1,8 @@
 use romacs_vm::{Form, Vm};
 
-/// GNU's `lexical-binding' is a special, automatically buffer-local
-/// variable (lread.c DEFVAR_LISP + Fmake_variable_buffer_local), so `let',
-/// `setq' and a parameter bind it; VM2 reads t, being always lexical
+/// GNU's `lexical-binding` is a special, automatically buffer-local
+/// variable (lread.c `DEFVAR_LISP` + `Fmake_variable_buffer_local`), so `let`,
+/// `setq` and a parameter bind it. A fresh VM starts with t
 /// (ledger/divergences VM2-LEXBIND1).
 #[test]
 fn lexical_binding_is_a_special_variable_as_in_gnu() {

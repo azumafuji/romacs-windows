@@ -268,8 +268,10 @@ filter is active, so the rows shown are those it sorts and keeps."
     ;; A sort may move the rows, a filter hide or show them.
     (if (or tabulated-list-sort-key tabulated-list--filter)
         (gnosis-dashboard-table-print t)
-      (dolist (entry new-entries)
-        (gnosis-dashboard-table-replace (car entry) (cadr entry))))))
+      (let ((cols-map (make-hash-table :test 'equal :size (length new-entries))))
+        (dolist (entry new-entries)
+          (puthash (car entry) (cadr entry) cols-map))
+        (gnosis-dashboard-table-replace-many cols-map)))))
 
 (defun gnosis-dashboard--remove-entries (ids)
   "Remove IDS from the collection and its displayed rows.
@@ -289,7 +291,7 @@ Settle pending rendering before deleting the affected lines."
           gnosis-dashboard-themata-current-ids
           (cl-remove-if (lambda (id) (gethash id id-set))
                         gnosis-dashboard-themata-current-ids))
-    (dolist (id ids) (gnosis-dashboard-table-delete id))))
+    (gnosis-dashboard-table-delete-many id-set)))
 
 (defun gnosis-dashboard-update-entry (id)
   "Update thema ID in the current themata view after `gnosis-save-hook'.
@@ -301,10 +303,11 @@ Other views read fresh data when next opened."
 
 (add-hook 'gnosis-save-hook #'gnosis-dashboard-update-entry)
 
-(defcustom gnosis-dashboard-render-chunk-size 5000
+(defcustom gnosis-dashboard-render-chunk-size 500
   "Number of entries per chunk for progressive rendering.
-The first chunk is rendered immediately; remaining chunks are
-appended via timers so the UI stays responsive."
+The first chunk is read and rendered immediately; remaining chunks are
+read and appended via timers so the UI stays responsive.  A view's first
+paint costs one chunk, however many themata it lists."
   :type '(integer :tag "Entries (at least 1)")
   :group 'gnosis)
 
@@ -347,12 +350,46 @@ room between `Keimenon' and `Answer'."
         (gnosis-dashboard--compute-column-format (window-width))))
 
 
+(defun gnosis-dashboard--chunk-size ()
+  "Entries per progressive chunk, at least 1."
+  (max 1 gnosis-dashboard-render-chunk-size))
+
+(defun gnosis-dashboard--rank (entries)
+  "Rank ENTRIES after those ranked already, for native unsorting.
+Native sorting indexes entry objects in `tabulated-list--original-order';
+entries made as their chunk is read take the collection's next ranks."
+  (let ((order tabulated-list--original-order))
+    (dolist (entry entries) (puthash entry (hash-table-count order) order))))
+
+(defun gnosis-dashboard--drop-gone (ids entries)
+  "Drop from the view's IDs those of IDS no entry of ENTRIES was made of:
+their themata are gone."
+  (unless (= (length ids) (length entries))
+    (let ((made (make-hash-table :test 'equal)) (gone (make-hash-table :test 'equal)))
+      (dolist (entry entries) (puthash (car entry) t made))
+      (dolist (id ids) (unless (gethash id made) (puthash id t gone)))
+      (setq gnosis-dashboard-themata-current-ids
+            (seq-remove (lambda (id) (gethash id gone)) gnosis-dashboard-themata-current-ids)))))
+
+(defun gnosis-dashboard--take-pending (count)
+  "Take the next COUNT pending rows off the suffix as table entries, made
+now when it holds IDs (`gnosis-dashboard--pending-build'), and rank them."
+  (let* ((rows (seq-take gnosis-dashboard--pending-entries count))
+         (build gnosis-dashboard--pending-build)
+         (entries (if build (funcall build rows) rows)))
+    (setq gnosis-dashboard--pending-entries (nthcdr count gnosis-dashboard--pending-entries))
+    (when build (gnosis-dashboard--drop-gone rows entries))
+    (gnosis-dashboard--rank entries)
+    entries))
+
 (defun gnosis-dashboard--finish-render (&optional keep-generation)
   "Settle the collection before a synchronous mutation or sort.
-Honor the active sort key and retire queued callbacks even if already fired.
-KEEP-GENERATION is non-nil for an append callback completing this rendering."
+Pending IDs are read now.  Honor the active sort key and retire queued
+callbacks even if already fired.  KEEP-GENERATION is non-nil for an
+append callback completing this rendering."
   (unless buffer-file-name
-    (let ((pending gnosis-dashboard--pending-entries))
+    (let ((pending (and gnosis-dashboard--pending-entries
+                        (gnosis-dashboard--take-pending (length gnosis-dashboard--pending-entries)))))
       (gnosis-dashboard--cancel-load keep-generation)
       (when pending
         ;; Sorting must own both spines, not a retained prefix or borrowed suffix.
@@ -361,35 +398,47 @@ KEEP-GENERATION is non-nil for an append callback completing this rendering."
             (gnosis-dashboard-table-print t)
           (gnosis-dashboard-table-append pending))))))
 
-(defun gnosis-dashboard--progressive-render (entries gen &optional restore-id)
+(defun gnosis-dashboard--progressive-render (entries gen &optional restore-id ids build)
   "Render ENTRIES in bounded chunks for generation GEN.
+With BUILD, ENTRIES are the first chunk, made already, and IDS the rest,
+made into entries by BUILD a chunk at a time as each is appended.
 When RESTORE-ID is non-nil, select it once rendered unless the user moves.
 Appending or settling chunks preserves inputs and pending snapshots.
 `tabulated-list-entries' is mutable Emacs-owned view state; copy it for
 snapshots that must survive native table commands."
   (unless buffer-file-name
-    (let* ((size (max 1 gnosis-dashboard-render-chunk-size))
-           (first-chunk (seq-take entries size)))
-      ;; Native sorting indexes entry objects.  Seed its one rank table from
-      ;; the entire logical collection, not the initially displayed prefix.
+    (let* ((size (gnosis-dashboard--chunk-size))
+           (first-chunk (if build entries (seq-take entries size))))
+      ;; Native sorting indexes entry objects: one rank table for the
+      ;; whole collection, each entry ranked as it is made.
       (setq-local tabulated-list--original-order (make-hash-table :test 'eq))
-      (cl-loop for entry in entries for rank from 0
-               do (puthash entry rank tabulated-list--original-order))
+      (gnosis-dashboard--rank first-chunk)
       (setq tabulated-list-entries first-chunk
-            gnosis-dashboard--pending-entries (nthcdr size entries))
+            gnosis-dashboard--pending-entries (if build ids (nthcdr size entries))
+            gnosis-dashboard--pending-build build)
       (gnosis-dashboard-table-print)
       (when (and restore-id (assoc restore-id first-chunk))
         (gnosis-dashboard--goto-id restore-id)
         (setq restore-id nil))
       (when gnosis-dashboard--pending-entries
-        (setq gnosis-dashboard--timer
-              (run-with-timer gnosis-dashboard-timer-delay nil
-                              #'gnosis-dashboard--append-chunk
-                              (current-buffer) gen restore-id (point)))))))
+        (gnosis-dashboard--next-chunk gen restore-id gnosis-dashboard-timer-delay)))))
+
+(defvar gnosis-dashboard-retry-delay 1.0
+  "Seconds before a chunk whose rows could not be read is read again.")
+
+(defun gnosis-dashboard--next-chunk (gen restore-id delay)
+  "Append the current buffer's next chunk for generation GEN in DELAY
+seconds, restoring RESTORE-ID unless point moves meanwhile."
+  (setq gnosis-dashboard--timer
+        (run-with-timer delay nil #'gnosis-dashboard--append-chunk
+                        (current-buffer) gen restore-id (point))))
 
 (defun gnosis-dashboard--append-chunk (buffer gen &optional restore-id expected-point)
   "Append the next owned chunk to BUFFER for generation GEN.
-Restore RESTORE-ID only if point still equals EXPECTED-POINT."
+Restore RESTORE-ID only if point still equals EXPECTED-POINT.  A chunk
+whose rows could not be read, the database locked say, stays pending:
+its themata are not gone, and it is read again after
+`gnosis-dashboard-retry-delay'."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (when (and (not buffer-file-name)
@@ -399,40 +448,52 @@ Restore RESTORE-ID only if point still equals EXPECTED-POINT."
                  gnosis-dashboard--pending-entries)
         (unless (eql (point) expected-point) (setq restore-id nil))
         (setq gnosis-dashboard--timer nil)
-        ;; Native header sorting may have reordered the rendered prefix.
-        ;; Settle and sort the collection rather than append out of order.
-        (if tabulated-list-sort-key
-            (gnosis-dashboard--finish-render t)
-          (let* ((size (max 1 gnosis-dashboard-render-chunk-size))
-                 (chunk (seq-take gnosis-dashboard--pending-entries size)))
-            (gnosis-dashboard-table-append chunk)
-            (setq tabulated-list-entries (append tabulated-list-entries chunk)
-                  gnosis-dashboard--pending-entries
-                  (nthcdr size gnosis-dashboard--pending-entries))
-            (when (and restore-id (assoc restore-id chunk))
-              (gnosis-dashboard--goto-id restore-id)
-              (setq restore-id nil))
-            (when gnosis-dashboard--pending-entries
-              (setq gnosis-dashboard--timer
-                    (run-with-timer gnosis-dashboard-timer-delay nil
-                                    #'gnosis-dashboard--append-chunk
-                                    buffer gen restore-id (point))))))))))
+        (condition-case err
+            ;; Native header sorting may have reordered the rendered prefix.
+            ;; Settle and sort the collection rather than append out of order.
+            (if tabulated-list-sort-key
+                (gnosis-dashboard--finish-render t)
+              (gnosis-dashboard--append-next gen restore-id))
+          (sqlite-error
+           (message "Gnosis: reading the dashboard's rows failed, trying again: %s"
+                    (error-message-string err))
+           (gnosis-dashboard--next-chunk gen restore-id gnosis-dashboard-retry-delay)))))))
+
+(defun gnosis-dashboard--append-next (gen restore-id)
+  "Append the next chunk of pending rows for generation GEN, and schedule
+the one after it; select RESTORE-ID once its row is in."
+  (let ((chunk (gnosis-dashboard--take-pending (gnosis-dashboard--chunk-size))))
+    (gnosis-dashboard-table-append chunk)
+    (setq tabulated-list-entries (append tabulated-list-entries chunk))
+    (when (and restore-id (assoc restore-id chunk))
+      (gnosis-dashboard--goto-id restore-id)
+      (setq restore-id nil))
+    (when gnosis-dashboard--pending-entries
+      (gnosis-dashboard--next-chunk gen restore-id gnosis-dashboard-timer-delay))))
 
 (defun gnosis-dashboard-output-themata (thema-ids &optional restore-id)
   "Display THEMA-IDS in the gnosis dashboard.
-When RESTORE-ID is non-nil, select that row once rendered."
+Only the first chunk's rows are read before the view shows; the rest
+are read a chunk at a time as they are appended
+\(`gnosis-dashboard-render-chunk-size').  Its read fails before the
+previous view is touched.  When RESTORE-ID is non-nil, select that row
+once rendered."
   (cl-assert (listp thema-ids) t "`thema-ids' must be a list of thema ids.")
   (let* ((database (gnosis--ensure-db))
-         (entries (gnosis-dashboard--output-themata thema-ids)))
+         (size (gnosis-dashboard--chunk-size))
+         (head (seq-take thema-ids size))
+         (entries (gnosis-dashboard--output-themata head)))
     (pop-to-buffer-same-window (gnosis-dashboard--buffer))
     (gnosis-dashboard-themata-mode)
     (gnosis-dashboard--set-column-format)
     (tabulated-list-init-header)
     (setq gnosis-dashboard--current '(:type themata)
-          gnosis-dashboard-themata-current-ids (mapcar #'car entries)
+          gnosis-dashboard-themata-current-ids thema-ids
           gnosis-dashboard--database database)
+    (gnosis-dashboard--drop-gone head entries)
     (gnosis-dashboard--progressive-render
-     entries gnosis-dashboard--load-generation restore-id)))
+     entries gnosis-dashboard--load-generation restore-id
+     (nthcdr size thema-ids) #'gnosis-dashboard--output-themata)))
 
 (defun gnosis-dashboard-view-all-themata ()
   "Display all themata and reset dashboard navigation history."

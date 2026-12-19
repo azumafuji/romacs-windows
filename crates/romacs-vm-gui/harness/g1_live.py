@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 import time
 import live_oracle as live
+import private_runtime
 
-BG = (48, 48, 48)  # g1.el's VM2 defface mode-line, never observer-derived
+BG = (48, 48, 48)  # g1.el's mode-line face, never observer-derived
 ERROR = '(setq mode-line-format \'("" "a" (:eval (error "boom")) "b"))'
 
 
@@ -102,7 +103,7 @@ def run(args, name, flags, metrics):
         config=runtime/'config'; config.mkdir(); (config/'rc.xml').write_text(live.RC_XML)
         home=runtime/'home'; home.mkdir()
         env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(home),'LANG':'C.UTF-8',
-             'XDG_RUNTIME_DIR':str(runtime),'XDG_CONFIG_HOME':str(home/'config'),
+             **private_runtime.runtime_env(runtime),'XDG_CONFIG_HOME':str(home/'config'),
              'XDG_CACHE_HOME':str(home/'cache'),'XDG_DATA_HOME':str(home/'data'),
              'XDG_STATE_HOME':str(home/'state'),'TMPDIR':str(runtime),
              'WLR_BACKENDS':'headless','WLR_HEADLESS_OUTPUTS':'1','WLR_RENDERER':'pixman',
@@ -110,12 +111,12 @@ def run(args, name, flags, metrics):
         proc=comp=None
         with (out/'compositor.log').open('w') as clog,(out/'binary.stderr').open('w') as blog:
             try:
-                comp=subprocess.Popen([args.labwc,'-C',str(config)],env=env,stdout=clog,stderr=clog)
+                comp=subprocess.Popen([args.labwc,'-C',str(config)],env=private_runtime.compositor_env(env,runtime),stdout=clog,stderr=clog)
                 deadline=time.monotonic()+args.timeout
                 while not (sockets:=sorted(p for p in runtime.glob('wayland-*') if p.is_socket())):
                     assert comp.poll() is None and time.monotonic()<deadline,'private compositor startup'
                     time.sleep(.05)
-                env['WAYLAND_DISPLAY']=sockets[0].name
+                env['WAYLAND_DISPLAY']=str(sockets[0])
                 subprocess.run([args.wlr_randr,'--output','HEADLESS-1','--custom-mode','400x300'],env=env,check=True)
                 command=[args.binary,'--wayland',str(sockets[0]),'--g1',*flags]
                 live.save_json(out/'launch.json',{'command':command})

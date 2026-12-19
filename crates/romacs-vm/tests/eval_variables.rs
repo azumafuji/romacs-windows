@@ -1,7 +1,6 @@
 use romacs_vm::Vm;
-fn answer(vm: &mut Vm, source: &str) -> Result<String, String> {
-    vm.eval_source(source).and_then(|v| v.display())
-}
+include!("support/eval.rs");
+use self::eval_display as answer;
 #[test]
 fn fboundp_checks_function_cells_without_calling_them() {
     let mut vm = Vm::new();

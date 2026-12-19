@@ -1,12 +1,16 @@
 //! Pointer, wheel, and hover handling for winit window events.
 
+use romacs_display_protocol::px;
 use super::RenderApp;
+use super::scroll_input::WHEEL_PIXELS_PER_LINE;
 use super::frame_windows::GuiFrameWindowState;
-use super::state::PointerCursorIntent;
+use super::surface_pointer::LispHit;
+use surface_hit::PointerAt;
+pub(super) use surface_hit::{SurfaceHitAt, SurfaceRole};
+use romacs_display_protocol::surface_pointer::SurfacePointerKind;
 use crate::thread_comm::{
     InputEvent, PointerAction, PointerPosition, PointerTarget, PositionedPointerInput,
 };
-use romacs_display_protocol::TransportModifierBit;
 use romacs_renderer_wgpu::model::store::ModelDrag;
 
 use winit::dpi::PhysicalPosition;
@@ -15,13 +19,13 @@ use winit::window::WindowId;
 
 /// Zoom notches, possibly fractional, in one wheel event over a model:
 /// line deltas count as notches; pixel deltas (touchpads) count one notch
-/// per 50 px.
+/// per [`WHEEL_PIXELS_PER_LINE`] device pixels.
 fn model_wheel_notches(delta: MouseScrollDelta) -> Option<f64> {
     let notches = match delta {
         MouseScrollDelta::LineDelta(_, y) | MouseScrollDelta::ContinuousLineDelta(_, y) => {
             f64::from(y)
         }
-        MouseScrollDelta::PixelDelta(p) => p.y / 50.0,
+        MouseScrollDelta::PixelDelta(p) => p.y / WHEEL_PIXELS_PER_LINE,
         _ => return None,
     };
     notches.is_finite().then_some(notches)
@@ -78,8 +82,9 @@ impl ModelWheel {
             .map_or(0.0, |r| r.notches);
         let total = (carried + step).clamp(-MODEL_WHEEL_MAX_NOTCHES, MODEL_WHEEL_MAX_NOTCHES);
         // Whole notches toward zero; the fraction waits for the next event.
-        let whole = total.trunc();
-        let left = total - whole;
+        #[expect(clippy::cast_possible_truncation, reason = "wheel input is capped at ±10 and carries the fraction forward")]
+        let whole = total as i32;
+        let left = total - f64::from(whole);
         if left != 0.0 && !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.remainder = Some(WheelRemainder {
                 device,
@@ -88,7 +93,7 @@ impl ModelWheel {
                 at: now,
             });
         }
-        whole as i32
+        whole
     }
 
     /// The wheel left the models: nothing carries into a later gesture.
@@ -169,17 +174,14 @@ impl PointerOwner {
 
     /// Raw evaluator input still names the live frame in expose area, while
     /// presentation-qualified hit testing must not.
-    pub(super) fn raw_target(self) -> Option<(f32, f32, u64)> {
+    pub(super) fn raw_target(self) -> (f32, f32, u64) {
         match self {
             Self::Child { frame_id, x, y }
             | Self::Root { frame_id, x, y }
-            | Self::Expose { frame_id, x, y } => Some((x, y, frame_id)),
+            | Self::Expose { frame_id, x, y } => (x, y, frame_id),
         }
     }
 
-    pub(super) fn permits_native_chrome(self) -> bool {
-        matches!(self, Self::Root { .. } | Self::Expose { .. })
-    }
 }
 
 impl RenderApp {
@@ -242,54 +244,19 @@ impl RenderApp {
             }
         }
     }
-    pub(super) fn pointer_target_for_frame_window(
-        window_state: &GuiFrameWindowState,
-        x: f32,
-        y: f32,
-    ) -> (f32, f32, u64) {
-        if let Some((fid, local_x, local_y)) =
-            window_state.render.compositor.child_frames.hit_test(x, y)
-        {
-            (local_x, local_y, fid)
-        } else {
-            (x, y, window_state.render.emacs_frame_id)
-        }
-    }
-
-    fn dispatch_pointer_input(&mut self, event: InputEvent) {
-        if let InputEvent::WindowClose { emacs_frame_id } = event {
-            self.send_window_close(emacs_frame_id);
-        } else {
-            self.comms.send_input(event);
-        }
-    }
-
+    /// Where the primary window's pointer at `(x, y)` lands, as every
+    /// pointer event resolves it (`pointer_at`).
     #[cfg(test)]
     pub(super) fn pointer_target_at(&self, x: f32, y: f32) -> (f32, f32, u64) {
-        if let Some(primary_state) = self.frame_windows.primary_window() {
-            return Self::pointer_target_for_frame_window(primary_state, x, y);
-        }
-        let primary_frame_id = self.frame_windows.primary_event_frame_id();
-        if let Some((fid, local_x, local_y)) = self
-            .frame_windows
-            .primary_window()
-            .expect("primary child frames")
-            .render
-            .compositor
-            .child_frames
-            .hit_test(x, y)
-        {
-            (local_x, local_y, fid)
-        } else {
-            (x, y, primary_frame_id)
-        }
+        let window = self.frame_windows.primary_window().expect("a primary window");
+        Self::pointer_owner(window, x, y).raw_target()
     }
 
     /// Left button over a model glyph (design §5.1): an unmodified press
     /// on a ready, unfrozen model starts an orbit capture, a Shift press a
     /// pan capture; the release ends it,
     /// picking when there was no orbit. Both still reach Lisp afterwards.
-    fn route_model_button(&mut self, window_id: WindowId, state: ElementState) {
+    fn route_model_button(&mut self, window_id: WindowId, state: ElementState, hit: Option<SurfaceHitAt>) {
         if self.models.is_empty() {
             return;
         }
@@ -298,11 +265,9 @@ impl RenderApp {
         };
         let key = window_state.render.emacs_frame_id;
         let (x, y) = window_state.render.mouse_pos;
-        let (ev_x, ev_y, target_fid) = Self::pointer_target_for_frame_window(window_state, x, y);
-        let hit =
-            Self::surface_target_for_frame_window(&window_state.render, target_fid, ev_x, ev_y)
-                .filter(|(id, _, _)| self.models.contains(*id))
-                .map(|(id, u, v)| romacs_renderer_wgpu::model::GlyphHit { id, u, v });
+        let hit = hit
+            .filter(|hit| hit.role == SurfaceRole::Model)
+            .map(|hit| romacs_renderer_wgpu::model::GlyphHit { id: hit.id, u: hit.u, v: hit.v });
         match state {
             ElementState::Pressed => {
                 if let Some(drag) = ModelDrag::for_modifiers(self.modifiers)
@@ -324,65 +289,82 @@ impl RenderApp {
         self.flush_model_events();
     }
 
-    fn route_left_surface_button(
-        &mut self,
-        window_id: WindowId,
-        state: ElementState,
-        button: MouseButton,
-    ) {
-        if button == MouseButton::Left {
-            self.route_model_button(window_id, state);
-            self.route_document_button(window_id, state);
+    /// iMouse click state (docs/display-engine/SHADER_SURFACES.md): a press
+    /// over a surface routes its place into that surface's iMouse.zw; any
+    /// release ends the pressed surface's click. Render-thread internal,
+    /// like hover; a no-op for a surface that is no shader.
+    fn route_shader_button(&mut self, pressed: bool, hit: Option<SurfaceHitAt>) {
+        let Some(renderer) = self.renderer.as_mut() else { return };
+        if !pressed {
+            renderer.surface_mouse_release();
+        } else if let Some(hit) = hit {
+            renderer.surface_mouse_press(hit.id, hit.u, hit.v);
         }
     }
 
+    /// The pointer moved over HIT: a document selection drag follows it, a
+    /// model's wheel fraction ends when it leaves that model, and a
+    /// shader's iMouse hover takes its place. Whether a redraw is due.
     fn route_surface_motion(
-        render: &super::frame_windows::GuiFrameRenderState,
-        target: (u64, f32, f32),
+        hit: Option<SurfaceHitAt>,
         document_press: Option<u32>,
         documents: &mut romacs_renderer_wgpu::document::DocumentStore,
         model_wheel: &mut ModelWheel,
         renderer: Option<&mut romacs_renderer_wgpu::WgpuRenderer>,
     ) -> bool {
-        let (target_fid, ev_x, ev_y) = target;
-        let mut dirty = false;
         // A press on a document view drags a selection over it.
-        if let Some(id) = document_press
-            && let Some((surface_id, u, v)) =
-                Self::surface_target_for_frame_window(render, target_fid, ev_x, ev_y)
-            && surface_id == id
-            && documents.motion(id, (u, v))
-        {
-            dirty = true;
-        }
-        // A wheel fraction left over a model ends when the pointer
-        // leaves that model's glyph. Asked only while one is pending,
-        // since the surface search reads every glyph in the frame.
-        if model_wheel.pending_model().is_some() {
-            let over = Self::surface_target_for_frame_window(render, target_fid, ev_x, ev_y)
-                .map(|(id, _, _)| id);
-            model_wheel.pointer_over(over);
-        }
-        // iMouse hover state (docs/display-engine/SHADER_SURFACES.md):
-        // resolved here rather than while drawing, because which surface
-        // the pointer is over is a question about the composition, and the
-        // renderer is handed the answer. Deciding it at draw time from the
-        // raw pointer position compared it against glyph rects belonging to
-        // the destination presentation, which is a different pixel for as
-        // long as the surface's pane is moving. Outside every surface
-        // nothing is written, so iMouse persists at the last hover position.
-        //
-        // The surface search reads every glyph in the frame, and unlike the
-        // press it now runs on each pointer motion, so it is asked only
-        // when a shader surface exists to route to.
+        let dirty = document_press
+            .zip(hit)
+            .is_some_and(|(id, hit)| hit.id == id && documents.motion(id, (hit.u, hit.v)));
+        model_wheel.pointer_over(hit.map(|hit| hit.id));
+        // iMouse hover state: resolved here rather than while drawing,
+        // because which surface the pointer is over is a question about the
+        // composition (`resolve_surface_hit`). Outside every surface nothing
+        // is written, so iMouse persists at the last hover position.
         if let Some(renderer) = renderer
             && renderer.has_shader_surfaces()
-            && let Some((surface_id, u, v)) =
-                Self::surface_target_for_frame_window(render, target_fid, ev_x, ev_y)
+            && let Some(hit) = hit
         {
-            renderer.surface_mouse_hover(surface_id, u, v);
+            renderer.surface_mouse_hover(hit.id, hit.u, hit.v);
         }
         dirty
+    }
+
+    /// Whether a pointer motion asks which surface it is over: the surface
+    /// search reads every glyph in the frame, so only while something
+    /// follows the pointer over surfaces.
+    fn motion_wants_hit(&self) -> bool {
+        self.document_press.is_some()
+            || self.model_wheel.pending_model().is_some()
+            || self.surface_pointers.subscribed
+            || self.renderer.as_ref().is_some_and(romacs_renderer_wgpu::WgpuRenderer::has_shader_surfaces)
+    }
+
+    /// Whether a button or wheel asks which surface it is over.
+    fn button_wants_hit(&self) -> bool {
+        !self.models.is_empty() || !self.documents.is_empty() || self.motion_wants_hit()
+    }
+
+    /// HIT when it is a surface Lisp gets the pointer of: Lisp subscribed,
+    /// and the surface belongs to no native store.
+    fn lisp_hit(&self, hit: Option<SurfaceHitAt>) -> Option<LispHit> {
+        hit.filter(|hit| self.surface_pointers.subscribed && hit.role == SurfaceRole::Lisp)
+            .map(|hit| (hit.id, hit.u, hit.v))
+    }
+
+    /// ACTION at AT, the window's pointer, as Lisp's mouse event.
+    fn send_positioned(&mut self, window_id: WindowId, at: &PointerAt, action: PointerAction) {
+        if let Some(event) = self.positioned(window_id, at, action) {
+            self.comms.send_input(event);
+        }
+    }
+
+    /// ACTION at AT, the window's pointer, as the event Lisp's mouse reads.
+    fn positioned(&self, window_id: WindowId, at: &PointerAt, action: PointerAction) -> Option<InputEvent> {
+        let window_state = self.frame_windows.get_by_winit(window_id)?;
+        let (x, y, target_frame_id) = at.place;
+        let position = PointerPosition { x, y, target_frame_id };
+        Some(Self::positioned_pointer_input_event(&window_state.render, at.owner, position, action))
     }
 
     pub(super) fn handle_mouse_input(
@@ -391,110 +373,61 @@ impl RenderApp {
         state: ElementState,
         button: MouseButton,
     ) {
-        self.route_left_surface_button(window_id, state, button);
-        if state == ElementState::Released
-            && let Some(renderer) = self.renderer.as_mut()
+        let (pressed, number) = (state == ElementState::Pressed, mouse_button_number(button));
+        if self.pointer_captured_in(window_id) {
+            return self.captured_button(window_id, number, pressed);
+        }
+        let at = self.pointer_at(window_id, self.button_wants_hit());
+        let hit = at.as_ref().and_then(|at| at.hit);
+        if button == MouseButton::Left {
+            self.route_model_button(window_id, state, hit);
+            self.route_document_button(state, hit);
+        }
+        self.route_shader_button(pressed, hit);
+        let Some(at) = at else { return };
+        if number <= 5 {
+            let events = self.surface_pointers.button(self.lisp_hit(hit), number, pressed, self.modifiers);
+            self.send_surface_pointer(events);
+        }
+        self.surface_pointers.lisp_button(number, pressed);
+        let action = PointerAction::Button { button: u32::from(number), pressed, modifiers: self.modifiers };
+        self.send_positioned(window_id, &at, action);
+    }
+
+    /// A captured pointer's BUTTON went down or up (PRESSED): the
+    /// surface's, buttons 1 to 5 as uncaptured, not Lisp's clicks; but the
+    /// release of a press Lisp's mouse got before the capture goes to Lisp
+    /// too, where the pointer was held, so no drag or press stays open.
+    fn captured_button(&mut self, window_id: WindowId, number: u8, pressed: bool) {
+        self.settle_captured_motion();
+        if number <= 5 {
+            let kind = SurfacePointerKind::Button { button: number, pressed, u: None, v: None };
+            let events = self.surface_pointers.for_capture(kind, self.modifiers);
+            self.send_surface_pointer(events);
+        }
+        if !pressed {
+            self.end_press_before_capture(window_id, number);
+        }
+        // Behind the surface's own release, never waiting on a full queue.
+        if !pressed
+            && self.surface_pointers.lisp_release_while_captured(number)
+            && let Some(at) = self.pointer_at(window_id, false)
         {
-            // iMouse click state: any button release ends the pressed-surface
-            // click (negates its iMouse.zw). Render-thread internal, like
-            // hover — no-op when no surface is pressed, so it runs before any
-            // chrome capture can swallow the release.
-            renderer.surface_mouse_release();
+            let action = PointerAction::Button { button: u32::from(number), pressed, modifiers: self.modifiers };
+            let event = self.positioned(window_id, &at, action).map(|event| self.comms.prepared_input(event));
+            self.send_in_order(event);
         }
-        if self.frame_windows.get_by_winit(window_id).is_some() {
-            let mut event = None;
-            let mut handled_chrome = false;
-            if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-                let x = window_state.render.mouse_pos.0;
-                let y = window_state.render.mouse_pos.1;
-                let pointer_owner = Self::pointer_owner(window_state, x, y);
-                if state == ElementState::Pressed && button == MouseButton::Left {
-                    if window_state.drag_resize_for_current_edge() {
-                        handled_chrome = true;
-                    }
+    }
 
-                    if !handled_chrome
-                        && Self::frame_window_titlebar_hit_test(window_state, x, y) > 0
-                    {
-                        match Self::frame_window_titlebar_hit_test(window_state, x, y) {
-                            2 => {
-                                event = Some(InputEvent::WindowClose {
-                                    emacs_frame_id: window_state.render.emacs_frame_id,
-                                });
-                            }
-                            action => {
-                                window_state.handle_titlebar_action(action);
-                            }
-                        }
-                        handled_chrome = true;
-                    }
-
-                    if !handled_chrome
-                        && !window_state.chrome().decorations_enabled
-                        && (self.modifiers & TransportModifierBit::Super.mask()) != 0
-                    {
-                        window_state.drag_window();
-                        handled_chrome = true;
-                    }
-                }
-
-                if handled_chrome {
-                    // Chrome consumed the click/release; do not also deliver it
-                    // as a buffer mouse event.
-                } else {
-                    let btn = match button {
-                        MouseButton::Left => 1,
-                        MouseButton::Middle => 2,
-                        MouseButton::Right => 3,
-                        MouseButton::Back => 4,
-                        MouseButton::Forward => 5,
-                        other => other as u32 + 1,
-                    };
-                    let (ev_x, ev_y, target_fid) =
-                        pointer_owner.raw_target().unwrap_or_else(|| {
-                            Self::pointer_target_for_frame_window(
-                                window_state,
-                                window_state.render.mouse_pos.0,
-                                window_state.render.mouse_pos.1,
-                            )
-                        });
-                    // iMouse click state (docs/display-engine/SHADER_SURFACES.md):
-                    // a press over a shader-surface glyph routes the press
-                    // position into that surface's iMouse.zw. Render-thread
-                    // internal, like hover; the Lisp event below is unchanged.
-                    if state == ElementState::Pressed
-                        && let Some((surface_id, u, v)) = Self::surface_target_for_frame_window(
-                            &window_state.render,
-                            target_fid,
-                            ev_x,
-                            ev_y,
-                        )
-                        && let Some(renderer) = self.renderer.as_mut()
-                    {
-                        renderer.surface_mouse_press(surface_id, u, v);
-                    }
-                    let position = PointerPosition {
-                        x: ev_x,
-                        y: ev_y,
-                        target_frame_id: target_fid,
-                    };
-                    let action = PointerAction::Button {
-                        button: btn,
-                        pressed: state == ElementState::Pressed,
-                        modifiers: self.modifiers,
-                    };
-                    event = Some(Self::positioned_pointer_input_event(
-                        &window_state.render,
-                        pointer_owner,
-                        position,
-                        action,
-                    ));
-                }
-            }
-            if let Some(event) = event {
-                self.dispatch_pointer_input(event);
-            }
+    /// BUTTON came up while captured: what its press made before the
+    /// capture began ends, as an uncaptured release ends it: a model's
+    /// drag, a document's selection, a shader's click.
+    fn end_press_before_capture(&mut self, window_id: WindowId, number: u8) {
+        if number == 1 {
+            self.route_model_button(window_id, ElementState::Released, None);
+            self.route_document_button(ElementState::Released, None);
         }
+        self.route_shader_button(false, None);
     }
 
     pub(super) fn handle_cursor_moved(
@@ -502,94 +435,34 @@ impl RenderApp {
         window_id: WindowId,
         position: PhysicalPosition<f64>,
     ) {
-        let modifiers = self.modifiers;
+        // A captured pointer's motion comes raw (`pointer_device_motion`).
+        if self.pointer_captured_in(window_id) {
+            return;
+        }
         let pointer_frame = self.frame_windows.event_frame_for_winit(window_id);
-        if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-            let mut event = None;
-            let scale = window_state.scale_factor();
-            let (native_w, native_h) = window_state.native_size();
-            let lx = (position.x / scale) as f32;
-            let ly = (position.y / scale) as f32;
-            window_state.render.set_mouse_pos((lx, ly));
-            if let Some(frame) = pointer_frame {
-                self.comms.tell(crate::thread_comm::Fact::PointerOver { frame, at: Some((lx as i32, ly as i32)) });
-            }
-            let mut dirty = false;
-            let pointer_owner = Self::pointer_owner(window_state, lx, ly);
-
-            let edge = Self::detect_resize_edge_for_chrome(
-                window_state.chrome(),
-                native_w as f32 / scale as f32,
-                native_h as f32 / scale as f32,
-                lx,
-                ly,
-            );
-            if edge != window_state.chrome().resize_edge {
-                window_state.chrome_mut().resize_edge = edge;
-            }
-
-            if !window_state.chrome().decorations_enabled {
-                let new_hover = if pointer_owner.permits_native_chrome() {
-                    Self::frame_window_titlebar_hit_test(window_state, lx, ly)
-                } else {
-                    0
-                };
-                if new_hover != window_state.chrome().titlebar_hover {
-                    window_state.chrome_mut().titlebar_hover = new_hover;
-                    dirty = true;
-                }
-            }
-
-            let cursor_intent = PointerCursorIntent::resolve(
-                edge,
-                !window_state.chrome().decorations_enabled
-                    && matches!(window_state.chrome().titlebar_hover, 2..=4),
-            );
-            if cursor_intent != window_state.chrome().cursor_intent {
-                window_state.chrome_mut().cursor_intent = cursor_intent;
-                if let Some(window) = window_state.window() {
-                    window.set_cursor(cursor_intent.icon().into());
-                }
-            }
-
-            window_state.set_mouse_hidden_for_typing(false);
-
-            let (ev_x, ev_y, target_fid) = pointer_owner
-                .raw_target()
-                .unwrap_or_else(|| Self::pointer_target_for_frame_window(window_state, lx, ly));
-            // A model orbit owns the motion of its capture: it is not
-            // forwarded to Lisp, so no drag tracking can start (design §5.1).
-            let model_owned = self.models.motion(
-                window_state.render.emacs_frame_id,
-                (f64::from(lx), f64::from(ly)),
-            );
-            dirty |= Self::route_surface_motion(
-                &window_state.render,
-                (target_fid, ev_x, ev_y),
-                self.document_press,
-                &mut self.documents,
-                &mut self.model_wheel,
-                self.renderer.as_mut(),
-            );
-            if dirty {
-                window_state.render.mark_dirty();
-            }
-            if event.is_none() && !model_owned {
-                let position = PointerPosition {
-                    x: ev_x,
-                    y: ev_y,
-                    target_frame_id: target_fid,
-                };
-                event = Some(Self::positioned_pointer_input_event(
-                    &window_state.render,
-                    pointer_owner,
-                    position,
-                    PointerAction::Move { modifiers },
-                ));
-            }
-            if let Some(event) = event {
-                self.comms.send_input(event);
-            }
+        let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) else { return };
+        let scale = window_state.scale_factor();
+        let (lx, ly) = (px::narrow(position.x / scale), px::narrow(position.y / scale));
+        window_state.render.set_mouse_pos((lx, ly));
+        window_state.set_mouse_hidden_for_typing(false);
+        let frame_id = window_state.render.emacs_frame_id;
+        if let Some(frame) = pointer_frame {
+            self.comms.tell(crate::thread_comm::Fact::PointerOver { frame, at: Some((px::position(lx), px::position(ly))) });
+        }
+        let Some(at) = self.pointer_at(window_id, self.motion_wants_hit()) else { return };
+        // A model orbit owns the motion of its capture: it is not
+        // forwarded to Lisp, so no drag tracking can start (design §5.1).
+        let model_owned = self.models.motion(frame_id, (f64::from(lx), f64::from(ly)));
+        let renderer = self.renderer.as_mut();
+        if Self::route_surface_motion(at.hit, self.document_press, &mut self.documents, &mut self.model_wheel, renderer)
+            && let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id)
+        {
+            window_state.render.mark_dirty();
+        }
+        let events = self.surface_pointers.hover(self.lisp_hit(at.hit), self.modifiers);
+        self.send_surface_pointer(events);
+        if !model_owned {
+            self.send_positioned(window_id, &at, PointerAction::Move { modifiers: self.modifiers });
         }
         self.flush_model_events();
     }
@@ -599,8 +472,10 @@ impl RenderApp {
             self.comms.tell(crate::thread_comm::Fact::PointerOver { frame, at: None });
         }
         // The pointer left the window: a wheel fraction left over a model
-        // does not wait for its return.
+        // does not wait for its return, and a surface it was over is left.
         self.model_wheel.reset();
+        let events = self.surface_pointers.hover(None, self.modifiers);
+        self.send_surface_pointer(events);
         if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
             window_state.render.clear_pointer_hover();
             window_state.render.scroll_input.reset();
@@ -641,72 +516,89 @@ impl RenderApp {
         delta: MouseScrollDelta,
         phase: TouchPhase,
     ) {
-        if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
-            let scale = window_state.scale_factor();
-            let pointer_owner = Self::pointer_owner(
-                window_state,
-                window_state.render.mouse_pos.0,
-                window_state.render.mouse_pos.1,
-            );
-            let (ev_x, ev_y, target_fid) = pointer_owner.raw_target().unwrap_or_else(|| {
-                Self::pointer_target_for_frame_window(
-                    window_state,
-                    window_state.render.mouse_pos.0,
-                    window_state.render.mouse_pos.1,
-                )
-            });
-            // Wheel over a document view or interactive model belongs to it.
-            let surface_hit = if self.modifiers == 0
-                && (!self.documents.is_empty() || !self.models.is_empty())
-            {
-                Self::surface_target_for_frame_window(&window_state.render, target_fid, ev_x, ev_y)
-                    .map(|(surface_id, _, _)| surface_id)
-            } else {
-                None
-            };
-            if let Some(surface_id) = surface_hit
-                && (self.documents.contains(surface_id) || self.models.is_interactive(surface_id))
-            {
-                self.wheel_over_surface(surface_id, device, delta, phase, scale);
-                return;
-            }
-            // Not over an interactive model (or modified): any fraction
-            // left over a model belongs to a gesture that has moved on.
-            self.model_wheel.reset();
-            let position = PointerPosition {
-                x: ev_x,
-                y: ev_y,
-                target_frame_id: target_fid,
-            };
-            let target =
-                Self::positioned_pointer_target(&window_state.render, pointer_owner, position);
-            let frame = window_state.render.frame_for_target(target_fid);
-            let scroll_target = super::scroll_input::ScrollTarget {
-                frame: target_fid,
-                height: frame.map_or(1.0, |frame| frame.height),
-                scale,
-                x11_factor: frame
-                    .map(|frame| frame.scroll_input_policy.x11_delta_factor)
-                    .unwrap_or(1.0),
-                modifiers: self.modifiers,
-                device,
-            };
-            let converted = window_state
-                .render
-                .scroll_input
-                .convert(delta, scroll_target, phase);
-            if let Some(delta) = converted {
-                let action = PointerAction::Scroll {
-                    delta,
-                    modifiers: self.modifiers,
-                };
-                let input = InputEvent::PositionedPointer(PositionedPointerInput {
-                    position,
-                    target,
-                    action,
-                });
-                self.comms.send_input(input);
-            }
+        let Some(scale) = self.frame_windows.get_by_winit(window_id).map(GuiFrameWindowState::scale_factor) else { return };
+        // A captured pointer's wheel is the surface's, its place the centre.
+        if self.pointer_captured_in(window_id) {
+            let Some((dx, dy)) = wheel_amount(delta, scale) else { return };
+            self.settle_captured_motion();
+            let kind = SurfacePointerKind::Wheel { dx, dy, u: 0.5, v: 0.5 };
+            let events = self.surface_pointers.for_capture(kind, self.modifiers);
+            return self.send_surface_pointer(events);
+        }
+        let Some(at) = self.pointer_at(window_id, self.button_wants_hit()) else { return };
+        // Wheel over a document view or interactive model belongs to it.
+        if self.modifiers == 0
+            && let Some(hit) = at.hit
+            && self.wheel_over_surface(hit.id, device, delta, phase, scale)
+        {
+            return;
+        }
+        // Not over an interactive model (or modified): any fraction
+        // left over a model belongs to a gesture that has moved on.
+        self.model_wheel.reset();
+        if let Some(hit) = self.lisp_hit(at.hit)
+            && let Some((dx, dy)) = wheel_amount(delta, scale)
+        {
+            let events = self.surface_pointers.wheel(hit, (dx, dy), self.modifiers);
+            return self.send_surface_pointer(events);
+        }
+        self.scroll_to_lisp(window_id, &at, (device, delta, phase), scale);
+    }
+
+    /// A wheel's DELTA at AT, as Lisp's scroll event.
+    fn scroll_to_lisp(
+        &mut self,
+        window_id: WindowId,
+        at: &PointerAt,
+        (device, delta, phase): (Option<DeviceId>, MouseScrollDelta, TouchPhase),
+        scale: f64,
+    ) {
+        let modifiers = self.modifiers;
+        let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) else { return };
+        let (x, y, target_fid) = at.place;
+        let position = PointerPosition { x, y, target_frame_id: target_fid };
+        let target = Self::positioned_pointer_target(&window_state.render, at.owner, position);
+        let frame = window_state.render.frame_for_target(target_fid);
+        let scroll_target = super::scroll_input::ScrollTarget {
+            frame: target_fid,
+            height: frame.map_or(1.0, |frame| frame.height),
+            scale,
+            modifiers,
+            device,
+        };
+        if let Some(delta) = window_state.render.scroll_input.convert(delta, scroll_target, phase) {
+            let action = PointerAction::Scroll { delta, modifiers };
+            self.comms.send_input(InputEvent::PositionedPointer(PositionedPointerInput { position, target, action }));
         }
     }
+}
+
+/// BUTTON's number as Lisp names it: 1 left, 2 middle, 3 right, 4 back,
+/// 5 forward, then 6 on.
+fn mouse_button_number(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 3,
+        MouseButton::Back => 4,
+        MouseButton::Forward => 5,
+        other => (other as u8).saturating_add(1),
+    }
+}
+
+/// A wheel's DELTA for a surface, in lines: a touchpad's pixels, at
+/// SCALE device pixels per logical one, count one line per
+/// [`WHEEL_PIXELS_PER_LINE`] logical pixels, so a surface reads lines from
+/// mice and touchpads alike.
+#[expect(clippy::cast_possible_truncation, reason = "a wheel's lines are few")]
+pub(in crate::render_thread) fn wheel_amount(delta: MouseScrollDelta, scale: f64) -> Option<(f32, f32)> {
+    let lines = match delta {
+        MouseScrollDelta::LineDelta(x, y) | MouseScrollDelta::ContinuousLineDelta(x, y) => (f64::from(x), f64::from(y)),
+        MouseScrollDelta::PixelDelta(p) => {
+            let per_line = scale.max(0.1) * WHEEL_PIXELS_PER_LINE;
+            (p.x / per_line, p.y / per_line)
+        }
+        _ => return None,
+    };
+    (lines.0.is_finite() && lines.1.is_finite()).then_some((lines.0 as f32, lines.1 as f32))
 }

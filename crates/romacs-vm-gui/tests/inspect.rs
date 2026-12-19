@@ -41,7 +41,7 @@ fn session(name: &str, body: &str) -> Session {
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let start = Instant::now();
     while !dir.join("ready").exists() {
-        assert!(start.elapsed() < Duration::from_secs(60), "{name}: the session never began");
+        assert!(start.elapsed() < Duration::from_mins(1), "{name}: the session never began");
         std::thread::sleep(Duration::from_millis(20));
     }
     Session { child, dir }
@@ -62,7 +62,7 @@ fn inspect_until(dir: &Path, done: impl Fn(&serde_json::Value) -> bool) -> (serd
     let start = Instant::now();
     loop {
         let (answer, took) = inspect(dir);
-        if done(&answer) || start.elapsed() > Duration::from_secs(60) { return (answer, took); }
+        if done(&answer) || start.elapsed() > Duration::from_mins(1) { return (answer, took); }
     }
 }
 
@@ -108,7 +108,7 @@ fn sigusr2_saves_a_snapshot() {
 
 #[test]
 fn a_session_with_no_safe_point_says_so_in_time() {
-    let session = session("wait", r#"(inspect-ready) (sleep-for 60)"#);
+    let session = session("wait", r"(inspect-ready) (sleep-for 60)");
     let (answer, took) = inspect_until(&session.dir, |answer| answer["status"] != "ok");
     assert_eq!(answer["status"], "busy", "{answer}");
     assert_eq!(answer["detail"], "no safe point");
@@ -121,7 +121,7 @@ fn a_restarted_listener_owns_its_own_store() {
     let (answer, _) = inspect(&session.dir);
     assert_eq!(answer["status"], "ok", "{answer}");
     std::thread::sleep(Duration::from_millis(300));
-    let saved = std::fs::read_dir(session.dir.join("store")).map_or(0, |entries| entries.count());
+    let saved = std::fs::read_dir(session.dir.join("store")).map_or(0, Iterator::count);
     assert_eq!(saved, 0, "a stopped writer took a later listener's snapshot");
 }
 
@@ -156,7 +156,7 @@ fn a_long_motion_is_inspected_and_finishes() {
     assert_eq!(answer["status"], "ok", "{answer}");
     assert!(calls(&answer, "vertical-motion"), "{answer}");
     while !session.dir.join("moved").exists() {
-        assert!(start.elapsed() < Duration::from_secs(120), "the motion never ended");
+        assert!(start.elapsed() < Duration::from_mins(2), "the motion never ended");
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(std::fs::read_to_string(session.dir.join("moved")).unwrap(), "5000000");

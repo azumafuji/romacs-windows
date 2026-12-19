@@ -5,13 +5,14 @@
 //! Its target holds premultiplied colour over a transparent clear, so the
 //! frame composites it premultiplied: what the scene leaves undrawn shows the
 //! frame beneath at the frame's own opacity.
-//! Its targets are charged to media_budget's Surface accounting under the
-//! placement's id, never evictable.
+//! Its targets are charged to the shader-surface cache's media budget charges
+//! under the placement's id, never evictable.
 
+use romacs_display_protocol::px;
 use rustc_hash::FxHashMap;
 
 use super::WgpuRenderer;
-use crate::scene_graph::{CacheSources, SceneInputs, ScenePass, SceneStats, draw::DrawList};
+use crate::scene_graph::{CacheSources, ScenePass, SceneStats, draw::DrawList};
 use crate::shader_surface_cache::ShaderSurfaceCache;
 use crate::WgpuGlyphAtlas;
 
@@ -24,14 +25,19 @@ pub(crate) struct ScenePlacements {
 impl WgpuRenderer {
     /// Draw `list` as placement `id` at the device scale and install its root
     /// target as surface `id`. The list's samples may name the renderer's
-    /// images and shader surfaces; `atlas` is the window's glyph atlas.
+    /// images and shader surfaces; `atlas` lends its texture bind group
+    /// layout to a new placement's pass.
+    ///
+    /// # Errors
+    /// Returns an error for a missing root, failed scene pass or rejected surface.
     pub fn render_scene_placement(
         &mut self,
         id: u32,
         list: &DrawList,
-        atlas: &mut WgpuGlyphAtlas,
+        atlas: &WgpuGlyphAtlas,
     ) -> Result<SceneStats, String> {
-        let root = list.targets.last().ok_or("scene draw list has no targets")?.id;
+        let target = list.targets.last().ok_or("scene draw list has no targets")?;
+        let root = target.id;
         let (pass, installed) = self.scene_placements.passes.entry(id).or_insert_with(|| {
             (ScenePass::new(&self.device, &self.queue, atlas.bind_group_layout()), None)
         });
@@ -49,7 +55,7 @@ impl WgpuRenderer {
                 &mut encoder,
                 list,
                 self.scale_factor,
-                SceneInputs { atlas, fonts: &|_| None, sources: &sources },
+                &sources,
             )
             .map_err(|e| e.to_string())?;
         self.queue.submit([encoder.finish()]);
@@ -57,22 +63,20 @@ impl WgpuRenderer {
         let texture = pass.texture(root).ok_or("scene placement drew no root")?;
         let size = [texture.width(), texture.height()];
         if *installed != Some(size) {
-            let target = list.targets.last().map(|t| t.size).unwrap_or_default();
             let prepared = ShaderSurfaceCache::prepare_rendered(
                 &self.device,
                 self.caches.image.bind_group_layout(),
                 self.caches.image.sampler(),
                 texture.clone(),
                 pass.view(root).ok_or("scene placement drew no root")?.clone(),
-                (target.width.round() as u32, target.height.round() as u32),
+                (px::extent64(target.size.width.round()), px::extent64(target.size.height.round())),
                 (size[0], size[1]),
             )?
             .premultiplied();
             self.caches.surface.install_prepared(id, prepared);
             *installed = Some(size);
-            let bytes = pass.resident_bytes() as usize;
-            self.media_budget.unregister(crate::media_budget::MediaType::Surface, id);
-            self.media_budget.register(crate::media_budget::MediaType::Surface, id, bytes);
+            let bytes = usize::try_from(pass.resident_bytes()).unwrap_or(usize::MAX);
+            self.caches.surface.charges.charge(id, bytes, false);
         }
         Ok(stats)
     }

@@ -5,12 +5,14 @@
 //! The scanner matches each annotation to one call. A function that takes the permission (`brand::Gc`)
 //! is the compiler's and is not an entry; every call of an entry that does not take
 //! it is a site, in a converted module too, whose suspended bodies can collect.
+#[path = "support/vm_sources.rs"]
+mod vm_sources;
+use vm_sources::sources;
 #[path = "support/rust_tokens.rs"]
 #[expect(dead_code, reason = "this scan needs token positions, so it uses tokens_at")]
 mod rust_tokens;
 use rust_tokens::{tokens_at, Token};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Calls that can run Lisp (and so collect) or collect directly.
 const ENTRIES: &[&str] = &[
@@ -19,7 +21,7 @@ const ENTRIES: &[&str] = &[
     "call_macro_expander", "expand_macro", "call_macro", "run_expander", "expand_rooted", "notify_watchers", "notify_watchers_at",
     "call_lisp_at_write", "safe_call", "set_variable_value", "bind_variable", "unbind_one",
     "unwind", "unbind", "unbind_forwarded", "checked_unbind", "loader_primitive",
-    "eval_primitive", "macroexpand_primitive", "macroexpand_value", "force_lazy",
+    "eval_primitive", "macroexpand_primitive", "macroexpand_value", "force_lazy", "resolve_live",
     "lambda_list_closure", "reentrant_load", "reentrant_step", 
     "compile", "compile_node", "compile_request", "compile_lazy_request",
     "cached_source_form", "finish_request", "collect_garbage", "collect_garbage_until_key",
@@ -28,6 +30,7 @@ const ENTRIES: &[&str] = &[
     "call_prepared_source_raw", "eval_datum_raw", "cached_datum", "compile_guarded",
     "compile_walk", "compile_unit", "run_aftermath",
     "call_prepared_source", "call_prepared_source_propagating", "invoke_prepared_with",
+    "frame_snapshot_of", "frame_title_for", "show_peers", "resize_root",
     "frame_snapshot", "freeze_host_frame", "resize_root_window", "read_source_raw",
     "catching", "run_command_step", "idle_round", "resume_parked", "leaf_lisp", "eval_prepare",
 ];
@@ -197,8 +200,12 @@ fn calls(source: &str) -> Vec<(String, String, usize)> {
     found
 }
 
+fn test_file(file: &str) -> bool {
+    file.ends_with("_tests.rs") || file.rsplit('/').next() == Some("tests.rs")
+}
+
 fn production(file: &str) -> bool {
-    !file.starts_with("bin/") && !file.ends_with("_tests.rs") && file != "main.rs"
+    !file.starts_with("bin/") && !test_file(file) && file != "main.rs"
 }
 
 fn annotations(source: &str, calls: &[(String, String, usize)]) -> Vec<String> {
@@ -307,13 +314,9 @@ fn annotations_match_one_call_and_need_reasons() {
 
 #[test]
 fn every_reentry_call_site_is_classified() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    sources(&src, &src, &mut files);
-    files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut count = 0;
     let mut problems = Vec::new();
-    for (file, source) in files.into_iter().filter(|(file, _)| production(file)) {
+    for (file, source) in sources().into_iter().filter(|(file, _)| production(file)) {
         let calls = calls(&source);
         count += calls.len();
         problems.extend(annotations(&source, &calls).into_iter().map(|problem| format!("{file}:{problem}")));
@@ -322,11 +325,9 @@ fn every_reentry_call_site_is_classified() {
     assert!(problems.is_empty(), "classify each site with a REENTRY annotation:\n{}", problems.join("\n"));
 }
 
-/// The `#[cfg(test)]` modules declared in SOURCE whose own file isn't named
-/// `*_tests.rs`, by that file: the scan skips test code by that name or by a
-/// `#[cfg(test)]` inside the file, so such a module's calls would be read as
-/// production sites. Attributes are taken on the lines before the `mod`.
-fn misnamed_test_modules(source: &str) -> Vec<String> {
+/// Check both directions. A test module needs a name the scanner recognizes.
+/// A production module with that name would escape the reentry check.
+fn misnamed_test_modules(parent: &str, source: &str) -> Vec<String> {
     let mut out = vec![];
     let mut attributes: Vec<String> = vec![];
     for line in source.lines().map(str::trim) {
@@ -341,11 +342,10 @@ fn misnamed_test_modules(source: &str) -> Vec<String> {
         }
         let item = ["pub(crate) ", "pub(super) ", "pub "].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest);
         if let Some(name) = item.strip_prefix("mod ").and_then(|m| m.strip_suffix(';')) {
-            if attributes.iter().any(|a| a == "cfg(test)") {
-                let file = attributes.iter().find_map(|a| a.strip_prefix("path=")).map_or(format!("{name}.rs"), |p| p.trim_matches('"').to_owned());
-                if !file.rsplit('/').next().unwrap_or(&file).ends_with("_tests.rs") {
-                    out.push(file);
-                }
+            let guarded = test_file(parent) || attributes.iter().any(|a| a == "cfg(test)" || a.starts_with("cfg(all(test,"));
+            let file = attributes.iter().find_map(|a| a.strip_prefix("path=")).map_or(format!("{name}.rs"), |p| p.trim_matches('"').to_owned());
+            if guarded != test_file(&file) {
+                out.push(file);
             }
         }
         attributes.clear();
@@ -353,30 +353,23 @@ fn misnamed_test_modules(source: &str) -> Vec<String> {
     out
 }
 
-/// Every source file under DIR, relative to ROOT, with its text.
-fn sources(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            sources(&path, root, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push((path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()));
-        }
-    }
-}
-
-/// A test module in a file of its own is named `*_tests.rs`, so the scan
-/// above skips it as the test code it is.
+/// Only test modules may live in `tests.rs` or `*_tests.rs`.
 #[test]
 fn a_test_module_in_its_own_file_is_named_for_its_tests() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = vec![];
-    sources(&src, &src, &mut files);
+    let files = sources();
     let problems: Vec<String> = files.iter()
-        .flat_map(|(file, text)| misnamed_test_modules(text).into_iter().map(move |m| format!("{file}: #[cfg(test)] mod in {m}, not *_tests.rs")))
+        .flat_map(|(file, text)| misnamed_test_modules(file, text).into_iter().map(move |m| format!("{file}: {m} disagrees with its test guard")))
         .collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     let control = "#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod good_tests;\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod x;\n\
                    #[path = \"y.rs\"]\n#[cfg(test)]\npub(crate) mod y;\n#[cfg(test)] mod z;\n#[cfg(test)]\nmod inline {}\nmod plain;\n";
-    assert_eq!(misnamed_test_modules(control), ["tests.rs", "y.rs", "z.rs"]);
+    assert_eq!(misnamed_test_modules("lib.rs", control), ["y.rs", "z.rs"]);
+    let unguarded = "mod tests;\nmod lost_tests;\n#[path = \"some/tests.rs\"] pub mod alias;\n";
+    assert_eq!(misnamed_test_modules("lib.rs", unguarded), ["tests.rs", "lost_tests.rs", "some/tests.rs"]);
+    let hooks = "#[cfg(any(test, feature = \"test-hooks\"))]\nmod hooks_tests;\n";
+    assert_eq!(misnamed_test_modules("lib.rs", hooks), ["hooks_tests.rs"]);
+    assert!(misnamed_test_modules("lib.rs", "#[cfg(all(test, unix))] mod tests;").is_empty());
+    assert!(misnamed_test_modules("tests.rs", "mod more_tests;").is_empty());
+    assert!(production("some/contests.rs"));
+    assert!(!production("some/tests.rs"));
 }

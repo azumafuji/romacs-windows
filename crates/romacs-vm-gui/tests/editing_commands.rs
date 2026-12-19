@@ -1,18 +1,14 @@
-use romacs_vm_gui::{command, echo, presentation, startup};
+use romacs_vm_gui::{command, echo, presentation};
 
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
 
-fn printed(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("VM-ERROR {error}"),
-    }
-}
+#[path = "support/editing.rs"]
+mod editing;
+use editing::printed;
+
 fn setup() -> Vm {
-    let mut vm = Vm::new();
-    vm.set_frame_geometry(1000, 700, 20, 10).unwrap();
-    startup::initialize_files(&mut vm, &[]).unwrap();
+    let mut vm = editing::workspace();
     vm.eval_source("(switch-to-buffer (get-buffer-create \"editing-contract\")) (insert \"first λ\nsecond\n\") (goto-char 5)").unwrap();
     vm
 }
@@ -186,7 +182,7 @@ fn mark_history_and_moving_registers_are_buffer_owned() {
     assert_eq!(printed(&mut vm, "(list (mark t) mark-active mark-ring)"), "(nil nil nil)", "OTHER_BUFFER_HAS_NO_SELECTION_OR_RING");
     vm.eval_source("(switch-to-buffer original-editing-buffer) (set-mark 3) (goto-char 8) (narrow-to-region 4 10)").unwrap();
     let mut commands = command::Commands::default();
-    commands.dispatch(&mut vm, CommandEvent::Character(134217788)).unwrap();
+    commands.dispatch(&mut vm, CommandEvent::Character(134_217_788)).unwrap();
     assert_eq!(printed(&mut vm, "(point)"), "4", "META_LESS_HONORS_NARROWING");
     vm.eval_source("(widen) (kill-buffer original-editing-buffer)").unwrap();
     assert_eq!(printed(&mut vm, "(condition-case e (jump-to-register ?p) (user-error 'dead-point-register))"), "dead-point-register", "DEAD_POINT_REGISTER_REFUSES_WITHOUT_SWITCHING");
@@ -197,11 +193,11 @@ fn editing_failures_quit_and_one_key_registers_preserve_the_document() {
     let mut vm = setup();
     let mut commands = command::Commands::default();
     input(&mut vm, "(setq must-not-run 1) (\r\u{7}");
-    let result = commands.dispatch(&mut vm, CommandEvent::Character(134217786)).unwrap().unwrap();
+    let result = commands.dispatch(&mut vm, CommandEvent::Character(134_217_786)).unwrap().unwrap();
     assert!(result.signal.is_some(), "MALFORMED_TRAILING_FORM_MUST_REMAIN_AT_PROMPT");
     assert_eq!(printed(&mut vm, "(list (boundp 'must-not-run) (point) read-expression-history (minibuffer-depth))"), "(nil 5 nil 0)");
     input(&mut vm, "(let ((captured 7)) (funcall (lambda () (+ captured 2))))\r");
-    commands.dispatch(&mut vm, CommandEvent::Character(134217786)).unwrap();
+    commands.dispatch(&mut vm, CommandEvent::Character(134_217_786)).unwrap();
     assert_eq!(printed(&mut vm, "(car values)"), "9", "EVAL_EXPRESSION_IS_LEXICAL");
     vm.eval_source("(goto-char 1) (set-mark 8)").unwrap();
     input(&mut vm, "z");
@@ -212,7 +208,7 @@ fn editing_failures_quit_and_one_key_registers_preserve_the_document() {
     }
     assert_eq!(printed(&mut vm, "(get-register ?z)"), "\"first λ\"", "REGISTER_READER_ACCEPTS_ONE_KEY_WITHOUT_RETURN");
     vm.eval_source("(goto-char 2) (set-mark 6)").unwrap();
-    let mut presentation = presentation::Presentation::new();
+    let mut presentation = presentation::Presentation::default();
     presentation.command(&mut vm, &mut commands, CommandEvent::Character(65)).unwrap();
     assert_eq!(printed(&mut vm, "mark-active"), "nil", "ORDINARY_EDIT_DEACTIVATES_REGION");
 }
@@ -223,7 +219,7 @@ fn universal_prefix_survives_prompts_and_is_consumed_once() {
     let mut commands = command::Commands::default();
     commands.dispatch(&mut vm, CommandEvent::Character(21)).unwrap();
     input(&mut vm, "(+ 1 2)\r");
-    let result = commands.dispatch(&mut vm, CommandEvent::Character(134217786)).unwrap().unwrap();
+    let result = commands.dispatch(&mut vm, CommandEvent::Character(134_217_786)).unwrap().unwrap();
     assert!(result.signal.is_none(), "PREFIXED_EXPRESSION_EXECUTES: {result:?}");
     assert_eq!(printed(&mut vm, "(list (buffer-string) (car read-expression-history) prefix-arg)"),
                "(\"firs3t λ\\nsecond\\n\" \"(+ 1 2)\" nil)", "PREFIX_SURVIVES_MINIBUFFER_AND_INSERTS_ONCE");
@@ -236,7 +232,7 @@ fn universal_prefix_survives_prompts_and_is_consumed_once() {
     assert_eq!(printed(&mut vm, "prefix-arg"), "nil", "UNDEFINED_SEQUENCE_CONSUMES_PREFIX");
     vm.eval_source("(set-mark 3) (goto-char (point-max))").unwrap();
     commands.dispatch(&mut vm, CommandEvent::Character(21)).unwrap();
-    commands.dispatch(&mut vm, CommandEvent::Character(134217788)).unwrap();
+    commands.dispatch(&mut vm, CommandEvent::Character(134_217_788)).unwrap();
     assert_eq!(printed(&mut vm, "(list (point) (mark t))"), "(1 3)", "PREFIXED_BUFFER_MOTION_PRESERVES_MARK");
 }
 
@@ -247,11 +243,11 @@ fn eval_expression_and_buffer_motion_are_real_editor_commands() {
                "(t eval-expression t beginning-of-buffer)", "EDITING_EVAL_AND_BUFFER_MOTION_BOUND");
     input(&mut vm, "(+ 20 22)\r");
     let mut commands = command::Commands::default();
-    let mut presentation = presentation::Presentation::new();
-    let result = presentation.command(&mut vm, &mut commands, CommandEvent::Character(134217786)).unwrap().unwrap();
+    let mut presentation = presentation::Presentation::default();
+    let result = presentation.command(&mut vm, &mut commands, CommandEvent::Character(134_217_786)).unwrap().unwrap();
     assert!(result.signal.is_none(), "EVAL_EXPRESSION_EXECUTES: {result:?}");
     assert_eq!(printed(&mut vm, "(list (car values) (point) (buffer-string))"), "(42 5 \"first λ\\nsecond\\n\")", "EVAL_EXPRESSION_PRESERVES_DOCUMENT");
-    let result = presentation.command(&mut vm, &mut commands, CommandEvent::Character(134217788)).unwrap().unwrap();
+    let result = presentation.command(&mut vm, &mut commands, CommandEvent::Character(134_217_788)).unwrap().unwrap();
     assert!(result.signal.is_none(), "BEGINNING_OF_BUFFER_EXECUTES: {result:?}");
     assert_eq!(printed(&mut vm, "(point)"), "1", "META_LESS_MOVES_TO_ACCESSIBLE_START");
 }

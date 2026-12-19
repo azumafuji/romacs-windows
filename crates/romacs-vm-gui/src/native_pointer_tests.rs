@@ -1,4 +1,4 @@
-use super::{CTRL, META, SHIFT, translate};
+use super::{CTRL, META, SHIFT, px, translate};
 use romacs_display_runtime::thread_comm::{
     InputEvent, PointerAction, PointerPosition, PointerTarget, PositionedPointerInput, ScrollDelta,
 };
@@ -72,6 +72,17 @@ fn pointer_wheel_retains_line_count() {
 }
 
 #[test]
+fn pointer_finger_steps_follow_the_same_binding_as_wheel_detents() {
+    let finger = PointerAction::Scroll {
+        delta: ScrollDelta::Pixels { x: 0.0, y: -90.0, lines: [0.0, -2.0] },
+        modifiers: SHIFT,
+    };
+    let expected = translate(at(72.0, 33.0, wheel(-2.0, SHIFT)));
+    assert!(expected.is_some());
+    assert_eq!(translate(at(72.0, 33.0, finger)), expected);
+}
+
+#[test]
 fn pointer_mouse_press_and_release_are_distinct() {
     let down = translate(at(72.0, 33.0, button(1, true)));
     let up = translate(at(72.0, 33.0, button(1, false)));
@@ -88,12 +99,11 @@ fn pointer_mouse_press_and_release_are_distinct() {
 #[test]
 fn pointer_unsupported_actions_are_ignored() {
     for action in [
-        PointerAction::Move { modifiers: 0 },
         button(2, true),
         button(3, false),
         wheel(0.0, 0),
         PointerAction::Scroll {
-            delta: ScrollDelta::Pixels { x: 0.0, y: -12.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: -12.0, lines: [0.0; 2] },
             modifiers: 0,
         },
     ] {
@@ -124,33 +134,28 @@ impl HostInput for PointerInput {
 }
 
 fn with_display(check: impl FnOnce(&mut Vm, &crate::measure::Host) + Send + 'static) {
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            let mut vm = Vm::new();
-            vm.set_frame_geometry(960, 800, 20, 10).unwrap();
-            vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
-            crate::test_home::private_home(&mut vm, "wheel");
-            crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None)
-                .unwrap();
-            let engine = std::rc::Rc::new(std::cell::RefCell::new(
-                romacs_layout::LayoutEngine::new().unwrap(),
-            ));
-            vm.set_layout_host(Some(Box::new(crate::measure::Host {
-                engine: engine.clone(),
-            })));
-            vm.eval_source(include_str!("../harness/wheel_fixture.el"))
-                .unwrap();
-            check(&mut vm, &crate::measure::Host { engine });
-        })
-        .unwrap()
-        .join()
-        .unwrap();
+    crate::evaluator::on_evaluator(move || {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(960, 800, 20, 10).unwrap();
+        vm.set_display_host(Some(Box::new(crate::fonts::Display::new().unwrap())));
+        crate::test_home::private_home(&mut vm, "wheel");
+        crate::startup::initialize_loadup(&mut vm, crate::startup::Launch::Loadup, None)
+            .unwrap();
+        let engine = std::rc::Rc::new(std::cell::RefCell::new(
+            romacs_layout::LayoutEngine::new().unwrap(),
+        ));
+        vm.set_layout_host(Some(Box::new(crate::measure::Host {
+            engine: engine.clone(),
+        })));
+        vm.eval_source(include_str!("../harness/wheel_fixture.el"))
+            .unwrap();
+        check(&mut vm, &crate::measure::Host { engine });
+    });
 }
 
 fn printed(vm: &mut Vm, form: &str) -> String {
     vm.eval_source(form)
-        .and_then(|v| v.display())
+        .and_then(romacs_vm::Local::display)
         .unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
@@ -165,7 +170,7 @@ fn paint(vm: &mut Vm, host: &crate::measure::Host) {
     let (_, ends) = host
         .engine
         .borrow_mut()
-        .layout_frame(&snapshot, 1, None)
+        .layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None)
         .unwrap();
     vm.display_apply_layout(&ends).unwrap();
 }
@@ -292,6 +297,25 @@ fn pointer_default_mouse_and_wheel_bindings_match_gnu() {
     });
 }
 
+#[test]
+fn pointer_drag_updates_region_before_release() {
+    with_display(|vm, host| {
+        setup(vm, host, "single");
+        send(vm, "plain", &[button(1, true)]);
+        let region = "(and (region-active-p) (list (region-beginning) (region-end)))";
+        let motion = PointerAction::Move { modifiers: 0 };
+        send(vm, "past-eol", &[motion]);
+        assert_eq!(printed(vm, region), "(4 7)");
+        send(vm, "fringe", &[motion]);
+        assert_ne!(printed(vm, "track-mouse"), "nil");
+        send(vm, "wide", &[motion]);
+        assert_eq!(printed(vm, region), "(4 12)");
+        send(vm, "wide", &[button(1, false)]);
+        assert_eq!(printed(vm, region), "(4 12)");
+        assert_eq!(printed(vm, "track-mouse"), "nil");
+    });
+}
+
 fn check_logged(
     vm: &mut Vm,
     host: &crate::measure::Host,
@@ -372,8 +396,8 @@ fn pointer_bars_and_child_frames_are_not_windows() {
         let tab = frame.tab_bar.as_ref().expect("a tab bar");
         for action in [button(1, true), button(1, false), wheel(-1.0, 0)] {
             assert!(on(100.0, 300.0, action, 1), "text: {action:?}");
-            assert!(on(100.0, (header.y + header.height / 2) as f32, action, 1), "pane header: {action:?}");
-            assert!(!on(100.0, tab.height as f32 / 2.0, action, 1), "tab bar: {action:?}");
+            assert!(on(100.0, px::of(header.y + header.height / 2), action, 1), "pane header: {action:?}");
+            assert!(!on(100.0, px::of(tab.height) / 2.0, action, 1), "tab bar: {action:?}");
             assert!(!on(100.0, 300.0, action, 2), "a child frame: {action:?}");
         }
         assert!(!super::on_window(&at(100.0, 300.0, button(1, true)), None), "before the first paint");
@@ -505,7 +529,7 @@ fn pointer_click_counts_use_ingress_instead_of_read_time() {
             vm.eval_source("(setq romacs--pointer-last nil double-click-time 500)").unwrap();
             let second = observe_platform_now();
             let first = EventTime::from_observed_instant(
-                second.into_instant() - Duration::from_millis(ingress_ms),
+                second.into_instant().checked_sub(Duration::from_millis(ingress_ms)).unwrap(),
             );
             let event = translate(at(40.0, 25.0, wheel(-1.0, 0))).unwrap();
             vm.set_host_input(Some(Box::new(StampedInput(VecDeque::from([

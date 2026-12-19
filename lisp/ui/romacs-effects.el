@@ -83,6 +83,15 @@ desktop's own setting at startup when it asks for less motion."
          (if (eq operation 'makunbound) t value)
        (if (boundp 'romacs-animation) romacs-animation t)))))
 
+;;;; Face transitions
+
+(defcustom romacs-motion-face-transition-ms 90
+  "How long, in milliseconds, text that changes face in place takes to
+settle into its new colour: a keyword fontified, Org emphasis closed.
+0 changes it at once, as does `romacs-motion-reduced'.  At most 500."
+  :type 'natnum
+  :group 'romacs)
+
 ;;;; The desktop's motion
 
 (defun romacs-motion--desktop-reduced-p ()
@@ -154,7 +163,16 @@ would leave an option that silently does nothing; this reports it instead."
   (romacs-effects--publish-motion (bound-and-true-p romacs-motion-reduced)
                                  (if (boundp 'romacs-animation) romacs-animation t))
   (dolist (option '(romacs-motion-reduced romacs-animation))
-    (add-variable-watcher option #'romacs-effects--motion-changed)))
+    (add-variable-watcher option #'romacs-effects--motion-changed))
+  ;; A renderer older than the option has no such property to publish.
+  (when (assq :face-transition-ms (romacs-effect-schema 'motion))
+    (put 'romacs-motion-face-transition-ms 'romacs-effect '(motion :face-transition-ms))
+    ;; A value set before this file loaded reaches the renderer too.
+    (condition-case failure
+        (romacs--effect-set 'motion :face-transition-ms romacs-motion-face-transition-ms)
+      (error (display-warning 'romacs (format "`romacs-motion-face-transition-ms': %s"
+                                              (error-message-string failure)))))
+    (add-variable-watcher 'romacs-motion-face-transition-ms #'romacs-effects--watch)))
 
 (provide 'romacs-effects)
 

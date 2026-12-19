@@ -61,6 +61,8 @@ fn romacs_document_unselect(cx, id: Value) { cx.document_update(id, DocumentChan
 // RECT); (words PAGE [RECT]) (:words WORDS :lines LINES), each (TEXT RECT),
 // the words centred in RECT and the same joined into lines.  A RECT is
 // (X0 Y0 X1 Y1), points from the page's top left; pages from 1.  Signals
-// `document-error'.
+// `document-error'.  The engine answers on a worker thread while the
+// caller's turn waits parked, so other turns run meanwhile; C-g gives the
+// question up.
 defsubr! { name = "romacs-document-query", gnu = "romacs:documents", effect = Global,
-fn romacs_document_query(cx, path: Value, password: Value, query: Value) { cx.document_query(path, password, query) }}
+fn romacs_document_query(cx, path: Value, password: Value, query: Value) -> Next { cx.document_query(path, password, query) }}

@@ -12,6 +12,10 @@ impl<'a> RenderTarget<'a> {
     /// Requires a full-size, default-format, single-sample view. These checks
     /// inspect the backing texture, not the view descriptor. Mip/subresource
     /// targets require their own extent-aware interface.
+    ///
+    /// # Panics
+    /// Panics if the texture is multisampled or differs from the surface's device extent.
+    #[must_use]
     pub fn new(view: &'a wgpu::TextureView, surface: DrawableSurface) -> Self {
         assert_eq!(
             view.texture().sample_count(),
@@ -43,8 +47,6 @@ pub struct NativeContentPlacement<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NativePlacementError {
-    #[error("native surface has no drawable content viewport")]
-    Obscured,
     #[error("editor texture does not match the native content viewport")]
     ExtentMismatch,
     #[error("editor texture and native surface use different formats")]
@@ -52,14 +54,13 @@ pub enum NativePlacementError {
 }
 
 impl<'a> NativeContentPlacement<'a> {
+    /// # Errors
+    /// The source and target must have matching device extents and texture formats.
     pub fn new(
         target: RenderTarget<'a>,
         source: &'a crate::SnapshotLease,
     ) -> Result<Self, NativePlacementError> {
-        let content = target
-            .surface
-            .content_surface()
-            .ok_or(NativePlacementError::Obscured)?;
+        let content = target.surface;
         if source.size().width() != content.device_width().get()
             || source.size().height() != content.device_height().get()
         {

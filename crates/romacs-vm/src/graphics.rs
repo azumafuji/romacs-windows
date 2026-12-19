@@ -2,11 +2,11 @@
 //! has loaded, by a canonical key of its spec, and the plain data the VM
 //! asks the display host to decode with.
 //!
-//! The VM owns no pixels.  `DisplayHost::decode_image' decodes a source as
+//! The VM owns no pixels.  `DisplayHost::decode_image` decodes a source as
 //! GNU's loaders do (romacs-vm-gui backs it with the renderer's
-//! `SemanticImageDecoder'), keeps the pixels under an id, and answers with
+//! `SemanticImageDecoder`), keeps the pixels under an id, and answers with
 //! the image's facts: its size, whether it has a mask, its metadata.  The
-//! primitives over this cache are in `prim/leaf/graphics.rs'.
+//! primitives over this cache are in `prim/leaf/graphics.rs`.
 //!
 //! A key never holds a Lisp value: it is a Rust copy of the spec's
 //! plist, a long string as its length and 128-bit hash, so an entry
@@ -22,14 +22,14 @@ use std::collections::HashMap;
 pub enum ImageSource {
     /// A local file, found as GNU's loaders find it.
     File(std::path::PathBuf),
-    /// Encoded bytes (`:data'), with the base URI an SVG resolves against.
+    /// Encoded bytes (`:data`), with the base URI an SVG resolves against.
     Data { bytes: Vec<u8>, base_uri: Option<String> },
 }
 
-/// One decode the VM asks of the display host: GNU's `load_img'.
+/// One decode the VM asks of the display host: GNU's `load_img`.
 #[derive(Clone, Debug)]
 pub struct ImageQuery {
-    /// The image type's name: `png', `jpeg', `svg' ...
+    /// The image type's name: `png`, `jpeg`, `svg` ...
     pub kind: String,
     pub source: ImageSource,
     pub size: ImageSizeSpec,
@@ -49,13 +49,13 @@ pub struct ImageFacts {
     /// `img->height').
     pub width: u32,
     pub height: u32,
-    /// GNU's `img->mask': the image has a clipping mask.
+    /// GNU's `img->mask`: the image has a clipping mask.
     pub mask: bool,
     pub metadata: ImageEmbeddedMetadata,
     /// Sized from its header, its decode still running: WIDTH and HEIGHT
     /// are final, MASK and METADATA not yet known.
     pub pending: bool,
-    /// GNU's IMAGE_BACKGROUND (its four corners' guess, 0xRRGGBB) when
+    /// GNU's `IMAGE_BACKGROUND` (its four corners' guess, 0xRRGGBB) when
     /// that is not transparent: a relief's colors start from it.
     pub background: Option<u32>,
 }
@@ -89,14 +89,14 @@ impl KeyValue {
     }
 }
 
-/// An image's identity in the cache: GNU's `search_image_cache' match.
+/// An image's identity in the cache: GNU's `search_image_cache` match.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ImageKey {
-    /// The spec's plist but `:animate-buffer', `:animate-tardiness',
-    /// `:animate-position' (GNU's `filter_image_spec'), `:index' kept.
+    /// The spec's plist but `:animate-buffer`, `:animate-tardiness`,
+    /// `:animate-position` (GNU's `filter_image_spec`), `:index` kept.
     pub plist: Vec<(String, KeyValue)>,
     pub frame: u64,
-    /// The resolved `:scale', as bits.
+    /// The resolved `:scale`, as bits.
     pub scale: u64,
     /// The device scale its pixels were decoded at, as bits.
     pub device: u32,
@@ -112,7 +112,7 @@ pub(crate) struct ImageEntry {
     pub facts: ImageFacts,
     /// GNU's `img->hmargin', `img->vmargin': `:margin' plus `:relief'.
     pub margins: (u32, u32),
-    /// The decode failed: GNU's `load_failed_p'; FACTS hold the
+    /// The decode failed: GNU's `load_failed_p`; FACTS hold the
     /// placeholder size and no host id.
     pub failed: bool,
     /// GNU's `img->dependencies': the absolute file names it was read from,
@@ -132,11 +132,12 @@ pub(crate) enum Dependency {
 #[derive(Default)]
 pub(crate) struct ImageCache {
     entries: HashMap<ImageKey, ImageEntry>,
-    /// The key of each pending entry, by its host id.
-    pending: HashMap<u64, ImageKey>,
+    /// The key and waiters of each pending entry. Settling or flushing
+    /// the entry drops its waiters, waking just those queries.
+    pending: HashMap<u64, (ImageKey, crate::owner_turn::Waiters)>,
     /// The last lookup environment, under what it was computed from.
     env: Option<([u64; 8], crate::prim::ImageEnv)>,
-    /// The next id for `lookup-image' (GNU's cache slot index).
+    /// The next id for `lookup-image` (GNU's cache slot index).
     ids: HashMap<ImageKey, u64>,
     next_id: u64,
     /// The removals so far, for a placeholder, which no id names.
@@ -156,19 +157,23 @@ impl ImageCache {
     pub(crate) fn get(&self, key: &ImageKey) -> Option<&ImageEntry> {
         self.entries.get(key)
     }
-    /// Cache ENTRY under KEY, and its `lookup-image' id.
+    /// Cache ENTRY under KEY, and its `lookup-image` id.
     pub(crate) fn insert(&mut self, key: ImageKey, entry: ImageEntry) -> u64 {
         let id = *self.ids.entry(key.clone()).or_insert_with(|| {
             self.next_id += 1;
             self.next_id
         });
-        if entry.facts.pending { self.pending.insert(entry.facts.id, key.clone()); }
+        if entry.facts.pending { self.pending.insert(entry.facts.id, (key.clone(), crate::owner_turn::Waiters::default())); }
         self.entries.insert(key, entry);
         id
     }
     /// The key of the pending entry whose host id is ID; it is no longer pending.
     pub(crate) fn settle(&mut self, id: u64) -> Option<ImageKey> {
-        self.pending.remove(&id)
+        self.pending.remove(&id).map(|(key, _)| key)
+    }
+    pub(crate) fn wait_for(&mut self, id: u64, wait: crate::quit::WaitRecord) -> crate::Result<crate::quit::WaitRecord> {
+        let (_, waiters) = self.pending.get_mut(&id).ok_or("Image no longer pending")?;
+        waiters.listen(wait)
     }
     pub(crate) fn id(&self, key: &ImageKey) -> Option<u64> {
         self.ids.get(key).copied()
@@ -185,14 +190,14 @@ impl ImageCache {
         if self.entries.len() < held { self.removals += 1; }
         let entries = &self.entries;
         self.ids.retain(|key, _| entries.contains_key(key));
-        self.pending.retain(|_, key| entries.contains_key(key));
+        self.pending.retain(|_, (key, _)| entries.contains_key(key));
         released
     }
     /// How often an image left the cache.
     pub(crate) fn removals(&self) -> u64 {
         self.removals
     }
-    /// GNU's `image-cache-size': the bytes the cached images' pixels take.
+    /// GNU's `image-cache-size`: the bytes the cached images' pixels take.
     pub(crate) fn size_in_bytes(&self) -> u64 {
         self.entries.values().filter(|e| !e.failed)
             .map(|e| u64::from(e.facts.width) * u64::from(e.facts.height) * 4)

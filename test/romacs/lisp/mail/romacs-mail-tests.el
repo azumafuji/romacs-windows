@@ -16,6 +16,7 @@
 (require 'romacs-mail-home)
 (require 'romacs-mail-search)
 (require 'romacs-mail-show)
+(require 'romacs-mail-html)
 (require 'romacs-mail-tree)
 (require 'romacs-mail-send)
 
@@ -343,6 +344,7 @@ and `fake-toasts'."
            (when (or (string-prefix-p "*romacs-mail" (buffer-name b))
                      (string-prefix-p "*Mail: " (buffer-name b))
                      (string-prefix-p "*Message: " (buffer-name b))
+                     (string-prefix-p "*Mail HTML: " (buffer-name b))
                      (string-prefix-p "*unsent mail" (buffer-name b)))
              (let ((kill-buffer-query-functions nil)) (kill-buffer b))))
          (delete-directory runtime t)))))
@@ -897,6 +899,20 @@ and `fake-toasts'."
           (romacs-mail-tests--graphs shown)
           (sort (hash-table-keys context) #'<))))
 
+(ert-deftest romacs-mail-lists-follow-point-with-one-row-highlight ()
+  (dolist (mode '(romacs-mail-tree-mode romacs-mail-search-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (let ((inhibit-read-only t))
+        (insert (propertize "first\nsecond\n" 'romacs-list-id 1)))
+      (goto-char (point-min))
+      (run-hooks 'romacs-list-highlight-hook)
+      (should-not (bound-and-true-p hl-line-mode))
+      (should (= (overlay-start (car romacs-mail-find--marks)) (point)))
+      (forward-line)
+      (run-hooks 'romacs-list-highlight-hook)
+      (should (= (overlay-start (car romacs-mail-find--marks)) (point))))))
+
 (ert-deftest romacs-mail-tree-rows-navigation-and-summary ()
   (let* ((rows (romacs-mail-tests--tree-rows))
          (collapsed (make-hash-table)))
@@ -1330,7 +1346,7 @@ clean Cc, and point on a dedicated blank reply line."
                     ("+" . romacs-mail-add-tag) ("-" . romacs-mail-remove-tag) ("V" . romacs-mail-view-raw)
                     ("w" . romacs-mail-save-attachment) ("|" . romacs-mail-pipe-message)
                     ("r" . romacs-mail-show-reply) ("R" . romacs-mail-show-reply-all) ("f" . romacs-mail-show-forward)
-                    ("T" . romacs-mail-show-toggle-view) ("TAB" . romacs-mail-show-next-button))
+                    ("H" . romacs-mail-html-open) ("T" . romacs-mail-show-toggle-view) ("TAB" . romacs-mail-show-next-button))
                    (,romacs-mail-tree-mode-map
                     ("RET" . romacs-mail-tree-show-message)
                     ("SPC" . scroll-up-command) ("DEL" . scroll-down-command)
@@ -2382,6 +2398,667 @@ search again, as for changed mail, keeps the row at point."
       (setq-local romacs-mail-home--indexing t)
       (romacs-mail-home--insert-tags)
       (should (string-search "  ...\n" (buffer-string))))))
+
+;;; HTML email rendering in romacs-browser tests
+
+(ert-deftest romacs-mail-html-policy-csp-and-hardening ()
+  (let ((romacs-mail-html-allow-scripts nil)
+        (romacs-mail-html-allow-remote-media nil)
+        (romacs-mail-html-block-forms t))
+    (let* ((def (romacs-mail-html-policy))
+           (rem (romacs-mail-html-policy t))
+           (csp-def (romacs-mail-html-csp def))
+           (csp-rem (romacs-mail-html-csp rem)))
+      (should (equal def '(:allow-scripts nil :allow-remote-media nil :block-forms t)))
+      (should (equal rem '(:allow-scripts nil :allow-remote-media t :block-forms t)))
+      (should (string-match-p "default-src 'none'" csp-def))
+      (should (string-match-p "object-src 'none'" csp-def))
+      (should (string-match-p "frame-src 'none'" csp-def))
+      (should (string-match-p "connect-src 'none'" csp-def))
+      (should (string-match-p "base-uri 'none'" csp-def))
+      (should (string-match-p "img-src data:;" csp-def))
+      (should (string-match-p "style-src 'unsafe-inline' data:;" csp-def))
+      (should (string-match-p "font-src data:;" csp-def))
+      (should (string-match-p "media-src data:;" csp-def))
+      (should (string-match-p "script-src 'none'" csp-def))
+      (should (string-match-p "form-action 'none'" csp-def))
+      (should (string-match-p "img-src data: https: http:" csp-rem))
+      (should (string-match-p "style-src 'unsafe-inline' data: https: http:" csp-rem))
+      (should (string-match-p "font-src data: https: http:" csp-rem))
+      (should (string-match-p "media-src data: https: http:" csp-rem))
+      (should (string-match-p "script-src 'none'" csp-rem)))
+    (let ((csp-js-local (romacs-mail-html-csp '(:allow-scripts t :allow-remote-media nil :block-forms nil)))
+          (csp-js-remote (romacs-mail-html-csp '(:allow-scripts t :allow-remote-media t :block-forms t))))
+      (should (string-match-p "script-src 'unsafe-inline' data:\\'" csp-js-local))
+      (should-not (string-match-p "form-action" csp-js-local))
+      (should (string-match-p "script-src 'unsafe-inline' data: https: http:" csp-js-remote)))
+    (let* ((hostile (concat "<!-- <head> --><html><HEAD>"
+                            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src *\">"
+                            "<META content=\"0;url=https://evil.test\" HTTP-EQUIV='refresh'>"
+                            "<meta\fhttp-equiv=refresh content=\"0;url=https://evil.test\">"
+                            "<meta a\"b=\"x>\" http-equiv=refresh content=0>"
+                            "<meta a\"b><meta x=foo=bar\"baz>"
+                            "<meta http-equiv=\"&#114;efresh\" content=\"0\">"
+                            "<me<base href=\"https://evil.test/\">ta http-equiv=refresh content=0>"
+                            "<link rel=\"preconnect\" href=\"https://track.test/\">"
+                            "<li<base>nk rel=dns-prefetch href=\"//track.test\">"
+                            "<meta name=\"viewport\" content=\"width=device-width\">"
+                            "<base href=\"https://evil.test/\">"
+                            "<script type=\"text/javascript\">\nalert(1);\n</script>"
+                            "</HEAD><body><p>Safe</p><basefont size=\"3\"></body></html>"))
+           (hardened (romacs-mail-html-harden hostile (romacs-mail-html-policy)))
+           (with-rem (romacs-mail-html-harden hostile (romacs-mail-html-policy t)))
+           (with-js (romacs-mail-html-harden hostile '(:allow-scripts t :allow-remote-media nil :block-forms t)))
+           (frag (romacs-mail-html-harden "<p>Hello</p><script>x()</script>" (romacs-mail-html-policy))))
+      (should-not (string-match-p "evil\\.test" hardened))
+      (should-not (string-match-p "track\\.test" hardened))
+      (should-not (string-match-p "<link" hardened))
+      (should-not (string-match-p "refresh" hardened))
+      (should-not (string-match-p "<script" hardened))
+      (should-not (string-match-p "alert(1)" hardened))
+      (should-not (string-match-p "default-src \\*" hardened))
+      (should-not (string-match-p "name=\"viewport\"" hardened))
+      (should (string-match-p "<p>Safe</p>" hardened))
+      ;; Only our three preamble <meta tags survive, and body stays intact.
+      (let ((pos 0) (metas 0))
+        (while (setq pos (string-search "<meta" (downcase hardened) pos))
+          (setq metas (1+ metas) pos (+ pos 5)))
+        (should (= metas 3)))
+      (should (string-match-p "track\\.test" with-rem))
+      (should (string-match-p "<basefont size=\"3\">" hardened))
+      (should (string-prefix-p "<meta charset=\"utf-8\">" hardened))
+      (should (< (string-search "Content-Security-Policy" hardened) (string-search "<!--" hardened)))
+      (should (string-match-p "<meta name=\"referrer\" content=\"no-referrer\">" hardened))
+      (should (string-match-p "alert(1)" with-js))
+      (should (string-prefix-p "<!doctype html><html><head>" frag))
+      (should (string-match-p "<body><p>Hello</p></body></html>\\'" frag)))
+    ;; Plain-text preview via shr must inhibit remote image fetching.
+    (let ((inhibited nil))
+      (cl-letf (((symbol-function 'shr-render-region)
+                 (lambda (_beg _end &optional _buf) (setq inhibited shr-inhibit-images))))
+        (romacs-mail-show--html-to-text "<img src=\"https://track.test/p.gif\">"))
+      (should (eq inhibited t)))))
+
+(ert-deftest romacs-mail-html-open-toggle-row-and-cleanup ()
+  (let* ((romacs-mail-tests--capabilities
+          ["search" "count" "show" "part" "html" "tag" "send" "sync" "status" "configure"])
+         (romacs-mail-html-display 'on-demand)
+         (romacs-mail-html-window 'same)
+         (opened-urls nil)
+         (other-urls nil)
+         (seq 0))
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (pcase method
+            ("show"
+             (romacs-agent-rpc-result
+              id (romacs-agent-rpc-object
+                  "messages"
+                  (vector
+                   (romacs-agent-rpc-object
+                    "id" 20 "message_id" "m20@example.org" "date" 1764900100
+                    "from" "Alice <alice@example.org>" "to" "me@example.org" "cc" ""
+                    "subject" "Plain Only" "tags" ["inbox"] "path" ""
+                    "body" "Just text." "body_file" :null
+                    "has_html" :false "encrypted" :false "signed" :false "attachments" [])
+                   (romacs-agent-rpc-object
+                    "id" 21 "message_id" "m21@example.org" "date" 1764900200
+                    "from" "Bob <bob@example.org>" "to" "me@example.org" "cc" ""
+                    "subject" "Rich Newsletter" "tags" ["inbox" "unread"] "path" ""
+                    "body" "Plain fallback." "body_file" :null
+                    "has_html" t "encrypted" :false "signed" :false "attachments" [])))))
+            ("html"
+             (setq seq (1+ seq))
+             (let* ((dir (expand-file-name "romacs/mail/tmp" (getenv "XDG_RUNTIME_DIR")))
+                    (file (expand-file-name (format "html-%s-%d.html" (gethash "message" params) seq) dir)))
+               (make-directory dir t)
+               (with-temp-file file (insert "<html><body>Newsletter</body></html>"))
+               (romacs-agent-rpc-result id (romacs-agent-rpc-object "path" file))))
+            (_ (romacs-mail-tests--default-handler method params id))))
+      (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () "/fake/cef"))
+                ((symbol-function 'romacs-browser-open-url)
+                 (lambda (url &optional new-buffer)
+                   (push (cons url new-buffer) opened-urls)
+                   (if new-buffer (generate-new-buffer "*web*") (current-buffer))))
+                ((symbol-function 'romacs-browser-other-window)
+                 (lambda (url)
+                   (push url other-urls)
+                   (generate-new-buffer "*web*"))))
+        (save-window-excursion
+          (let ((romacs-mail-thread-view 'flat))
+            (romacs-mail-show 5))
+          (let ((show-buf (get-buffer "*romacs-mail-thread: 5*")))
+            (should (romacs-mail-tests--wait
+                     (lambda ()
+                       (with-current-buffer show-buf (= (length romacs-mail-show--messages) 2)))))
+            (with-current-buffer show-buf
+              ;; Plain message (20) has no HTML row and errors on H.
+              (goto-char (point-min))
+              (should-error (romacs-mail-html-open) :type 'user-error)
+              ;; TAB lands on the HTML row of message 21; it has mouse bindings and RET opens it.
+              (romacs-mail-show-next-button)
+              (should (get-text-property (point) 'romacs-mail-html))
+              (let ((km (get-text-property (point) 'keymap)))
+                (should (keymapp km))
+                (should (eq (keymap-lookup km "<mouse-1>") #'romacs-mail-html--click))
+                (should (eq (keymap-lookup km "<mouse-2>") #'romacs-mail-html--click)))
+              (should (string-match-p "HTML view" (buffer-substring-no-properties (pos-bol) (pos-eol))))
+              (romacs-mail-show-open-or-toggle)
+              (should (romacs-mail-tests--wait (lambda () (= (length opened-urls) 1))))
+              (let* ((html-req (cl-find "html" fake-requests :key #'car :test #'equal))
+                     (params (cadr html-req))
+                     (html-buf (get-buffer "*Mail HTML: Rich Newsletter*"))
+                     (first-file (with-current-buffer html-buf romacs-mail-html--temp-file)))
+                (should (eql (gethash "message" params) 21))
+                (should (eq (gethash "allow_scripts" params) :false))
+                (should (eq (gethash "allow_remote_media" params) :false))
+                (should (eq (gethash "block_forms" params) t))
+                (should (string-prefix-p "file://" (caar opened-urls)))
+                (should html-buf)
+                (should (buffer-local-value 'romacs-mail-html-view-mode html-buf))
+                (should (file-exists-p first-file))
+                ;; Toggle remote media flips allow_remote_media, reloads, and deletes old temp file.
+                (with-current-buffer html-buf
+                  (romacs-mail-html-toggle-remote-media))
+                (should (romacs-mail-tests--wait (lambda () (= (length opened-urls) 2))))
+                (let* ((toggle-req (car (cl-remove-if-not (lambda (r) (equal (car r) "html")) fake-requests)))
+                       (tparams (cadr toggle-req))
+                       (second-file (with-current-buffer html-buf romacs-mail-html--temp-file)))
+                  (should (eq (gethash "allow_remote_media" tparams) t))
+                  (should (eq (gethash "allow_scripts" tparams) :false))
+                  (should (buffer-local-value 'romacs-mail-html--remote-media html-buf))
+                  (should-not (file-exists-p first-file))
+                  (should (file-exists-p second-file))
+                  ;; Killing the browser buffer deletes its temp file.
+                  (kill-buffer html-buf)
+                  (should-not (file-exists-p second-file))))
+              ;; Temp cleanup refuses to delete files outside the mail tmp dir.
+              (let ((outside (make-temp-file "rmail-outside-" nil ".html")))
+                (unwind-protect
+                    (progn
+                      (romacs-mail-html--delete-temp outside)
+                      (should (file-exists-p outside)))
+                  (ignore-errors (delete-file outside))))
+              ;; Prefix arg C-u H allows remote media while keeping scripts disabled; window 'other works.
+              (let ((romacs-mail-html-window 'other))
+                (romacs-mail-html-open '(4)))
+              (should (romacs-mail-tests--wait (lambda () (= (length other-urls) 1))))
+              (let* ((pref-req (car (cl-remove-if-not (lambda (r) (equal (car r) "html")) fake-requests)))
+                     (pparams (cadr pref-req)))
+                (should (eq (gethash "allow_remote_media" pparams) t))
+                (should (eq (gethash "allow_scripts" pparams) :false))))))))))
+
+(ert-deftest romacs-mail-html-cleans-up-custom-daemon-files ()
+  "Release custom daemon files on reload, kill and rejected replies."
+  (let ((romacs-mail-tests--capabilities ["html" "configure"])
+        (romacs-mail-html-window 'same)
+        (msg (romacs-agent-rpc-object "id" 30 "subject" "Custom" "has_html" t))
+        files browser)
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (if (equal method "html")
+              (let* ((dir (expand-file-name "custom" runtime))
+                     (file (expand-file-name (format "html-30-123-%d.html" id) dir)))
+                (make-directory dir t)
+                (with-temp-file file (insert "rendered"))
+                (push file files)
+                (romacs-agent-rpc-result id (romacs-agent-rpc-object "path" file "tmp_dir" dir)))
+            (romacs-mail-tests--default-handler method params id)))
+      (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () "/fake/cef"))
+                ((symbol-function 'romacs-browser-open-url)
+                 (lambda (_url &optional fresh)
+                   (if fresh (setq browser (generate-new-buffer "*web*")) (current-buffer)))))
+        (romacs-mail-html-open-message msg)
+        (should (romacs-mail-tests--wait (lambda () browser)))
+        (let ((first (car files)) (other (expand-file-name "custom/other.html" runtime)))
+          (with-temp-file other (insert "unrelated"))
+          (should (file-exists-p first))
+          (with-current-buffer browser (romacs-mail-html-toggle-remote-media))
+          (should (romacs-mail-tests--wait
+                   (lambda () (buffer-local-value 'romacs-mail-html--remote-media browser))))
+          (should-not (file-exists-p first))
+          (should (file-exists-p (car files)))
+          (kill-buffer browser)
+          (should-not (file-exists-p (car files)))
+          (romacs-mail-html-open-message msg nil nil (list :buffer (current-buffer) :window nil))
+          (should (romacs-mail-tests--wait
+                   (lambda () (and (= (length files) 3) (not (file-exists-p (car files)))))))
+          (romacs-mail-html--delete-temp other (file-name-directory other))
+          (should (file-exists-p other)))))))
+
+(ert-deftest romacs-mail-html-browser-failure-releases-only-the-unopened-file ()
+  "Discard failed opens and reloads without losing the previous document."
+  (let* ((romacs-mail-html-window 'same)
+         (romacs-mail--conn nil)
+         (msg (romacs-agent-rpc-object "id" 30 "subject" "Failure" "has_html" t))
+         (dir (make-temp-file "rmail-failed" t))
+         (old (expand-file-name "html-30-123-1.html" dir))
+         (new (expand-file-name "html-30-123-2.html" dir))
+         (browser (generate-new-buffer "*web*"))
+         callback failure)
+    (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () "/fake/cef"))
+              ((symbol-function 'romacs-mail-request)
+               (lambda (_method _params cb) (setq callback cb)))
+              ((symbol-function 'romacs-browser-open-url)
+               (lambda (_url &optional _fresh)
+                 (if failure (signal failure '("Browser stopped")) browser))))
+      (unwind-protect
+          (progn
+            (with-temp-file old (insert "old"))
+            (romacs-mail-html-open-message msg)
+            (funcall callback (romacs-agent-rpc-object "path" old "tmp_dir" dir) nil)
+            (dolist (action '(open reload))
+              (dolist (reason '(error quit))
+                (with-temp-file new (insert "new"))
+                (if (eq action 'open)
+                    (romacs-mail-html-open-message msg)
+                  (with-current-buffer browser (romacs-mail-html-toggle-remote-media)))
+                (setq failure reason)
+                (should (eq reason
+                            (condition-case err
+                                (funcall callback (romacs-agent-rpc-object "path" new "tmp_dir" dir) nil)
+                              ((error quit) (car err)))))
+                (should-not (file-exists-p new))
+                (should (file-exists-p old))
+                (should (equal old (buffer-local-value 'romacs-mail-html--temp-file browser)))
+                (should-not (buffer-local-value 'romacs-mail-html--remote-media browser))))
+            (kill-buffer browser)
+            (should-not (file-exists-p old)))
+        (when (buffer-live-p browser) (kill-buffer browser))
+        (delete-directory dir t)))))
+
+(ert-deftest romacs-mail-html-reload-owns-the-buffer-returned-after-page-close ()
+  "A replacement browser owns the new document and its remote-media setting."
+  (require 'romacs-browser-mode)
+  (let* ((romacs-mail-html-window 'same)
+         (romacs-mail--conn nil)
+         (msg (romacs-agent-rpc-object "id" 30 "subject" "Closed" "has_html" t))
+         (dir (make-temp-file "rmail-closed" t))
+         (old (expand-file-name "html-30-123-1.html" dir))
+         (new (expand-file-name "html-30-123-2.html" dir))
+         (original (generate-new-buffer "*web*"))
+         (replacement (generate-new-buffer "*web*"))
+         (browsers (list original replacement))
+         callback)
+    (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () "/fake/cef"))
+              ((symbol-function 'romacs-mail-request)
+               (lambda (_method _params cb) (setq callback cb)))
+              ((symbol-function 'romacs-browser-make-buffer) (lambda (_url) (pop browsers))))
+      (unwind-protect
+          (save-window-excursion
+            (dolist (buf browsers) (with-current-buffer buf (romacs-browser-mode)))
+            (with-temp-file old (insert "old"))
+            (with-temp-file new (insert "new"))
+            (romacs-mail-html-open-message msg)
+            (funcall callback (romacs-agent-rpc-object "path" old "tmp_dir" dir) nil)
+            (with-current-buffer original
+              (should-not romacs-browser-page)
+              (romacs-mail-html-toggle-remote-media))
+            (funcall callback (romacs-agent-rpc-object "path" new "tmp_dir" dir) nil)
+            (with-current-buffer replacement
+              (should romacs-mail-html-view-mode)
+              (should (eq romacs-mail-html--message msg))
+              (should romacs-mail-html--remote-media)
+              (should (equal romacs-mail-html--temp-file new)))
+            (should-not (buffer-local-value 'romacs-mail-html--remote-media original))
+            (kill-buffer original)
+            (should-not (file-exists-p old))
+            (should (file-exists-p new))
+            (kill-buffer replacement)
+            (should-not (file-exists-p new)))
+        (dolist (buf (list original replacement))
+          (when (buffer-live-p buf) (kill-buffer buf)))
+        (delete-directory dir t)))))
+
+(defun romacs-mail-tests--html-show-result (id)
+  "Return a single HTML message for the show request for ID."
+  (romacs-agent-rpc-object
+   "messages"
+   (vector (romacs-agent-rpc-object
+            "id" id "message_id" (format "m%d@example.org" id) "date" 1764900300
+            "from" "Carol <carol@example.org>" "to" "me@example.org" "cc" ""
+            "subject" "Visit" "tags" ["inbox"] "path" ""
+            "body" "Fallback" "body_file" :null
+            "has_html" t "encrypted" :false "signed" :false "attachments" []))))
+
+(ert-deftest romacs-mail-html-revisiting-a-message-invalidates-its-first-open ()
+  "Only the latest visit may open HTML, even with an intervening tag refresh."
+  (let* ((romacs-mail-html-display 'browser)
+         (romacs-mail-html-window 'other)
+         (romacs-mail--conn nil)
+         (dir (make-temp-file "rmail-visits" t))
+         (old (expand-file-name "html-1-1.html" dir))
+         (new (expand-file-name "html-1-2.html" dir))
+         (viewer (generate-new-buffer " *mail visits*"))
+         opened shows html)
+    (cl-letf (((symbol-function 'romacs-mail-html--tmp-dir) (lambda () dir))
+              ((symbol-function 'romacs-browser-cef-runtime) (lambda () "/fake/cef"))
+              ((symbol-function 'romacs-browser-other-window)
+               (lambda (_) (car (push (generate-new-buffer "*web*") opened))))
+              ((symbol-function 'romacs-mail-request)
+               (lambda (method _params callback)
+                 (pcase method ("show" (push callback shows)) ("html" (push callback html))))))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer viewer)
+            (with-temp-file old (insert "first"))
+            (with-temp-file new (insert "second"))
+            (romacs-mail-show-message-in viewer 10 1 nil)
+            (funcall (pop shows) (romacs-mail-tests--html-show-result 1) nil)
+            (romacs-mail-show-message-in viewer 10 2 nil)
+            (romacs-mail-show-message-in viewer 10 1 nil)
+            (funcall (pop html) (romacs-agent-rpc-object "path" old) nil)
+            (should-not opened)
+            (should-not (file-exists-p old))
+            (funcall (cadr shows) (romacs-mail-tests--html-show-result 2) nil)
+            (funcall (pop shows) (romacs-mail-tests--html-show-result 1) nil)
+            (with-current-buffer viewer (romacs-mail-show-refresh))
+            (funcall (pop shows) (romacs-mail-tests--html-show-result 1) nil)
+            (funcall (pop html) (romacs-agent-rpc-object "path" new) nil)
+            (should (= (length opened) 1))
+            (should (equal new (buffer-local-value 'romacs-mail-html--temp-file (car opened)))))
+        (mapc #'kill-buffer opened)
+        (kill-buffer viewer)
+        (delete-directory dir t)))))
+
+(ert-deftest romacs-mail-html-auto-open-policy-and-refresh ()
+  (let* ((romacs-mail-tests--capabilities
+          ["search" "count" "show" "part" "html" "tag" "send" "sync" "status" "configure"])
+         (opened 0)
+         (cef-available t))
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (pcase method
+            ("show"
+             (romacs-agent-rpc-result
+              id (romacs-agent-rpc-object
+                  "messages"
+                  (vector (romacs-agent-rpc-object
+                           "id" 30 "message_id" "m30@example.org" "date" 1764900300
+                           "from" "Carol <carol@example.org>" "to" "me@example.org" "cc" ""
+                           "subject" "Auto Open" "tags" ["inbox" "unread"] "path" ""
+                           "body" "Fallback" "body_file" :null
+                           "has_html" t "encrypted" :false "signed" :false "attachments" [])))))
+            ("html"
+             (let* ((dir (expand-file-name "romacs/mail/tmp" (getenv "XDG_RUNTIME_DIR")))
+                    (file (expand-file-name "html-30-1.html" dir)))
+               (make-directory dir t)
+               (with-temp-file file (insert "<html><body>Auto</body></html>"))
+               (romacs-agent-rpc-result id (romacs-agent-rpc-object "path" file))))
+            (_ (romacs-mail-tests--default-handler method params id))))
+      (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () (and cef-available "/fake/cef")))
+                ((symbol-function 'romacs-browser-open-url)
+                 (lambda (_url &optional _new) (setq opened (1+ opened)) (generate-new-buffer "*web*"))))
+        (save-window-excursion
+          (let ((romacs-mail-thread-view 'flat)
+                (romacs-mail-html-display 'browser))
+            (romacs-mail-show 8)
+            (should (romacs-mail-tests--wait (lambda () (= opened 1))))
+            ;; Live `changed' refresh must NOT re-open HTML automatically.
+            (let ((show-before (cl-count "show" fake-requests :key #'car :test #'equal)))
+              (fake-send-event "changed" (romacs-agent-rpc-object "threads" [8]))
+              (should (romacs-mail-tests--wait
+                       (lambda () (> (cl-count "show" fake-requests :key #'car :test #'equal) show-before))))
+              (accept-process-output nil 0.05)
+              (should (= opened 1)))
+            ;; Without CEF runtime, auto-open stays in plain text without calling `html'.
+            (setq cef-available nil)
+            (let ((html-before (cl-count "html" fake-requests :key #'car :test #'equal)))
+              (romacs-mail-show 9)
+              (should (romacs-mail-tests--wait
+                       (lambda ()
+                         (when-let* ((b (get-buffer "*romacs-mail-thread: 9*")))
+                           (with-current-buffer b (= (length romacs-mail-show--messages) 1))))))
+              (accept-process-output nil 0.05)
+              (should (= (cl-count "html" fake-requests :key #'car :test #'equal) html-before))
+              (should (= opened 1)))
+            ;; With `on-demand', auto-open never fires even when CEF is present.
+            (setq cef-available t)
+            (let ((romacs-mail-html-display 'on-demand)
+                  (html-before (cl-count "html" fake-requests :key #'car :test #'equal)))
+              (romacs-mail-show 10)
+              (should (romacs-mail-tests--wait
+                       (lambda ()
+                         (when-let* ((b (get-buffer "*romacs-mail-thread: 10*")))
+                           (with-current-buffer b (= (length romacs-mail-show--messages) 1))))))
+              (accept-process-output nil 0.05)
+              (should (= (cl-count "html" fake-requests :key #'car :test #'equal) html-before))
+              (should (= opened 1)))))))))
+
+(ert-deftest romacs-mail-html-crypto-local-hardening-and-permissions ()
+  (let* ((runtime (make-temp-file "rmail-chtml-" t))
+         (eml (expand-file-name "enc.eml" runtime))
+         (process-environment (cons (concat "XDG_RUNTIME_DIR=" runtime) process-environment))
+         (opened-urls nil)
+         (rpc-called nil))
+    (unwind-protect
+        (progn
+          (with-temp-file eml (insert "From: Alice <alice@example.org>\n\nencrypted"))
+          (cl-letf (((symbol-function 'mm-dissect-buffer)
+                     (lambda (&rest _)
+                       (let ((b (generate-new-buffer " *html-part*"))
+                             (ctl (propertize "multipart/encrypted" 'gnus-info "Good signature")))
+                         (with-current-buffer b
+                           (insert "<p>Secret</p><script>steal()</script><base href=\"https://x.test/\">"))
+                         (list ctl (list b '("text/html") nil nil nil nil nil nil)))))
+                    ((symbol-function 'mm-destroy-parts)
+                     (lambda (h)
+                       (when (and (listp h) (listp (cadr h)) (buffer-live-p (car (cadr h))))
+                         (kill-buffer (car (cadr h))))))
+                    ((symbol-function 'romacs-mail-request)
+                     (lambda (&rest _) (setq rpc-called t)))
+                    ((symbol-function 'romacs-browser-cef-runtime) (lambda () "/fake/cef"))
+                    ((symbol-function 'romacs-browser-open-url)
+                     (lambda (url &optional new-buffer)
+                       (push url opened-urls)
+                       (if new-buffer (generate-new-buffer "*web*") (current-buffer)))))
+            (with-temp-buffer
+              (romacs-mail-show-mode)
+              (let ((msg (romacs-agent-rpc-object
+                          "id" 77 "from" "Alice <alice@example.org>" "to" "me@example.org"
+                          "subject" "PGP HTML" "date" 1764900100 "tags" ["inbox"]
+                          "path" eml "body" "" "body_file" :null
+                          "has_html" :false "encrypted" t "signed" t "attachments" [])))
+                (setq romacs-mail-show--thread-id 77
+                      romacs-mail-show--messages (list msg)
+                      romacs-mail-show--expanded (romacs-mail-show--initial-expanded (list msg)))
+                (romacs-mail-show--render)
+                (should (text-property-not-all (point-min) (point-max) 'romacs-mail-html nil))
+                (let ((buf (romacs-mail-html-open)))
+                  (unwind-protect
+                      (progn
+                        (should-not rpc-called)
+                        (should (= (length opened-urls) 1))
+                        (should (buffer-live-p buf))
+                        (let* ((file (buffer-local-value 'romacs-mail-html--temp-file buf))
+                               (content (with-temp-buffer (insert-file-contents file) (buffer-string))))
+                          (should (= (logand (file-modes file) #o777) #o600))
+                          (should (string-match-p "Secret" content))
+                          (should-not (string-match-p "steal()" content))
+                          (should-not (string-match-p "x\\.test" content))
+                          (should (string-match-p "Content-Security-Policy" content))
+                          (with-current-buffer buf
+                            (romacs-mail-html-toggle-remote-media))
+                          (let* ((file2 (buffer-local-value 'romacs-mail-html--temp-file buf))
+                                 (content2 (with-temp-buffer (insert-file-contents file2) (buffer-string))))
+                            (should-not (file-exists-p file))
+                            (should (string-match-p "img-src data: https: http:" content2))
+                            (kill-buffer buf)
+                            (should-not (file-exists-p file2)))))
+                    (when (buffer-live-p buf) (kill-buffer buf))))))))
+      (delete-directory runtime t))))
+
+(ert-deftest romacs-mail-html-signed-exit-no-cef-and-stale-auto-open ()
+  ;; Signed-only (non-encrypted) HTML with has_html=t uses daemon RPC for CID inlining.
+  (let ((signed-msg (romacs-agent-rpc-object "id" 50 "has_html" t "encrypted" :false "signed" t))
+        (enc-msg (romacs-agent-rpc-object "id" 51 "has_html" :false "encrypted" t "signed" t)))
+    (should-not (romacs-mail-html--use-local-p signed-msg "<p>signed</p>"))
+    (should (romacs-mail-html--use-local-p enc-msg "<p>secret</p>")))
+  ;; Without CEF, explicit open stays in plain text without requesting daemon or leaking temp files.
+  (let ((rpc-called nil)
+        (toasts nil))
+    (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () nil))
+              ((symbol-function 'romacs-mail-request) (lambda (&rest _) (setq rpc-called t)))
+              ((symbol-function 'romacs-layer-notify) (lambda (text &optional kind) (push (cons text kind) toasts))))
+      (romacs-mail-html-open-message (romacs-agent-rpc-object "id" 52 "has_html" t "encrypted" :false))
+      (should-not rpc-called)
+      (should (cl-some (lambda (x) (string-match-p "plain-text" (car x))) toasts))))
+  ;; kill-emacs-hook cleanup deletes temp files owned by live buffers; stale auto-open discards temp file.
+  (let* ((runtime (make-temp-file "rmail-exit-" t))
+         (process-environment (cons (concat "XDG_RUNTIME_DIR=" runtime) process-environment))
+         (dir (expand-file-name "romacs/mail/tmp" runtime)))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (should (memq #'romacs-mail-html--cleanup-all kill-emacs-hook))
+          (let ((f1 (expand-file-name "html-exit-1.html" dir))
+                (b (generate-new-buffer "*Mail HTML: Exit*")))
+            (unwind-protect
+                (progn
+                  (with-temp-file f1 (insert "<p>x</p>"))
+                  (with-current-buffer b
+                    (romacs-mail-html-view-mode 1)
+                    (setq romacs-mail-html--temp-file f1))
+                  (romacs-mail-html--cleanup-all)
+                  (should-not (file-exists-p f1)))
+              (when (buffer-live-p b) (kill-buffer b))))
+          ;; Stale auto-open origin (nil window or switched window) deletes temp file and never opens.
+          (let ((f2 (expand-file-name "html-stale-2.html" dir))
+                (f3 (expand-file-name "html-unread-3.html" dir))
+                (opened nil)
+                (show-buf (generate-new-buffer "*romacs-mail-thread: stale*")))
+            (unwind-protect
+                (save-window-excursion
+                  (with-temp-file f2 (insert "<p>stale</p>"))
+                  (with-temp-file f3 (insert "<p>unread</p>"))
+                  (with-current-buffer show-buf
+                    (romacs-mail-show-mode)
+                    (setq romacs-mail-show--thread-id 60 romacs-mail-show--message-id nil
+                          romacs-mail-show--generation 2))
+                  (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () "/fake/cef"))
+                            ((symbol-function 'romacs-browser-open-url)
+                             (lambda (_url &optional _new) (setq opened (1+ (or opened 0))) (generate-new-buffer "*web*"))))
+                    ;; Nil window is rejected even when buffer is live.
+                    (should-not
+                     (romacs-mail-html--display-file
+                      f2 (romacs-agent-rpc-object "id" 60 "subject" "Stale")
+                      (romacs-mail-html-policy) nil 'same
+                      (list :buffer show-buf :window nil :valid-p (lambda () t))))
+                    (should-not opened)
+                    (should-not (file-exists-p f2))
+                    ;; Unread read-tag `changed' bumps generation while same thread stays shown -> still opens.
+                    (pop-to-buffer-same-window show-buf)
+                    (let ((win (selected-window)))
+                      (with-current-buffer show-buf (setq romacs-mail-show--generation 3))
+                      (let ((b3 (romacs-mail-html--display-file
+                                 f3 (romacs-agent-rpc-object "id" 60 "subject" "Unread")
+                                 (romacs-mail-html-policy) nil 'same
+                                 (list :buffer show-buf :window win
+                                       :valid-p (lambda ()
+                                                  (and (eql (buffer-local-value 'romacs-mail-show--thread-id show-buf) 60)
+                                                       (eql (buffer-local-value 'romacs-mail-show--message-id show-buf) nil)))))))
+                        (should (eql opened 1))
+                        (when (buffer-live-p b3) (kill-buffer b3))
+                        (should-not (file-exists-p f3))))))
+              (when (buffer-live-p show-buf) (kill-buffer show-buf)))))
+      (delete-directory runtime t))))
+
+(ert-deftest romacs-mail-search-single-message-opens-directly ()
+  "Opening a one-message thread from search shows its body directly;
+multi-message threads and explicit tree commands still open tree view."
+  (let ((romacs-mail-thread-view 'tree))
+    (romacs-mail-tests--with-daemon
+        (lambda (method params id)
+          (pcase method
+            ("search"
+             (let ((q (gethash "query" params)))
+               (if (equal q "beta")
+                   (romacs-agent-rpc-result
+                    id (romacs-agent-rpc-object
+                        "from" "threads" "where" "id = ?" "args" [2] "terms" ["beta"]))
+                 (romacs-mail-tests--default-handler method params id))))
+            ("show"
+             (romacs-agent-rpc-result
+              id (romacs-agent-rpc-object
+                  "messages"
+                  (vector (romacs-agent-rpc-object
+                           "id" 20 "message_id" "m20@example.org" "date" 1764900200
+                           "from" "Bob <bob@example.org>" "to" "me@example.org" "cc" ""
+                           "subject" "Beta Subject" "tags" ["inbox" "unread"] "path" ""
+                           "body" "Hello from Beta shop." "body_file" :null
+                           "has_html" :false "encrypted" :false "signed" :false "attachments" [])))))
+            ("tree"
+             (romacs-agent-rpc-result
+              id (romacs-agent-rpc-object
+                  "rows" (vector (romacs-mail-tests--tree-row
+                                  20 nil 0 "Bob <bob@example.org>" '("inbox") "Hello" "Beta Subject" nil)))))
+            (_ (romacs-mail-tests--default-handler method params id))))
+      (save-window-excursion
+        (delete-other-windows)
+        (romacs-mail-search "beta")
+        (let ((search-buf (get-buffer "*romacs-mail-search: beta*")))
+          (should (romacs-mail-tests--wait
+                   (lambda ()
+                     (with-current-buffer search-buf
+                       (and romacs-mail-search--source
+                            (eql (plist-get (romacs-mail-search--current-meta) :id) 2))))))
+          (should (eq (current-buffer) search-buf))
+          (romacs-mail-search-show-thread)
+          (should (derived-mode-p 'romacs-mail-show-mode))
+          (should (romacs-mail-tests--wait
+                   (lambda () (string-match-p "Hello from Beta shop\\." (buffer-string)))))
+          (should (equal romacs-mail-show-terms '("beta")))
+          (should (cl-some (lambda (ov) (overlay-get ov 'romacs-mail-term))
+                           (overlays-in (point-min) (point-max))))
+          (should (romacs-mail-tests--wait
+                   (lambda ()
+                     (cl-some (lambda (r)
+                                (and (equal (car r) "tag")
+                                     (equal (gethash "query" (cadr r)) "thread:2")
+                                     (equal (gethash "remove" (cadr r)) ["unread"])))
+                              fake-requests))))
+          (romacs-mail-show-quit)
+          (should (eq (current-buffer) search-buf)))
+        (romacs-mail-search "tag:inbox")
+        (let ((inbox-buf (get-buffer "*romacs-mail-search: tag:inbox*")))
+          (should (romacs-mail-tests--wait
+                   (lambda ()
+                     (with-current-buffer inbox-buf
+                       (and romacs-mail-search--source
+                            (= (length (romacs-list-shown-rows)) 2))))))
+          ;; Multi-message thread 1 still opens in tree view.
+          (should (eq (current-buffer) inbox-buf))
+          (should (eql (plist-get (romacs-mail-search--current-meta) :id) 1))
+          (romacs-mail-search-show-thread)
+          (should (derived-mode-p 'romacs-mail-tree-mode))
+          (quit-window)
+          ;; Single-message thread 2 opens directly and clears stale search terms.
+          (should (eq (current-buffer) inbox-buf))
+          (romacs-list-next 1)
+          (should (eql (plist-get (romacs-mail-search--current-meta) :id) 2))
+          (romacs-mail-search-show-thread)
+          (should (derived-mode-p 'romacs-mail-show-mode))
+          (should (romacs-mail-tests--wait
+                   (lambda () (string-match-p "Hello from Beta shop\\." (buffer-string)))))
+          (should-not romacs-mail-show-terms)
+          (should-not (cl-some (lambda (ov) (overlay-get ov 'romacs-mail-term))
+                               (overlays-in (point-min) (point-max))))
+          (romacs-mail-show-quit)
+          ;; Explicit `z' still opens a single-message thread in tree view.
+          (should (eq (current-buffer) inbox-buf))
+          (romacs-mail-search-tree)
+          (should (derived-mode-p 'romacs-mail-tree-mode)))))))
+
+(ert-deftest romacs-mail-error-event-is-reported ()
+  "A daemon `error' event reaches the user as an error notification."
+  (let (seen)
+    (cl-letf (((symbol-function 'romacs-mail--notify)
+               (lambda (text &optional kind &rest _) (push (list text kind) seen))))
+      (let ((params (make-hash-table :test 'equal)))
+        (puthash "op" "spam-train" params)
+        (puthash "message" "busy" params)
+        (romacs-mail--handle-event "error" params)))
+    (should (equal seen '(("Mail spam-train failed: busy" error))))))
 
 (provide 'romacs-mail-tests)
 ;;; romacs-mail-tests.el ends here

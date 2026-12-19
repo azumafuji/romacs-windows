@@ -142,7 +142,8 @@ fn a_reconnect_after_an_exec_keeps_the_calls_budget_and_breaks_the_link() {
         assert_eq!(events, vec![romacs_keeper::Event::Exec]);
         client.reconnect()
     });
-    assert!(matches!(drained, Err(WaitError::Failed(_))), "{drained:?}");
+    let Err(WaitError::Failed(why)) = drained else { panic!("{drained:?}") };
+    assert!(why.ends_with(&format!(" (socket {})", path.display())), "a reconnect's failure names the socket: {why}");
     assert!(started.elapsed() < Duration::from_millis(100), "a 25 ms budget took {:?}", started.elapsed());
     assert!(client.broken().is_some(), "a keeper not found again leaves the link broken");
     let (_, listener) = &held;
@@ -156,10 +157,6 @@ fn a_reconnect_after_an_exec_keeps_the_calls_budget_and_breaks_the_link() {
 #[test]
 fn a_reconnect_whose_pause_reaches_the_deadline_dials_once() {
     let (path, listener) = socket("pause-deadline");
-    let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = std::sync::Arc::clone(&attempts);
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let done = std::sync::Arc::clone(&stop);
     let keeper = std::thread::spawn(move || {
         let (mut conn, _) = listener.accept().unwrap();
         hello(&mut conn);
@@ -167,27 +164,27 @@ fn a_reconnect_whose_pause_reaches_the_deadline_dials_once() {
         let mut wire = Vec::new();
         romacs_record::record::encode(1, proto::CLASS, kind::EVENT, &Writer::default().u8(1).finish(), &mut wire);
         conn.write_all(&wire).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        while !done.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Ok((peer, _)) = listener.accept() {
-                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                drop(peer);
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        drop(conn);
+        (conn, listener)
     });
     let mut client = Client::attach(&path).unwrap();
-    std::thread::sleep(Duration::from_millis(20));
-    // 3 ms budget: first attempt gets immediate EOF, then pause sleeps to 3 ms
-    // and must NOT dial a second time.
+    let (_conn, listener) = keeper.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(client.pump().unwrap(), vec![romacs_keeper::Event::Exec]);
+
+    // Close the peer at the greeting wait, without racing a server thread
+    // against the 3 ms budget. Any extra dial stays queued for inspection.
+    let mut accepted = false;
     let res = client.interruptible(Box::new(|| false), Duration::from_millis(3), |client| {
-        let _ = client.pump()?;
-        client.reconnect()
+        client.reconnect_with(&mut || {
+            if !accepted {
+                drop(listener.accept().unwrap());
+                accepted = true;
+            }
+            false
+        }).map_err(String::from)
     });
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    keeper.join().unwrap();
     assert!(matches!(res, Err(WaitError::Failed(_))), "{res:?}");
-    assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 1, "pause past deadline must not dial again");
+    assert!(accepted, "expected a reconnect");
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "pause past deadline must not dial again");
     let _ = std::fs::remove_file(&path);
 }

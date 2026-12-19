@@ -328,6 +328,23 @@
           (romacs-agent-board--redraw)
           (should (romacs-list--find (romacs-agent-index-tests--id 1))))))))
 
+(ert-deftest romacs-agent-index-request-retries-with-loaded-and-parked-sessions ()
+  (romacs-agent-index-tests--with-no-sqlite
+    (let* ((root (romacs-agent--state-root))
+           (older (romacs-agent-index-tests--seed root 1 'codex 'idle :parent "p" :request "r"))
+           (newer (romacs-agent-index-tests--seed root 2 'codex 'idle :parent "p" :request "r"))
+           (id (romacs-agent-id newer)))
+      (should (equal (romacs-agent-index-requested "p" "r") id))
+      (puthash id newer romacs-agent--sessions)
+      (should (equal (romacs-agent-index-requested "p" "r") (romacs-agent-id older)))
+      (should (equal (romacs--agent-rows-requested root "p" "r" (list id)) (romacs-agent-id older)))
+      ;; A start can finish before the worker hands its answer back.
+      (let ((romacs-agent-requested-functions
+             (list (lambda (_parent _request)
+                     (romacs-agent--index newer)
+                     (romacs-agent-id older)))))
+        (should (eq newer (romacs-agent-requested "p" "r")))))))
+
 (ert-deftest romacs-agent-index-ids-since-requested-quiet-and-settle ()
   "Statx ids/prefix/since, requested lookup, quiet-p, and settle work with 0 SQLite."
   (romacs-agent-index-tests--with-no-sqlite
@@ -351,6 +368,26 @@
         (set-file-times (expand-file-name "status.json" d2) (seconds-to-time (+ disk-sec 10)))
         (should (equal (car (romacs-agent-index-since place))
                        '("bb000002-0000-4000-8000-000000000002")))))))
+
+(ert-deftest romacs-agent-index-request-id-survives-loading ()
+  (pcase-dolist (`(,current ,legacy) '(("client" nil) ("client" "old") (:null "old") (17 "old")))
+    (romacs-agent-index-tests--with-no-sqlite
+      (let* ((session (romacs-agent-index-tests--seed (romacs-agent--state-root) 1 'claude 'idle
+                                                     :parent "lead" :request current))
+             (id (romacs-agent-id session))
+             (options (romacs-agent--options-object (romacs-agent-options session))))
+        (should (equal (gethash "clientRequestId" options) current))
+        (when legacy (puthash "request" legacy options))
+        (romacs-agent--manifest-put session "options" options)
+        (should-not (romacs-agent-requested "lead" "old"))
+        (let ((found (romacs-agent-requested "lead" "client"))
+              (loaded (romacs-agent-get id)))
+          (should loaded)
+          (should (eq found (and (stringp current) loaded)))
+          (should (eq found (romacs-agent-requested "lead" "client")))
+          (should-not (romacs-agent-requested "lead" "old"))
+          (should (equal (plist-get (romacs-agent-options loaded) :request)
+                         (and (stringp current) current))))))))
 
 (ert-deftest romacs-agent-index-order-follows-activity-after-rename ()
   "Renaming an older thread does not reorder it ahead of newer activity."
@@ -475,6 +512,69 @@
           (let ((after-status (romacs-agent-index-since (cdr after-host))))
             (should (member active-id (car after-status)))
             (should-not (car (romacs-agent-index-since (cdr after-status))))))))))
+
+;; A scan that waits: other turns load and unload sessions meanwhile.
+(ert-deftest romacs-agent-index-window-lists-sessions-loaded-while-it-waits-once ()
+  ;; Meanwhile "b", passed over as loaded, is unloaded and "a", a
+  ;; candidate, loaded; during the second scan "c", its row already taken,
+  ;; is loaded.  Each session is listed once, a loaded one as loaded.
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent-summary--window-more 0)
+         (row (lambda (id at) (list id nil "claude" nil nil nil "/p/" nil "idle" at nil nil 0
+                                    nil nil nil 0 nil nil nil nil 0 nil)))
+         (rows (mapcar (lambda (id) (cons id (funcall row id (if (equal id "b") 2 1)))) '("a" "b" "c" "d")))
+         (scans nil))
+    (puthash "b" (romacs-agent--make :id "b") romacs-agent--sessions)
+    (cl-letf (((symbol-function 'romacs-agent--state-root) #'ignore)
+              ((symbol-function 'romacs-agent-index-one) (lambda (id) (cdr (assoc id rows))))
+              ((symbol-function 'romacs--agent-rows-candidates)
+               (lambda (_root loaded offset &rest _)
+                 (push (cons offset loaded) scans)
+                 (if (= offset 0)
+                     (progn (remhash "b" romacs-agent--sessions)
+                            (puthash "a" (romacs-agent--make :id "a") romacs-agent--sessions)
+                            (list :recent (list (list "a") (list "c")) :more 1 :total 3))
+                   (puthash "c" (romacs-agent--make :id "c") romacs-agent--sessions)
+                   (list :recent (list (list "d")) :more 0)))))
+      (let ((entries (romacs-agent-summary--own nil 3)))
+        (should (equal (reverse scans) '((0 "b") (2 "b"))))
+        (should (equal (sort (mapcar (lambda (entry) (cons (car entry) (romacs-agent-p (cadr entry)))) entries)
+                             (lambda (x y) (string< (car x) (car y))))
+                       '(("a" . t) ("b") ("c" . t) ("d"))))
+        (should (= romacs-agent-summary--window-more 0))))))
+
+(ert-deftest romacs-agent-index-unloaded-lists-sessions-loaded-while-it-waits-once ()
+  ;; The whole scan waits; meanwhile "b", passed over as loaded, is
+  ;; unloaded and "a", read as a row, is loaded.  The rows are those of
+  ;; the sessions unloaded once it is answered, newest first, PARENT's alone.
+  (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
+         (romacs-agent-summary--window-more 0)
+         (row (lambda (id at parent) (list id nil "claude" nil nil nil "/p/" parent "idle" at nil nil 0
+                                           nil nil nil 0 nil nil nil nil 0 nil nil nil nil)))
+         (rows (list (cons "a" (funcall row "a" 4 "p")) (cons "b" (funcall row "b" 3 "p"))
+                     (cons "c" (funcall row "c" 2 "p")) (cons "d" (funcall row "d" 5 "q"))))
+         (scans nil))
+    (cl-flet ((reset () (clrhash romacs-agent--sessions)
+                (puthash "b" (romacs-agent--make :id "b") romacs-agent--sessions)))
+      (cl-letf (((symbol-function 'romacs-agent--state-root) #'ignore)
+                ((symbol-function 'romacs-agent-index-one) (lambda (id) (cdr (assoc id rows))))
+                ((symbol-function 'romacs--agent-rows-all)
+                 (lambda (_root parent loaded)
+                   (push (cons parent loaded) scans)
+                   (remhash "b" romacs-agent--sessions)
+                   (puthash "a" (romacs-agent--make :id "a") romacs-agent--sessions)
+                   (mapcar (lambda (id) (cdr (assoc id rows)))
+                           (pcase parent ("p" '("a" "c")) ("q" '("d")) (_ '("d" "a" "c")))))))
+        (reset)
+        (should (equal (mapcar #'car (romacs-agent-index-unloaded "p")) '("b" "c")))
+        (reset)
+        (should (equal (mapcar #'car (romacs-agent-index-unloaded "q")) '("d")))
+        (reset)
+        (should (equal (sort (mapcar (lambda (entry) (cons (car entry) (romacs-agent-p (cadr entry))))
+                                     (romacs-agent-summary--own nil))
+                             (lambda (x y) (string< (car x) (car y))))
+                       '(("a" . t) ("b") ("c") ("d"))))
+        (should (equal (reverse scans) '(("p" "b") ("q" "b") (nil "b"))))))))
 
 (defun romacs-agent-index-tests--write-parity-script (path)
   "Write Python protocol fixture driving Claude, Codex, and agy parity cases to PATH."

@@ -16,7 +16,20 @@ use crate::{DocId, DocInfo, Error, Heading, Link, Pixels, Rect, RenderJob, Selec
 #[derive(Clone, Default)]
 pub struct Engine(());
 
-/// A queued render, which [`JobHandle::cancel`] withdraws.
+/// A document held open by [`Engine::lease`] until this drops.
+pub struct Lease {
+    info: DocInfo,
+}
+
+impl Lease {
+    /// What the open learnt of the document.
+    #[must_use]
+    pub fn info(&self) -> &DocInfo {
+        &self.info
+    }
+}
+
+/// A queued render or search, which [`JobHandle::cancel`] withdraws.
 #[derive(Clone, Debug)]
 pub struct JobHandle(Arc<AtomicBool>);
 
@@ -46,6 +59,11 @@ impl Engine {
 
     /// Refused: no document can be opened in this build.
     pub fn open(&self, _path: &Path, _password: Option<&str>) -> Result<DocInfo, Error> {
+        Err(Error::Unavailable)
+    }
+
+    /// Refused: no document can be leased in this build.
+    pub fn lease(&self, _path: &Path, _password: Option<&str>) -> Result<Lease, Error> {
         Err(Error::Unavailable)
     }
 
@@ -82,6 +100,29 @@ impl Engine {
 
     pub fn search(&self, _id: DocId, _page: u32, _needle: &str) -> Result<Vec<Vec<Rect>>, Error> {
         Err(Error::Unavailable)
+    }
+
+    /// Refused: `done` is called with [`Error::Unavailable`] for each page on
+    /// a thread of its own, unless the search is cancelled first.
+    pub fn search_pages(
+        &self,
+        _id: DocId,
+        pages: &[u32],
+        _needle: &str,
+        done: impl Fn(u32, Result<Vec<Vec<Rect>>, Error>) + Send + Sync + 'static,
+    ) -> JobHandle {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancelled);
+        let pages = pages.to_vec();
+        std::thread::spawn(move || {
+            for page in pages {
+                if flag.load(Ordering::Acquire) {
+                    break;
+                }
+                done(page, Err(Error::Unavailable));
+            }
+        });
+        JobHandle(cancelled)
     }
 
     pub fn select(&self, _id: DocId, _page: u32, _from: (f32, f32), _to: (f32, f32)) -> Result<Selection, Error> {

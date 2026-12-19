@@ -1,6 +1,13 @@
 //! The pool's memory sampler (crates/romacs-vm/src/isolate.rs): a thread
-//! that ends with the VM that started it. Alone in its binary, so its
-//! threads are the only ones counted.
+//! that ends with the VM that started it. Its threads are counted across
+//! the whole process, where every other test's pool starts its own, so the
+//! test runs again in a process of its own (romacs#422).
+
+// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
+
+#[path = "support/own_test.rs"]
+mod own_test;
 use romacs_vm::Vm;
 
 fn samplers() -> usize {
@@ -19,6 +26,7 @@ fn settles(mut check: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn the_sampler_ends_with_its_vm() {
+    if !own_test::alone(module_path!(), "the_sampler_ends_with_its_vm") { return; }
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.eval_source("(romacs--isolate-pool-memory)").unwrap();

@@ -24,5 +24,6 @@
                (when (zerop (% i 4)) (push item all))))
            (setq scaling--live all)
            nil)
-  :body (let ((until (+ gcs-done 8)))
-          (while (< gcs-done until) (make-list 1000 nil))))
+  :body (scaling-collecting
+         (let ((until (+ gcs-done 8)))
+           (while (< gcs-done until) (make-list 1000 nil)))))

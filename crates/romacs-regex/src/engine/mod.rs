@@ -105,3 +105,11 @@ mod required_literals_tests;
 #[cfg(test)]
 #[path = "tests/horizon_test.rs"]
 mod horizon_tests;
+
+#[cfg(test)]
+#[path = "tests/charset_flag_test.rs"]
+mod charset_flag_tests;
+
+#[cfg(test)]
+#[path = "tests/backward_search_test.rs"]
+mod backward_search_tests;

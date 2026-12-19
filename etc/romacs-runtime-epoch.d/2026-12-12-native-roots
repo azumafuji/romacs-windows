@@ -1,0 +1,1 @@
+The graphical host realizes independent Lisp frames, reports monitor membership via romacs--native-monitors and closes a frame before hiding the last server window.

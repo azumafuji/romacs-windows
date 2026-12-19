@@ -4,17 +4,18 @@
 //! across the call would become a wrong object.
 //!
 //! Each case prints the same under stress as without it, collections
-//! happened, and every `(garbage-collect)' its callbacks made collected
-//! (GNU's inhibited collection returns nil): a watcher of `setq', `let' and
+//! happened, and every `(garbage-collect)` its callbacks made collected
+//! (GNU's inhibited collection returns nil): a watcher of `setq`, `let` and
 //! its unwinding (global, buffer-local and forwarded bindings, a signalling
 //! watcher and one setting the toplevel value), repeated macro expansion,
-//! a nested load, a shorthand file's load, `(lambda ...)' list bindings, a prompt entered through `eval',
-//! and redisplay's fontification and mode-line `:eval' beside
-//! `format-mode-line'.
+//! a nested load, a shorthand file's load, `(lambda ...)` list bindings, a prompt entered through `eval`,
+//! and redisplay's fontification and mode-line `:eval` beside
+//! `format-mode-line`.
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
+include!("support/eval_signal.rs");
 
 /// A watcher recording each call with a fresh copy of the new value, and
-/// whether its own `(garbage-collect)' ran.
+/// whether its own `(garbage-collect)` ran.
 const W: &str = "(lambda (s n o w) (setq log (cons (list o (prin1-to-string n)) log)) (setq gcs (cons (and (garbage-collect) t) gcs)))";
 
 const CASES: &[&str] = &[
@@ -36,10 +37,7 @@ fn vm(stress: bool) -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// SOURCE's printed value and its callbacks' collection results, without
@@ -67,7 +65,7 @@ fn assert_case(source: &str, prepare: impl Fn(&mut Vm)) {
 #[test]
 fn watchers_and_expanders_collect_across_moving_collections() {
     for case in CASES {
-        assert_case(&case.replace("W", W), |_| {});
+        assert_case(&case.replace('W', W), |_| {});
     }
 }
 
@@ -97,7 +95,7 @@ impl HostInput for Keys {
     }
 }
 
-/// A prompt entered through `eval' waits with the evaluating engines
+/// A prompt entered through `eval` waits with the evaluating engines
 /// suspended; a command typed there collects, and redisplay between keys
 /// runs with collection allowed.
 #[test]
@@ -160,7 +158,7 @@ fn redisplay_and_format_mode_line_collect_across_moving_collections() {
             assert!(!eval(vm, &setup).starts_with("VM-ERROR"));
         },
         |vm| {
-            let snapshot = vm.frame_snapshot(800, 600).map(|f| f.windows).map_err(|e| e.to_string());
+            let snapshot = vm.frame_snapshot(800, 600).map(|f| f.windows);
             format!("{snapshot:?}\n{}", eval(vm, &report))
         },
     );
@@ -189,7 +187,7 @@ fn a_shorthand_load_collects_across_moving_collections() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A `(lambda ...)' list function binds its parameters dynamically: a
+/// A `(lambda ...)` list function binds its parameters dynamically: a
 /// collecting watcher sees each binding, on a successful call and on a walk
 /// that fails part way (setting-constant), whose bindings the handler then
 /// unwinds; a forwarded variable's watcher collects before the binding's
@@ -205,7 +203,7 @@ fn lambda_list_bindings_collect_across_moving_collections() {
          r#"((wrong-type-argument integerp "bad") t ((let "\"bad\"") (set "134217728") (unlet "134217728")))"#),
     ];
     for (source, expected) in cases {
-        let source = source.replace("W", W);
+        let source = source.replace('W', W);
         let (plain, stressed, gcs) = run(&source, |_| {});
         assert_eq!(stressed, plain, "{source}");
         assert_eq!(plain, expected, "{source}");
@@ -229,9 +227,9 @@ fn a_refreshed_prepared_call_keeps_its_arguments_across_collection() {
     assert_eq!(value, "((tail) (\"ppp\" tail))");
 }
 
-/// Finalizers and `post-gc-hook' at a safepoint, under forced moving
+/// Finalizers and `post-gc-hook` at a safepoint, under forced moving
 /// collections: the loop's own Values must survive every collection, at back
-/// edges and at calls alike. (`threaded_reader_gc_tests' proves the widening.)
+/// edges and at calls alike. (`threaded::reader_gc_tests` proves the widening.)
 #[test]
 fn finishing_a_collection_at_a_safepoint_keeps_the_frame() {
     let source = "(progn

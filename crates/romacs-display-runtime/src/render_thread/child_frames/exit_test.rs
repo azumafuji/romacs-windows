@@ -24,7 +24,7 @@ const ROOT: u64 = u64::MAX;
 
 fn placed(frame: &mut FrameGlyphBuffer, id: u64, parent: u64, (x, y, z): (f32, f32, i32)) {
     use romacs_display_protocol::{Color, DisplayFrameId};
-    frame.set_frame_identity(DisplayFrameId::new(id), DisplayFrameId::new(parent), x, y, z, false, 0.0, Color::BLACK, false, 1.0);
+    crate::render_thread::place_frame(frame, DisplayFrameId::new(id), DisplayFrameId::new(parent), x, y, z, 0.0, Color::BLACK, 1.0);
 }
 
 fn child_at(id: u64, parent: u64, (x, y, z): (f32, f32, i32)) -> FrameGlyphBuffer {

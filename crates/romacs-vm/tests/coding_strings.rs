@@ -1,24 +1,25 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
-const SETUP: &str = r#"
+const SETUP: &str = r"
 (define-coding-system-internal 'coding-string-utf8 85 'utf-8 nil t nil nil nil nil 0 nil nil nil nil)
 (define-coding-system-internal 'coding-string-raw 82 'raw-text nil t nil nil nil nil 0 t nil nil)
 (define-coding-system-internal 'coding-string-multi 77 'raw-text nil t nil nil nil nil 0 nil nil 'unix)
 (define-coding-system-internal 'coding-string-bom 66 'utf-8 nil nil nil nil nil nil 0 nil nil 'unix t)
 (define-coding-system-alias 'coding-string-alias 'coding-string-utf8)
-"#;
+";
 
 fn expressions() -> Vec<String> {
     let mut cases = Vec::new();
     for operation in ["encode-coding-string", "decode-coding-string"] {
         for coding in ["nil", "'no-conversion", "'coding-string-utf8", "'coding-string-utf8-unix", "'coding-string-utf8-dos", "'coding-string-utf8-mac", "'coding-string-raw", "'coding-string-multi", "'coding-string-alias", "'coding-string-bom"] {
-            for source in [r#"(unibyte-string 97 0 98)"#, r#"(string-as-multibyte "ascii")"#, r#""λé\0x""#, r#"(unibyte-string 195 169 255)"#, r#"(unibyte-string 97 13 10 98 10)"#, r#"(unibyte-string 97 13 10 98 13)"#, r#""λ\r\n""#, r#"(unibyte-string 239 187 191 97)"#] {
+            for source in [r"(unibyte-string 97 0 98)", r#"(string-as-multibyte "ascii")"#, r#""λé\0x""#, r"(unibyte-string 195 169 255)", r"(unibyte-string 97 13 10 98 10)", r"(unibyte-string 97 13 10 98 13)", r#""λ\r\n""#, r"(unibyte-string 239 187 191 97)"] {
                 cases.push(format!("(let* ((source {source}) (result ({operation} source {coding}))) (list (multibyte-string-p result) (vconcat result) last-coding-system-used (eq result source)))"));
             }
         }
-        for source in [r#"(unibyte-string 97)"#, r#"(string-as-multibyte "ascii")"#, r#""é""#, r#"(unibyte-string 255)"#] {
+        for source in [r"(unibyte-string 97)", r#"(string-as-multibyte "ascii")"#, r#""é""#, r"(unibyte-string 255)"] {
             for coding in ["nil", "'no-conversion", "'coding-string-utf8"] {
                 cases.push(format!("(let* ((source {source}) (result ({operation} source {coding} t))) (list (multibyte-string-p result) (vconcat result) last-coding-system-used (eq result source)))"));
             }
@@ -70,7 +71,7 @@ fn expressions() -> Vec<String> {
     cases.extend([
         r#"(let ((inhibit-eol-conversion t)) (list (vconcat (decode-coding-string "λ\r\n" 'coding-string-utf8)) last-coding-system-used))"#,
         r#"(let ((source (propertize "a" 'p t))) (list (get-text-property 0 'p (encode-coding-string source nil)) (get-text-property 0 'p (decode-coding-string source 'no-conversion))))"#,
-        r#"(list (encode-coding-string 1 'wrong) (decode-coding-string 1 nil))"#,
+        r"(list (encode-coding-string 1 'wrong) (decode-coding-string 1 nil))",
         r#"(encode-coding-string "a" 'coding-string-missing)"#,
         r#"(encode-coding-string "a" 15)"#,
         r#"(let* ((source "é") (result (decode-coding-string source nil t t))) (list (eq result source) (multibyte-string-p result) (vconcat result) last-coding-system-used))"#,
@@ -98,7 +99,7 @@ fn string_coding_matches_pinned_gnu() {
         let source = source(expression);
         let mut vm = Vm::new();
         vm.eval_source(SETUP).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) { failures.push(format!("{expression}\nGNU {expected}\nVM {actual:?}")); }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

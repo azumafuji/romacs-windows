@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated, fail-closed whole-tree VM2 census. No shared generated indexes."""
-import os as _portable_os
-import tempfile as _portable_tempfile
-from pathlib import Path as _PortablePath
+"""Isolated, fail-closed whole-tree Lisp census. No shared generated indexes."""
 import argparse
 import collections
 import concurrent.futures
@@ -10,7 +7,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import signal
@@ -22,15 +19,23 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 import lisp_layout  # noqa: E402
-ARTIFACT = ROOT / 'LISP-CENSUS.json'
-# R210 dual census. COLD keeps the historical artifact name and method so old
-# numbers stay comparable; WARM is the parity metric and has its own artifact.
-ARTIFACTS = {'cold': ARTIFACT, 'warm': ROOT / 'LISP-CENSUS-WARM.json'}
-EAGER_ARTIFACT = ROOT / 'LISP-CENSUS-EAGER.json'
+# Outputs live in the user cache, never in the tree, where smells would flag them.
+
+def cache_dir(root):
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    return cache / 'romacs/lisp-census' / hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+
+
+CACHE = cache_dir(ROOT)
+ARTIFACT = CACHE / 'LISP-CENSUS.json'
+# R210 dual census. COLD keeps the historical method so old numbers stay
+# comparable; WARM is the parity metric and has its own artifact.
+ARTIFACTS = {'cold': ARTIFACT, 'warm': CACHE / 'LISP-CENSUS-WARM.json'}
+EAGER_ARTIFACT = CACHE / 'LISP-CENSUS-EAGER.json'
 EAGER_METHOD = 'EAGER COUNTERFACTUAL: after the unchanged normal bootstrap (if warm), bind internal-macroexpand-for-load to a Lisp identity solely in the census adapter to select the loader eager regime. This is measurement instrumentation, NOT the GNU Lisp implementation of macroexpansion. '
 METHODS = {
     'cold': 'COLD (diagnostic of raw capability). ',
-    'warm': 'WARM (parity metric). Every target VM first installs the VM2 Lisp prelude and loads the GNU loadup.el bootstrap chain in order, stopping at the first chain file or form that fails (as far as the chain reaches); the chain\'s own steps and counters are excluded from the target\'s figures. The COLD method text that follows applies except that the chain IS preloaded: ',
+    'warm': 'WARM (parity metric). Every target VM first installs the Romacs Lisp prelude and loads the GNU loadup.el bootstrap chain in order, stopping at the first chain file or form that fails (as far as the chain reaches); the chain\'s own steps and counters are excluded from the target\'s figures. The COLD method text that follows applies except that the chain IS preloaded: ',
 }
 
 
@@ -102,13 +107,15 @@ def recommendations(rows):
         reason = 'Core capability/state; implement its real semantics rather than stubbing it. A Lisp implementation remains possible; cost is unmeasured.' if name in runtime else 'Existing Lisp helper/macro or absent bootstrap dependency: resolve its definition/load order before adding a Rust primitive; do not create the incidental variable named by this failure.'
         location = example.get('cause_file')
         form = example.get('cause_form_index')
-        pinned = (ROOT / 'lisp/emacs-lisp/macroexp.el').read_text().split('\n')
-        subr = (ROOT / 'lisp/subr.el').read_text().split('\n')
+        macroexp, subr_file = lisp_layout.library(ROOT, 'macroexp'), lisp_layout.library(ROOT, 'subr')
+        pinned = macroexp.read_text().split('\n')
+        subr = subr_file.read_text().split('\n')
         if name == 'cadr' and len(pinned) > 74 and '(list (cadr var+list))' in pinned[74] and len(subr) > 726 and '(defun cadr (x)' in subr[726]:
-            reason = 'Candidate call attribution points to macroexp--accumulate. cadr already exists at lisp/subr.el:727. Cheapest local bootstrap rewrite to test: (cadr var+list) -> (car (cdr var+list)) at lisp/emacs-lisp/macroexp.el:75, definition form 5; it removes this first frontier for the observed files, NOT a proof they then load. Loading the existing subr definition in a reviewed bootstrap sequence is another option. Source line text is checked before emitting this pinned recommendation.'
-            location, form = 'lisp/emacs-lisp/macroexp.el', 5
+            at, subr_at = macroexp.relative_to(ROOT).as_posix(), subr_file.relative_to(ROOT).as_posix()
+            reason = f'Candidate call attribution points to macroexp--accumulate. cadr already exists at {subr_at}:727. Cheapest local bootstrap rewrite to test: (cadr var+list) -> (car (cdr var+list)) at {at}:75, definition form 5; it removes this first frontier for the observed files, NOT a proof they then load. Loading the existing subr definition in a reviewed bootstrap sequence is another option. Source line text is checked before emitting this pinned recommendation.'
+            location, form = at, 5
         elif head in {'declare-function', 'defgroup', 'defsubst', 'defmacro', 'defvar-keymap'}:
-            reason = f'Failure arises in {head}, not evidence the named argument should become a global variable. Restore a VM2-compatible declaration/bootstrap helper once; look up the existing definitions in subr.el (declare-function), custom.el (defgroup), or emacs-lisp/byte-run.el (defsubst). Preserve semantics; no no-op runtime shim.'
+            reason = f'Failure arises in {head}, not evidence the named argument should become a global variable. Restore a Romacs-compatible declaration/bootstrap helper once; look up the existing definitions in subr.el (declare-function), custom.el (defgroup), or byte-run.el (defsubst). Preserve semantics; no no-op runtime shim.'
         out.append({'symbol': name, 'files_blocked_at_first_frontier': len({r['file'] for r in entries}), 'attribution': 'provisional_post_verdict_replay', 'recommended_remedy': remedy, 'reasoning': reason, 'edit_or_failure_file': location, 'form_index': form, 'example_failure_head': head, 'deletion_assessment': 'No deletion recommendation: loading failure is not evidence a subsystem is outside the product. Owner scope/usage evidence is required.'})
     return sorted(out, key=lambda r: (-r['files_blocked_at_first_frontier'], r['symbol']))
 
@@ -168,35 +175,50 @@ def measurement_output(stdout):
     return measured
 
 
-# GNU lisp/loadup.el preloads these, in this order, before anything else is
-# loaded (loadup.el:122-148). WARM mode loads them into every measured VM,
+# GNU's loadup.el preloads these, in this order, before anything else is
+# loaded (loadup.el:122-148), by the names it loads them by; each is the library
+# of its last component (chain_file). WARM mode loads them into every measured VM,
 # stopping at the first one that fails: "the chain as far as it reaches".
 # WARM loads the first file sites in order, then executes the following
 # conditional directly from GNU's source (including both dynamic bindings).
 # Every failed file OR form ends preload; target measurement remains separate.
-BOOTSTRAP_CHAIN = ['emacs-lisp/debug-early', 'emacs-lisp/byte-run', 'emacs-lisp/backquote', 'subr',
-                   'keymap', 'version', 'widget', 'custom', 'emacs-lisp/map-ynp', 'international/mule',
-                   'international/mule-conf', 'env', 'format', 'bindings', 'window', 'files',
-                   'emacs-lisp/macroexp']
-POST_MACROEXP_CHAIN = ['cus-face', 'faces', 'loaddefs', 'button', 'emacs-lisp/cl-preloaded', 'emacs-lisp/oclosure',
+BOOTSTRAP_CHAIN = ['debug-early', 'byte-run', 'backquote', 'subr',
+                   'keymap', 'version', 'widget', 'custom', 'map-ynp', 'mule',
+                   'mule-conf', 'env', 'format', 'bindings', 'window', 'files',
+                   'macroexp']
+POST_MACROEXP_CHAIN = ['cus-face', 'faces', 'loaddefs', 'button', 'cl-preloaded', 'oclosure',
                        'obarray', 'abbrev']
+
+
+def chain_file(root, name):
+    """The file of loadup.el's load NAME (`emacs-lisp/byte-run'): its library, by the last component."""
+    return lisp_layout.library(root, PurePosixPath(name).name)
+
+
+def loadup_source(root):
+    return lisp_layout.library(root, 'loadup').read_text()
+
+
+def load_site(source, name, start=0):
+    """Where SOURCE, loadup.el's text, loads library NAME by any directory, from START."""
+    found = re.compile(r'\(load "(?:[\w.+-]+/)*' + re.escape(name) + r'"\)').search(source, start)
+    if not found:
+        raise ValueError(f'loadup.el loads no {name} after position {start}')
+    return found.start()
 
 
 def macroexp_bootstrap_form(root=None):
     """Use GNU's conditional/bindings verbatim, rather than flattening its loads."""
-    root = root or ROOT
-    source = (root / 'lisp/loadup.el').read_text()
+    source = loadup_source(root or ROOT)
     start = source.index("(if (compiled-function-p (symbol-function 'macroexpand-all))")
-    end = source.index('(load "cus-face")', start)
-    return source[start:end].strip()
+    return source[start:load_site(source, 'cus-face', start)].strip()
 
 
 def gv_bootstrap_form(root=None):
     """loadup.el's `(require 'gv)' conditional, verbatim."""
-    source = ((root or ROOT) / 'lisp/loadup.el').read_text()
+    source = loadup_source(root or ROOT)
     start = source.index("(when (interpreted-function-p (symbol-function 'add-hook))")
-    end = source.index('(load "emacs-lisp/cl-preloaded")', start)
-    return source[start:end].strip()
+    return source[start:load_site(source, 'cl-preloaded', start)].strip()
 
 
 def bootstrap_chain(root=None):
@@ -207,7 +229,7 @@ def bootstrap_chain(root=None):
             # romacs-loadup-bootstrap.el's adaptation: subr.el's defvars own
             # these maps in GNU, so the native skeleton yields them first.
             chain.append("(progn (current-global-map) (mapc #'makunbound '(global-map esc-map ctl-x-map)))")
-        chain.append(root / 'lisp' / f'{name}.el')
+        chain.append(chain_file(root, name))
         if name == 'window':
             chain.append("(setq resize-mini-windows 'grow-only)")
             chain.append("(setq load-source-file-function #'load-with-code-conversion)")
@@ -217,24 +239,16 @@ def bootstrap_chain(root=None):
     # conditional, then cl-preloaded (the obsolete-file warning's
     # bytecomp needs it).
     for name in POST_MACROEXP_CHAIN:
-        if name == 'emacs-lisp/cl-preloaded':
+        if name == 'cl-preloaded':
             chain.append(gv_bootstrap_form(root))
-        chain.append(root / 'lisp' / f'{name}.el')
+        chain.append(chain_file(root, name))
     return chain
 
 
 
 def load_path(root=None):
-    """GNU's installed load-path, as test/gnu/run.py load_path: the Lisp
-    root, then the immediate subdirectories its generated subdirs.el names
-    (reverse name order, obsolete last, term and VCS/backup names omitted)."""
-    root = root or ROOT
-    lisp = root / 'lisp'
-    names = sorted(p.name for p in lisp.iterdir() if p.is_dir() and lisp_layout.is_gnu_directory(root, p)
-                   and p.name not in ('term', 'RCS', 'CVS', 'Old')
-                   and not p.name.startswith('=') and not p.name.endswith(('~', '.orig', '.rej')))
-    ordered = [n for n in reversed(names) if n != 'obsolete'] + (['obsolete'] if 'obsolete' in names else [])
-    return [lisp] + [lisp / name for name in ordered]
+    """The runtime load-path of ROOT's tree (tools/lib/lisp_layout.py load_path)."""
+    return lisp_layout.load_path(root or ROOT)
 
 
 def chain_consensus(rows):
@@ -334,9 +348,10 @@ def run_file(path, oracle, binary, load_paths, timeout, preload=(), eager_target
 
 def oracle_inventory():
     """The census population of our tree: the libraries, the generated files measured as support,
-    and Romacs's runtime files and packages (bundled), which the census leaves to their suites."""
+    and Romacs's runtime files and packages (bundled), including owned libraries also exercised by the load census."""
     tracked = {p for p in tracked_lisp() if p.endswith('.el')}
     census = {str(p.relative_to(ROOT)) for p in lisp_layout.census_files(ROOT)} & tracked
+    census -= set(lisp_layout.layout(ROOT).get('owned', ()))
     support = lisp_layout.generated_files(ROOT) & census
     return {'library_paths': sorted(census - support), 'generated_support_paths': sorted(support),
             'bundled_paths': sorted(tracked - census)}
@@ -359,7 +374,7 @@ def census_figure(artifact):
     support = summary.get('generated_support', {'loaded': 0, 'total': 0})
     return (f"**{artifact['mode'].upper()} at `{artifact['base_commit']}`: {p['loaded']}/{p['shared_total']} libraries load; "
             f"generated support {support['loaded']}/{support['total']} load; "
-            f"bundled {b['loaded']}/{b['total']} load (their suites, not the census, measure them).**")
+            f"bundled {b['loaded']}/{b['total']} load in this run.**")
 
 
 def summarize(rows, tracked, mode, inventory=None):
@@ -424,7 +439,7 @@ def main():
     ap.add_argument('--eager-target', action='store_true', help='counterfactual only: select eager loader using identity after normal bootstrap; not GNU macroexpansion')
     ap.add_argument('--compare', nargs=2, type=Path, metavar=('DEFAULT', 'EAGER'), help='report matched-artifact eager delta and prefix regressions, without measurement')
     ap.add_argument('--output', type=Path)
-    ap.add_argument('--files', nargs='*', type=Path, help='diagnostic subset, never the committed whole-tree artifact')
+    ap.add_argument('--files', nargs='*', type=Path, help='diagnostic subset; needs an --output separate from the whole-tree artifacts')
     args = ap.parse_args()
     if args.compare:
         if args.output and (args.output.resolve() in {p.resolve() for p in [*ARTIFACTS.values(), EAGER_ARTIFACT, *args.compare]}):
@@ -435,7 +450,8 @@ def main():
             args.output.write_text(text)
         print(text, end='')
         return 0
-    args.output = args.output or (ROOT / 'LISP-CENSUS-INVENTORY.json' if args.inventory_only else EAGER_ARTIFACT if args.eager_target else ARTIFACTS[args.mode])
+    args.output = args.output or (CACHE / 'LISP-CENSUS-INVENTORY.json' if args.inventory_only else EAGER_ARTIFACT if args.eager_target else ARTIFACTS[args.mode])
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     if not args.inventory_only and args.eager_target and args.output.resolve() in {a.resolve() for a in ARTIFACTS.values()}:
         ap.error('--eager-target must not overwrite an ordinary census artifact')
     if not args.inventory_only and not args.eager_target and args.output.resolve() == EAGER_ARTIFACT.resolve():
@@ -459,10 +475,10 @@ def main():
     if args.files and args.output.resolve() in {a.resolve() for a in [*ARTIFACTS.values(), EAGER_ARTIFACT]}:
         ap.error('--files requires a separate --output')
     before = fingerprint()
-    target = Path(os.environ.get('CENSUS_TARGET_DIR', str(next(p for p in _PortablePath(__file__).resolve().parents if (p / 'ledger/parity-reference.toml').is_file()) / 'target')))
+    target = Path(os.environ.get('CENSUS_TARGET_DIR', ROOT / 'target'))
     env = os.environ.copy()
     env['CARGO_TARGET_DIR'] = str(target)
-    env['TMPDIR'] = str(_PortablePath(_portable_tempfile.gettempdir()) / '')
+    env['TMPDIR'] = tempfile.gettempdir()
     subprocess.run(['cargo', 'build', '--manifest-path', 'crates/romacs-vm/Cargo.toml', '--release', '--bin', 'romacs-vm-census', '--bin', 'romacs-vm'], cwd=ROOT, env=env, check=True)
     started = time.monotonic()
     files = sorted(p.resolve() for p in (args.files or lisp_layout.census_files(ROOT)))
@@ -502,7 +518,7 @@ def main():
                 raise RuntimeError(f"row lacks eager counterfactual attestation: {row['file']}")
     chain = chain_consensus(rows) if args.mode == 'warm' else None
     # The rglob denominator includes build-generated, git-ignored .el files
-    # (e.g. lisp/international/charscript.el), so it moves with build state.
+    # (e.g. lisp/international/tables/charscript.el), so it moves with build state.
     # The tracked figures are the stable, comparable denominator.
     tracked = {str(p.relative_to(ROOT)) for p in lisp_layout.census_files(ROOT)} & tracked_lisp()
     summary = summarize(rows, tracked, args.mode, inventory)
@@ -514,9 +530,10 @@ def main():
     if args.eager_target:
         result.update(eager_target=True, measurement_regime='eager_counterfactual')
         result['method'] = EAGER_METHOD + result['method']
-    temporary = args.output.with_suffix(args.output.suffix + '.tmp')
-    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=True) + '\n')
-    temporary.replace(args.output)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+        temporary = Path(directory) / args.output.name
+        temporary.write_text(json.dumps(result, indent=2, ensure_ascii=True) + '\n')
+        temporary.replace(args.output)
     print(json.dumps({'summary': summary, 'runtime_seconds': result['runtime_seconds'], 'output': str(args.output)}, indent=2))
     return 0 if summary['measurement_complete'] else 2
 

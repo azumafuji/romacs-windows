@@ -28,15 +28,20 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
-import fileio_live as fio
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tools/lib'))
+import lisp_layout  # noqa: E402
+import fileio_live as fio  # noqa: E402
 import find_file_live as ff
+import private_runtime
 import live_oracle as live
 
-SHADOWED = (('romacs-agent-diff', 'lisp/agents/romacs-agent-diff.el'), ('hexl', 'lisp/hexl.el'))
-PRELOADED = (('thingatpt', 'lisp/thingatpt.el'), ('romacs-cursor', 'lisp/ui/romacs-cursor.el'))
+# Each a library and the feature its file provides.
+SHADOWED = ('romacs-agent-diff', 'hexl')
+PRELOADED = ('thingatpt', 'romacs-cursor')
 
 STATE = '''(add-hook 'emacs-startup-hook (lambda () (write-region
  (prin1-to-string
@@ -117,7 +122,7 @@ def main():
             env = {'PATH': f'{args.tools}:{path}' if args.tools else path,
                    'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1',
                    'ROMACS_RUNTIME_ROOT': str(runtime),
-                   'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+                   **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
                    'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                    'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root),
                    'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',
@@ -132,8 +137,8 @@ def main():
             init_dir.mkdir(parents=True)
             my_lisp = home / 'my-lisp'
             my_lisp.mkdir()
-            for feature, source in (*SHADOWED, *PRELOADED):
-                (my_lisp / Path(source).name).write_text(user_copy(runtime / source, feature))
+            for feature in (*SHADOWED, *PRELOADED):
+                (my_lisp / f'{feature}.el').write_text(user_copy(lisp_layout.library(runtime, feature), feature))
 
             def check(name, ok, detail):
                 report['checks'].append({'check': name, 'ok': bool(ok), 'detail': detail})
@@ -149,9 +154,9 @@ def main():
 
             with (output / 'compositor.log').open('w') as compositor_log:
                 compositor = subprocess.Popen([shutil.which('labwc', path=env['PATH']) or live.LABWC, '-C', str(config)],
-                                              env=env, stdout=compositor_log, stderr=compositor_log)
+                                              env=private_runtime.compositor_env(env, root), stdout=compositor_log, stderr=compositor_log)
                 fio.wait(lambda: any(p.is_socket() for p in root.glob('wayland-*')), 15, 'private compositor', compositor)
-                env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+                env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
                 subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1280x800'],
                                env=env, check=True, timeout=15)
 
@@ -199,8 +204,8 @@ def main():
                 def bundled_used(before):
                     """The shadowed libraries whose bundled file the store's use
                     log names more often than BEFORE, the counts by name."""
-                    return [name for name, src in SHADOWED
-                            if len([line for line in uses(Path(src).name) if str(my_lisp) not in line]) > before[name]]
+                    return [name for name in SHADOWED
+                            if len([line for line in uses(f'{name}.el') if str(my_lisp) not in line]) > before[name]]
 
                 def user_versions(entry):
                     found = entry['state']
@@ -215,7 +220,7 @@ def main():
                 # that starts empty may never reach one (hexl, here) in that
                 # many. At least one must be cached, or the compiled launch
                 # tests no cached bundled code.
-                start_uses = {name: len([line for line in uses(Path(src).name) if str(my_lisp) not in line]) for name, src in SHADOWED}
+                start_uses = {name: len([line for line in uses(f'{name}.el') if str(my_lisp) not in line]) for name in SHADOWED}
                 for attempt in range(8):
                     bundled = launch(f'bundled-{attempt}', BUNDLED_INIT, compiles=True)
                     cached = bundled_used(start_uses) if attempt else []
@@ -226,8 +231,8 @@ def main():
                 cached = bundled_used(start_uses)
                 report['cached_bundled'] = cached
                 check('the compiled-Lisp store holds a bundled copy of a shadowed library, and a session loads it from it',
-                      cached, {name: uses(Path(src).name)[-3:] for name, src in SHADOWED})
-                bundled_uses = {name: len([line for line in uses(Path(src).name) if str(my_lisp) not in line]) for name, src in SHADOWED}
+                      cached, {name: uses(f'{name}.el')[-3:] for name in SHADOWED})
+                bundled_uses = {name: len([line for line in uses(f'{name}.el') if str(my_lisp) not in line]) for name in SHADOWED}
                 source = launch('source', USER_INIT, {'ROMACS_WORLD': 'off'})
                 check('the source launch boots from source', booted(source, 'source'), source['boot'])
                 check("a source boot runs the user's copies, redefinition and advice", user_versions(source), source)
@@ -239,15 +244,15 @@ def main():
                 check('the compiled launch restores the base world', booted(compiled, 'restored'), compiled['boot'])
                 check("a session loading through the compiled-Lisp store runs the user's copies, redefinition and advice",
                       user_versions(compiled), compiled)
-                later_uses = {name: len(uses(Path(src).name)) for name, src in SHADOWED}
-                bundled_paths = {name: [line for line in uses(Path(src).name) if str(my_lisp) not in line][bundled_uses[name]:]
-                                 for name, src in SHADOWED}
+                later_uses = {name: len(uses(f'{name}.el')) for name in SHADOWED}
+                bundled_paths = {name: [line for line in uses(f'{name}.el') if str(my_lisp) not in line][bundled_uses[name]:]
+                                 for name in SHADOWED}
                 check('no bundled artifact of a shadowed library is used once the user copies shadow it',
                       not any(bundled_paths.values()), {'after': bundled_paths, 'uses': later_uses})
                 for entry in (source, base, compiled):
                     found = entry['state']
                     check(f"in the {entry['launch']} launch, a library loaded before the init runs the user's copy after it",
-                          all(f'{my_lisp}/{Path(src).name}' in found for _, src in PRELOADED)
+                          all(f'{my_lisp}/{name}.el' in found for name in PRELOADED)
                           and ':thingatpt-marker user' in found and ':cursor-marker user' in found, found)
                 report['status'] = 'PASS' if not report['failures'] else 'FAIL'
     finally:

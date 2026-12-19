@@ -38,6 +38,14 @@ let
     "romacs-mcp"
     "-p"
     "romacs-mail"
+    "-p"
+    "romacs-keeper"
+    "-p"
+    "romacs-remote"
+    "-p"
+    "romacs-relay"
+    "-p"
+    "romacs-attach"
   ];
   cargoBuildArgs = lib.concatStringsSep " " ([ "--locked" ] ++ cargoPackages);
   runtimeLibs = dependencies.productionBuildInputs productionCapabilities;
@@ -46,9 +54,22 @@ let
     inherit lib pkgs;
     pluginInputs = dependencies.videoPluginInputs;
   };
+  # Crates.io sources live read-only in the store. mupdf-sys's build script
+  # copies its C tree into OUT_DIR, keeping that mode, then rewrites a copy.
+  cargoVendorDir = craneLib.vendorCargoDeps {
+    src = cargoSrc;
+    overrideVendorCargoPackage =
+      package: drv:
+      if package.name == "mupdf-sys" then
+        drv.overrideAttrs (old: {
+          patches = (old.patches or [ ]) ++ [ ./patches/mupdf-sys-writable-build-copies.patch ];
+        })
+      else
+        drv;
+  };
   commonArgs = {
     pname = "romacs";
-    inherit version;
+    inherit version cargoVendorDir;
     src = cargoSrc;
     strictDeps = true;
     cargoExtraArgs = cargoBuildArgs;
@@ -57,6 +78,8 @@ let
       pkgs.binutils
       pkgs.pkg-config
       pkgs.llvmPackages.clang
+      # libclang and sandbox include paths for bindgen (mupdf-sys).
+      pkgs.rustPlatform.bindgenHook
       pkgs.makeWrapper
     ];
     buildInputs = runtimeLibs;
@@ -155,9 +178,13 @@ craneLib.buildPackage (
     inherit cargoArtifacts;
 
     postInstall = ''
-      # The protocol-blind relay is independent of editor wrappers/runtime state.
-      install -m 0755 target/release/romacs-mcp "$out/bin/romacs-mcp"
-      install -m 0755 target/release/romacs-mail "$out/bin/romacs-mail"
+      # Helpers the editor finds beside its own binary (invocation-directory),
+      # as tools/package-release ships them; none goes through the wrapper.
+      for helper in romacs-keeper romacs-mcp romacs-agent-host romacs-mail romacs-remote romacs-relay romacs-attach-tool; do
+        install -m 0755 "target/release/$helper" "$out/bin/$helper"
+      done
+      # Stand-ins for romacs-keeper's integration tests, not programs.
+      rm -f "$out"/bin/romacs-keeper-test-*
 
       mkdir -p "$out/share/romacs"
       cp -r lisp "$out/share/romacs/"

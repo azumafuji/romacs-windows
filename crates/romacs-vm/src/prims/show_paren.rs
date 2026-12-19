@@ -1,8 +1,8 @@
-//! paren.el's paren near point, native: `show-paren-function' asks after
+//! paren.el's paren near point, native: `show-paren-function` asks after
 //! every key that pauses, and nearly always the answer is none. The reads
 //! are `crate::syntax_scan::near_paren`'s; matching the paren found stays
-//! with `scan-sexps'.
-use super::*;
+//! with `scan-sexps`.
+use super::Value;
 use crate::Known;
 use crate::prim::NearParen;
 

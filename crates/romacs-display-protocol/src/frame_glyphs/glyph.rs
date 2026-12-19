@@ -31,6 +31,7 @@ pub enum GlyphRowRole {
 
 impl GlyphRowRole {
     /// True for UI chrome rows that should render above regular text rows.
+    #[must_use]
     pub fn is_chrome(self) -> bool {
         matches!(
             self,
@@ -71,6 +72,7 @@ impl DisplaySlotId {
     /// Matrix-backed layout should populate slot ids from explicit row/column
     /// indices. This helper exists for manual glyph construction in tests and
     /// direct frame-space emission paths that have not been matrix-ified yet.
+    #[must_use]
     pub fn from_pixels(
         window_id: DisplayWindowId,
         x: Px,
@@ -79,7 +81,7 @@ impl DisplaySlotId {
         char_height: Px,
     ) -> Self {
         let row = y.cells_rounded(char_height).get();
-        let col = x.cells_rounded(char_width).get().min(u16::MAX as u32) as u16;
+        let col = u16::try_from(x.cells_rounded(char_width).get()).unwrap_or(u16::MAX);
         Self {
             window_id,
             row,
@@ -115,36 +117,6 @@ pub struct MaterializedFaceData {
     pub strike_through_color: Option<Color>,
     pub overline: bool,
     pub overline_color: Option<Color>,
-    pub overstrike: bool,
-}
-
-/// Which scroll bar, of all the ones a presentation draws.
-///
-/// A window draws at most one scroll bar per axis, so naming the window and
-/// the axis names the bar. Two crates need this vocabulary: the compositor
-/// answers "which scroll bar is the pointer over" against the projection that
-/// placed the panes, and the renderer recognises the same bar while walking
-/// the glyphs. Neither can pass the other a pointer position instead — the
-/// glyph rects are in the destination presentation and a pointer position is
-/// on the root surface, and while a pane is in motion those are different
-/// pixels.
-#[derive(Debug, Clone, Copy, Eq, Hash, PartialEq)]
-pub struct ScrollBarIdentity {
-    window: DisplayWindowId,
-    /// Matches `FrameGlyph::ScrollBar::horizontal`; a window's two bars differ
-    /// in nothing else.
-    horizontal: bool,
-}
-
-impl ScrollBarIdentity {
-    /// Deliberately the whole surface: this is an identity, and the only thing
-    /// anyone does with it is compare it to another one. Accessors for the
-    /// window and the axis would be a second way to describe a bar, which is
-    /// how the two sides come to disagree.
-    #[must_use]
-    pub const fn new(window: DisplayWindowId, horizontal: bool) -> Self {
-        Self { window, horizontal }
-    }
 }
 
 /// A single glyph to render
@@ -165,10 +137,6 @@ pub enum FrameGlyph {
         ink_clip: Option<Rect>,
         /// Stable identity of the covered display slot.
         slot_id: DisplaySlotId,
-        /// Bidirectional resolved level for this displayed glyph.
-        ///
-        /// 0 is the default LTR level; odd values indicate RTL runs.
-        bidi_level: u8,
         /// Character to render (base character for single-codepoint glyphs)
         char: char,
         /// Composed text for multi-codepoint grapheme clusters (emoji ZWJ, combining marks).
@@ -189,10 +157,10 @@ pub enum FrameGlyph {
         /// Face ID for font lookup and all visual face attributes.
         ///
         /// Foreground/background colors, font weight/size, italic, and the
-        /// underline/strike-through/overline/overstrike decorations are NOT
+        /// underline/strike-through/overline decorations are NOT
         /// stored per glyph; they are resolved from the frame face table by
         /// this id at draw time via [`FrameGlyphBuffer::resolved_face`]. The
-        /// build path (`set_face`/`set_face_with_font`) populates
+        /// build path (`set_face_with_font`) populates
         /// `FrameGlyphBuffer::faces` for every emitted `face_id`, so the
         /// lookup is always valid.
         face_id: FaceId,
@@ -219,10 +187,6 @@ pub enum FrameGlyph {
         clip_rect: Option<Rect>,
         /// Stable identity of the covered display slot.
         slot_id: DisplaySlotId,
-        /// Bidirectional resolved level for this displayed slot.
-        ///
-        /// 0 is the default LTR level; odd values indicate RTL runs.
-        bidi_level: u8,
         x: f32,
         y: f32,
         width: f32,
@@ -231,7 +195,7 @@ pub enum FrameGlyph {
         face_id: FaceId,
         /// Vertical sides of this glyph's box run that GNU layout owns.
         box_vertical_edges: BoxVerticalEdges,
-        /// The reply tree connector a `(tree ...)' display draws in it.
+        /// The reply tree connector a `(tree ...)` display draws in it.
         #[serde(default)]
         tree: Option<Box<super::TreeConnector>>,
         /// The rule a `(space ... :rule STYLE)` draws along its middle.
@@ -273,6 +237,8 @@ pub enum FrameGlyph {
         clip_rect: Option<Rect>,
         slot_id: Option<DisplaySlotId>,
         surface_id: SurfaceId,
+        /// How the texture fits the glyph (`:fit`, `:aspect`, `:filter`).
+        presentation: crate::surface_fit::SurfacePresentation,
         x: f32,
         y: f32,
         width: f32,
@@ -321,40 +287,15 @@ pub enum FrameGlyph {
         color: Color,
     },
 
-    /// Scroll bar (GPU-rendered)
-    ScrollBar {
-        /// Window identifier this scroll bar belongs to.
-        window_id: DisplayWindowId,
-        /// Layout row role for ordering.
-        row_role: GlyphRowRole,
-        /// Authoritative clip rect in frame coordinates.
-        clip_rect: Option<Rect>,
-        /// True for horizontal, false for vertical
-        horizontal: bool,
-        /// Frame-absolute position and dimensions of the scroll bar track
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        /// GNU-compatible scroll-bar semantic position.
-        position: i64,
-        /// GNU-compatible visible portion size.
-        portion: i64,
-        /// GNU-compatible whole buffer/content size.
-        whole: i64,
-        /// Thumb start position (pixels from track start)
-        thumb_start: f32,
-        /// Thumb size (pixels)
-        thumb_size: f32,
-        /// Track background color
-        track_color: Color,
-        /// Thumb color
-        thumb_color: Color,
-    },
 }
+
+// A frame holds thousands of glyphs, each paying for the largest kind:
+// what one grows to is a decision, not an accident.
+const _: () = assert!(std::mem::size_of::<FrameGlyph>() <= 128);
 
 impl FrameGlyph {
     /// Slot identity for displayed content that occupies a character cell.
+    #[must_use]
     pub fn slot_id(&self) -> Option<DisplaySlotId> {
         match self {
             FrameGlyph::Char { slot_id, .. } | FrameGlyph::Stretch { slot_id, .. } => {
@@ -366,27 +307,8 @@ impl FrameGlyph {
         }
     }
 
-    /// Mutable counterpart to [`Self::slot_id`].
-    pub fn slot_id_mut(&mut self) -> Option<&mut DisplaySlotId> {
-        match self {
-            FrameGlyph::Char { slot_id, .. } | FrameGlyph::Stretch { slot_id, .. } => Some(slot_id),
-            FrameGlyph::Image { slot_id, .. }
-            | FrameGlyph::Surface { slot_id, .. } => slot_id.as_mut(),
-            _ => None,
-        }
-    }
-
-    /// Bidirectional resolved level for displayed character/stretch slots.
-    pub fn bidi_level(&self) -> Option<u8> {
-        match self {
-            FrameGlyph::Char { bidi_level, .. } | FrameGlyph::Stretch { bidi_level, .. } => {
-                Some(*bidi_level)
-            }
-            _ => None,
-        }
-    }
-
     /// Vertical box-edge ownership for face-bearing character cells.
+    #[must_use]
     pub fn box_vertical_edges(&self) -> Option<BoxVerticalEdges> {
         match self {
             FrameGlyph::Char {
@@ -408,6 +330,7 @@ impl FrameGlyph {
     /// Pixel rect `(x, y, width, height)` of the cell this glyph occupies.
     /// Returns `None` for glyph kinds that occupy no cell (backgrounds,
     /// borders, scroll bars).
+    #[must_use]
     pub fn cell_rect(&self) -> Option<(f32, f32, f32, f32)> {
         match self {
             FrameGlyph::Char {
@@ -439,6 +362,7 @@ impl FrameGlyph {
     }
 
     /// Frame-absolute rectangle used for GNU face box painting.
+    #[must_use]
     pub fn box_rect(&self) -> Option<Rect> {
         match self {
             FrameGlyph::Image { box_rect, .. } => Some(*box_rect),
@@ -451,30 +375,14 @@ impl FrameGlyph {
     /// Whether box rendering also owns this glyph's face-background fill.
     /// Character and stretch backgrounds have dedicated passes; an image
     /// texture covers only its margin-inset content rectangle.
+    #[must_use]
     pub fn box_requires_background_fill(&self) -> bool {
         matches!(self, FrameGlyph::Image { .. })
     }
 
-    /// This glyph's identity as a scroll bar, if it is one.
-    ///
-    /// The producer and the drawing adapter both need to name "that scroll
-    /// bar" without sharing a pointer position: the compositor resolves which
-    /// one a pointer is over, and the renderer has to recognise the same bar
-    /// while walking the glyphs. Deriving both from this one accessor is what
-    /// keeps them from disagreeing about what identity means.
-    pub fn scroll_bar_identity(&self) -> Option<ScrollBarIdentity> {
-        match self {
-            FrameGlyph::ScrollBar {
-                window_id,
-                horizontal,
-                ..
-            } => Some(ScrollBarIdentity::new(*window_id, *horizontal)),
-            _ => None,
-        }
-    }
-
     /// Owning window id for any window-attached glyph. `None` for the
     /// frame-level background and detached terminal glyphs.
+    #[must_use]
     pub fn window_id(&self) -> Option<DisplayWindowId> {
         match self {
             FrameGlyph::Char { window_id, .. }
@@ -482,28 +390,13 @@ impl FrameGlyph {
             | FrameGlyph::Image { window_id, .. }
             | FrameGlyph::Surface { window_id, .. }
             | FrameGlyph::FringeBitmap { window_id, .. }
-            | FrameGlyph::Border { window_id, .. }
-            | FrameGlyph::ScrollBar { window_id, .. } => Some(*window_id),
-            FrameGlyph::Background { .. } => None,
-        }
-    }
-
-    /// Mutable counterpart to [`Self::window_id`], for relabelling a
-    /// window (a pane picture names the master's window, not its owner's).
-    pub fn window_id_mut(&mut self) -> Option<&mut DisplayWindowId> {
-        match self {
-            FrameGlyph::Char { window_id, .. }
-            | FrameGlyph::Stretch { window_id, .. }
-            | FrameGlyph::Image { window_id, .. }
-            | FrameGlyph::Surface { window_id, .. }
-            | FrameGlyph::FringeBitmap { window_id, .. }
-            | FrameGlyph::Border { window_id, .. }
-            | FrameGlyph::ScrollBar { window_id, .. } => Some(window_id),
+            | FrameGlyph::Border { window_id, .. } => Some(*window_id),
             FrameGlyph::Background { .. } => None,
         }
     }
 
     /// Layout row role used for z-ordering. `None` for the frame background.
+    #[must_use]
     pub fn row_role(&self) -> Option<GlyphRowRole> {
         match self {
             FrameGlyph::Char { row_role, .. }
@@ -511,13 +404,13 @@ impl FrameGlyph {
             | FrameGlyph::Image { row_role, .. }
             | FrameGlyph::Surface { row_role, .. }
             | FrameGlyph::FringeBitmap { row_role, .. }
-            | FrameGlyph::Border { row_role, .. }
-            | FrameGlyph::ScrollBar { row_role, .. } => Some(*row_role),
+            | FrameGlyph::Border { row_role, .. } => Some(*row_role),
             FrameGlyph::Background { .. } => None,
         }
     }
 
     /// Authoritative clip rect in frame coordinates, if the glyph carries one.
+    #[must_use]
     pub fn clip_rect(&self) -> Option<Rect> {
         match self {
             FrameGlyph::Char { clip_rect, .. }
@@ -525,8 +418,7 @@ impl FrameGlyph {
             | FrameGlyph::Image { clip_rect, .. }
             | FrameGlyph::Surface { clip_rect, .. }
             | FrameGlyph::FringeBitmap { clip_rect, .. }
-            | FrameGlyph::Border { clip_rect, .. }
-            | FrameGlyph::ScrollBar { clip_rect, .. } => *clip_rect,
+            | FrameGlyph::Border { clip_rect, .. } => *clip_rect,
             FrameGlyph::Background { .. } => None,
         }
     }
@@ -545,6 +437,7 @@ impl FrameGlyph {
     /// (which is only the cursor-cell kinds) this covers every drawn kind,
     /// including borders, scroll bars, and the frame background (whose `bounds`
     /// are its rect). Exhaustive on purpose: a new variant must declare its rect.
+    #[must_use]
     pub fn geometry(&self) -> Option<Rect> {
         match self {
             FrameGlyph::Char { x, y, width, height, .. }
@@ -552,7 +445,6 @@ impl FrameGlyph {
             | FrameGlyph::Image { x, y, width, height, .. }
             | FrameGlyph::Surface { x, y, width, height, .. }
             | FrameGlyph::Border { x, y, width, height, .. }
-            | FrameGlyph::ScrollBar { x, y, width, height, .. }
             | FrameGlyph::FringeBitmap { x, y, width, height, .. } => {
                 Some(Rect::new(*x, *y, *width, *height))
             }
@@ -561,6 +453,7 @@ impl FrameGlyph {
     }
 
     /// Face id for every inline face-bearing glyph.
+    #[must_use]
     pub fn face_id(&self) -> Option<FaceId> {
         match self {
             FrameGlyph::Char { face_id, .. }
@@ -576,22 +469,6 @@ impl FrameGlyph {
     pub fn image_id(&self) -> Option<ImageId> {
         match self {
             FrameGlyph::Image { image_id, .. } => Some(*image_id),
-            _ => None,
-        }
-    }
-
-    /// Mutable counterpart to [`Self::face_id`] for scene-layer identity
-    /// remapping.
-    ///
-    /// Keeping the exhaustive set of inline face-bearing variants beside the
-    /// protocol enum avoids renderer-owned layers each carrying a partial,
-    /// silently divergent copy of this knowledge.
-    pub fn face_id_mut(&mut self) -> Option<&mut FaceId> {
-        match self {
-            FrameGlyph::Char { face_id, .. }
-            | FrameGlyph::Stretch { face_id, .. }
-            | FrameGlyph::Image { face_id, .. }
-            | FrameGlyph::Surface { face_id, .. } => Some(face_id),
             _ => None,
         }
     }

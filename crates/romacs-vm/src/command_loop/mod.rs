@@ -22,6 +22,7 @@ use crate::prim::{Fault, ReadCall, land};
 use crate::{Value, Vm, threaded};
 
 pub(crate) mod stream;
+mod adjust;
 mod dispatch;
 mod idle;
 mod keyremap;
@@ -33,7 +34,7 @@ mod turn;
 mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
-pub(crate) use idle::idle_round;
+pub(crate) use idle::{idle_round, process_idle};
 pub(crate) use dispatch::native as native_command;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;
@@ -44,11 +45,11 @@ use stream::Act;
 
 impl Vm {
     /// The in-flight command variables parked with its keys.
-    pub(crate) fn turn_command_variables(&mut self) -> [Value; 9] {
+    pub(crate) fn turn_command_variables(&mut self) -> CommandVariables {
         TURN_COMMAND_VARIABLES.map(|name| get(self, name))
     }
 
-    pub(crate) fn restore_turn_command_variables(&mut self, values: [Value; 9]) -> crate::Result<()> {
+    pub(crate) fn restore_turn_command_variables(&mut self, values: CommandVariables) -> crate::Result<()> {
         for (name, value) in TURN_COMMAND_VARIABLES.into_iter().zip(values) {
             put_raw(self, name, value)?;
         }
@@ -214,9 +215,12 @@ fn var(vm: &mut Vm, name: impl Named) -> Value {
     }
 }
 
+pub(crate) type CommandVariables = [Value; TURN_COMMAND_VARIABLES.len()];
+// Minibuffer depth belongs to the open prompt, visible even to its peers.
 const TURN_COMMAND_VARIABLES: [Known; 9] = [Known::DeactivateMark, Known::ThisCommandKeysShiftTranslated,
-    Known::RomacsCommandLoopLevel, Known::RomacsMinibufLevel, Known::ThisCommand,
-    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg, Known::LastCommandEvent];
+    Known::RomacsCommandLoopLevel, Known::ThisCommand,
+    Known::RealThisCommand, Known::ThisOriginalCommand, Known::CurrentPrefixArg, Known::LastCommandEvent,
+    Known::DisablePointAdjustment];
 
 /// The input-stream cell the variable at SLOT is, when its redirect is that
 /// cell's: not while a world build tracks it, nor before its first access

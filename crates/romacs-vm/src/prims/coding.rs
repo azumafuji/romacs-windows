@@ -1,10 +1,7 @@
 //! Registry calls that may realize coding-system-define-form are T2 calls.
-//! The evaluator only runs at Step::Call, never inside a Leaf.
-use super::*;
+//! The evaluator only runs at `Step::Call`, never inside a Leaf.
+use super::{Fault, Kind, Leaf, Next, Step, Value, leaf};
 
-fn list(cx: &mut Leaf<'_>, items: &[Value]) -> Value {
-    cx.coding_list(items)
-}
 pub(super) fn realize(cx: &mut Leaf<'_>, name: Value, saved: Vec<Value>, then: crate::prim::Then) -> Next {
     let form = cx.coding_define_form(name, true)?;
     if form == Value::NIL {
@@ -13,13 +10,13 @@ pub(super) fn realize(cx: &mut Leaf<'_>, name: Value, saved: Vec<Value>, then: c
     // GNU safe_eval calls (eval FORM t), binds inhibit-redisplay and catches
     // every signaled condition (including quit), but not a nonlocal throw.
     let condition_case = cx.intern("condition-case");
-    let handler = list(cx, &[Value::TRUE, Value::NIL]);
-    let protected = list(cx, &[condition_case, Value::NIL, form, handler]);
+    let handler = cx.list(&[Value::TRUE, Value::NIL]);
+    let protected = cx.list(&[condition_case, Value::NIL, form, handler]);
     let inhibit = cx.intern("inhibit-redisplay");
-    let binding = list(cx, &[inhibit, Value::TRUE]);
-    let bindings = list(cx, &[binding]);
+    let binding = cx.list(&[inhibit, Value::TRUE]);
+    let bindings = cx.list(&[binding]);
     let let_symbol = cx.intern("let");
-    let protected = list(cx, &[let_symbol, bindings, protected]);
+    let protected = cx.list(&[let_symbol, bindings, protected]);
     Ok(Step::Call {
         f: cx.intern("eval"),
         args: vec![protected, Value::TRUE],
@@ -29,7 +26,7 @@ pub(super) fn realize(cx: &mut Leaf<'_>, name: Value, saved: Vec<Value>, then: c
 }
 fn operation(cx: &mut Leaf<'_>, code: i64, args: &[Value]) -> Next {
     cx.coding_init()?;
-    let mut saved = vec![Value::integer(code).unwrap()];
+    let mut saved = vec![Value::expect_fixnum(code)];
     saved.extend_from_slice(args);
     let mut name = args[0];
     if (0..=2).contains(&code) && name == Value::NIL {
@@ -59,63 +56,62 @@ fn resumed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 defsubr! { name = "coding-system-p", gnu = "coding.c:8594", effect = Global,
 fn coding_system_p(cx, object: Value) { cx.coding_p(object) }}
 defsubr! { name = "check-coding-system", gnu = "coding.c:8647", effect = Global,
-fn check_coding_system(cx, coding: Value) -> Step { operation(cx,4,&[coding]) }}
+fn check_coding_system(cx, coding: Value) -> Next { operation(cx,4,&[coding]) }}
 defsubr! { name = "coding-system-base", gnu = "coding.c:11614", effect = Global,
-fn coding_system_base(cx, coding: Value) -> Step { operation(cx,0,&[coding]) }}
+fn coding_system_base(cx, coding: Value) -> Next { operation(cx,0,&[coding]) }}
 defsubr! { name = "coding-system-plist", gnu = "coding.c:11629", effect = Global,
-fn coding_system_plist(cx, coding: Value) -> Step { operation(cx,1,&[coding]) }}
+fn coding_system_plist(cx, coding: Value) -> Next { operation(cx,1,&[coding]) }}
 defsubr! { name = "coding-system-aliases", gnu = "coding.c:11644", effect = Global,
-fn coding_system_aliases(cx, coding: Value) -> Step { operation(cx,2,&[coding]) }}
+fn coding_system_aliases(cx, coding: Value) -> Next { operation(cx,2,&[coding]) }}
 defsubr! { name = "coding-system-eol-type", gnu = "coding.c:11657", effect = Global,
 fn coding_system_eol_type(cx, coding: Value) { cx.coding_access(coding,3) }}
 defsubr! { name = "coding-system-put", gnu = "coding.c:11505", effect = Global,
-fn coding_system_put(cx, coding: Value, property: Value, value: Value) -> Step { operation(cx,6,&[coding,property,value]) }}
+fn coding_system_put(cx, coding: Value, property: Value, value: Value) -> Next { operation(cx,6,&[coding,property,value]) }}
 defsubr! { name = "define-coding-system-alias", gnu = "coding.c:11575", effect = Global,
-fn define_coding_system_alias(cx, alias: Value, coding: Value) -> Step {
+fn define_coding_system_alias(cx, alias: Value, coding: Value) -> Next {
     // GNU validates ALIAS before forcing the target.
     if cx.kind(alias)!=Kind::Symbol { return Err(Fault::Wrong("symbolp",alias)); }
     operation(cx,5,&[alias,coding])
 }}
 defsubr! { name = "define-coding-system-internal", gnu = "coding.c:10981", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn define_coding_system_internal(cx, name: Value, mnemonic: Value, coding_type: Value,
     charset_list: Value, ascii_compatible: Value, decode_translation: Value,
     encode_translation: Value, post_read: Value, pre_write: Value, default_char: Value,
-    for_unibyte: Value, plist: Value, eol_type: Value; rest extra) -> Step {
+    for_unibyte: Value, plist: Value, eol_type: Value; rest extra) -> Next {
     let mut args = vec![name, mnemonic, coding_type, charset_list, ascii_compatible,
         decode_translation, encode_translation, post_read, pre_write, default_char,
         for_unibyte, plist, eol_type];
     args.extend_from_slice(extra);
-    define_next(cx, args, 0)
+    define_next(cx, &args, 0)
 }}
-fn define_next(cx: &mut Leaf<'_>, args: Vec<Value>, next: usize) -> Next {
+fn define_next(cx: &mut Leaf<'_>, args: &[Value], next: usize) -> Next {
     // BOM pairs are the only definition fields that can force lazy codings.
     // Validate the ordinary fields in the leaf in GNU order. For an actual
     // pair, realize only missing members without consulting mutable function cells.
-    if args.len() >= 14 && (args[2] == cx.intern("utf-8") || args[2] == cx.intern("utf-16")) {
-        if let Some((a, b)) = cx.pair(args[13]) {
-            if next == 0 {
-                cx.coding_validate_prefix(&args)?;
+    if args.len() >= 14 && (args[2] == cx.intern("utf-8") || args[2] == cx.intern("utf-16")) && let Some((a, b)) = cx.pair(args[13]) {
+        if next == 0 {
+            cx.coding_validate_prefix(args)?;
+        }
+        for index in next..2 {
+            let name = if index == 0 { a } else { b };
+            if cx.coding_spec(name)? != Value::NIL {
+                continue;
             }
-            for index in next..2 {
-                let name = if index == 0 { a } else { b };
-                if cx.coding_spec(name)? != Value::NIL {
-                    continue;
-                }
-                if name == Value::NIL {
-                    return Err(Fault::Wrong("coding-system-p", name));
-                }
-                let mut saved = vec![Value::integer((index + 1) as i64).unwrap(), name];
-                saved.extend_from_slice(&args);
-                return realize(cx, name, saved, defined_bom);
+            if name == Value::NIL {
+                return Err(Fault::Wrong("coding-system-p", name));
             }
+            let mut saved = vec![Value::expect_fixnum(index + 1), name];
+            saved.extend_from_slice(args);
+            return realize(cx, name, saved, defined_bom);
         }
     }
-    cx.coding_define(&args).map(Step::Done)
+    cx.coding_define(args).map(Step::Done)
 }
 fn defined_bom(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let next = saved[0].integer_value().unwrap() as usize;
+    let next = saved[0].saved_index();
     cx.coding_check(saved[1])?;
-    define_next(cx, saved[2..].to_vec(), next)
+    define_next(cx, &saved[2..], next)
 }
 
 #[cfg(test)]
@@ -162,6 +158,30 @@ mod tests {
     }
 
     #[test]
+    fn ccl_definition_accepts_registered_names_but_requires_resolved_vectors() {
+        check(
+            "(progn
+               (defun probe-ccl (decoder encoder)
+                 (condition-case e
+                     (progn (define-coding-system-internal 'probe-ccl 84 'ccl nil t nil nil nil
+                                     nil 0 nil nil 'unix decoder encoder nil)
+                            (coding-system-p 'probe-ccl))
+                   (error e)))
+               (list (ccl-program-p 'probe-program)
+                     (probe-ccl 'probe-program [1 3 unavailable])
+                     (register-ccl-program 'probe-program [1 3 unavailable])
+                     (ccl-program-p 'probe-program)
+                     (probe-ccl 'probe-program [1 3 unavailable])
+                     (probe-ccl 'probe-program [0 3 0])
+                     (progn (put 'unavailable 'translation-table-id 7)
+                            (probe-ccl 'probe-program [1 3 unavailable]))
+                     (probe-ccl [0 3 (unavailable . translation-table-id)] 'probe-program)
+                     (ccl-program-p [0 4 0])))",
+            "(nil (wrong-type-argument cclp probe-program) 0 t (wrong-type-argument cclp [1 3 unavailable]) t t t nil)",
+        );
+    }
+
+    #[test]
     fn bom_existing_members_are_not_realized_or_dispatched() {
         check(
             "(progn
@@ -193,7 +213,7 @@ mod tests {
 
 fn convert_string(cx: &mut Leaf<'_>, encode: bool, string: Value, coding: Value, nocopy: Value, buffer: Value) -> Next {
     cx.string_view(string)?;
-    let saved = vec![if encode { Value::TRUE } else { Value::NIL }, string, coding, nocopy, buffer];
+    let saved = vec![Value::from_bool(encode), string, coding, nocopy, buffer];
     if coding != Value::NIL && cx.kind(coding) == Kind::Symbol && cx.coding_spec(coding)? == Value::NIL {
         return realize(cx, coding, saved, converted_string);
     }
@@ -208,28 +228,26 @@ fn converted_string(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         return Ok(Step::Done(result));
     }
     // code_convert_string into BUFFER: the text at its point; the length.
-    Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![buffer, result], then: done, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![buffer, result], then: super::RETURNED, saved: vec![] })
 }
-
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 defsubr! { name = "detect-coding-string", gnu = "coding.c:9040", effect = Reads,
 fn detect_coding_string(cx, string: Value; optional highest: Value) { cx.coding_detect_string(string, highest) }}
 
 defsubr! { name = "encode-coding-string", gnu = "coding.c:10509", effect = Global,
-fn encode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Step {
+fn encode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Next {
     convert_string(cx, true, string, coding, nocopy, buffer)
 }}
 
 defsubr! { name = "decode-coding-string", gnu = "coding.c:10487", effect = Global,
-fn decode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Step {
+fn decode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Next {
     convert_string(cx, false, string, coding, nocopy, buffer)
 }}
 
 // Registers of a region conversion between its steps:
 //   [ENCODE, START, END, CODING, DESTINATION]
 fn convert_region(cx: &mut Leaf<'_>, encode: bool, start: Value, end: Value, coding: Value, destination: Value) -> Next {
-    let saved = vec![if encode { Value::TRUE } else { Value::NIL }, start, end, coding, destination];
+    let saved = vec![Value::from_bool(encode), start, end, coding, destination];
     if coding != Value::NIL && cx.kind(coding) == Kind::Symbol && cx.coding_spec(coding)? == Value::NIL {
         return realize(cx, coding, saved, converted_region);
     }
@@ -262,7 +280,7 @@ fn converted_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let result = cx.quittable(|cx| cx.coding_convert_string(text, coding, Value::TRUE, Value::NIL, encode))?;
     if destination == Value::TRUE { return Ok(Step::Done(result)); }
     if !own {
-        return Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![destination, result], then: done, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("romacs--coding-insert"), args: vec![destination, result], then: super::RETURNED, saved: vec![] });
     }
     let length = i64::try_from(cx.string_chars(result).expect("converted text")).expect("string length");
     if from == to && length == 0 { return Ok(Step::Done(Value::integer(0).expect("fixnum"))); }
@@ -288,12 +306,12 @@ fn replaced_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "decode-coding-region", gnu = "coding.c:9501", effect = Global,
-fn decode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Step {
+fn decode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Next {
     convert_region(cx, false, start, end, coding, destination)
 }}
 
 defsubr! { name = "encode-coding-region", gnu = "coding.c:9533", effect = Global,
-fn encode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Step {
+fn encode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Next {
     convert_region(cx, true, start, end, coding, destination)
 }}
 
@@ -303,7 +321,7 @@ fn set_safe_terminal_coding_system_internal(cx, coding: Value) {
     // whatever later encodes for a terminal (safe_terminal_coding).
     if cx.kind(coding) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", coding)); }
     let coding = cx.coding_check(coding)?;
-    let slot = cx.intern("#:vm2-safe-terminal-coding");
+    let slot = cx.vm_mut().own_symbol("#:vm2-safe-terminal-coding");
     cx.store_variable(slot, coding)?;
     Ok(Value::NIL)
 }}
@@ -323,7 +341,7 @@ fn set_terminal_coding_system_internal(cx, coding: Value; optional terminal: Val
     if cx.kind(coding) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", coding)); }
     // setup_coding_system treats nil as undecided.
     let coding = if cx.coding_check(coding)? == Value::NIL { cx.intern("undecided") } else { coding };
-    cx.windows().set_terminal_coding(terminal, false, coding)?;
+    cx.windows().set_terminal_coding(terminal, false, coding);
     Ok(Value::NIL)
 }}
 
@@ -339,7 +357,7 @@ fn set_keyboard_coding_system_internal(cx, coding: Value; optional terminal: Val
     let (terminal, _, _) = cx.windows().terminal_codings(terminal)?;
     if cx.kind(coding) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", coding)); }
     let coding = if coding == Value::NIL { cx.intern("no-conversion") } else { cx.coding_check(coding)?; coding };
-    cx.windows().set_terminal_coding(terminal, true, coding)?;
+    cx.windows().set_terminal_coding(terminal, true, coding);
     Ok(Value::NIL)
 }}
 
@@ -358,12 +376,12 @@ fn find_coding_systems_region_internal(cx, start: Value, end: Value; optional ex
 // Ffind_operation_coding_system: the coding pair the alist for OPERATION
 // gives its target, calling a function entry with the whole argument list.
 defsubr! { name = "find-operation-coding-system", gnu = "coding.c:10763", effect = Global,
-fn find_operation_coding_system(cx, operation: Value; rest arguments) -> Step {
+fn find_operation_coding_system(cx, operation: Value; rest arguments) -> Next {
     let args: Vec<Value> = std::iter::once(operation).chain(arguments.iter().copied()).collect();
     match cx.find_operation_coding(&args)? {
         Ok(value) => Ok(Step::Done(value)),
         Err(function) => {
-            let list = cx.coding_list(&args);
+            let list = cx.list(&args);
             Ok(Step::Call { f: function, args: vec![list], then: operation_coding_found, saved: vec![] })
         }
     }

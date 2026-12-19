@@ -10,7 +10,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     /// The lisp/vm Lisp halves of prims/{keyboard,insdel,message,treesit,autosave,filename}.rs.
-    const LAZY_HALVES: [&str; 7] = ["keyboard.el", "minibuf.el", "insdel.el", "message.el", "treesit.el", "auto-save.el", "dired.el"];
+    const LAZY_HALVES: [&str; 8] = ["keyboard.el", "surface-events.el", "minibuf.el", "insdel.el", "message.el", "treesit.el", "auto-save.el", "dired.el"];
 
     fn root() -> PathBuf { PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")) }
 

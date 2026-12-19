@@ -2,24 +2,23 @@
 //! the screen.
 //!
 //! Owns: the entry point the frame coordinator calls, the pre-present pacing
-//! notification, the `queue().present` itself, the debug surface readbacks,
-//! and the child-frame lifecycle tracing around the present.
+//! notification, the `queue().present` itself, and the child-frame
+//! lifecycle tracing around the present.
 //!
 //! Must not: draw. Everything here runs after the draw order has either
 //! produced a [`RenderedFrameSurface`] or given up with a typed failure.
 
-use super::{RenderApp, RenderedFrameSurface};
+use super::{GuiFrameWindowState, RenderApp, RenderedFrameSurface};
+use crate::presentation_feedback::PresentationObserver;
+use romacs_display_protocol::PresentationId;
+use romacs_display_protocol::frame_time::{EventTime, observe_platform_now};
+use romacs_display_protocol::present_trace::{self, Span, Stage};
 use crate::render_thread::frame_sched::SubmissionResult;
-use crate::render_thread::{frame_cost, frame_stats, surface_readback};
+use crate::render_thread::{frame_cost, frame_stats};
 
 impl RenderApp {
     /// Render and present one top-level frame window, preserving the precise
     /// outcome for the frame coordinator.
-    ///
-    /// `compositor_only_hint` is set when the frame coordinator's plan is
-    /// compositor-only; it enables the retained-static fast path (blit the
-    /// retained scene, sample dynamic cursor/post state) when the scene is
-    /// eligible, skipping the glyph pipeline.
     pub(in crate::render_thread) fn render_frame_window_hinted(
         &mut self,
         emacs_frame_id: u64,
@@ -30,30 +29,17 @@ impl RenderApp {
         }
         self.prepare_frame_state_for_render();
         self.refresh_frame_opacity();
-        use crate::render_thread::frame_sched::RenderWork;
-        let compositor_only_hint = matches!(plan.work, RenderWork::CompositeOnly { .. });
         let class = plan.work.class();
         let presentation = self
             .frame_windows
             .get(emacs_frame_id)
             .and_then(|w| w.render.compositor.current_frame.as_ref())
-            .map(|f| f.presentation_id)
-            .unwrap_or_else(|| romacs_display_protocol::PresentationId::new(0));
-        let reasons = if romacs_display_protocol::present_trace::enabled() {
-            format!("{:?}", plan.reasons)
-        } else {
-            String::new()
-        };
-        let _draw = romacs_display_protocol::present_trace::enabled().then(|| {
-            romacs_display_protocol::present_trace::DrawScope::begin(
-                emacs_frame_id,
-                presentation,
-                class,
-                reasons,
-            )
+            .map_or_else(|| PresentationId::new(0), |f| f.presentation_id);
+        let _draw = present_trace::enabled().then(|| {
+            present_trace::DrawScope::begin(emacs_frame_id, presentation, class, format!("{:?}", plan.reasons))
         });
         let result = romacs_display_protocol::meter::spent(frame_cost::FRAME, || {
-            self.render_frame_window_impl(emacs_frame_id, compositor_only_hint)
+            self.render_frame_window_impl(emacs_frame_id)
         });
         frame_cost::say(presentation.get(), class, result);
         result
@@ -66,7 +52,7 @@ impl RenderApp {
     /// Missing atlas is missing evidence, never zero. Once per presentation:
     /// a frame the render thread draws again on its own (effects, video)
     /// renders nothing new.
-    fn report_rendered(&mut self, frame: u64, presentation: u64, presented: romacs_display_protocol::frame_time::EventTime) {
+    fn report_rendered(&mut self, frame: u64, presentation: u64, presented: EventTime) {
         if let Some(window) = self.frame_windows.get_mut(frame)
             && window.render.reported_presentation < presentation
             && let Some(atlas) = window.render.compositor.glyph_atlas.as_ref()
@@ -78,12 +64,7 @@ impl RenderApp {
         }
     }
 
-    fn render_frame_window_impl(
-        &mut self,
-        emacs_frame_id: u64,
-        compositor_only_hint: bool,
-    ) -> SubmissionResult {
-        let is_primary_frame = self.frame_windows.is_primary_frame_id(emacs_frame_id);
+    fn render_frame_window_impl(&mut self, emacs_frame_id: u64) -> SubmissionResult {
         // Dirty models were drawn above; this is what their textures show
         // while this frame composites them.
         let model_picture = self.model_picture();
@@ -93,168 +74,81 @@ impl RenderApp {
         let Some(window_state) = self.frame_windows.get_mut(emacs_frame_id) else {
             return SubmissionResult::Timeout;
         };
-        if let Some((width, height)) = window_state.synchronize_window_chrome() {
-            let (width, height) = crate::render_thread::state::emacs_pixels_from_window_size(
-                width,
-                height,
-                window_state.scale_factor(),
-            );
-            self.comms
-                .send_input(crate::thread_comm::InputEvent::WindowResize {
-                    emacs_frame_id,
-                    width,
-                    height,
-                    scale_factor: window_state.scale_factor(),
-                });
-        }
         // The drawn set describes this window's composite only.
         let _ = renderer.take_drawn_surfaces();
 
         // Every pass of this frame, root and non-root, records into one
-        // queue submission, made before the readbacks and the present below.
+        // queue submission, made before the present below.
         renderer.begin_frame_submission();
-        let rendered = super::render_frame_window_contents_to_surface(
+        let draw = super::render_frame_window_contents_to_surface(
             renderer,
             window_state,
-            &self.child_frame_style,
-            compositor_only_hint,
-            &self.render_policy,
             &mut self.device_lost,
             &model_picture,
         );
         renderer.finish_frame_submission();
-        let RenderedFrameSurface {
-            output,
-            frame,
-            models,
-        } = match rendered {
-            Ok(rendered) => {
-                romacs_display_protocol::present_trace::record(
-                    romacs_display_protocol::present_trace::Stage::Submit,
-                    emacs_frame_id,
-                    rendered.frame.presentation_id,
-                );
-                rendered
-            }
+        let RenderedFrameSurface { output, frame, models } = match draw {
+            Ok(surface) => surface,
             Err(failure) => {
                 let result = failure.submission_result();
                 if result == SubmissionResult::Occluded {
-                    // Not showing: it leaves every model's showing set.
                     self.note_models_window_gone(emacs_frame_id);
                 }
                 return result;
             }
         };
-        if is_primary_frame {
-            let (w, h) = self
-                .frame_windows
-                .get(emacs_frame_id)
-                .map(|ws| ws.native_size())
-                .unwrap_or((0, 0));
-            surface_readback::maybe_log_first_frame_surface_readback(
-                &mut self.debug_first_frame_readback_pending,
-                &output.texture,
-                renderer,
-                &frame,
-                w,
-                h,
-            );
-            surface_readback::maybe_log_debug_surface_readback(
-                &mut self.debug_surface_readback_frames_remaining,
-                &output.texture,
-                renderer,
-                &frame,
-                w,
-                h,
-            );
-        }
-        let (child_frame_ids, removed_child_frame_ids) = self
-            .frame_windows
-            .get_mut(emacs_frame_id)
-            .map(|window_state| {
-                let child_frame_ids = window_state
-                    .render
-                    .compositor
-                    .child_frames
-                    .sorted_for_rendering()
-                    .to_vec();
-                let removed_child_frame_ids = std::mem::take(
-                    &mut window_state
-                        .render
-                        .compositor
-                        .pending_child_frame_removals_to_present,
-                );
-                (child_frame_ids, removed_child_frame_ids)
-            })
-            .unwrap_or_default();
-        if !child_frame_ids.is_empty() || !removed_child_frame_ids.is_empty() {
-            tracing::debug!(
-                parent_frame_id = emacs_frame_id,
-                child_frame_ids = ?child_frame_ids,
-                removed_child_frame_ids = ?removed_child_frame_ids,
-                "child_frame_lifecycle: present_begin"
-            );
-        }
-        // Let winit arm platform pacing (the Wayland surface frame
-        // callback) for the upcoming present; a no-op elsewhere.
-        if let Some(window_state) = self.frame_windows.get(emacs_frame_id)
-            && let Some(window) = window_state.window()
-        {
-            let (width, height) = window_state.content_size();
-            let logical_size = crate::render_thread::state::emacs_pixels_from_window_size(
-                width,
-                height,
-                window_state.scale_factor(),
-            );
-            self.presentation_observer.before_present(
-                window.as_ref(),
-                emacs_frame_id,
-                frame.presentation_id,
-                logical_size,
-                window_state.scale_factor(),
-            );
-            window.pre_present_notify();
-        }
-        romacs_renderer_wgpu::diagnostics::gpu_done_after_submitted_work(
-            renderer.queue(),
-            emacs_frame_id,
-            frame.presentation_id,
+        let id = frame.presentation_id;
+        present_trace::record(Stage::Submit, emacs_frame_id, id);
+        let children = &mut window_state.render.compositor;
+        let removed = std::mem::take(&mut children.pending_child_frame_removals_to_present);
+        let shown = children.child_frames.sorted_for_rendering().to_vec();
+        trace_children(emacs_frame_id, &shown, &removed, "present_begin");
+        let at = present(
+            &mut self.presentation_observer, window_state, renderer.queue(), output, emacs_frame_id, id,
         );
-        {
-            use romacs_display_protocol::present_trace::{Span, Stage};
-            let _present = Span::new(
-                Stage::PresentCallStart,
-                Stage::PresentCallEnd,
-                emacs_frame_id,
-                Some(frame.presentation_id),
-            );
-            romacs_display_protocol::meter::spent(frame_cost::PRESENT, || {
-                renderer.queue().present(output);
-            });
+        self.report_rendered(emacs_frame_id, id.get(), at);
+        if present_trace::enabled() && let Some(window) = self.frame_windows.get_mut(emacs_frame_id) {
+            window.render.trace_last_drawn = Some(id);
         }
-        romacs_display_protocol::present_trace::record(
-            romacs_display_protocol::present_trace::Stage::Present,
-            emacs_frame_id,
-            frame.presentation_id,
-        );
-        let presented = romacs_display_protocol::frame_time::observe_platform_now();
-        self.report_rendered(emacs_frame_id, frame.presentation_id.get(), presented);
-        if romacs_display_protocol::present_trace::enabled()
-            && let Some(window_state) = self.frame_windows.get_mut(emacs_frame_id)
-        {
-            window_state.render.trace_last_drawn = Some(frame.presentation_id);
-        }
-        frame_stats::note_submission(presented);
+        frame_stats::note_submission(at);
         self.note_models_presented(emacs_frame_id, &models);
-
-        if !child_frame_ids.is_empty() || !removed_child_frame_ids.is_empty() {
-            tracing::debug!(
-                parent_frame_id = emacs_frame_id,
-                child_frame_ids = ?child_frame_ids,
-                removed_child_frame_ids = ?removed_child_frame_ids,
-                "child_frame_lifecycle: present_done"
-            );
-        }
+        trace_children(emacs_frame_id, &shown, &removed, "present_done");
         SubmissionResult::Submitted
     }
+}
+
+fn trace_children(frame: u64, shown: &[u64], removed: &[u64], stage: &str) {
+    if !shown.is_empty() || !removed.is_empty() {
+        tracing::debug!(
+            parent_frame_id = frame,
+            child_frame_ids = ?shown,
+            removed_child_frame_ids = ?removed,
+            "child_frame_lifecycle: {stage}"
+        );
+    }
+}
+
+/// Arm platform pacing before presenting, then sample the instant the queue returned.
+fn present(
+    observer: &mut PresentationObserver,
+    state: &GuiFrameWindowState,
+    queue: &wgpu::Queue,
+    output: wgpu::SurfaceTexture,
+    frame: u64,
+    id: PresentationId,
+) -> EventTime {
+    if let Some(window) = state.window() {
+        let (width, height) = state.content_size();
+        let scale = state.scale_factor();
+        let logical_size = crate::render_thread::state::emacs_pixels_from_window_size(width, height, scale);
+        observer.before_present(window.as_ref(), frame, id, logical_size, scale);
+        window.pre_present_notify();
+    }
+    romacs_renderer_wgpu::diagnostics::gpu_done_after_submitted_work(queue, frame, id);
+    {
+        let _present = Span::new(Stage::PresentCallStart, Stage::PresentCallEnd, frame, Some(id));
+        romacs_display_protocol::meter::spent(frame_cost::PRESENT, || queue.present(output));
+    }
+    present_trace::record(Stage::Present, frame, id);
+    observe_platform_now()
 }

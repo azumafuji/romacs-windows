@@ -18,7 +18,7 @@
 use serde::Serialize;
 
 use crate::capture::Capture;
-use crate::extract::{Grid, chars_alike, mode_of, read_grid_sized, styles_alike};
+use crate::extract::{CellRead, Grid, chars_alike, mode_of, read_area, styles_alike};
 use crate::glyphs::{FontModel, Style, alphabet};
 use crate::spec::{Expect, Rgb, Side, Spec};
 
@@ -71,10 +71,12 @@ pub struct Report {
 }
 
 impl Report {
+    #[must_use]
     pub fn passed(&self) -> bool {
         self.failures.is_empty()
     }
 
+    #[must_use]
     pub fn has(&self, kind: Kind) -> bool {
         self.failures.iter().any(|f| f.kind == kind)
     }
@@ -86,6 +88,10 @@ impl Report {
             col,
             detail,
         });
+    }
+
+    fn fail_cell(&mut self, cell: &CellRead, kind: Kind, detail: String) {
+        self.fail(kind, Some(cell.row), Some(cell.col), detail);
     }
 }
 
@@ -144,6 +150,9 @@ fn want(spec: &Spec, exp: &Expect, row: usize, col: usize) -> Result<Want, Strin
     })
 }
 
+/// # Errors
+/// Reports a missing declaration, a font error or unsupported attributes.
+/// Differences in the captured scene are recorded in the returned report.
 pub fn check(spec: &Spec, cap: &Capture) -> Result<Report, String> {
     let exp = spec
         .expect
@@ -169,14 +178,14 @@ pub fn check(spec: &Spec, cap: &Capture) -> Result<Report, String> {
     }
     let declared: Vec<char> = exp.rows.iter().flat_map(|r| r.text.chars()).collect();
     let model = FontModel::load(&spec.font, &alphabet(declared))?;
-    let (cw, lh) = (model.cell_w, model.line_h());
-    let fringe = spec.frame.fringe as i32;
-    let [ox, oy] = exp.origin;
-    let (w, h) = (cap.width as i32, cap.height as i32);
-    let cols = exp
-        .cols
-        .unwrap_or_else(|| ((w - fringe - ox) / cw).max(0) as usize);
-    let rows = ((h - oy) / lh).max(0) as usize;
+    let grid = read_area(
+        cap,
+        &model,
+        exp.origin,
+        spec.frame.fringe.cast_signed(),
+        exp.cols,
+    );
+    let rows = grid.rows;
     if exp.rows.len() > rows {
         report.fail(
             Kind::Text,
@@ -185,17 +194,9 @@ pub fn check(spec: &Spec, cap: &Capture) -> Result<Report, String> {
             format!("{} rows declared, {rows} fit in the frame", exp.rows.len()),
         );
     }
-    let grid = read_grid_sized(cap, &model, [ox, oy], rows, cols);
     report.rows_read = (0..rows).map(|r| grid.row_text(r)).collect();
     check_cells(spec, exp, &model, &grid, &mut report)?;
-    let area = Area {
-        origin: [ox, oy],
-        rows,
-        cols,
-        cw,
-        lh,
-    };
-    check_outside(spec, exp, cap, &area, &mut report);
+    check_outside(spec, exp, cap, &grid, &mut report);
     Ok(report)
 }
 
@@ -206,118 +207,98 @@ fn check_cells(
     grid: &Grid,
     report: &mut Report,
 ) -> Result<(), String> {
-    for r in 0..grid.rows {
-        for c in 0..grid.cols {
-            let want = want(spec, exp, r, c)?;
-            let cell = grid.cell(r, c);
-            let (row, col) = (Some(r), Some(c));
-            // Text.
-            let text_ok = chars_alike(model, cell.ch, want.ch);
-            if !text_ok {
-                let runner = cell
-                    .runner_up
-                    .map(|(ch, s)| format!(", runner-up {ch:?} {s:.3}"))
-                    .unwrap_or_default();
-                report.fail(
-                    Kind::Text,
-                    row,
-                    col,
-                    format!(
-                        "declared {:?}, read {:?} (score {:.3}{runner})",
-                        want.ch, cell.ch, cell.score
-                    ),
-                );
-            } else if cell.ch != want.ch {
-                report.pixel_equivalent.push(format!(
-                    "row {r} col {c}: declared {:?}, drawn alike {:?}",
-                    want.ch, cell.ch
-                ));
-            }
-            // Cursor and background: a cursor missing from its cell, or a
-            // cursor-coloured cell anywhere else, is a cursor failure.
-            if cell.bg.dist(want.bg) > TOL_BG {
-                let kind = if want.cursor || cell.bg.dist(spec.cursor_color) <= TOL_BG {
-                    Kind::Cursor
-                } else {
-                    Kind::Colour
-                };
-                report.fail(
-                    kind,
-                    row,
-                    col,
-                    format!("background {}, declared {}", cell.bg, want.bg),
-                );
-            }
-            // Underline is asserted on every cell, blank or not.
-            if cell.underline != want.underline {
-                report.fail(
-                    Kind::Style,
-                    row,
-                    col,
-                    format!("underline {}, declared {}", cell.underline, want.underline),
-                );
-            }
-            if want.ch == ' ' || cell.ch == ' ' || !text_ok {
-                continue;
-            }
-            // Foreground.
-            if let Some(fg) = cell.fg
-                && fg.dist(want.fg) > TOL_FG
-            {
-                report.fail(
-                    Kind::Colour,
-                    row,
-                    col,
-                    format!("foreground {fg} on {:?}, declared {}", cell.ch, want.fg),
-                );
-            }
-            // Weight and slant.
-            if let Some(style) = cell.style
-                && style != want.style
-            {
-                if styles_alike(model, want.ch, style, want.style) {
-                    report.pixel_equivalent.push(format!(
-                        "row {r} col {c}: {:?} is drawn alike in {style:?} and {:?}",
-                        want.ch, want.style
-                    ));
-                } else {
-                    report.fail(
-                        Kind::Style,
-                        row,
-                        col,
-                        format!("{:?} read {style:?}, declared {:?}", cell.ch, want.style),
-                    );
-                }
-            }
-            // Geometry.
-            if cell.dx.abs() > MAX_GLYPH_OFFSET || cell.dy.abs() > MAX_GLYPH_OFFSET {
-                report.fail(
-                    Kind::Geometry,
-                    row,
-                    col,
-                    format!("{:?} drawn at offset ({}, {})", cell.ch, cell.dx, cell.dy),
-                );
-            }
+    for cell in &grid.cells {
+        let want = want(spec, exp, cell.row, cell.col)?;
+        let text_ok = check_text(model, cell, &want, report);
+        if cell.bg.dist(want.bg) > TOL_BG {
+            let kind = if want.cursor || cell.bg.dist(spec.cursor_color) <= TOL_BG {
+                Kind::Cursor
+            } else {
+                Kind::Colour
+            };
+            report.fail_cell(cell, kind, format!("background {}, declared {}", cell.bg, want.bg));
+        }
+        // Underline is asserted on every cell, blank or not.
+        if cell.underline != want.underline {
+            report.fail_cell(
+                cell,
+                Kind::Style,
+                format!("underline {}, declared {}", cell.underline, want.underline),
+            );
+        }
+        if text_ok && want.ch != ' ' && cell.ch != ' ' {
+            check_glyph(model, cell, &want, report);
         }
     }
     Ok(())
 }
 
-struct Area {
-    origin: [i32; 2],
-    rows: usize,
-    cols: usize,
-    cw: i32,
-    lh: i32,
+fn check_text(model: &FontModel, cell: &CellRead, want: &Want, report: &mut Report) -> bool {
+    let alike = chars_alike(model, cell.ch, want.ch);
+    if !alike {
+        let runner = cell
+            .runner_up
+            .map(|(ch, s)| format!(", runner-up {ch:?} {s:.3}"))
+            .unwrap_or_default();
+        report.fail_cell(
+            cell,
+            Kind::Text,
+            format!(
+                "declared {:?}, read {:?} (score {:.3}{runner})",
+                want.ch, cell.ch, cell.score
+            ),
+        );
+    } else if cell.ch != want.ch {
+        report.pixel_equivalent.push(format!(
+            "row {} col {}: declared {:?}, drawn alike {:?}",
+            cell.row, cell.col, want.ch, cell.ch
+        ));
+    }
+    alike
+}
+
+fn check_glyph(model: &FontModel, cell: &CellRead, want: &Want, report: &mut Report) {
+    if let Some(fg) = cell.fg
+        && fg.dist(want.fg) > TOL_FG
+    {
+        report.fail_cell(
+            cell,
+            Kind::Colour,
+            format!("foreground {fg} on {:?}, declared {}", cell.ch, want.fg),
+        );
+    }
+    if let Some(style) = cell.style
+        && style != want.style
+    {
+        if styles_alike(model, want.ch, style, want.style) {
+            report.pixel_equivalent.push(format!(
+                "row {} col {}: {:?} is drawn alike in {style:?} and {:?}",
+                cell.row, cell.col, want.ch, want.style
+            ));
+        } else {
+            report.fail_cell(
+                cell,
+                Kind::Style,
+                format!("{:?} read {style:?}, declared {:?}", cell.ch, want.style),
+            );
+        }
+    }
+    if cell.dx.abs() > MAX_GLYPH_OFFSET || cell.dy.abs() > MAX_GLYPH_OFFSET {
+        report.fail_cell(
+            cell,
+            Kind::Geometry,
+            format!("{:?} drawn at offset ({}, {})", cell.ch, cell.dx, cell.dy),
+        );
+    }
 }
 
 /// Pixels outside the text grid: the fringes, and any remainder of the
 /// frame that whole cells do not cover.
-fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, a: &Area, report: &mut Report) {
-    let (w, h) = (cap.width as i32, cap.height as i32);
-    let fringe = spec.frame.fringe as i32;
-    let [ox, oy] = a.origin;
-    let (gx1, gy1) = (ox + a.cols as i32 * a.cw, oy + a.rows as i32 * a.lh);
+fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, grid: &Grid, report: &mut Report) {
+    let (w, h) = (cap.width.cast_signed(), cap.height.cast_signed());
+    let fringe = spec.frame.fringe.cast_signed();
+    let [ox, oy] = grid.origin;
+    let (gx1, gy1) = (grid.right(), grid.bottom());
     let in_fringe = |x: i32| fringe > 0 && (x < fringe || x >= w - fringe);
     let mut stray = 0usize;
     let mut first = None;
@@ -345,9 +326,14 @@ fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, a: &Area, report: &mu
             ),
         );
     }
-    if fringe == 0 {
-        return;
+    if fringe != 0 {
+        check_fringes(spec, exp, cap, grid, report);
     }
+}
+
+fn check_fringes(spec: &Spec, exp: &Expect, cap: &Capture, grid: &Grid, report: &mut Report) {
+    let (w, h) = (cap.width.cast_signed(), cap.height.cast_signed());
+    let fringe = spec.frame.fringe.cast_signed();
     let fbg = spec.frame.fringe_bg.unwrap_or(spec.frame.bg);
     let ffg = spec.frame.fringe_fg.unwrap_or(spec.frame.fg);
     for side in [Side::Left, Side::Right] {
@@ -372,12 +358,8 @@ fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, a: &Area, report: &mu
                 format!("{side:?} fringe background {bg}, declared {fbg}"),
             );
         }
-        for r in 0..=a.rows {
-            let (y0, y1) = if r < a.rows {
-                (oy + r as i32 * a.lh, oy + (r as i32 + 1) * a.lh)
-            } else {
-                (gy1, h)
-            };
+        for r in 0..=grid.rows {
+            let (y0, y1) = grid.band(r, h);
             let px = band(y0, y1);
             let ink = px.iter().filter(|p| p.dist(bg) > TOL_BG).count();
             let marked = exp

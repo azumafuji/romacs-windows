@@ -166,7 +166,7 @@ folder =folder:F= takes.
  "from": "Name <addr>", "to": "...", "cc": "...", "subject": "...",
  "tags": ["inbox", "unread"], "path": "/home/.../cur/...",
  "body": "text", "body_file": null,
- "encrypted": false, "signed": false,
+ "encrypted": false, "signed": false, "has_html": true,
  "attachments": [{"part": 2, "name": "a.pdf", "type": "application/pdf", "size": 1234}]}
 #+end_src
 
@@ -174,7 +174,8 @@ folder =folder:F= takes.
 256 KiB, =body= is null and =body_file= names a temporary file holding it.
 =encrypted= or =signed= messages are decoded by Lisp from =path= (mm-decode
 and EPG, GNU's crypto path); =body= is then whatever plain text the daemon
-found, possibly empty.
+found, possibly empty.  =has_html= is true when the message has a
+non-empty HTML part, which =html= renders.
 
 ** tree ={thread, query?, utc_offset?}=
 → ={"rows":[R...],"matches":[N...]?,"terms":[S...]?}=, one row per message in reply order: each root (by date)
@@ -210,6 +211,34 @@ text terms.
 
 ** part ={message, part}=
 → ={"path":S}=, a temporary file holding the decoded part, for Lisp to open.
+
+** html ={message, allow_scripts?, allow_remote_media?, block_forms?}=
+→ ={"path":S, "tmp_dir":S}=, a private (0600) temporary =.html= file holding the
+message's HTML parts as one document for a browser view; =not_found= when
+the message has none (=has_html= false).  The flags default to the safe
+policy: =allow_scripts= false, =allow_remote_media= false, =block_forms=
+true; null means the default, any other non-boolean is =invalid=.
+
+Both paths are absolute.  The client removes the returned file under
+=tmp_dir= when replacing or closing the view or discarding a stale
+reply.  For older daemons omitting =tmp_dir= it uses the default mail
+temporary directory.
+
+The document is hardened whatever the flags: =<base>= and every =<meta>=
+the mail carries (refresh, its own CSP, viewport alike) are stripped,
+=<link>= too unless =allow_remote_media= (blocking preconnect and
+dns-prefetch hints), and =<script>= blocks unless =allow_scripts=.
+Inline image, audio and video parts named by =Content-ID= become =data:=
+URIs where the HTML says =cid:= (=src=, =url(...)=; SVG only with
+=allow_scripts=; at most 8 MiB a part, 16 MiB decoded, 24 MiB inserted).  Before any of the mail's content (after a
+leading =<!doctype>=, else first; a fragment is wrapped in a document)
+come =<meta charset="utf-8">=, =<meta name="referrer" content="no-referrer">=
+and a Content-Security-Policy: =default-src=, =object-src=, =frame-src=,
+=connect-src= and =base-uri= ='none'=; =img-src=, =style-src= (with
+='unsafe-inline'=), =font-src= and =media-src= =data:= only, plus =https:
+http:= with =allow_remote_media=; =script-src 'none'=, or ='unsafe-inline'
+data:= (plus remote) with =allow_scripts=; and =form-action 'none'= with
+=block_forms=.
 
 ** tag ={query, add:[...], remove:[...]}=
 → ={"messages":N}=, how many messages changed.  The query is the language

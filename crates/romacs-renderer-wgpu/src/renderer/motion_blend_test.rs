@@ -33,27 +33,10 @@ fn black_target(renderer: &WgpuRenderer, size: (u32, u32)) -> wgpu::Texture {
 
 /// The BGRA bytes of TEXTURE's pixel at (X, Y), its rows 256 bytes long.
 fn pixel(renderer: &WgpuRenderer, texture: &wgpu::Texture, (x, y): (u32, u32)) -> [u8; 4] {
-    let (w, h) = (texture.width(), texture.height());
-    assert_eq!(w * 4, 256, "one aligned row");
-    let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("motion test readback"),
-        size: u64::from(256 * h),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = renderer.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(h) },
-        },
-        texture.size(),
+    assert_eq!(texture.width() * 4, 256, "one aligned row");
+    let bytes = crate::gpu_policy::test_gpu::read_texture(
+        renderer.device(), renderer.queue(), texture, std::time::Duration::from_secs(10),
     );
-    renderer.queue.submit(Some(encoder.finish()));
-    buffer.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
-    renderer.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(10)) }).unwrap();
-    let bytes = buffer.slice(..).get_mapped_range().unwrap();
     let at = (y * 256 + x * 4) as usize;
     [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
 }
@@ -86,8 +69,8 @@ fn an_opaque_pills_edge_blends_its_coverage_once() {
     let target = black_target(&renderer, (64, 16));
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let pill = romacs_display_protocol::RoundedFill { bounds: Rect::new(10.5, 2.0, 40.0, 12.0), radius: 0.0, color: Color::WHITE, border: None, opaque: true };
-    let opaque = renderer.add_rounded_fills(&mut vec![], &[pill], (0.0, 0.0));
-    let draw = renderer.parameters_with_alpha([64.0, 16.0], 0.0, 1.0);
+    let opaque = crate::WgpuRenderer::add_rounded_fills(&mut vec![], &[pill], (0.0, 0.0));
+    let draw = renderer.parameters_with_alpha([64.0, 16.0], 1.0);
     let mut encoder = renderer.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

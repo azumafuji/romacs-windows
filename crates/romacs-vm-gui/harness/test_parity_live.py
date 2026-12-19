@@ -9,9 +9,22 @@ from pathlib import Path
 
 import layout_journey_live
 import parity_live
+import source_xref_live
 
 
 class KeyTests(unittest.TestCase):
+    def test_xref_does_not_type_into_an_unpainted_window(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = parity_live.Engine('romacs', [], Path(root), None, {}, .01)
+            engine.process = mock.Mock()
+            engine.process.poll.return_value = None
+            (engine.root / 'engine.log').write_text('{"painted":true,"event":"loading-frame"}\n')
+            engine.ask = mock.Mock(return_value=None)
+            engine.keys = mock.Mock(side_effect=AssertionError('typed before the first editor frame'))
+            with self.assertRaises(TimeoutError):
+                source_xref_live.check_definitions(engine, mock.Mock())
+            engine.keys.assert_not_called()
+
     def test_a_character_is_typed_under_its_modifier(self):
         self.assertEqual(parity_live.C('n'), ['-M', 'ctrl', 'n', '-m', 'ctrl'])
         self.assertEqual(parity_live.M('>'), ['-M', 'alt', '>', '-m', 'alt'])
@@ -41,7 +54,7 @@ class KeyTests(unittest.TestCase):
 class PrivateTreeTests(unittest.TestCase):
     def test_home_and_work_are_not_memory_only(self):
         # A file under the runtime directory is a memory-only file to the
-        # editor (lisp/session/romacs-ram-files.el): a restart leaves its
+        # editor (romacs-ram-files.el): a restart leaves its
         # buffer out.  A journey's files must be ordinary ones.
         with tempfile.TemporaryDirectory() as base:
             root, home, env = parity_live.private_tree('romacs', Path(base), '/nonexistent')

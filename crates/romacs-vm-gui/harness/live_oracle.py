@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import private_runtime
 
 WIDTH, HEIGHT = 400, 300
 SOURCE = '(with-current-buffer "*g1a*" (goto-char (point-max)) (insert "Δ"))'
@@ -118,6 +119,23 @@ def scene(font: Path, metrics: dict, *, after: bool) -> dict:
 
 def save_json(path: Path, value) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+
+
+def wait_for_frame(log: Path, timeout: float, proc) -> None:
+    """Wait for the first editor frame in a combined stdout and stderr log."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if (status := proc.poll()) is not None:
+            raise RuntimeError(f'editor exited before the first frame (status {status})')
+        for line in log.read_bytes().rpartition(b'\n')[0].splitlines():
+            if line.startswith(b'{') and b'"ready":' in line:
+                reply = json.loads(line)
+                if reply.get('ready') is True:
+                    return
+                if 'ready' in reply:
+                    raise RuntimeError(f'editor failed to become ready: {reply}')
+        time.sleep(.05)
+    raise TimeoutError('no ready reply')
 
 
 class ReplyReader:
@@ -261,6 +279,8 @@ def session(binary, output, *, prefix, init=None, args=('--loadup', '--trace-sce
         home, work, config = root / 'home', root / 'work', root / 'config'
         for directory in (home / 'config/romacs', work, config):
             directory.mkdir(parents=True)
+        # PREPARE may run the editor's world before the compositor starts.
+        private_runtime.editor_runtime(root)
         if init is not None:
             (home / 'config/romacs/init.el').write_text(init)
         (config / 'rc.xml').write_text(rc_xml)
@@ -268,7 +288,7 @@ def session(binary, output, *, prefix, init=None, args=('--loadup', '--trace-sce
         path = ':'.join(filter(None, [tools, os.path.dirname(LABWC) if os.path.isabs(LABWC) else None,
                                       os.environ.get('PATH', '/usr/bin:/bin')]))
         live_env = {**SESSION_ENV, 'PATH': path, 'HOME': str(home),
-                    'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+                    **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
                     'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                     'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root)}
         live_env.update({key: os.environ[key] for key in SESSION_PASSED if key in os.environ})
@@ -281,13 +301,13 @@ def session(binary, output, *, prefix, init=None, args=('--loadup', '--trace-sce
             prepare(current)
         with (Path(output) / compositor_log).open('w') as compositor_out, log_path.open('w') as binary_log:
             processes.append(subprocess.Popen([shutil.which('labwc', path=live_env['PATH']) or LABWC, '-C', str(config)],
-                                              env=live_env | (compositor_env or {}), stdout=compositor_out, stderr=compositor_out))
+                                              env=private_runtime.compositor_env(live_env, root) | (compositor_env or {}), stdout=compositor_out, stderr=compositor_out))
             wait_socket = time.monotonic() + 60
             while not any(p.is_socket() for p in root.glob('wayland-*')):
                 if processes[0].poll() is not None or time.monotonic() > wait_socket:
                     raise RuntimeError('the private compositor did not start')
                 time.sleep(.02)
-            live_env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+            live_env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
             subprocess.run([shutil.which('wlr-randr', path=live_env['PATH']) or RANDR, '--output', 'HEADLESS-1',
                             '--custom-mode', size], env=live_env, check=True, timeout=60)
             # A held key gives the seat a keyboard before the client maps.
@@ -374,7 +394,7 @@ def run_variant(args, name: str, flags: list, metrics: dict, specs: dict) -> dic
         for directory in ('config', 'cache', 'data', 'state'):
             (home / directory).mkdir()
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home),
-               'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1', 'XDG_RUNTIME_DIR': str(runtime),
+               'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1', **private_runtime.runtime_env(runtime),
                'XDG_CONFIG_HOME': str(home / 'config'),
                'XDG_CACHE_HOME': str(home / 'cache'),
                'XDG_DATA_HOME': str(home / 'data'),
@@ -386,7 +406,7 @@ def run_variant(args, name: str, flags: list, metrics: dict, specs: dict) -> dic
         with (out / 'compositor.log').open('w') as comp_log, \
                 (out / 'binary.stderr').open('w') as binary_log:
             try:
-                comp = subprocess.Popen([args.labwc, '-C', str(config)], env=env,
+                comp = subprocess.Popen([args.labwc, '-C', str(config)], env=private_runtime.compositor_env(env, runtime),
                                         stdout=comp_log, stderr=comp_log)
                 deadline = time.monotonic() + args.timeout
                 while True:
@@ -397,7 +417,7 @@ def run_variant(args, name: str, flags: list, metrics: dict, specs: dict) -> dic
                         raise RuntimeError(f'{name}: private compositor failed; see {out}')
                     time.sleep(0.05)
                 socket = sockets[0]
-                env['WAYLAND_DISPLAY'] = socket.name
+                env['WAYLAND_DISPLAY'] = str(socket)
                 subprocess.run([args.wlr_randr, '--output', 'HEADLESS-1', '--custom-mode',
                                 f'{WIDTH}x{HEIGHT}'], env=env, check=True, timeout=10,
                                stdout=subprocess.DEVNULL)

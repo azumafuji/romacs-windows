@@ -5,6 +5,7 @@
 //! animations' mark (motion.rs) both draw through here: one mask cache, one
 //! pipeline.
 
+use romacs_display_protocol::px;
 use super::WgpuRenderer;
 use super::layer_media::textured_quad_vertices;
 use super::scissor::SurfaceScissor;
@@ -36,16 +37,15 @@ pub(super) fn outline() -> Option<&'static Outline> {
 
 impl Outline {
     /// Its width over its height.
-    #[expect(clippy::cast_possible_truncation, reason = "a glyph outline's aspect")]
     pub(super) fn aspect(&self) -> f32 {
-        (self.bounds.width() / self.bounds.height()) as f32
+        px::narrow(self.bounds.width() / self.bounds.height())
     }
 
     /// Its device extent HEIGHT pixels tall.
     pub(super) fn extent_for(&self, height: f32) -> (u32, u32) {
         let height = height.round().max(1.0);
         let width = (height * self.aspect()).round();
-        (width.max(1.0) as u32, height as u32)
+        (px::extent(width.max(1.0)), px::extent(height))
     }
 
     fn svg(&self, (width, height): (u32, u32)) -> String {
@@ -90,20 +90,20 @@ pub(super) fn mark_vertices(mark: Rect, ink: Color, glitch: Option<u64>) -> Vec<
         return tile(mark, 0.0, mark.height, 0.0, accent).into();
     };
     let random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    let offset = 1.0 + ((random >> 61) & 1) as f32;
+    let offset = if random & (1 << 61) == 0 { 1.0 } else { 2.0 };
     let mut vertices = Vec::with_capacity(9 * 6);
     vertices.extend(tile(mark, 0.0, mark.height, -offset, tint(ink, Color::rgb(1.0, 0.0, 0.0))));
     vertices.extend(tile(mark, 0.0, mark.height, offset, tint(ink, Color::rgb(0.0, 1.0, 1.0))));
     let section = (mark.height / 2.0).floor();
     let mut row = 0.0;
-    for band in 0..2 {
-        let bits = random >> (band * 13);
-        let top = band as f32 * section + 1.0 + (bits & 3) as f32;
-        let end = (top + 1.0 + ((bits >> 3) & 1) as f32).min(mark.height);
+    for band in 0u8..2 {
+        let bits = (random >> (band * 13)).to_le_bytes()[0];
+        let top = f32::from(band) * section + 1.0 + f32::from(bits & 3);
+        let end = (top + 1.0 + f32::from((bits >> 3) & 1)).min(mark.height);
         if top <= row || top >= end {
             continue;
         }
-        let shift = (3.0 + ((bits >> 5) & 1) as f32) * if bits & 16 == 0 { -1.0 } else { 1.0 };
+        let shift = (3.0 + f32::from((bits >> 5) & 1)) * if bits & 16 == 0 { -1.0 } else { 1.0 };
         vertices.extend(tile(mark, row, top, 0.0, accent));
         vertices.extend(tile(mark, top, end, shift, accent));
         row = end;
@@ -142,9 +142,9 @@ impl WgpuRenderer {
         let colors = ImageColorContext::default().with_background_policy(ImageBackgroundPolicy::Transparent);
         let pixels = romacs_imaging::svg::decode(
             outline()?.svg(size).as_bytes(),
-            Default::default(),
+            romacs_display_protocol::ImageSizeSpec::default(),
             romacs_display_protocol::ImageRotation::None,
-            Default::default(),
+            romacs_display_protocol::ImageRealization::default(),
             colors,
             crate::svg::SvgResourceContext::Isolated,
         )?;
@@ -174,7 +174,7 @@ impl WgpuRenderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
             texture.size(),
         );
-        self.create_texture_bind_group(&texture.create_view(&Default::default()))
+        self.create_texture_bind_group(&texture.create_view(&wgpu::TextureViewDescriptor::default()))
     }
 
     /// Draw LAYERS over VIEW, SCREEN device pixels, at ALPHA, cut to
@@ -187,20 +187,11 @@ impl WgpuRenderer {
         mask: Option<&wgpu::BindGroup>,
         scissor: Option<SurfaceScissor>,
     ) {
-        let draw = self.parameters_with_alpha(screen, 0.0, alpha);
+        let draw = self.parameters_with_alpha(screen, alpha);
         let quads = mask.and_then(|mask| Some((self.arenas.image.upload(&self.device, &self.queue, &layers.mark)?, mask)));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Mark Mask Encoder") });
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Mark Mask Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
+            let mut pass = super::paint::color_pass(&mut encoder, view, "Mark Mask Pass", wgpu::LoadOp::Load, None);
             if let Some(s) = scissor {
                 s.apply(&mut pass);
             }
@@ -208,14 +199,15 @@ impl WgpuRenderer {
             if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &layers.rounded) {
                 pass.set_pipeline(&self.pipelines.rounded_fill);
                 pass.set_vertex_buffer(0, upload.buffer_slice());
-                pass.draw(0..layers.rounded.len() as u32, 0..1);
+                pass.draw(0..crate::vertex::draw_count(&layers.rounded), 0..1);
             }
-            self.draw_rect_vertex_layer(&mut pass, &layers.rects);
+            let rect = wgpu::RenderPipeline::clone(&self.pipelines.rect);
+            self.draw_rect_vertex_layer(&mut pass, &rect, &layers.rects);
             if let Some((upload, mask)) = quads {
                 pass.set_pipeline(&self.pipelines.image);
                 pass.set_bind_group(1, mask, &[]);
                 pass.set_vertex_buffer(0, upload.buffer_slice());
-                pass.draw(0..layers.mark.len() as u32, 0..1);
+                pass.draw(0..crate::vertex::draw_count(&layers.mark), 0..1);
             }
         }
         self.submit_commands(Some(encoder.finish()));
@@ -230,7 +222,7 @@ mod tests {
     fn mark_masks_are_shared_bounded_and_outside_the_image_cache() {
         let mut renderer = crate::gpu_policy::test_gpu::renderer(96, 64).expect("GPU required");
         let extent = |height: f32| outline().unwrap().extent_for(height);
-        let usage = renderer.image_cache_usage();
+        let usage = renderer.caches.image.texture_bytes();
         let first = renderer.mark_mask(extent(24.0)).unwrap();
         assert_eq!(renderer.mark_mask(extent(24.0)).unwrap(), first);
         let second = renderer.mark_mask(extent(30.0)).unwrap();
@@ -242,8 +234,7 @@ mod tests {
         }
         assert_eq!(renderer.caches.mark_masks.len(), MASK_SLOTS);
         assert_ne!(renderer.mark_mask(extent(30.0)).unwrap(), second, "the least recent went");
-        assert_eq!(renderer.image_cache_usage(), usage);
-        assert!(!renderer.has_pending_images());
+        assert_eq!(renderer.caches.image.texture_bytes(), usage);
         assert!(renderer.mark_mask((u32::from(MAX_TEXTURE_EDGE) + 1, 10)).is_none());
     }
 }

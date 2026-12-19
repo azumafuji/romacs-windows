@@ -18,6 +18,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 
 HERE = Path(__file__).resolve().parent
 # (step, frame, face, attribute), * for any. Each differs by design:
@@ -93,7 +94,7 @@ def run_engine(name, command, args):
         (home / 'config' / 'romacs' / 'init.el').write_text(init)
         (home / 'init.el').write_text(init)
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home), 'LANG': 'C.UTF-8',
-               'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+               **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
                'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root), 'OT_OUT': str(out),
                'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',
@@ -105,12 +106,12 @@ def run_engine(name, command, args):
         procs = []
         try:
             with (args.output / f'{name}.log').open('w') as log:
-                procs.append(subprocess.Popen([live.LABWC, '-C', str(config)], env={**env, **wlr}, stdout=log, stderr=log))
+                procs.append(subprocess.Popen([live.LABWC, '-C', str(config)], env=private_runtime.compositor_env(env, root) | wlr, stdout=log, stderr=log))
                 end = time.time() + 15
                 while not any(p.is_socket() for p in root.glob('wayland-*')):
                     assert time.time() < end, 'compositor'
                     time.sleep(.05)
-                env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+                env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
                 procs.append(subprocess.Popen(['/usr/bin/wtype', '-s', '600000', '-k', 'Shift_L'], env=env, stdout=log, stderr=log))
                 subprocess.run([live.RANDR, '--output', 'HEADLESS-1', '--custom-mode', '1600x1000'], env=env, check=True, timeout=15)
                 time.sleep(.3)

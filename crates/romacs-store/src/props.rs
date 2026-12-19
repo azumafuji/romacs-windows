@@ -150,30 +150,46 @@ impl<V: Value> crate::runs::DiffMasked for PropSet<V> {
 
     #[inline]
     fn diff_mask_excluding(&self, other: &Self, already: u64) -> u64 {
-        if <Self as crate::runs::Masked>::same_repr(self, other) {
+        let uncovered = (self.mask | other.mask) & !already;
+        if uncovered == 0 || <Self as crate::runs::Masked>::same_repr(self, other) {
             return 0;
         }
-        let mut diff = (self.mask ^ other.mask) & !already;
-        let shared = (self.mask & other.mask) & !already;
+        let shared = self.mask & other.mask & uncovered;
         if shared == 0 {
-            return diff;
+            return uncovered;
         }
-        let skip = already | diff;
+        self.diff_mask_shared(other, uncovered ^ shared, shared)
+    }
+}
+
+impl<V: Value> PropSet<V> {
+    /// Slow path of [`crate::runs::DiffMasked::diff_mask_excluding`] when
+    /// `self` and `other` share at least one key bit outside `already`.
+    #[inline(never)]
+    fn diff_mask_shared(&self, other: &Self, mut diff: u64, mut todo: u64) -> u64 {
         for p in self.props() {
             let bit = key_bit(p.key);
-            if (skip & bit) != 0 || (diff & bit) != 0 {
+            if (todo & bit) == 0 {
                 continue;
             }
             if other.get(p.key).is_none_or(|q| q.value != p.value) {
                 diff |= bit;
+                todo &= !bit;
+                if todo == 0 {
+                    return diff;
+                }
             }
         }
-        if (shared >> 32) != 0 {
+        if (todo >> 32) != 0 {
             for q in other.props() {
                 if !key_is_exact_bit(q.key) {
                     let bit = key_bit(q.key);
-                    if ((already | diff) & bit) == 0 && self.get(q.key).is_none() {
+                    if (todo & bit) != 0 && self.get(q.key).is_none() {
                         diff |= bit;
+                        todo &= !bit;
+                        if (todo >> 32) == 0 {
+                            break;
+                        }
                     }
                 }
             }
@@ -294,7 +310,7 @@ impl<V: Value> PropSet<V> {
     #[must_use]
     #[inline]
     pub fn arc_ptr(&self) -> Option<usize> {
-        self.props.as_ref().map(|a| Arc::as_ptr(a) as *const () as usize)
+        self.props.as_ref().map(|a| Arc::as_ptr(a).addr())
     }
 
     /// The shared slice's address: runs that share a set share it.
@@ -636,7 +652,7 @@ impl<V: Value> Merge<'_, V> {
 
 /// Classify a subtree summary when searching for bytes where KEY fails PRED.
 fn classify_key_unlike<V: Value>(
-    s: &crate::runs::RunSummary<PropSet<V>>,
+    (s, sample): (&crate::runs::RunSummary, &PropSet<V>),
     key: Key,
     bit: u64,
     absent_ok: bool,
@@ -646,7 +662,7 @@ fn classify_key_unlike<V: Value>(
     if (s.mask & bit) == 0 {
         if absent_ok { Skip } else { AllMatch }
     } else if (s.changed_mask & bit) == 0 {
-        if pred(s.first.get(key)) { Skip } else { AllMatch }
+        if pred(sample.get(key)) { Skip } else { AllMatch }
     } else {
         Descend
     }
@@ -676,7 +692,7 @@ impl<V: Value> crate::runs::Runs<PropSet<V>> {
         let end = range.end.min(self.len());
         if range.start >= end { return (None, 0); }
         let (bit, absent_ok) = (key_bit(key), pred(None));
-        if let Some(root) = self.root_summary() {
+        if let Some(root) = self.root_sample() {
             match classify_key_unlike(root, key, bit, absent_ok, &pred) {
                 crate::tree::SubtreeDecision::Skip => return (None, 0),
                 crate::tree::SubtreeDecision::AllMatch => {
@@ -894,5 +910,72 @@ pub(crate) mod tests {
         assert_eq!(a, b);
         assert_ne!(a, a.put(FACE, &V::N(3), &Typed::None));
         assert_eq!(a.put(FACE, &V::N(3), &Typed::None).props()[0].key, FACE);
+    }
+
+    /// Two distinct hashed keys (`>= 32`) sharing the exact same mask bit.
+    fn colliding_hashed_keys() -> (Key, Key) {
+        let first = Key(32);
+        let bit = key_bit(first);
+        let second = (33..1024).map(Key).find(|&k| key_bit(k) == bit).expect("pigeonhole collision");
+        (first, second)
+    }
+
+    /// Reference oracle for `diff_mask_excluding`: union of `key_bit` over all
+    /// keys where A and B disagree, minus ALREADY.
+    fn reference_diff_mask(a: &PropSet<V>, b: &PropSet<V>, already: u64) -> u64 {
+        let mut mask = 0u64;
+        for p in a.props() {
+            if b.get(p.key).is_none_or(|q| q.value != p.value) {
+                mask |= key_bit(p.key);
+            }
+        }
+        for q in b.props() {
+            if a.get(q.key).is_none_or(|p| p.value != q.value) {
+                mask |= key_bit(q.key);
+            }
+        }
+        mask & !already
+    }
+
+    #[test]
+    fn diff_mask_excluding_matches_reference_across_exact_and_colliding_keys() {
+        use crate::runs::DiffMasked;
+        let (h1, h2) = colliding_hashed_keys();
+        let h3 = Key(33);
+        let sets = [
+            PropSet::default(),
+            set(&[(FACE, V::N(1), Typed::None)]),
+            set(&[(FACE, V::N(2), Typed::None)]),
+            set(&[(MOUSE, V::N(1), Typed::None)]),
+            set(&[(FACE, V::N(1), Typed::None), (MOUSE, V::N(2), Typed::None)]),
+            set(&[(MOUSE, V::N(2), Typed::None), (FACE, V::N(1), Typed::None)]),
+            set(&[(h1, V::N(1), Typed::None)]),
+            set(&[(h2, V::N(1), Typed::None)]),
+            set(&[(h1, V::N(1), Typed::None), (h2, V::N(2), Typed::None)]),
+            set(&[(h1, V::N(1), Typed::None), (h2, V::N(3), Typed::None)]),
+            set(&[(h1, V::N(9), Typed::None), (h2, V::N(2), Typed::None)]),
+            set(&[(FACE, V::N(1), Typed::None), (h1, V::N(1), Typed::None), (h3, V::N(5), Typed::None)]),
+            set(&[(FACE, V::N(2), Typed::None), (h1, V::N(1), Typed::None), (h2, V::N(4), Typed::None)]),
+        ];
+        let masks = [
+            0u64,
+            key_bit(FACE),
+            key_bit(h1),
+            key_bit(FACE) | key_bit(MOUSE),
+            key_bit(FACE) | key_bit(h1) | key_bit(h3),
+            u64::MAX,
+        ];
+        for a in &sets {
+            assert_eq!(a.diff_mask_excluding(&a.clone(), 0), 0);
+            for b in &sets {
+                for &already in &masks {
+                    assert_eq!(
+                        a.diff_mask_excluding(b, already),
+                        reference_diff_mask(a, b, already),
+                        "a={a:?} b={b:?} already={already:#x}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -8,10 +8,10 @@
 //! after it. The step's own writes tell no watcher, as GNU's C assigns
 //! them. Every exit, normal or not, ends the step's typing once: in the
 //! command's turn when one ran, else here (`Protect::unwound`).
-use super::turn::{Turn, fixnum, put, rotate, run_hook, step_id};
+use super::turn::{Turn, fixnum, protected, put, rotate, run_hook, step_id};
 use super::{Done, Known, M, Store, escape, fboundp_at, get, landed};
 use crate::brand::Gc;
-use crate::prim::{Fault, Guard, Leaf, Next, Protect, ReadCall, Step};
+use crate::prim::{Fault, Leaf, Next, Protect, ReadCall, Step};
 use crate::{Value, Vm};
 
 /// `romacs--command-loop-step`: one pass of the command loop. Value: the
@@ -23,24 +23,36 @@ pub(crate) fn command_loop_step(cx: &mut Leaf<'_>) -> Next {
         vm.typing_end(id, false);
         return Err(Fault::Error(error));
     }
+    Ok(read_step(cx, id))
+}
+
+fn read_step(cx: &mut Leaf<'_>, id: u64) -> Step {
     let f = cx.known_symbol(Known::RomacsCommandLoopRead);
     let saved = cx.step_vec(&[fixnum(id)]);
-    Ok(Step::Protected { f, args: Vec::new(), protect: &READ, saved })
+    Step::Protected { f, args: Vec::new(), protect: &READ, saved }
 }
 
 /// The read, an escape from which ends the step's typing.
-const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), free_level: false };
-
-fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    cx.vm_mut().typing_end(step_id(saved[0]), false);
+const READ: Protect = protected(read, |cx, _, saved| {
+    let vm = cx.vm_mut();
+    if vm.reads.take_handoff() { vm.reads.prefix = None; }
+    vm.typing_end(step_id(saved[0]), false);
     Ok(Step::Done(Value::NIL))
-}
+});
 
 /// The KEYS read: at a macro's end, or for a command not run, the step is
 /// over; else the command's turn, whose close ends the step's typing.
 fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     let id = step_id(saved[0]);
     let vm = cx.vm_mut();
+    if vm.reads.take_handoff() && keys == Value::NIL {
+        let wait = Box::new(if vm.reads.prefix.is_some() {
+            crate::quit::WaitRecord::prefix(vm.selected_root_id())
+        } else {
+            crate::quit::WaitRecord::prompt()
+        });
+        return Ok(Step::Park { wait, then: resume_prompt, saved: cx.step_vec(saved) });
+    }
     let (command, buffer, tick) = match resolve(vm, keys) {
         Ok(Some(command)) => command,
         Ok(None) => {
@@ -54,7 +66,50 @@ fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     };
     let label = vm.known_symbol(Known::Command);
     let body = vm.known_symbol(Known::RomacsCommandTurn);
-    super::turn::turn(cx, &Turn { label, object: keys, step: Some(id), value: keys, body, args: &[command, buffer, tick], busy: true })
+    Ok(super::turn::turn(cx, &Turn {
+        label, object: keys, step: Some(id), value: keys, body, args: &[command, buffer, tick], busy: true,
+    }))
+}
+
+/// The same step still owns the prompt and the next key, including C-g.
+fn resume_prompt(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let id = step_id(saved[0]);
+    let vm = cx.vm_mut();
+    // A resumed prefix must leave through the reader's sequence-end hooks,
+    // even if its window vanished or the host woke it for quit.
+    if vm.reads.prefix.is_some() { return Ok(read_step(cx, id)); }
+    if let Err(fault) = vm.stop_at_wait().and_then(|()| vm.quit_fault()) {
+        Leaf::new(vm).set_idle_since(None);
+        vm.typing_end(id, false);
+        // The recursive loop catches signals and reads again. Leave it
+        // through its exit tag, so cancellation unwinds the prompt too.
+        let exit = match fault {
+            Fault::Signal(tag, _) if tag == vm.known_symbol(Known::Quit) => Value::TRUE,
+            Fault::Signal(tag, data) if tag == vm.known_symbol(Known::Error) => vm.cons_pair(data).map_err(Fault::Error)?.0,
+            other => return Err(other),
+        };
+        vm.mutator.propagated_escape = Some(crate::threaded::Escape::Throw(vm.intern("exit"), exit));
+        return Err(Fault::Escape);
+    }
+    Ok(read_step(cx, id))
+}
+
+fn prompt_read(vm: &mut Vm, at: usize) {
+    if at != 0 { return; }
+    vm.reads.prompt = if vm.reads.prefix.is_some() {
+        super::stream::Prompt::Peer
+    } else if vm.owner_turns.none_parked() {
+        super::stream::Prompt::Ordinary
+    } else if vm.owner_turns.owner.is_none() && vm.blocked_prompt().is_some() && vm.may_park() {
+        super::stream::Prompt::Peer
+    } else if vm.owner_turns.owner.is_some() && vm.parked_prompt().is_none() && vm.host_parks() && vm.may_park() && vm.mutator.window_configs == 0
+        && get(vm, Known::RomacsMinibufLevel).integer_value() == Some(1)
+        && get(vm, Known::RomacsCommandLoopLevel).integer_value() == Some(0)
+        && get(vm, Known::ExecutingKbdMacro) == Value::NIL {
+        super::stream::Prompt::First
+    } else {
+        super::stream::Prompt::Ordinary
+    };
 }
 
 /// `romacs--command-loop-read`: the command loop's read
@@ -64,9 +119,13 @@ pub(crate) fn command_loop_read(call: ReadCall<'_, '_, '_, '_>) -> bool {
     let ReadCall { m, mut gc, out, .. } = call;
     let outcome = super::activation_value(m, gc.by_ref(), |m, mut gc, at| {
         super::ensure_lisp_half(m, gc.by_ref(), at)?;
+        m.leaf(at, prompt_read);
         reading(m, gc, |m, gc| super::keyseq::read(m, gc, at, (false, true, true), out))
     });
     m.leaf((out, outcome), |vm, (out, outcome)| {
+        if vm.reads.idle() && (outcome.is_err() || !vm.reads.handing_off(0)) {
+            vm.reads.prompt = super::stream::Prompt::Ordinary;
+        }
         let keys = vm.rooted(out, 0);
         landed(vm, out, outcome.map(|()| keys))
     })
@@ -181,6 +240,7 @@ fn resolve(vm: &mut Vm, keys: Value) -> Result<Option<(Value, Value, Value)>, Fa
     if vm.route_waiting_quit(buffer, last) { return Ok(None); }
     // A waiting turn's buffer takes commands: one that writes it parks on
     // its claim (`turn_claims.rs`).
+    super::turn::overtake(vm)?;
     vm.note_command_owner(buffer);
     Ok(Some((command, buffer, modified_tick(vm)?)))
 }
@@ -195,16 +255,17 @@ fn last_event(vm: &mut Vm, keys: Value) -> Result<Value, Fault> {
 }
 
 /// The current buffer's modification count, a fixnum.
-fn modified_tick(vm: &mut Vm) -> Result<Value, Fault> {
+pub(super) fn modified_tick(vm: &mut Vm) -> Result<Value, Fault> {
     let modification = Leaf::new(vm).buffer_modification(Value::NIL)?;
     Value::integer(i64::try_from(modification.modiff).unwrap_or(i64::MAX)).map_err(Fault::Error)
 }
 
 /// The command turn's saved registers: the buffer current as it began, its
-/// modification count then, and `command-execute`'s backtrace mark.
+/// modification count and point then, and `command-execute`'s backtrace mark.
 const BUFFER: usize = 0;
 const TICK: usize = 1;
-const MARK: usize = 2;
+const POINT: usize = 2;
+const MARK: usize = 3;
 
 /// `romacs--command-turn COMMAND BUFFER TICK`, the command's turn's body:
 /// keyboard.c `command_loop_1` from `this-command` to the macro's keys, the
@@ -212,11 +273,14 @@ const MARK: usize = 2;
 /// are the buffer current as it began and its modification count. Value:
 /// nil.
 pub(crate) fn command_turn(cx: &mut Leaf<'_>, command: Value, buffer: Value, tick: Value) -> Next {
+    let point = Value::integer(cx.point()?).map_err(Fault::Error)?;
     let vm = cx.vm_mut();
     vm.record_recent_value(command, true);
+    let slot = vm.known_slot(Known::DisablePointAdjustment);
+    if !super::nil_at(vm, slot, vm.stream()) { put(vm, Known::DisablePointAdjustment, Value::NIL)?; }
     put(vm, Known::ThisCommand, command)?;
     put(vm, Known::RealThisCommand, command)?;
-    run_hook(cx, Known::PreCommandHook, dispatch, &[buffer, tick])
+    run_hook(cx, Known::PreCommandHook, dispatch, &[buffer, tick, point])
 }
 
 /// After `pre-command-hook`: the command; `undefined` for none.
@@ -254,22 +318,19 @@ fn bounded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let target = super::dispatch::native(vm, command).unwrap_or(command);
     let f = cx.known_symbol(Known::CallInteractively);
     let args = cx.step_vec(&[target]);
-    let saved = cx.step_vec(&[saved[BUFFER], saved[TICK], fixnum(mark as u64)]);
+    let saved = cx.step_vec(&[saved[BUFFER], saved[TICK], saved[POINT], fixnum(mark as u64)]);
     Ok(Step::Protected { f, args, protect: &EXECUTE, saved })
 }
 
 /// `call-interactively` under `command-execute`'s backtrace record, which
 /// every exit leaves.
-const EXECUTE: Protect = Protect { guard: Guard::NONE, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound), free_level: false };
-
-fn leave_execute(vm: &mut Vm, saved: &[Value]) {
-    let mark = usize::try_from(saved[MARK].integer_value().expect("a saved mark")).expect("a saved mark");
-    vm.mutator.backtrace.leave(mark);
-}
-
-fn execute_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+const EXECUTE: Protect = protected(executed, |cx, _, saved| {
     leave_execute(cx.vm_mut(), saved);
     Ok(Step::Done(Value::NIL))
+});
+
+fn leave_execute(vm: &mut Vm, saved: &[Value]) {
+    vm.mutator.backtrace.leave(saved[MARK].saved_index());
 }
 
 fn executed(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
@@ -294,10 +355,10 @@ fn posted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let call = |cx: &mut Leaf<'_>, f: Known, args: &[Value]| {
         let f = cx.known_symbol(f);
         let args = cx.step_vec(args);
-        Ok(Step::Call { f, args, then: marked, saved: Vec::new() })
+        Ok(Step::Call { f, args, then: marked, saved: cx.step_vec(saved) })
     };
     match mark_asks(vm, saved[BUFFER], saved[TICK])? {
-        None => marked(cx, Value::NIL, &[]),
+        None => marked(cx, Value::NIL, saved),
         Some(true) => call(cx, Known::DeactivateMark, &[]),
         Some(false) => {
             let hook = cx.known_symbol(Known::ActivateMarkHook);
@@ -306,18 +367,15 @@ fn posted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     }
 }
 
-/// The keyboard macro being defined takes the command's keys, unless a
+/// Adjust point after the mark hooks, then record the keys unless a
 /// prefix argument carries on to the next command.
-fn marked(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+fn marked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    super::adjust::after_command(cx, saved[BUFFER], saved[TICK], saved[POINT])?;
     let vm = cx.vm_mut();
     if get(vm, Known::DefiningKbdMacro) != Value::NIL && get(vm, Known::PrefixArg) == Value::NIL {
         let f = cx.known_symbol(Known::RomacsFinalizeKbdMacroChars);
-        return Ok(Step::Call { f, args: Vec::new(), then: finished, saved: Vec::new() });
+        return Ok(Step::Call { f, args: Vec::new(), then: crate::prim::prims::RETURN_NIL, saved: Vec::new() });
     }
-    Ok(Step::Done(Value::NIL))
-}
-
-fn finished(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     Ok(Step::Done(Value::NIL))
 }
 

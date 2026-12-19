@@ -150,6 +150,27 @@
     (should (string-prefix-p "Still loading" (romacs-agent-browser--note nil 'late)))
     (should-not (romacs-agent-browser--note nil 'done))))
 
+(ert-deftest romacs-agent-browser-route-keeps-its-document-through-load-events ()
+  "A route can keep its document even when the browser reports a load."
+  (let* ((before '(:url "https://a/x" :title "Old" :token "a"))
+         (watch (list :before before :routes t :settle-by 10.0))
+         (loaded (romacs-agent-browser--heard watch 'load-finished nil))
+         (head '(:quiet 500 :url "https://a/y" :title "Old")))
+    (should (= (romacs-agent-browser--settle loaded (append '(:token "a") head) 1.0) 1.1))
+    (should (eq (romacs-agent-browser--settle loaded (append '(:token "b") head) 1.0) t))))
+
+(ert-deftest romacs-agent-browser-route-waits-for-a-readable-head ()
+  "A missed head read cannot settle a route before the existing deadline."
+  (let* ((now (float-time))
+         (watch (list 1 :kind 'act :routes t :moved t :settle-by (+ now 1.0))))
+    (cl-letf (((symbol-function 'romacs-agent-browser--head) #'ignore)
+              ((symbol-function 'romacs-agent-browser--reply) (lambda (&rest _) 'answered))
+              ((symbol-function 'romacs-mcp-deferred-retime) #'ignore))
+      (should-not (romacs-agent-browser--settled watch 'done now))
+      (should (<= (plist-get (cdr watch) :deadline) (plist-get (cdr watch) :settle-by)))
+      (setcdr watch (plist-put (cdr watch) :settle-by (- now 1.0)))
+      (should (equal (romacs-agent-browser--settled watch 'done now) '(answered))))))
+
 (ert-deftest romacs-agent-browser-an-answer-waits-for-its-page-to-settle ()
   (let ((watch '(:settle-by 10.0 :before (:title "Old" :url "https://a/x")))
         (routed '(:settle-by 10.0 :routes t :before (:title "Old" :url "https://a/x")))
@@ -342,6 +363,42 @@ tell none."
       (romacs-agent-browser--tell 6 :questions "alert: hi (accepted)")
       (should (equal (plist-get (cdr watch) :questions) '("alert: hi (accepted)"))))))
 
+(ert-deftest romacs-agent-browser-reply-includes-events-during-read ()
+  (let* ((romacs-agent-browser--watches nil)
+         (romacs-agent-browser--late (make-hash-table))
+         (romacs-agent-browser--last (make-hash-table))
+         (watch (romacs-agent-browser--watch 6 'session nil :label "current")))
+    (romacs-agent-browser--tell 6 :questions "first")
+    (cl-letf (((symbol-function 'romacs-agent-browser--state) #'ignore)
+              ((symbol-function 'romacs-browser-read)
+               (lambda (page &rest _)
+                 (romacs-agent-browser--tell page :questions "second")
+                 (romacs-agent-browser--tell page :downloads "/d/a")
+                 (romacs-agent-browser--tell page :opened '(7 . "u"))
+                 '(:text "read"))))
+      (let ((answer (romacs-agent-browser--reply watch '(:url "v") nil)))
+        (should (equal (gethash "dialogs" answer) "first\nsecond"))
+        (should (equal (gethash "downloads" answer) "/d/a"))
+        (should (equal (gethash "page" (aref (gethash "opened" answer) 0)) 7))
+        (should (equal (gethash "text" answer) "read"))
+        (should (equal (gethash 6 romacs-agent-browser--last) "current"))))))
+
+(ert-deftest romacs-agent-browser-retired-reply-leaves-late-events-during-read ()
+  (let* ((romacs-agent-browser--watches nil)
+         (romacs-agent-browser--late (make-hash-table))
+         (romacs-agent-browser--last (make-hash-table))
+         (watch (romacs-agent-browser--watch 6 'session nil :label "retired")))
+    (puthash 6 "previous" romacs-agent-browser--last)
+    (cl-letf (((symbol-function 'romacs-agent-browser--state) #'ignore)
+              ((symbol-function 'romacs-browser-read)
+               (lambda (page &rest _)
+                 (romacs-agent-browser--unwatch watch)
+                 (romacs-agent-browser--tell page :questions "later")
+                 '(:text "read"))))
+      (romacs-agent-browser--reply watch '(:url "v") nil)
+      (should (equal (gethash 6 romacs-agent-browser--late) '("after previous: later")))
+      (should (equal (gethash 6 romacs-agent-browser--last) "previous")))))
+
 (ert-deftest romacs-agent-browser-idle-pages-are-the-unused ()
   (should (equal (romacs-agent-browser--idle '((1 . 0.0) (2 . 90.0)) 100.0 50) '(1))))
 
@@ -399,6 +456,52 @@ alist (NAME . HTML), on the system's CEF; skip without it."
          (romacs-browser-shutdown)
          (romacs--browser-dispatch)
          (delete-directory dir t)))))
+
+(ert-deftest romacs-agent-browser-upload-on-cef ()
+  "Upload by ref even when a drop area hides its input."
+  (romacs-agent-browser-tests--on-cef
+      '(("upload.html" . "<title>Upload</title><p>Drop files</p><input hidden type=file accept='.txt'
+onchange='document.title=this.files[0].name'><input type=file webkitdirectory><button>Other</button>")
+        ("sample.txt" . "hello"))
+    (let* ((open (romacs-agent-browser-tests--call #'romacs-agent-browser--open
+                                                  "url" (funcall url "upload.html") "include" "elements"))
+           (lines (gethash "elements" open))
+           (file (expand-file-name "sample.txt" dir))
+           (ref (romacs-agent-browser-tests--ref lines "file .*\\.txt"))
+           (upload (lambda (id paths)
+                     (romacs-agent-browser-tests--call #'romacs-agent-browser--act "page" (gethash "page" open)
+                                                       "action" "upload" "ref" id "files" paths))))
+      (should (natnump ref))
+      (should-error (funcall upload ref ["relative.txt"]) :type 'user-error)
+      (should-error (funcall upload (romacs-agent-browser-tests--ref lines "file .*directory") (vector file)))
+      (should-error (funcall upload ref []) :type 'user-error)
+      (should-error (funcall upload ref (vector dir)) :type 'user-error)
+      (should-error (funcall upload ref (vector file file)))
+      (should-error (funcall upload (romacs-agent-browser-tests--ref lines "button Other") (vector file)))
+      (should (equal (gethash "title" (funcall upload ref (vector file))) "sample.txt")))))
+
+(ert-deftest romacs-agent-browser-async-controls-on-cef ()
+  "Wait for a busy region and find portalled choices and nested navigation."
+  (romacs-agent-browser-tests--on-cef
+      '(("busy.html" . "<title>App</title><nav><a href='/settings'>Settings<br>Manage account</a></nav>
+<main aria-busy=true><div aria-haspopup=listbox aria-expanded=false hidden>Projects</div></main>
+<script>setTimeout(()=>{document.querySelector('main').removeAttribute('aria-busy');
+document.querySelector('div').hidden=false},450)</script>"))
+    (let* ((open (romacs-agent-browser-tests--call #'romacs-agent-browser--open
+                                                  "url" (funcall url "busy.html") "include" "elements"))
+           (page (gethash "page" open))
+           (find (lambda (words ms)
+                   (romacs-agent-browser-tests--call #'romacs-agent-browser--snapshot
+                                                     "page" page "find" words "include" "elements" "waitMs" ms))))
+      (should (string-match-p "Projects" (gethash "elements" open)))
+      (should (= 1 (gethash "elementCount" (funcall find "Manage account" 0))))
+      (should-error (funcall find "Projects" -1) :type 'user-error)
+      (should-error (funcall find "Projects" 10001) :type 'user-error)
+      (romacs-agent-browser-tests--value
+       page "setTimeout(()=>document.body.insertAdjacentHTML('beforeend',
+'<div role=listbox><div role=option>Production</div></div>'),350)")
+      (should (string-match-p "option Production" (gethash "elements" (funcall find "Production" 2000))))
+      (should (eq t (gethash "timedOut" (funcall find "missing" 100)))))))
 
 (defconst romacs-agent-browser-tests--one
   (concat "<!doctype html><title>One</title><main><h1>One</h1><p>first page, long enough to be the main part of "

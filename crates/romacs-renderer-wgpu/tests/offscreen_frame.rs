@@ -1,15 +1,18 @@
-//! Offscreen frame render harness for the frame scheduling plan's retained
-//! geometry / shader cursor stages.
+//! Offscreen frame render harness.
 //!
 //! Renders a real `FrameGlyphBuffer` through `WgpuRenderer::render_frame_glyphs`
 //! into an offscreen texture and reads pixels back, with no window-system
-//! surface. Used to assert the plan's core retained-scene invariant: a
-//! cursor-only frame changes only cursor pixels, leaving the static scene
-//! bit-identical.
+//! surface.
 //!
 //! Skips (passes) cleanly where no GPU adapter is available.
 
+#[path = "support/offscreen.rs"]
+mod offscreen;
+
+use offscreen::{W, H, blank_frame, mapping_for, mapping_for_scale, px, read_bgra, render_target};
 use romacs_display_protocol::face::BoxVerticalEdges;
+#[path = "offscreen_frame/boxes_test.rs"]
+mod boxes_test;
 #[path = "offscreen_frame/cursor_test.rs"]
 mod cursor_test;
 #[path = "offscreen_frame/gl33_test.rs"]
@@ -18,34 +21,53 @@ mod gl33_test;
 mod ink_test;
 #[path = "offscreen_frame/opacity_test.rs"]
 mod opacity_test;
-#[path = "offscreen_frame/root_picture_test.rs"]
-mod root_picture_test;
-#[path = "offscreen_frame/root_picture_moves_test.rs"]
-mod root_picture_moves_test;
+#[path = "offscreen_frame/row_cache_test.rs"]
+mod row_cache_test;
+#[path = "offscreen_frame/row_moves_test.rs"]
+mod row_moves_test;
+#[path = "offscreen_frame/row_scenes_test.rs"]
+mod row_scenes_test;
+#[path = "offscreen_frame/steady_state_test.rs"]
+mod steady_state_test;
 use romacs_display_protocol::frame_glyphs::{
     CursorStyle, DisplaySlotId, FrameGlyph, FrameGlyphBuffer, GlyphRowRole, WindowCursor,
 };
-use romacs_display_protocol::image::EncodedBytes;
 use romacs_display_protocol::types::{
     Color, DisplayWindowId, FaceId,
 };
 use romacs_display_protocol::{
-    BoxType, DeviceScale, Face, FaceAttributes, GeometrySize, ImageColorContext,
-    ImageFrameIndex, ImageId, ImageLoadAttempt, ImageLoadToken, ImageMaskPolicy, ImageRealization,
-    ImageRotation, ImageSequenceId, ImageSizeSpec, ImageSourceRect, LogicalPixels,
-    PresentMapping, PresentationExtent, PresentationId, SurfaceState,
+    BoxType, Face, FaceAttributes, ImageId, ImageLoadAttempt,
+    ImageLoadToken, ImageRealization, ImageRotation, ImageSizeSpec, ImageSourceRect, PresentationId,
 };
 use romacs_renderer_wgpu::types::SubpixelRequest;
-use romacs_renderer_wgpu::{FilledRows, WgpuGlyphAtlas, WgpuRenderer};
+use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
 
-const W: u32 = 96;
-const H: u32 = 64;
+use romacs_display_protocol::px;
 
 fn test_image_load(image: u32) -> ImageLoadToken {
     ImageLoadToken::new(
         ImageId::new(image),
         ImageLoadAttempt::new(1).expect("non-zero test image load attempt"),
     )
+}
+
+/// Make an RGBA raster resident as image `image`, the way a finished
+/// off-thread decode arrives.
+fn upload_test_image(renderer: &mut WgpuRenderer, image: u32, (width, height): (u32, u32), rgba: Vec<u8>) {
+    let geometry = ImageRealization::default().resolve_geometry(
+        ImageSizeSpec::default(),
+        romacs_display_protocol::ImageNativeExtent::new(width, height),
+        ImageRotation::None,
+    );
+    let metadata = romacs_imaging::decode::Decode::metadata_from_rgba(
+        geometry,
+        &rgba,
+        romacs_display_protocol::ImageMaskKind::None,
+        romacs_display_protocol::ImageEmbeddedMetadata::default(),
+    );
+    let decoded = romacs_renderer_wgpu::image_cache::SemanticImageDecoded { metadata, geometry, data: rgba };
+    renderer.upload_semantic_image(test_image_load(image), &decoded);
+    assert!(renderer.is_image_ready(ImageId::new(image)), "test image must be resident");
 }
 
 struct Harness {
@@ -63,24 +85,9 @@ fn harness_on(renderer: WgpuRenderer) -> Harness {
     let mut atlas = WgpuGlyphAtlas::new(renderer.device());
     let initial_frame = FrameGlyphBuffer::default();
     atlas.set_current_frame_fonts(initial_frame.font_bindings());
-    let target = renderer.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("offscreen-frame-target"),
-        size: wgpu::Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        // Match the renderer's surfaceless pipeline target format so the
-        // render pipelines are compatible with this pass. Bytes read back are
-        // therefore BGRA, sRGB-encoded (see px()).
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let (target, view) = render_target(
+        &renderer, "offscreen-frame-target", wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureUsages::empty(),
+    );
     Harness {
         renderer,
         atlas,
@@ -89,128 +96,8 @@ fn harness_on(renderer: WgpuRenderer) -> Harness {
     }
 }
 
-fn mapping_for(frame: &FrameGlyphBuffer, width: u32, height: u32) -> PresentMapping {
-    mapping_for_scale(frame, width, height, 1.0)
-}
-
-fn mapping_for_scale(
-    frame: &FrameGlyphBuffer,
-    width: u32,
-    height: u32,
-    scale: f32,
-) -> PresentMapping {
-    let SurfaceState::Drawable(surface) =
-        SurfaceState::from_device_size(width, height, DeviceScale::new(scale).unwrap()).unwrap()
-    else {
-        unreachable!("offscreen targets are drawable")
-    };
-    PresentMapping::top_left_clip(
-        surface,
-        PresentationExtent::new(
-            frame.presentation_id,
-            GeometrySize::<LogicalPixels>::from_px(frame.width, frame.height).unwrap(),
-        ),
-    )
-}
-
-fn boxed_stretch_frame(scale: f32, face_id: FaceId) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32 / scale, H as f32 / scale);
-    frame.background = Color::BLACK;
-    frame.set_face(
-        face_id,
-        Color::WHITE,
-        Some(Color::BLACK),
-        400,
-        false,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
-    );
-    let face = frame.faces.get_mut(&face_id).unwrap();
-    face.attributes |= FaceAttributes::BOX;
-    face.box_type = BoxType::Line;
-    face.box_color = Some(Color::GREEN);
-    face.box_line_width = 1.into();
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_stretch(10.0, 8.0, 20.0, 10.0, Color::BLACK, face_id, false);
-    frame
-}
-
-fn top_box_edge_green_rows(buf: &[u8]) -> usize {
-    let physical_x = 30;
-    let physical_top = 16;
-    (physical_top..physical_top + 4)
-        .filter(|&y| {
-            let pixel = px(buf, physical_x, y);
-            pixel[1] > 180 && pixel[1] > pixel[0] + 80 && pixel[1] > pixel[2] + 80
-        })
-        .count()
-}
-
-#[test]
-fn gnu_box_line_width_is_one_device_pixel_at_two_x_scale() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let scale = 2.0;
-    let frame = boxed_stretch_frame(scale, FaceId::new(22));
-
-    h.renderer.render_frame_glyphs(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        mapping_for_scale(&frame, W, H, scale),
-        false,
-        None,
-    );
-    let buf = read_back(&h);
-
-    assert_eq!(
-        top_box_edge_green_rows(&buf),
-        1,
-        "GNU :box line-width 1 must paint exactly one device-pixel row"
-    );
-}
-
-#[test]
-fn child_frame_box_line_width_is_one_device_pixel_at_two_x_scale() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-    let scale = 2.0;
-    h.renderer.set_scale_factor(scale);
-    h.renderer.resize(W, H);
-    let frame = boxed_stretch_frame(scale, FaceId::new(23));
-
-    h.renderer.render_frame_content(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        W,
-        H,
-        0.0,
-        0.0,
-        false,
-        0.0,
-        None,
-        1.0,
-    );
-    let buf = read_back(&h);
-
-    assert_eq!(
-        top_box_edge_green_rows(&buf),
-        1,
-        "child-frame rendering must preserve GNU device-pixel box widths"
-    );
-}
-
 fn frame_with_cursor(cursor_color: Color) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     frame.background = Color::rgb(0.10, 0.12, 0.16);
     // A bar cursor near the left edge: a clean top-layer cursor (no inverse
     // video), so its pixels are localized and its color is the only variable.
@@ -230,68 +117,11 @@ fn frame_with_cursor(cursor_color: Color) -> FrameGlyphBuffer {
 }
 
 fn read_back(h: &Harness) -> Vec<u8> {
-    // bytes_per_row must be 256-aligned.
-    let unpadded = W * 4;
-    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let padded = unpadded.div_ceil(align) * align;
-    let buf = h.renderer.device().create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: (padded * H) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = h
-        .renderer
-        .device()
-        .create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &h.target,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded),
-                rows_per_image: Some(H),
-            },
-        },
-        wgpu::Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-    );
-    h.renderer.queue().submit(std::iter::once(enc.finish()));
-    let slice = buf.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    h.renderer
-        .device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(3)),
-        })
-        .expect("poll");
-    let data = slice
-        .get_mapped_range()
-        .expect("offscreen frame readback buffer should remain mapped");
-    // Un-pad into tight W*H*4.
-    let mut out = vec![0u8; (unpadded * H) as usize];
-    for row in 0..H {
-        let src = (row * padded) as usize;
-        let dst = (row * unpadded) as usize;
-        out[dst..dst + unpadded as usize].copy_from_slice(&data[src..src + unpadded as usize]);
-    }
-    out
+    read_tex(&h.renderer, &h.target)
 }
 
-/// One pixel as (r, g, b, a). The target is BGRA, so swizzle on read.
-fn px(buf: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let i = ((y * W + x) * 4) as usize;
-    [buf[i + 2], buf[i + 1], buf[i], buf[i + 3]]
+fn read_tex(r: &WgpuRenderer, texture: &wgpu::Texture) -> Vec<u8> {
+    read_bgra(r, texture, std::time::Duration::from_secs(3))
 }
 
 #[test]
@@ -311,7 +141,6 @@ fn renders_background_and_cursor(h: &mut Harness) {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         true,
-        None,
     );
     let buf = read_back(h);
     // A corner pixel is background (dark blue-ish), definitely not the red cursor.
@@ -343,58 +172,18 @@ fn primary_frame_inline_image_samples_only_its_source_slice() {
     inline_image_samples_only_its_source_slice(&mut h);
 }
 
-fn inline_image_samples_only_its_source_slice(h: &mut Harness) {
-    const IMAGE_ID: u32 = 701;
-    let image_id = ImageId::new(IMAGE_ID);
-    const IMAGE_WIDTH: u32 = 8;
-    const IMAGE_HEIGHT: u32 = 8;
-    let mut argb = Vec::with_capacity((IMAGE_WIDTH * IMAGE_HEIGHT * 4) as usize);
-    for y in 0..IMAGE_HEIGHT {
-        let pixel = if y < IMAGE_HEIGHT / 2 {
-            [255, 255, 0, 0]
-        } else {
-            [255, 0, 0, 255]
-        };
-        for _ in 0..IMAGE_WIDTH {
-            argb.extend_from_slice(&pixel);
-        }
-    }
-    h.renderer.load_image_argb32_with_id(
-        test_image_load(IMAGE_ID),
-        &argb,
-        IMAGE_WIDTH,
-        IMAGE_HEIGHT,
-        IMAGE_WIDTH * 4,
-    );
-    let decode_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < decode_deadline {
-        h.renderer.process_pending_images();
-        if h.renderer.is_image_ready(image_id) {
-            break;
-        }
-        std::thread::yield_now();
-    }
-    assert!(
-        h.renderer.is_image_ready(image_id),
-        "test image must decode"
-    );
-
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+fn draw_image(h: &mut Harness, image_id: u32, face: Face, source_rect: ImageSourceRect) -> Vec<u8> {
+    let mut frame = blank_frame();
     frame.background = Color::BLACK;
-    let image_face_id = FaceId::new(41);
-    let mut image_face = Face::new(image_face_id);
-    image_face.background = Color::GREEN;
-    image_face.box_type = BoxType::Line;
-    image_face.box_color = Some(Color::RED);
-    image_face.box_line_width = 1.into();
-    frame.faces.insert(image_face_id, image_face);
-    frame.glyphs.push(FrameGlyph::Image {
+    let image_face_id = face.id;
+    frame.faces.insert(image_face_id, face);
+    frame.rows.push(FrameGlyph::Image {
         window_id: DisplayWindowId::new(1),
         row_role: GlyphRowRole::Text,
         clip_rect: None,
         slot_id: None,
-        image_id: ImageId::new(IMAGE_ID),
-        source_rect: ImageSourceRect::new(0.0, 0.5, 1.0, 0.5).expect("bottom-half slice"),
+        image_id: ImageId::new(image_id),
+        source_rect,
         slot_rect: romacs_display_protocol::Rect::new(16.0, 16.0, 32.0, 16.0),
         box_rect: romacs_display_protocol::Rect::new(16.0, 8.0, 32.0, 32.0),
         x: 20.0,
@@ -411,9 +200,23 @@ fn inline_image_samples_only_its_source_slice(h: &mut Harness) {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
     );
-    let rendered = read_back(h);
+    read_back(h)
+}
+
+fn inline_image_samples_only_its_source_slice(h: &mut Harness) {
+    const IMAGE: u32 = 701;
+    let mut rgba = [255, 0, 0, 255].repeat(8 * 4);
+    rgba.extend([0, 0, 255, 255].repeat(8 * 4));
+    upload_test_image(&mut h.renderer, IMAGE, (8, 8), rgba);
+
+    let mut face = Face::new(FaceId::new(41));
+    face.background = Color::GREEN;
+    face.box_type = BoxType::Line;
+    face.box_color = Some(Color::RED);
+    face.box_line_width = 1.into();
+    let slice = ImageSourceRect::new(0.0, 0.5, 1.0, 0.5).expect("bottom-half slice");
+    let rendered = draw_image(h, IMAGE, face, slice);
     let sampled = px(&rendered, 24, 24);
     assert!(
         sampled[2] > 180 && sampled[2] > sampled[0] + 80,
@@ -444,69 +247,11 @@ fn unboxed_image_face_background_fills_the_glyph_box_extent() {
         return;
     };
 
-    const IMAGE_ID: u32 = 702;
-    let image_id = ImageId::new(IMAGE_ID);
-    const IMAGE_WIDTH: u32 = 8;
-    const IMAGE_HEIGHT: u32 = 8;
-    let mut argb = Vec::with_capacity((IMAGE_WIDTH * IMAGE_HEIGHT * 4) as usize);
-    for _ in 0..IMAGE_WIDTH * IMAGE_HEIGHT {
-        // [A, R, G, B]: opaque red content.
-        argb.extend_from_slice(&[255, 255, 0, 0]);
-    }
-    h.renderer.load_image_argb32_with_id(
-        test_image_load(IMAGE_ID),
-        &argb,
-        IMAGE_WIDTH,
-        IMAGE_HEIGHT,
-        IMAGE_WIDTH * 4,
-    );
-    let decode_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < decode_deadline {
-        h.renderer.process_pending_images();
-        if h.renderer.is_image_ready(image_id) {
-            break;
-        }
-        std::thread::yield_now();
-    }
-    assert!(
-        h.renderer.is_image_ready(image_id),
-        "test image must decode"
-    );
-
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.background = Color::BLACK;
-    let image_face_id = FaceId::new(42);
-    let mut image_face = Face::new(image_face_id);
-    // A solid background and NO box: the face-background fill has no box
-    // pass to lean on, which is exactly the telega reply-icon case.
-    image_face.background = Color::GREEN;
-    frame.faces.insert(image_face_id, image_face);
-    frame.glyphs.push(FrameGlyph::Image {
-        window_id: DisplayWindowId::new(1),
-        row_role: GlyphRowRole::Text,
-        clip_rect: None,
-        slot_id: None,
-        image_id: ImageId::new(IMAGE_ID),
-        source_rect: ImageSourceRect::FULL,
-        slot_rect: romacs_display_protocol::Rect::new(16.0, 16.0, 32.0, 16.0),
-        box_rect: romacs_display_protocol::Rect::new(16.0, 8.0, 32.0, 32.0),
-        x: 20.0,
-        y: 20.0,
-        width: 24.0,
-        height: 8.0,
-        face_id: image_face_id,
-        box_vertical_edges: BoxVerticalEdges::Both,
-    });
-
-    h.renderer.render_frame_glyphs(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-    );
-    let rendered = read_back(&h);
+    upload_test_image(&mut h.renderer, 702, (8, 8), [255, 0, 0, 255].repeat(64));
+    let mut face = Face::new(FaceId::new(42));
+    // The telega reply icon has no box pass to fill its face background.
+    face.background = Color::GREEN;
+    let rendered = draw_image(&mut h, 702, face, ImageSourceRect::FULL);
     let content = px(&rendered, 24, 24);
     assert!(
         content[0] > 180 && content[1] < 80,
@@ -535,15 +280,17 @@ fn stale_presentation_is_clipped_at_native_scale_after_surface_growth() {
         eprintln!("SKIP: no GPU adapter");
         return;
     };
-    let mut frame = FrameGlyphBuffer::with_size((W / 2) as f32, H as f32);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W / 2), px::of(H));
     frame.presentation_id = PresentationId::new(501);
     frame.background = Color::BLACK;
-    frame.set_face(
+    frame.set_face_with_font(
         FaceId::new(1),
         Color::WHITE,
         Some(Color::RED),
+        "monospace",
         400,
         false,
+        14.0,
         0,
         None,
         0,
@@ -551,15 +298,14 @@ fn stale_presentation_is_clipped_at_native_scale_after_surface_growth() {
         0,
         None,
     );
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_stretch(
-        0.0,
-        0.0,
-        (W / 2) as f32,
-        H as f32,
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    frame_b.add_stretch(
+        (0.0, 0.0, frame_b.slot_row(0.0)),
+        (px::of(W / 2), px::of(H)),
         Color::RED,
         FaceId::new(1),
-        false,
+        romacs_display_protocol::frame_glyphs::StretchLook::default(),
     );
 
     h.renderer.render_frame_glyphs(
@@ -568,7 +314,6 @@ fn stale_presentation_is_clipped_at_native_scale_after_surface_growth() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
     );
     let buf = read_back(&h);
 
@@ -591,7 +336,7 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
     let Some(mut h) = try_harness() else {
         return;
     };
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     frame.background = Color::rgb(0.10, 0.12, 0.16);
     h.renderer.render_frame_glyphs(
         &h.view,
@@ -599,7 +344,6 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
     );
     let base = read_back(&h);
 
@@ -613,16 +357,11 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
             FaceId::new(0),
             0.0_f32.to_bits(),
             None,
-            cosmic_text::SubpixelBin::Zero,
-            cosmic_text::SubpixelBin::Zero,
             SubpixelRequest::Disabled,
         )
         .expect("the GUI test environment must provide a CJK fallback font");
-    let shaped_width = shaped
-        .first()
-        .expect("a shaped composition must have an atlas part")
-        .advance_width;
-    let fixed_cell_width = preedit.chars().count() as f32 * h.atlas.default_char_width();
+    let shaped_width = shaped.advance_width;
+    let fixed_cell_width = px::count(preedit.chars().count()) * h.atlas.default_char_width();
     assert!(
         shaped_width > fixed_cell_width + 2.0,
         "the regression needs a wide CJK run: shaped={shaped_width}, fixed={fixed_cell_width}"
@@ -646,280 +385,13 @@ fn ime_preedit_cjk_background_covers_the_shaped_run() {
     // cover the complete run; using `chars().count() * default_char_width`
     // leaves this pixel untouched and also places adjacent CJK glyphs on top
     // of one another.
-    let tail_x = (cursor_x + 2.0 + shaped_width - 1.0).floor() as u32;
-    let sample_y = (cursor_y + 2.0) as u32;
+    let tail_x = px::extent((cursor_x + 2.0 + shaped_width - 1.0).floor());
+    let sample_y = px::extent(cursor_y + 2.0);
     assert_ne!(
         px(&rendered, tail_x, sample_y),
         px(&base, tail_x, sample_y),
         "the preedit visual must cover its shaped run through x={tail_x}"
     );
-}
-
-#[test]
-fn negative_box_line_width_paints_an_inset_border() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.background = Color::BLACK;
-    let face_id = FaceId::new(20);
-    frame.set_face(
-        face_id,
-        Color::WHITE,
-        Some(Color::BLACK),
-        700,
-        false,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
-    );
-    let face = frame.faces.get_mut(&face_id).unwrap();
-    face.attributes |= FaceAttributes::BOX;
-    face.box_type = BoxType::Line;
-    face.box_color = Some(Color::GREEN);
-    face.box_line_width = (-2).into();
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::TabBar, None);
-    frame.add_stretch(20.0, 20.0, 40.0, 20.0, Color::BLACK, face_id, false);
-
-    h.renderer.render_frame_glyphs(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-    );
-    let buf = read_back(&h);
-    let top = px(&buf, 40, 20);
-    let interior = px(&buf, 40, 25);
-    assert!(
-        top[1] > 180 && top[1] > top[0] + 80 && top[1] > top[2] + 80,
-        "negative line-width must still paint its top box edge, got {top:?}"
-    );
-    assert!(
-        interior[0] < 30 && interior[1] < 30 && interior[2] < 30,
-        "inset border must not fill the box interior, got {interior:?}"
-    );
-}
-
-fn boxed_one_cell_frame() -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.background = Color::BLACK;
-    let face_id = FaceId::new(21);
-    frame.set_face(
-        face_id,
-        Color::WHITE,
-        Some(Color::rgb(0.2, 0.2, 0.2)),
-        400,
-        false,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
-    );
-    let face = frame.faces.get_mut(&face_id).unwrap();
-    face.attributes |= FaceAttributes::BOX;
-    face.box_type = BoxType::Line;
-    face.box_color = Some(Color::BLACK);
-    face.box_line_width = (-4).into();
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_char('p', 20.0, 20.0, 8.0, 18.0, 14.0, false);
-    frame
-}
-
-fn boxed_p_is_visible(buf: &[u8]) -> bool {
-    (20..28).any(|x| {
-        (20..38).any(|y| {
-            let pixel = px(buf, x, y);
-            pixel[0] > 120 && pixel[1] > 120 && pixel[2] > 120
-        })
-    })
-}
-
-#[test]
-fn negative_box_border_does_not_cover_a_one_cell_glyph() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = boxed_one_cell_frame();
-    h.renderer.render_frame_glyphs(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-    );
-    let buf = read_back(&h);
-    assert!(
-        boxed_p_is_visible(&buf),
-        "GNU draws character glyphs over their box; the boxed `p` must remain visible"
-    );
-}
-
-#[test]
-fn child_frame_negative_box_border_does_not_cover_a_one_cell_glyph() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = boxed_one_cell_frame();
-    h.renderer.render_frame_content(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        W,
-        H,
-        0.0,
-        0.0,
-        false,
-        0.0,
-        None,
-        1.0,
-    );
-    let buf = read_back(&h);
-    assert!(
-        boxed_p_is_visible(&buf),
-        "child-frame glyphs must be drawn over their boxes like GNU Emacs"
-    );
-}
-
-fn open_ended_box_frame(corner_radius: i32) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.background = Color::BLACK;
-    let face_id = FaceId::new(22);
-    frame.set_face(
-        face_id,
-        Color::WHITE,
-        Some(Color::BLUE),
-        400,
-        false,
-        0,
-        None,
-        0,
-        None,
-        0,
-        None,
-    );
-    let face = frame.faces.get_mut(&face_id).unwrap();
-    face.attributes |= FaceAttributes::BOX;
-    face.box_type = BoxType::Line;
-    face.box_color = Some(Color::RED);
-    face.box_line_width = 2.into();
-    face.box_corner_radius = corner_radius;
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_stretch(20.0, 20.0, 8.0, 20.0, Color::BLUE, face_id, false);
-    frame.add_stretch_with_box_vertical_edges(
-        28.0,
-        20.0,
-        40.0,
-        20.0,
-        Color::BLUE,
-        face_id,
-        BoxVerticalEdges::Neither,
-        false,
-    );
-    frame
-}
-
-fn assert_open_ended_box(buf: &[u8]) {
-    let left = px(buf, 20, 30);
-    let top = px(buf, 60, 20);
-    let right = px(buf, 67, 30);
-    assert!(
-        left[0] > 180 && left[0] > left[2] + 80,
-        "the owned left side must remain red, got {left:?}"
-    );
-    assert!(
-        top[0] > 180 && top[0] > top[2] + 80,
-        "the box's top rail must extend across the filler, got {top:?}"
-    );
-    assert!(
-        right[2] > 180 && right[2] > right[0] + 80,
-        "the non-owning filler end must stay open over its blue fill, got {right:?}"
-    );
-}
-
-#[test]
-fn primary_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = open_ended_box_frame(6);
-    h.renderer.render_frame_glyphs(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-    );
-    assert_open_ended_box(&read_back(&h));
-}
-
-#[test]
-fn child_frame_rounded_extend_box_has_no_terminal_vertical_edge() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = open_ended_box_frame(6);
-    h.renderer.render_frame_content(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        W,
-        H,
-        0.0,
-        0.0,
-        false,
-        0.0,
-        None,
-        1.0,
-    );
-    assert_open_ended_box(&read_back(&h));
-}
-
-#[test]
-fn primary_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = open_ended_box_frame(0);
-    h.renderer.render_frame_glyphs(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-    );
-    assert_open_ended_box(&read_back(&h));
-}
-
-#[test]
-fn child_frame_sharp_extend_box_has_no_terminal_vertical_edge() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = open_ended_box_frame(0);
-    h.renderer.render_frame_content(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        W,
-        H,
-        0.0,
-        0.0,
-        false,
-        0.0,
-        None,
-        1.0,
-    );
-    assert_open_ended_box(&read_back(&h));
 }
 
 #[test]
@@ -934,7 +406,6 @@ fn cursor_visible_false_suppresses_cursor() {
         &mut h.atlas,
         mapping_for(&frame, W, H),
         false,
-        None,
     );
     let buf = read_back(&h);
     let mut red = 0;
@@ -946,273 +417,29 @@ fn cursor_visible_false_suppresses_cursor() {
             }
         }
     }
-    eprintln!("cursor_visible=false red pixels: {}", red);
+    eprintln!("cursor_visible=false red pixels: {red}");
     assert_eq!(red, 0, "cursor_visible=false must draw no cursor");
 }
 fn make_tex(r: &WgpuRenderer, label: &str) -> (wgpu::Texture, wgpu::TextureView) {
-    make_tex_sized(r, label, W, H)
+    render_target(
+        r, label, wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureUsages::TEXTURE_BINDING,
+    )
 }
 
-fn make_tex_sized(
-    r: &WgpuRenderer,
-    label: &str,
-    width: u32,
-    height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let t = r.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let v = t.create_view(&wgpu::TextureViewDescriptor::default());
-    (t, v)
-}
-fn read_tex(r: &WgpuRenderer, t: &wgpu::Texture) -> Vec<u8> {
-    let unpadded = W * 4;
-    let padded =
-        unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let buf = r.device().create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: (padded * H) as u64,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = r.device().create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: t,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded),
-                rows_per_image: Some(H),
-            },
-        },
-        wgpu::Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-    );
-    r.queue().submit(std::iter::once(enc.finish()));
-    let slice = buf.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    r.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(3)),
-        })
-        .expect("poll");
-    let data = slice
-        .get_mapped_range()
-        .expect("offscreen frame readback buffer should remain mapped");
-    let mut out = vec![0u8; (unpadded * H) as usize];
-    for row in 0..H {
-        let s = (row * padded) as usize;
-        let d = (row * unpadded) as usize;
-        out[d..d + unpadded as usize].copy_from_slice(&data[s..s + unpadded as usize]);
-    }
-    out
-}
-fn pxb(buf: &[u8], x: u32, y: u32) -> [u8; 4] {
-    let i = ((y * W + x) * 4) as usize;
-    [buf[i + 2], buf[i + 1], buf[i], buf[i + 3]]
-}
-
-#[test]
-fn composite_matches_full_render() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let frame = frame_with_cursor(Color::rgb(1.0, 0.0, 0.0));
-
-    // A: full render (cursor inline).
-    let (ta, va) = make_tex(&h.renderer, "full");
-    h.renderer.render_frame_glyphs(
-        &va,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        true,
-        None,
-    );
-    let full = read_tex(&h.renderer, &ta);
-
-    // B: static (no cursor) -> retained tex; blit -> composite tex; cursor-only.
-    let (_ts, vs) = make_tex(&h.renderer, "static");
-    h.renderer.render_frame_glyphs(
-        &vs,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-    );
-    let (tc, vc) = make_tex(&h.renderer, "composite");
-    let bg = h.renderer.create_texture_bind_group(&vs);
-    h.renderer
-        .begin_draw(romacs_renderer_wgpu::renderer::RenderTarget::new(
-            &vc,
-            mapping_for(&frame, W, H).surface(),
-        ))
-        .blit_retained(&bg);
-    h.renderer
-        .render_cursor_only(&vc, &frame, mapping_for(&frame, W, H), true, None);
-    let comp = read_tex(&h.renderer, &tc);
-
-    // Compare: allow tiny per-channel tolerance for the sRGB blit round-trip.
-    let mut max_diff = 0i32;
-    let mut ndiff = 0;
-    for y in 0..H {
-        for x in 0..W {
-            let a = pxb(&full, x, y);
-            let b = pxb(&comp, x, y);
-            for c in 0..4 {
-                let d = (a[c] as i32 - b[c] as i32).abs();
-                if d > max_diff {
-                    max_diff = d;
-                }
-                if d > 2 {
-                    ndiff += 1;
-                }
-            }
-        }
-    }
-    eprintln!(
-        "composite vs full: max_diff={} pixels_over_tol={}",
-        max_diff, ndiff
-    );
-    assert!(
-        max_diff <= 2,
-        "composite must match full render within sRGB round-trip tolerance, max_diff={max_diff}"
-    );
-}
-
-// Stage 4 reuse invariant: a retained static scene built once is reused
-// across cursor color changes. The static region stays bit-identical while
-// only the cursor color updates — the actual cursor-cycling win.
-/// The retained (cursorless) static scene of a bar-cursor frame, rendered
-/// ONCE, then composited through the cursor-only path with a red and then a
-/// blue cursor, as the compositor reuses it across cursor-only frames.
-/// Returns (the static scene alone, the red composite, the blue composite).
-fn composite_cursor_colors(h: &mut Harness) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let frame_a = frame_with_cursor(Color::rgb(1.0, 0.0, 0.0)); // red cursor
-    let frame_b = frame_with_cursor(Color::rgb(0.0, 0.4, 1.0)); // blue cursor
-
-    let (_ts, vs) = make_tex(&h.renderer, "static");
-    h.renderer.render_frame_glyphs(&vs, &frame_a, &mut h.atlas, mapping_for(&frame_a, W, H), false, None);
-    let bg = h.renderer.create_texture_bind_group(&vs);
-
-    let composite = |h: &mut Harness, frame: Option<&FrameGlyphBuffer>, label: &str| {
-        let (texture, view) = make_tex(&h.renderer, label);
-        h.renderer
-            .begin_draw(romacs_renderer_wgpu::renderer::RenderTarget::new(&view, mapping_for(&frame_a, W, H).surface()))
-            .blit_retained(&bg);
-        if let Some(frame) = frame {
-            h.renderer.render_cursor_only(&view, frame, mapping_for(frame, W, H), true, None);
-        }
-        read_tex(&h.renderer, &texture)
-    };
-    let alone = composite(h, None, "static-alone");
-    let red = composite(h, Some(&frame_a), "comp-red");
-    let blue = composite(h, Some(&frame_b), "comp-blue");
-    (alone, red, blue)
-}
-
-/// Whether the cursor slot (x 8..12, y 8..31) shows red in RED and blue in BLUE.
-fn cursor_slot_changed(red: &[u8], blue: &[u8]) -> bool {
-    (8..31).any(|y| {
-        (8..12).any(|x| {
-            let (r, b) = (pxb(red, x, y), pxb(blue, x, y));
-            r[0] > b[0] + 40 && b[2] > r[2] + 40
-        })
-    })
-}
-
-/// The retained static scene is reused across cursor-only frames: rendered
-/// once, it composites with either cursor color, and only the cursor
-/// layer's footprint differs.  Under the default `soft' look the cursor
-/// lights a glow around itself, so the footprint is the cursor's slot grown
-/// by `cursor_light_outset': outside it the composites are bit-identical,
-/// and identical to the static scene alone (the glow stays inside it).
-#[test]
-fn retained_static_reused_across_cursor_colors() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    let outset = romacs_renderer_wgpu::renderer::cursor_light_outset(&h.renderer.cursor_look);
-    assert!(outset > 0.0, "the soft look lights beyond the slot");
-    let (alone, red, blue) = composite_cursor_colors(&mut h);
-    let (x0, x1) = ((8.0 - outset).floor() as u32, (12.0 + outset).ceil() as u32);
-    let (y0, y1) = ((8.0 - outset).floor().max(0.0) as u32, (32.0 + outset).ceil() as u32);
-    let outside = |x: u32, y: u32| x < x0 || x >= x1 || y < y0 || y >= y1;
-    let (mut static_diffs, mut stray) = (0, 0);
-    for y in 0..H {
-        for x in 0..W {
-            if outside(x, y) {
-                static_diffs += usize::from(pxb(&red, x, y) != pxb(&blue, x, y));
-                stray += usize::from(pxb(&red, x, y) != pxb(&alone, x, y));
-            }
-        }
-    }
-    assert_eq!(static_diffs, 0, "static scene must be identical across cursor colors outside the cursor's footprint");
-    assert_eq!(stray, 0, "the cursor layer draws nothing beyond its footprint");
-    assert!(cursor_slot_changed(&red, &blue), "cursor color must change between composites");
-}
-
-/// Under the `plain' look (GNU's cursor) the cursor layer is the slot and
-/// nothing else: the composites stay pixel-exact outside it, as before any
-/// look existed.
-#[test]
-fn retained_static_reused_across_cursor_colors_plain() {
-    let Some(mut h) = try_harness() else {
-        return;
-    };
-    h.renderer.cursor_look.style = romacs_display_protocol::CursorLookStyle::Plain;
-    assert_eq!(romacs_renderer_wgpu::renderer::cursor_light_outset(&h.renderer.cursor_look), 0.0);
-    let (_alone, red, blue) = composite_cursor_colors(&mut h);
-    let mut static_diffs = 0;
-    for y in 0..H {
-        for x in 16..W {
-            if pxb(&red, x, y) != pxb(&blue, x, y) {
-                static_diffs += 1;
-            }
-        }
-    }
-    assert_eq!(static_diffs, 0, "static scene must be identical across cursor colors");
-    assert!(cursor_slot_changed(&red, &blue), "cursor color must change between composites");
-}
-
-// Filled-box cursor over a glyph: the composite (static cursorless scene +
-// blit + scissored cell redraw with box + char in cursor_fg) must equal the
-// full render. The glyph renders as an emergency fallback here, but both
-// paths use it identically, so pixel-equality proves the composite logic.
+// A filled-box cursor over a glyph. The glyph renders as an emergency
+// fallback here.
 fn filled_box_frame() -> FrameGlyphBuffer {
     use romacs_display_protocol::types::FaceId;
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     frame.background = Color::rgb(0.10, 0.12, 0.16);
-    frame.set_face(
+    frame.set_face_with_font(
         FaceId::default(),
         Color::rgb(0.9, 0.9, 0.9),
         None,
+        "monospace",
         400,
         false,
+        14.0,
         0,
         None,
         0,
@@ -1220,8 +447,9 @@ fn filled_box_frame() -> FrameGlyphBuffer {
         0,
         None,
     );
-    frame.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame.add_char('A', 20.0, 16.0, 10.0, 18.0, 14.0, false);
+    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+    frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+    frame_b.add_char('A', (20.0, 16.0, frame_b.slot_row(16.0)), (10.0, 18.0, 14.0), FaceId::default(), romacs_display_protocol::BoxVerticalEdges::Both);
     frame.window_cursors.push(WindowCursor {
         window_id: DisplayWindowId::new(1),
         x: 20.0,
@@ -1235,579 +463,4 @@ fn filled_box_frame() -> FrameGlyphBuffer {
         char_cell: Some(romacs_display_protocol::CharCell { x: 20.0, width: 10.0, byte: None }),
     });
     frame
-}
-
-/// A PNG wide and tall enough to band — over `BANDING_MIN_PIXELS` — whose every
-/// pixel is bright and distinct, so a row drawn from the wrong place (or not
-/// drawn at all) is visible against the black background these tests paint.
-fn banding_png(width: u32, height: u32) -> Vec<u8> {
-    let pixels: Vec<u8> = (0..height)
-        .flat_map(|y| {
-            (0..width).flat_map(move |x| {
-                [
-                    64 + (x % 180) as u8,
-                    64 + (y % 160) as u8,
-                    64 + ((x + y) % 180) as u8,
-                    0xff,
-                ]
-            })
-        })
-        .collect();
-    let image = image::RgbaImage::from_raw(width, height, pixels).expect("pixel buffer");
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(image)
-        .write_to(&mut bytes, image::ImageFormat::Png)
-        .expect("PNG is encodable");
-    bytes.into_inner()
-}
-
-/// Every pixel of `texture`, un-padded, as RGBA.
-fn read_image_texture(
-    renderer: &WgpuRenderer,
-    texture: &wgpu::Texture,
-    width: u32,
-    height: u32,
-) -> Vec<u8> {
-    let unpadded = width * 4;
-    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    let padded = unpadded.div_ceil(align) * align;
-    let buf = renderer.device().create_buffer(&wgpu::BufferDescriptor {
-        label: Some("image readback"),
-        size: u64::from(padded) * u64::from(height),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut enc = renderer
-        .device()
-        .create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    renderer.queue().submit(std::iter::once(enc.finish()));
-    let slice = buf.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    renderer
-        .device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })
-        .expect("poll");
-    let data = slice.get_mapped_range().expect("readback is mapped");
-    let mut out = vec![0u8; (unpadded * height) as usize];
-    for row in 0..height {
-        let src = (row * padded) as usize;
-        let dst = (row * unpadded) as usize;
-        out[dst..dst + unpadded as usize].copy_from_slice(&data[src..src + unpadded as usize]);
-    }
-    out
-}
-
-/// A decode held at a band (`BandHold`), let go when this is dropped, so a
-/// failing assertion cannot leave a decoder waiting forever.
-struct Held(std::sync::Arc<romacs_renderer_wgpu::image_cache::BandHold>);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.0.release();
-    }
-}
-
-/// Load `data` through the renderer with its decode held at the first band
-/// that reaches `hold` of the image's rows, and drain image events the way
-/// the frame loop does until that band has landed. Returns the fill there,
-/// with the decode waiting on the returned [`Held`]: the test acts at that
-/// point of the fill however the decoder and this thread are scheduled,
-/// rather than racing a decoder that may finish before it looks.
-fn load_held(
-    h: &mut Harness,
-    image: u32,
-    data: &[u8],
-    realization: ImageRealization,
-    hold: f32,
-) -> (FilledRows, Held) {
-    let held = Held(std::sync::Arc::clone(h.renderer.image_cache().band_hold()));
-    held.0.hold(ImageId::new(image), hold);
-    h.renderer.load_image_data_with_id(
-        test_image_load(image),
-        EncodedBytes::copy_of(data),
-        ImageSizeSpec::default(),
-        ImageRotation::None,
-        realization,
-        ImageColorContext::default(),
-        ImageMaskPolicy::Preserve,
-        romacs_display_protocol::ImageAnimationPolicy::disabled(),
-        ImageFrameIndex::default(),
-        ImageSequenceId::new(u64::from(image)).expect("non-zero test sequence"),
-        romacs_renderer_wgpu::SvgResourceContext::Isolated,
-        romacs_display_protocol::image_diagnostic::ImageLoadIdentity::unspecified(),
-    );
-    let image_id = ImageId::new(image);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while std::time::Instant::now() < deadline {
-        h.renderer.process_pending_images();
-        if let Some(cached) = h.renderer.image_cache().get(image_id)
-            && cached.filled.filled_fraction() >= hold
-        {
-            return (cached.filled, held);
-        }
-        std::thread::yield_now();
-    }
-    panic!("the held band of image {image} never landed");
-}
-
-/// Drain image events until `image` has decoded.
-fn drain_until_ready(h: &mut Harness, image: u32) {
-    let image_id = ImageId::new(image);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while std::time::Instant::now() < deadline && !h.renderer.is_image_ready(image_id) {
-        h.renderer.process_pending_images();
-        std::thread::yield_now();
-    }
-    assert!(h.renderer.is_image_ready(image_id), "the image must decode");
-}
-
-/// `sin(pi * t) / (pi * t)`, with the removable singularity at zero taken.
-fn sinc(t: f64) -> f64 {
-    if t == 0.0 {
-        1.0
-    } else {
-        let a = t * std::f64::consts::PI;
-        a.sin() / a
-    }
-}
-
-/// Lanczos's windowed sinc with a window of three, from the definition.
-///
-/// The kernel the banded path filters with, stated here rather than reached
-/// into the crate for, so the acceptance test's expectation does not depend on
-/// the implementation it checks.
-fn lanczos3(distance: f64) -> f64 {
-    let x = distance.abs();
-    if x < 3.0 {
-        sinc(x) * sinc(x / 3.0)
-    } else {
-        0.0
-    }
-}
-
-/// One unit of weight, the divisor a weight is stored in.
-const WEIGHT_ONE: f64 = 65536.0;
-
-/// The resample of `rgba` into `raster`, one axis at a time, written out the
-/// obvious way: every output sample walks the inputs its support covers and
-/// weights each by the kernel.
-///
-/// This is the definition the banded path implements with a streaming target,
-/// stated here so the acceptance test's expectation is independent of that
-/// implementation. Output `o` is centred at `(o + 0.5) * n / m` in input
-/// coordinates, where input texel `i` spans `[i, i + 1)`; the kernel's support
-/// is three output texels — widened by the reduction, so it is `3n/m` input
-/// texels either side — and a tap is any texel whose centre lies inside that.
-/// Weights are the kernel's value at each tap, scaled by [`WEIGHT_ONE`] and
-/// normalized by the sum of the taps that fell inside the source, and the
-/// sample is that weighted sum divided by the sum of the *quantized* weights
-/// and rounded.
-///
-/// Two rules belong to the path rather than to the kernel. The first axis hands
-/// the second a *mean* rather than an 8-bit level: the clamp that turns a mean
-/// into a sample happens once, at the end, because clamping per axis discards
-/// an excursion the second axis was going to cancel. And an axis with as many
-/// outputs as inputs is **copied**: Lanczos3's taps at scale one land on
-/// whole-texel offsets where two of its three sinc factors are zero, so
-/// filtering would come out the same today, but only while the zeros survive
-/// quantization — and an image shown at its own size is the case this path has
-/// to keep exact by construction.
-fn lanczos_resample(
-    rgba: &[u8],
-    (width, height): (u32, u32),
-    (out_width, out_height): (u32, u32),
-) -> Vec<u8> {
-    /// The taps of one output, as `(input index, weight)`.
-    fn taps(centre: f64, scale: f64, input: u32) -> (Vec<(usize, f64)>, f64) {
-        let half = 3.0 * scale;
-        let first = ((centre - half - 0.5).floor().max(0.0)) as u32;
-        let last = ((centre + half - 0.5).ceil().min(f64::from(input - 1))) as u32;
-        let weighted: Vec<(usize, f64)> = (first..=last)
-            .map(|i| (i as usize, ((f64::from(i) + 0.5) - centre).abs() / scale))
-            .map(|(i, distance)| (i, lanczos3(distance)))
-            .collect();
-        let sum = weighted.iter().map(|(_, weight)| *weight).sum();
-        (weighted, sum)
-    }
-    let mean = |sum: i64, total: i64| (sum + total / 2).div_euclid(total) as i32;
-    let level = |mean: i32| u8::try_from(mean.clamp(0, 255)).expect("a clamped level is a level");
-
-    let mut lines: Vec<i32> = Vec::with_capacity(height as usize * out_width as usize * 4);
-    let x_scale = f64::from(width) / f64::from(out_width);
-    for row in rgba.chunks_exact(width as usize * 4) {
-        if width == out_width {
-            lines.extend(row.iter().map(|sample| i32::from(*sample)));
-            continue;
-        }
-        for o in 0..out_width {
-            let (taps, sum) = taps((f64::from(o) + 0.5) * x_scale, x_scale, width);
-            let mut sums = [0_i64; 4];
-            let mut total = 0_i64;
-            for (i, weight) in taps {
-                let weight = (weight * WEIGHT_ONE / sum).round() as i64;
-                total += weight;
-                for (c, sum) in sums.iter_mut().enumerate() {
-                    *sum += weight * i64::from(row[i * 4 + c]);
-                }
-            }
-            for sum in sums {
-                lines.push(mean(sum, total));
-            }
-        }
-    }
-
-    let mut out = vec![0_u8; out_width as usize * out_height as usize * 4];
-    let y_scale = f64::from(height) / f64::from(out_height);
-    for column in 0..out_width as usize {
-        for o in 0..out_height {
-            let at = (o as usize * out_width as usize + column) * 4;
-            if height == out_height {
-                for c in 0..4 {
-                    out[at + c] = level(lines[at + c]);
-                }
-                continue;
-            }
-            let (taps, sum) = taps((f64::from(o) + 0.5) * y_scale, y_scale, height);
-            let mut sums = [0_i64; 4];
-            let mut total = 0_i64;
-            for (i, weight) in taps {
-                let weight = (weight * WEIGHT_ONE / sum).round() as i64;
-                total += weight;
-                for (c, sum) in sums.iter_mut().enumerate() {
-                    *sum += weight * i64::from(lines[(i * out_width as usize + column) * 4 + c]);
-                }
-            }
-            for (channel, sum) in out[at..at + 4].iter_mut().zip(sums) {
-                *channel = level(mean(sum, total));
-            }
-        }
-    }
-    out
-}
-
-/// The area average of `rgba` into `raster`, one axis at a time — the filter
-/// the banded path resampled with between step 4 and step 6, and the control
-/// the acceptance test below holds the new one against.
-fn area_average(
-    rgba: &[u8],
-    (width, height): (u32, u32),
-    (out_width, out_height): (u32, u32),
-) -> Vec<u8> {
-    fn weights(lo: u64, hi: u64, step: u64) -> impl Iterator<Item = (usize, u64)> {
-        (lo / step..hi.div_ceil(step)).filter_map(move |i| {
-            let overlap = hi.min((i + 1) * step) - lo.max(i * step);
-            (overlap > 0).then_some((i as usize, overlap))
-        })
-    }
-    let round = |sum: u64, total: u64| ((sum + total / 2) / total) as u8;
-
-    let mut lines = Vec::with_capacity(height as usize * out_width as usize * 4);
-    for row in rgba.chunks_exact(width as usize * 4) {
-        let mut line = vec![0_u8; out_width as usize * 4];
-        for (o, texel) in line.chunks_exact_mut(4).enumerate() {
-            let (lo, hi) = (
-                o as u64 * u64::from(width),
-                (o as u64 + 1) * u64::from(width),
-            );
-            let mut sums = [0_u64; 4];
-            for (i, weight) in weights(lo, hi, u64::from(out_width)) {
-                for (c, sum) in sums.iter_mut().enumerate() {
-                    *sum += weight * u64::from(row[i * 4 + c]);
-                }
-            }
-            for (channel, sum) in texel.iter_mut().zip(sums) {
-                *channel = round(sum, u64::from(width));
-            }
-        }
-        lines.extend_from_slice(&line);
-    }
-
-    let mut out = vec![0_u8; out_width as usize * out_height as usize * 4];
-    for column in 0..out_width as usize {
-        for o in 0..out_height {
-            let (lo, hi) = (
-                u64::from(o) * u64::from(height),
-                (u64::from(o) + 1) * u64::from(height),
-            );
-            let mut sums = [0_u64; 4];
-            for (i, weight) in weights(lo, hi, u64::from(out_height)) {
-                for (c, sum) in sums.iter_mut().enumerate() {
-                    *sum += weight * u64::from(lines[i * out_width as usize * 4 + column * 4 + c]);
-                }
-            }
-            let at = (o as usize * out_width as usize + column) * 4;
-            for (channel, sum) in out[at..at + 4].iter_mut().zip(sums) {
-                *channel = round(sum, u64::from(height));
-            }
-        }
-    }
-    out
-}
-
-/// The acceptance criterion, on the real GPU path: an image decoded in bands
-/// ends in exactly the texture the same decode realized through the same filter
-/// would have produced — the same bytes, not merely the same picture.
-///
-/// The expected bytes are stated here without reference to the cache: `image`'s
-/// own decode of the fixture, reduced to the raster the texture limit clamps it
-/// to by the Lanczos3 resample above.
-///
-/// This was an equality against `image::imageops::resize(…, Lanczos3)` until
-/// the banded path stopped resampling with Lanczos3. It resamples with it
-/// again, but the equality is not restored, and deliberately: that contract
-/// said a banded decode ends as the *whole-image path's* bytes, which cannot be
-/// true of a path that has no whole-image buffer to agree with. The contract
-/// that survives — and that this test is — is that the finished texture is the
-/// bytes the decode's own filter defines, and that the bands along the way fill
-/// it from row zero.
-///
-/// Two controls keep that from being a statement about any resample at all. The
-/// crate's own Lanczos3 is a *different implementation* of the same filter —
-/// weight quantization and accumulation order are not the same — so it is held
-/// to within a couple of levels of the texture rather than to equality, which
-/// is a bound the area average does not come close to. And the area average,
-/// the filter this replaced, is measured to be a different picture by a margin
-/// the same bound would call a failure.
-#[test]
-fn a_banded_image_ends_in_the_texture_its_own_filter_defines() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-
-    // Five source pixels per raster pixel across: the raster is the clamped
-    // 4096x819, so a band is mapped through a real scaling rather than one to
-    // one, and the clamping is part of what this pins.
-    let (width, height) = (5000u32, 1000u32);
-    let data = banding_png(width, height);
-    // Held at its first band, so the image is caught arriving in bands.
-    let (first, held) = load_held(&mut h, 907, &data, ImageRealization::with_device_scale(1.0, 1.0), 0.0);
-    assert!(
-        !first.is_complete(),
-        "a five-megapixel PNG arrives in bands, not in one"
-    );
-    drop(held);
-    drain_until_ready(&mut h, 907);
-
-    let cached = h
-        .renderer
-        .image_cache()
-        .get(ImageId::new(907))
-        .expect("a decoded image has a texture");
-    assert_eq!(
-        (cached.raster.width(), cached.raster.height()),
-        (4096, 819),
-        "the texture limit clamps the raster"
-    );
-    assert!(cached.filled.is_complete());
-    let read_back = read_image_texture(
-        &h.renderer,
-        &cached.texture,
-        cached.raster.width(),
-        cached.raster.height(),
-    );
-
-    let whole = image::load_from_memory(&data)
-        .expect("the fixture decodes")
-        .to_rgba8();
-    let expected = lanczos_resample(whole.as_raw(), (width, height), (4096, 819));
-    assert_eq!(
-        read_back, expected,
-        "the finished texture must be the Lanczos3 resample of the source"
-    );
-
-    // The independent control, and the one that says the equality above is a
-    // statement about *which* filter rather than about this implementation of
-    // it: `image`'s own Lanczos3, resampled whole, is the same picture to
-    // within the level a quantized weight table and two accumulation orders
-    // are worth. Nothing about the banded path is an input to it.
-    let crate_lanczos =
-        image::imageops::resize(&whole, 4096, 819, image::imageops::FilterType::Lanczos3)
-            .into_raw();
-    let worst = read_back
-        .iter()
-        .zip(&crate_lanczos)
-        .map(|(got, want)| got.abs_diff(*want))
-        .max()
-        .expect("a raster has pixels");
-    assert!(
-        worst <= 2,
-        "the banded path must be the same filter the whole-image path resamples \
-         with, to within a level or two: worst texel differs by {worst}"
-    );
-
-    // And the filter this replaced: the area average of the same source is a
-    // different picture by a wide margin, so the equality above cannot be
-    // passing for want of a filter in it.
-    let averaged = area_average(whole.as_raw(), (width, height), (4096, 819));
-    assert_ne!(
-        read_back, averaged,
-        "the banded path does not resample with the area average any more"
-    );
-    assert!(
-        read_back
-            .iter()
-            .zip(&averaged)
-            .map(|(got, want)| got.abs_diff(*want))
-            .max()
-            .expect("a raster has pixels")
-            > 8,
-        "the two filters are not near neighbours; a bound this loose would be a \
-         bound about nothing"
-    );
-}
-
-/// A band's rows are drawn as soon as they are uploaded, and nothing below them
-/// is: the frame that catches a decode mid-flight shows the image down to where
-/// its pixels have arrived and the background underneath.
-#[test]
-fn a_frame_drawn_mid_decode_shows_only_the_rows_that_have_arrived() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-
-    let (width, height) = (5000u32, 1000u32);
-    let data = banding_png(width, height);
-    // Held in the middle of the decode, so the boundary between
-    // drawn and undrawn rows lands inside the target: one row of it drawn, or
-    // all but one, would not exercise the boundary at all.
-    let (filled, _held) = load_held(&mut h, 908, &data, ImageRealization::with_device_scale(1.0, 1.0), 0.2);
-    assert!(
-        (0.2..0.8).contains(&filled.filled_fraction()),
-        "the decode must be held part-way through, got {}",
-        filled.filled_fraction()
-    );
-    let image_id = ImageId::new(908);
-
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
-    frame.background = Color::BLACK;
-    let image_face_id = FaceId::new(42);
-    let mut image_face = Face::new(image_face_id);
-    image_face.background = Color::BLACK;
-    frame.faces.insert(image_face_id, image_face);
-    frame.glyphs.push(FrameGlyph::Image {
-        window_id: DisplayWindowId::new(1),
-        row_role: GlyphRowRole::Text,
-        clip_rect: None,
-        slot_id: None,
-        image_id,
-        source_rect: ImageSourceRect::new(0.0, 0.0, 1.0, 1.0).expect("the whole image"),
-        slot_rect: romacs_display_protocol::Rect::new(0.0, 0.0, W as f32, H as f32),
-        box_rect: romacs_display_protocol::Rect::new(0.0, 0.0, W as f32, H as f32),
-        x: 0.0,
-        y: 0.0,
-        width: W as f32,
-        height: H as f32,
-        face_id: image_face_id,
-        box_vertical_edges: BoxVerticalEdges::Unboxed,
-    });
-
-    h.renderer.render_frame_glyphs(
-        &h.view,
-        &frame,
-        &mut h.atlas,
-        mapping_for(&frame, W, H),
-        false,
-        None,
-    );
-    let rendered = read_back(&h);
-
-    // Where the boundary between drawn and undrawn rows falls on screen: the
-    // glyph is the whole target, so its texture rows are the target's rows.
-    let boundary =
-        (f64::from(filled.filled()) / f64::from(filled.total().get()) * f64::from(H)) as u32;
-    assert!(
-        (2..H - 2).contains(&boundary),
-        "the boundary must be inside the frame, got {boundary}"
-    );
-    let above = px(&rendered, W / 2, boundary - 2);
-    let below = px(&rendered, W / 2, boundary + 2);
-    assert!(
-        above[0] > 40 && above[1] > 40,
-        "rows that arrived must be drawn, got {above:?} at row {}",
-        boundary - 2
-    );
-    assert_eq!(
-        below,
-        [0, 0, 0, 255],
-        "rows that have not arrived must not be drawn, got {below:?} at row {}",
-        boundary + 2
-    );
-}
-
-/// A decode that fails after bands have been written leaves nothing behind: the
-/// rows it filled are rows of an image that will never arrive, and a texture
-/// holding them would draw part of a picture forever.
-///
-/// The fixture is a real PNG cut short — header and some rows — so the decode
-/// genuinely produces bands and then genuinely fails, which is the case a
-/// truncated download is.
-#[test]
-fn a_failed_banded_decode_leaves_no_partial_texture() {
-    let Some(mut h) = try_harness() else {
-        eprintln!("SKIP: no GPU adapter");
-        return;
-    };
-
-    let (width, height) = (5000u32, 1000u32);
-    let full = banding_png(width, height);
-    let data = &full[..full.len() * 2 / 5];
-    // Held at its first band: the band is in the texture before the decode
-    // can go on to fail.
-    let (first, held) = load_held(&mut h, 909, data, ImageRealization::with_device_scale(1.0, 1.0), 0.0);
-    let saw_band = !first.is_complete();
-    drop(held);
-    let image_id = ImageId::new(909);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while std::time::Instant::now() < deadline {
-        h.renderer.process_pending_images();
-        if matches!(
-            h.renderer.image_cache().get_state(image_id),
-            Some(romacs_renderer_wgpu::ImageState::Failed(_))
-        ) {
-            break;
-        }
-        std::thread::yield_now();
-    }
-
-    assert!(
-        saw_band,
-        "the truncated source bands before it fails, which is what makes the cleanup a case"
-    );
-    assert!(
-        matches!(
-            h.renderer.image_cache().get_state(image_id),
-            Some(romacs_renderer_wgpu::ImageState::Failed(_))
-        ),
-        "a source that cannot be decoded fails"
-    );
-    assert!(
-        h.renderer.image_cache().get(image_id).is_none(),
-        "a failed decode keeps no texture, partial or otherwise"
-    );
 }

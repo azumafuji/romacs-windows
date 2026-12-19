@@ -1,6 +1,6 @@
 //! Immutable image geometry shared by layout, async decoding, and rendering.
 
-use crate::types::{ImageId, ImageLoadToken};
+use crate::types::ImageId;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -9,28 +9,6 @@ mod sizing;
 
 pub use animation::*;
 pub use sizing::*;
-
-/// One renderer-side image lifecycle fact.
-///
-/// A decode completion belongs to one particular load attempt, while eviction
-/// belongs to the stable image identity. Encoding that distinction
-/// in the variants makes stale completion handling mandatory and prevents an
-/// impossible `DecodeCompleted` event without an attempt token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImageStateEvent {
-    DecodeCompleted(ImageLoadToken),
-    Evicted(ImageId),
-}
-
-impl ImageStateEvent {
-    #[must_use]
-    pub const fn image(self) -> ImageId {
-        match self {
-            Self::DecodeCompleted(load) => load.image(),
-            Self::Evicted(image) => image,
-        }
-    }
-}
 
 /// Image identities retained by accepted or queued render presentations.
 ///
@@ -71,8 +49,8 @@ impl FromIterator<ImageId> for RetainedImageSet {
 /// One buffer, named by the Lisp side and read by the renderer, so the two are
 /// the same bytes rather than two copies of them: a request's identity holds a
 /// handle to what the decode job reads, and every hop between them — the load
-/// command, the decode queue, the row-wise decoders, the whole-image fallback
-/// an abandoned banded attempt takes — clones the handle instead of the image.
+/// command, the decode job, each format the decode chain falls back to —
+/// clones the handle instead of the image.
 ///
 /// A handle to the [`Vec`] rather than an `Arc<[u8]>`, which is the tidier type
 /// and is not reachable from an owned buffer without the copy this exists to
@@ -135,6 +113,11 @@ impl std::ops::Deref for EncodedBytes {
     }
 }
 
+/// Quantize finite image coordinates and margins to the protocol's 16-bit range.
+fn image_coordinate(value: f32) -> u16 {
+    u16::try_from(crate::px::extent(value.round())).unwrap_or(u16::MAX)
+}
+
 /// A normalized, non-empty rectangle sampled from an image texture.
 ///
 /// Layout resolves GNU's pixel/fraction `(slice …)` operands once it knows the
@@ -172,7 +155,7 @@ impl ImageSourceRect {
         {
             return None;
         }
-        let encode = |value: f32| (value.clamp(0.0, 1.0) * Self::NORMALIZED_MAX).round() as u16;
+        let encode = |value: f32| image_coordinate(value.clamp(0.0, 1.0) * Self::NORMALIZED_MAX);
         let x_start = encode(x);
         let y_start = encode(y);
         let x_end = encode((x + width).min(1.0));
@@ -232,7 +215,7 @@ impl ImageMargins {
     pub fn new(horizontal: f32, vertical: f32) -> Self {
         let encode = |value: f32| {
             if value.is_finite() {
-                value.round().clamp(0.0, f32::from(u16::MAX)) as u16
+                image_coordinate(value)
             } else {
                 0
             }
@@ -424,10 +407,12 @@ impl ImageColorContext {
         self
     }
 
+    #[must_use]
     pub const fn background_policy(self) -> ImageBackgroundPolicy {
         self.background_policy
     }
 
+    #[must_use]
     pub const fn background_rgba8(self) -> [u8; 4] {
         match self.background_policy {
             ImageBackgroundPolicy::FaceColor => self.background.rgba8(),

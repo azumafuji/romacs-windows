@@ -341,15 +341,131 @@ The second page's text goes on to a second line."
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer)))))
 
-(ert-deftest documents-agent-tools-read-without-a-view ()
+;;;; Agents reading a file nobody visits
+
+(defun documents-tests--arguments (&rest pairs)
+  "PAIRS, NAME VALUE ..., as a tool's arguments."
+  (let ((arguments (make-hash-table :test #'equal)))
+    (cl-loop for (name value) on pairs by #'cddr do (puthash name value arguments))
+    arguments))
+
+(defmacro documents-tests--untouched (file &rest body)
+  "Evaluate BODY, and fail if it visits FILE or otherwise changes the editor.
+No buffer visits FILE, no view opens, no `find-file-hook' runs, the notes'
+database is not made, and the selected window and current buffer stay."
+  (declare (indent 1))
+  `(let ((buffers (buffer-list)) (views documents--views) (window (selected-window)) (current (current-buffer))
+         (hooked nil))
+     (let ((find-file-hook (list (lambda () (setq hooked t)))))
+       (prog1 (progn ,@body)
+         (should-not (find-buffer-visiting ,file))
+         (should-not (cl-set-difference (cl-remove-if (lambda (buffer) (string-prefix-p " *document ocr" (buffer-name buffer)))
+                                                      (buffer-list))
+                                        buffers))
+         (should (equal views documents--views))
+         (should-not hooked)
+         (should-not (file-exists-p documents-database))
+         (should (eq window (selected-window)))
+         (should (eq current (current-buffer)))))))
+
+(ert-deftest documents-agent-picture-quit-removes-file ()
+  (let (path)
+    (cl-letf (((symbol-function 'romacs-agent-documents--query)
+               (lambda (_ query)
+                 (setq path (nth 3 query))
+                 (signal 'quit nil))))
+      (should (eq 'quit (condition-case nil (romacs-agent-documents--picture nil 1 200)
+                          (quit 'quit))))
+      (should (stringp path))
+      (should-not (file-exists-p path)))))
+
+(ert-deftest documents-agent-tools-read-a-file-without-visiting-it ()
   (documents-tests--with-pdf file
-    (let ((arguments (make-hash-table :test #'equal)))
-      (puthash "file" file arguments)
-      (puthash "pages" "2" arguments)
-      (should (string-search "kidney" (gethash "text" (aref (gethash "pages" (romacs-agent-documents--read arguments)) 0))))
-      (puthash "text" "kidney" arguments)
-      (should (= 2 (gethash "page" (aref (gethash "hits" (romacs-agent-documents--search arguments)) 0))))
-      (kill-buffer (find-buffer-visiting file)))))
+    (documents-tests--untouched file
+      (let ((read (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file "pages" "1-2"))) 1)))
+        (should (= 2 (gethash "page" read)))
+        (should (equal "1" (gethash "label" read)))
+        (should (string-search "kidney" (gethash "text" read))))
+      (let ((first (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file))) 0)))
+        (should (= 1 (gethash "page" first)))
+        (should (equal "i" (gethash "label" first))))
+      (let* ((found (romacs-agent-documents--search (documents-tests--arguments "file" file "text" "kidney")))
+             (hit (aref (gethash "hits" found) 0)))
+        (should (= 2 (gethash "page" hit)))
+        (should (equal "1" (gethash "label" hit)))
+        (should (string-search "kidney" (gethash "snippet" hit)))
+        (should (eq :null (gethash "next" found)))
+        (should (= 3 (gethash "pages" found))))
+      (let ((heading (aref (gethash "headings" (romacs-agent-documents--outline (documents-tests--arguments "file" file))) 0)))
+        (should (equal "Renal" (gethash "title" heading)))
+        (should (= 2 (gethash "page" heading))))
+      (let ((answer (romacs-agent-documents--page-image (documents-tests--arguments "file" file "label" "2" "width" 200))))
+        (unwind-protect
+            (progn (should (= 3 (gethash "page" answer)))
+                   (should (equal "2" (gethash "label" answer)))
+                   (should (= 200 (gethash "width" answer))))
+          (delete-file (gethash "path" answer))))
+      (should-error (romacs-agent-documents--read (documents-tests--arguments "file" (concat file ".txt")))
+                    :type 'user-error))))
+
+(ert-deftest documents-agent-file-default-page-is-where-it-was-left ()
+  (documents-tests--with-pdf file
+    (documents-store-visit (documents-store-identity file) file "Book" 3)
+    (let ((documents-database (make-temp-file "documents-tests-none-")))
+      (delete-file documents-database)
+      (documents-tests--untouched file
+        (should (= 1 (gethash "page" (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file))) 0))))))
+    (should (= 3 (gethash "page" (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file))) 0))))
+    (should-not (find-buffer-visiting file))
+    (let ((buffer (find-file-noselect file)))
+      (unwind-protect
+          (progn (with-current-buffer buffer (setq documents--pending '(2 . 0)))
+                 (should (= 2 (gethash "page" (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments "file" file))) 0))))
+                 (save-window-excursion
+                   (switch-to-buffer buffer)
+                   (let ((read (aref (gethash "pages" (romacs-agent-documents--read (documents-tests--arguments))) 0)))
+                     (should (= 2 (gethash "page" read)))
+                     (should (equal "1" (gethash "label" read))))))
+        (kill-buffer buffer)))))
+
+(ert-deftest documents-agent-file-reads-take-only-a-password-the-user-gave ()
+  (documents-tests--with-pdf file
+    (let ((real-query (symbol-function 'romacs-document-query)) passwords)
+      (cl-letf (((symbol-function 'romacs-document-query)
+                 (lambda (path password query) (push password passwords) (funcall real-query path nil query))))
+        (documents-tests--untouched file
+          (romacs-agent-documents--read (documents-tests--arguments "file" file "pages" "2")))
+        (should passwords)
+        (should-not (delq nil passwords))
+        (setq passwords nil)
+        (let ((buffer (find-file-noselect file)))
+          (unwind-protect
+              (progn (with-current-buffer buffer (setq documents--password "top-secret"))
+                     (romacs-agent-documents--search (documents-tests--arguments "file" file "text" "kidney"))
+                     (should passwords)
+                     (should (equal '("top-secret") (delete-dups passwords))))
+            (kill-buffer buffer)))))))
+
+(ert-deftest documents-agent-ocr-reads-a-file-without-visiting-it ()
+  (documents-tests--with-pdf file
+    (let* ((bin (file-name-directory file))
+           (tesseract (expand-file-name "tesseract" bin))
+           (exec-path (cons bin exec-path)))
+      (with-temp-file tesseract (insert "#!/bin/sh\necho \"scanned kidney\"\n"))
+      (set-file-modes tesseract #o755)
+      (documents-tests--untouched file
+        (pcase-let* ((`(romacs-mcp--deferred ,poll ,_deadline ,cleanup)
+                      (romacs-agent-documents--read (documents-tests--arguments "file" file "pages" "3" "ocr" t)))
+                     (until (+ (float-time) 20)) (result nil))
+          (unwind-protect
+              (while (and (not (setq result (funcall poll))) (< (float-time) until))
+                (accept-process-output nil 0.05))
+            (funcall cleanup))
+          (let ((page (aref (gethash "pages" (car result)) 0)))
+            (should (eq t (gethash "ocr" (car result))))
+            (should (= 3 (gethash "page" page)))
+            (should (equal "2" (gethash "label" page)))
+            (should (string-search "scanned kidney" (gethash "text" page)))))))))
 
 (ert-deftest documents-agent-context-reports-the-document-shown ()
   (require 'romacs-agent-context)

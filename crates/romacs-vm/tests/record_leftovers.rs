@@ -5,7 +5,7 @@ fn check(source: &str, expected: &str, label: &str) {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     let actual = vm.eval_source(source).map(|v| v.display().unwrap());
-    assert_eq!(actual.as_deref().map_err(|e| e.to_string()), Ok(expected), "{label}: {source}");
+    assert_eq!(actual.as_deref(), Ok(expected), "{label}: {source}");
 }
 
 #[test]

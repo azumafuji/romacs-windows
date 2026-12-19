@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Out;
 use crate::terminal::binding::TerminalBinding;
 use crate::terminal::keys::{TerminalKeyMode, character_event, encode, encode_mouse, symbol_event};
@@ -70,15 +70,13 @@ impl Leaf<'_> {
         }
         let (session, value) = self
             .vm
-            .with_terminal_host(|host| {
+            .ui.with_terminal(|host| {
                 let session = start(host, columns, rows)?;
-                match i64::try_from(session).ok().and_then(|id| Value::integer(id).ok()) {
-                    Some(value) => Ok((session, value)),
-                    None => {
-                        let _ = host.close(session);
-                        Err("Terminal session identity exhausted".to_owned())
-                    }
-                }
+                let Some(value) = Value::fixnum(session) else {
+                    let _ = host.close(session);
+                    return Err("Terminal session identity exhausted".to_owned());
+                };
+                Ok((session, value))
             })
             .and_then(|started| started)
             .map_err(Fault::Error)?;
@@ -109,16 +107,16 @@ impl Leaf<'_> {
 
     pub(crate) fn terminal_helper_version(&mut self, session: i64) -> Out {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
-        let version = self.vm.with_terminal_host(|host| host.helper_version(id)).map_err(Fault::Error)?;
+        let version = self.vm.ui.with_terminal(|host| host.helper_version(id)).map_err(Fault::Error)?;
         match version {
-            Some(v) => Value::integer(i64::from(v)).map_err(Fault::Error),
+            Some(v) => Value::integer(v).map_err(Fault::Error),
             None => Ok(Value::NIL),
         }
     }
 
     pub(crate) fn terminal_transport_counts(&mut self, session: i64) -> Out {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
-        let counts = self.vm.with_terminal_host(|host| host.transport_counts(id)).map_err(Fault::Error)?;
+        let counts = self.vm.ui.with_terminal(|host| host.transport_counts(id)).map_err(Fault::Error)?;
         Ok(match counts {
             Some((fulls, deltas)) => {
                 let count = |n: u64| Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error);
@@ -282,10 +280,7 @@ impl Leaf<'_> {
 
     pub(crate) fn terminal_drain_events(&mut self) -> Value {
         let mut drained = Vec::new();
-        for binding in &mut self.vm.terminal_bindings.bindings {
-            if !binding.has_events() {
-                continue;
-            }
+        while let Some(binding) = self.vm.terminal_bindings.next_event() {
             let ev = std::mem::take(&mut binding.events);
             drained.push((
                 binding.buffer,
@@ -341,7 +336,7 @@ impl Leaf<'_> {
     pub(crate) fn terminal_state(&mut self, session: i64) -> Out {
         let id = u64::try_from(session).map_err(|_| Fault::Error("Invalid terminal session".into()))?;
         let state = self.vm.terminal_input_state(id).map_err(Fault::Error)?;
-        let attach_error = self.vm.with_terminal_host(|host| host.attach_error(id)).ok().flatten();
+        let attach_error = self.vm.ui.with_terminal(|host| host.attach_error(id)).ok().flatten();
         let selected = self.vm.selected_window_value().map_err(Fault::Error)?;
         let binding = self
             .vm
@@ -392,7 +387,7 @@ impl Leaf<'_> {
             let crate::data::Object::Buffer(text) = self.vm.object(buffer).map_err(Fault::Error)? else {
                 return Ok(());
             };
-            let pos = |byte| text.char_of_byte(crate::coordinates::ByteOffset(byte)).map(|c| c.0 as i64 + 1);
+            let pos = |byte| text.char_of_byte(crate::coordinates::ByteOffset(byte)).map(crate::coordinates::CharOffset::position);
             let c = pos(cursor).map_err(Fault::Error)?;
             let s = pos(screen).map_err(Fault::Error)?;
             let ranges: Vec<(i64, i64)> = hidden
@@ -430,7 +425,6 @@ impl Leaf<'_> {
         shape: TerminalCursorShape,
         (bell, screen_gen): (u64, u64),
     ) -> std::result::Result<Vec<Value>, Fault> {
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let mut items = vec![self.intern(":buffer"), buffer];
         if screen_pending {
             items.extend([self.intern(":screen-pending"), Value::TRUE]);
@@ -444,7 +438,7 @@ impl Leaf<'_> {
             (":shell-foreground", state.shell_foreground),
             (":focus-events", state.focus_events),
         ] {
-            items.extend([self.intern(key), flag(on)]);
+            items.extend([self.intern(key), Value::from_bool(on)]);
         }
         items.extend([
             self.intern(":screen-gen"),
@@ -452,9 +446,9 @@ impl Leaf<'_> {
             self.intern(":attach-state"),
             self.intern(attach_status_name(state.attach_state)),
             self.intern(":mouse-mode"),
-            Value::integer(i64::from(state.mouse_mode)).map_err(Fault::Error)?,
+            Value::integer(state.mouse_mode).map_err(Fault::Error)?,
             self.intern(":kitty-flags"),
-            Value::integer(i64::from(state.kitty_flags)).map_err(Fault::Error)?,
+            Value::integer(state.kitty_flags).map_err(Fault::Error)?,
             self.intern(":cursor-shape"),
             self.intern(cursor_shape_name(shape)),
             self.intern(":bell"),

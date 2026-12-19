@@ -12,7 +12,7 @@ before in romacs-core:
 | read | before (in core) | now | core's answer |  <!-- not-a-divergence -->
 |---|---|---|---|
 | quit poll | `eval::tls_quit_pending()` | `host::quit_pending()`, a per-thread probe | the same function, installed at runtime activation and by the test quit-flag installer |  <!-- not-a-divergence -->
-| char-table tick for the DFA class memo | global `char_table_write_tick()` | `SyntaxLookup::table_write_tick` and `CaseTable::write_tick` | the same global tick, from both |  <!-- not-a-divergence -->
+| char-table tick for the DFA class memo | global `char_table_write_tick()` | `CaseTable::write_tick`; the DFA serves no pattern that reads the syntax or category tables | the same global tick |  <!-- not-a-divergence -->
 | case-canon translation | `chartable::translate_char` on a held `Value` | `CaseTable::translate` | the same call, inside core's `CharTableCase` |  <!-- not-a-divergence -->
 | standard canon | core's `downcase_char_code_emacs_compat` | `emacs_downcase_compat` | core's function now delegates here: one definition |
 | `EmacsChar`, `SyntaxClass`, the decoder helpers | core modules | this crate | core re-exports them unchanged |  <!-- not-a-divergence -->

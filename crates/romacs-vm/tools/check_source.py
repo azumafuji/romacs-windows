@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Run historical language cases as SOURCE, plus reader/productivity cases.
-No Form JSON or inherited reader is involved in VM2's request path.
+No Form JSON or inherited reader is involved in Romacs's request path.
 """
 import argparse
 import json
 from pathlib import Path
 import subprocess
 import check_lang
+from bench import gnu, gnu_version
 
 EXTRA = [
     "(list 1 2 'a)", "(member \"x\" '(\"a\" \"x\" \"b\"))", "(nth 2 '(a b c))",
@@ -56,14 +57,13 @@ def main():
     parser.add_argument('--binary', required=True)
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
+    version = gnu_version()
     sources = [s for group in check_lang.CASES.values() for s in group]
     import check_pending
     sources += list(check_pending.CASES.values())
     import check_s2  # replaces check_lang.CASES with additional cases
     sources += [s for group in check_lang.CASES.values() for s in group]
     sources += EXTRA
-    version = subprocess.check_output(['/usr/bin/emacs', '-Q', '--batch', '--eval', '(princ emacs-version)'], text=True)
-    assert version == '32.0.50', version
     rows = []
     for source in sources:
         expression = f'''(progn (set-language-environment "UTF-8") (set-terminal-coding-system 'utf-8-unix)
@@ -71,10 +71,10 @@ def main():
           (princ (decode-coding-string (json-serialize (condition-case e
             (vector "value" (prin1-to-string (eval (read {json.dumps(source, ensure_ascii=False)}) t)))
             (error (vector "error" (symbol-name (car e)))))) 'utf-8)))'''
-        output = subprocess.check_output(['/usr/bin/emacs', '-Q', '--batch', '--eval', expression], text=True)
+        output = subprocess.check_output([gnu(), '-Q', '--batch', '--eval', expression], text=True)
         kind, expected = json.loads(output)
-        process = subprocess.run([args.binary], input=json.dumps({'source': source}), text=True, capture_output=True)
-        actual = process.stdout.strip()
+        process = subprocess.run([args.binary], input=json.dumps({'source': source}).encode(), capture_output=True)
+        actual = process.stdout.decode().strip()
         # ledger/divergences/D001.md. Keep both answers visible and compare
         # against an exact, named expectation, never an ignored mismatch.
         divergence = None
@@ -86,9 +86,8 @@ def main():
         if kind == 'value':
             passed = process.returncode == 0 and actual == romacs_expected
         else:
-            condition = {'void-variable':'unbound variable', 'no-catch':'(no-catch '}[expected]
-            passed = process.returncode == 1 and process.stderr.strip().startswith('vm2: ' + condition)
-        rows.append({'source': source, 'gnu_kind': kind, 'gnu': expected, 'romacs_expected': romacs_expected, 'divergence': divergence, 'vm2': actual, 'vm2_error': process.stderr.strip(), 'pass': passed})
+            passed = kind == 'error' and check_lang.signalled(process, expected)
+        rows.append({'source': source, 'gnu_kind': kind, 'gnu': expected, 'romacs_expected': romacs_expected, 'divergence': divergence, 'vm2': actual, 'vm2_error': process.stderr.decode().strip(), 'pass': passed})
     Path(args.output).write_text(json.dumps({'gnu':version,'rows':rows}, ensure_ascii=False, indent=2) + '\n')
     failures = [r for r in rows if not r['pass']]
     print(json.dumps({'cases':len(rows),'passed':sum(r['pass'] for r in rows),'failures':failures}, ensure_ascii=False, indent=2))

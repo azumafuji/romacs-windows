@@ -1,15 +1,13 @@
 //! `romacs-insert-rows': a table's rows inserted as one change, their
 //! properties as runs made with the text (Properties::graft);
 //! `romacs-match-rows': those a filter keeps.
-use super::insdel::{fixnum, found_overlays, half_missing, install_half};
-use super::*;
+use super::insdel::{found_overlays, half_missing, install_half};
+use super::{Fault, Leaf, Next, Step, Value};
 
 // Registers across the change's Lisp:
-//   [ROWS, COLUMNS, PROPERTIES, START, COUNT, ELLIPSIS, BEFORE, OPOINT, INHIBITED, OVERLAYS]
+//   [ROWS, COLUMNS, PROPERTIES, START, COUNT, ELLIPSIS, BEFORE, OPOINT, INHIBITED]
 const BEFORE: usize = 6;
 const OPOINT: usize = 7;
-
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 
 // Insert ROWS, a sequence of rows, each a vector or a list, at point as
 // lines, as one change.
@@ -44,39 +42,40 @@ fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 // `composition'.  A bad option is an error: a negative :gap is
 // `wrong-type-argument'.
 defsubr! { name = "romacs-insert-rows", gnu = "romacs:list", effect = Global,
-fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Value, start: Value, count: Value, ellipsis: Value, before: Value) -> Step {
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
+fn romacs_insert_rows(cx, rows: Value, columns: Value; optional properties: Value, start: Value, count: Value, ellipsis: Value, before: Value) -> Next {
     let natural = |v: Value, other: i64| match v.integer_value() {
-        Some(n) if n >= 0 => Ok(fixnum(n)),
-        None if v == Value::NIL => Ok(fixnum(other)),
+        Some(n) if n >= 0 => Ok(Value::expect_fixnum(n)),
+        None if v == Value::NIL => Ok(Value::expect_fixnum(other)),
         _ => Err(Fault::Wrong("natnump", v)),
     };
-    let saved = vec![rows, columns, properties, natural(start, 0)?, natural(count, Value::MAX_FIXNUM)?, ellipsis, before, Value::NIL, Value::NIL, Value::NIL];
-    if !cx.takes_prepared()? { return Ok(Step::Done(fixnum(0))); }
+    let saved = vec![rows, columns, properties, natural(start, 0)?, natural(count, Value::MAX_FIXNUM)?, ellipsis, before, Value::NIL, Value::NIL];
+    if !cx.takes_prepared()? { return Ok(Step::Done(Value::expect_fixnum(0))); }
     insert_rows(cx, saved)
 }}
 
 /// The rows as the registers ask for them, printed, or None where they can't be.
 fn printed(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Option<crate::prim::leaf::PrintedRows>, Fault> {
     let Some(spec) = cx.row_spec(saved[1], saved[2], saved[5])? else { return Ok(None) };
-    let number = |v: Value| v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", v));
+    let number = |v: Value| v.index_value().ok_or_else(|| Fault::Wrong("natnump", v));
     cx.print_rows(spec, saved[0], number(saved[3])?, number(saved[4])?).map(Some)
 }
 
 fn insert_rows(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
-    let none = Ok(Step::Done(fixnum(0)));
+    let none = Ok(Step::Done(Value::expect_fixnum(0)));
     let Some(rows) = printed(cx, &saved)?.filter(|rows| rows.rows() > 0) else { return none };
     let point = cx.point_char()?;
     let prepared = cx.prepare_change(point, point)?;
     if prepared.behind != Value::NIL || prepared.in_front != Value::NIL || prepared.overlays { return none; }
-    if (prepared.before || cx.after_change_runs(false, false)?) && half_missing(cx)? {
+    if (prepared.runs_before() || cx.after_change_runs(false, false)?) && half_missing(cx)? {
         return install_half(cx, installed, saved);
     }
-    saved[OPOINT] = fixnum(point);
-    saved[OPOINT + 1] = flag(prepared.inhibited);
-    if !prepared.before { return edit(cx, saved, rows); }
+    saved[OPOINT] = Value::expect_fixnum(point);
+    saved[OPOINT + 1] = Value::from_bool(prepared.inhibited);
+    if !prepared.runs_before() { return edit(cx, &saved, rows, Value::NIL); }
     // Its Lisp may change the rows: what was printed is dropped.
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(point), fixnum(point), Value::NIL, flag(prepared.undoable)];
+    let args = vec![buffer, Value::expect_fixnum(point), Value::expect_fixnum(point), Value::NIL, Value::from_bool(prepared.undo_notice_due())];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: hooked, saved })
 }
 
@@ -87,28 +86,22 @@ fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // A hook that made the rows unprintable here leaves nothing inserted: a caller
 // that then inserts them itself runs the before hooks again.
 fn hooked(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
-    let mut saved = saved.to_vec();
-    saved[OPOINT + 2] = found_overlays(cx, before);
-    match printed(cx, &saved)?.filter(|rows| rows.rows() > 0) {
-        Some(rows) if cx.takes_prepared()? => edit(cx, saved, rows),
-        _ => Ok(Step::Done(fixnum(0))),
+    let overlays = found_overlays(cx, before);
+    match printed(cx, saved)?.filter(|rows| rows.rows() > 0) {
+        Some(rows) if cx.takes_prepared()? => edit(cx, saved, rows, overlays),
+        _ => Ok(Step::Done(Value::expect_fixnum(0))),
     }
 }
 
 /// The insertion of ROWS, then its after hooks when any run.
-fn edit(cx: &mut Leaf<'_>, saved: Vec<Value>, rows: crate::prim::leaf::PrintedRows) -> Next {
+fn edit(cx: &mut Leaf<'_>, saved: &[Value], rows: crate::prim::leaf::PrintedRows, overlays: Value) -> Next {
     cx.change_deactivates_mark(saved[OPOINT + 1] != Value::NIL)?;
-    let count = fixnum(rows.rows() as i64);
+    let count = Value::expect_fixnum(rows.rows());
     cx.insert_printed(rows, saved[BEFORE] != Value::NIL)?;
-    let overlays = saved[OPOINT + 2];
     if !cx.after_change_runs(overlays != Value::NIL, false)? { return Ok(Step::Done(count)); }
     let (buffer, point) = (cx.current_buffer()?, cx.point_char()?);
-    let args = vec![buffer, saved[OPOINT], fixnum(point), fixnum(0), Value::NIL, Value::NIL, overlays];
-    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: done, saved: vec![count] })
-}
-
-fn done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
+    let args = vec![buffer, saved[OPOINT], Value::expect_fixnum(point), Value::expect_fixnum(0), Value::NIL, Value::NIL, overlays];
+    Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: super::RETURN_SAVED, saved: vec![count] })
 }
 
 // The rows of ROWS, as `romacs-insert-rows' takes them, that the filter QUERY
@@ -126,5 +119,5 @@ fn romacs_match_rows(cx, rows: Value, query: Value, cells: Value; optional start
         None => Err(Fault::Wrong("natnump", v)),
     };
     let kept = cx.match_rows(rows, query, cells, natural(start, 0)?, natural(count, usize::MAX)?)?;
-    Ok(super::orderless::list(cx, &kept))
+    Ok(cx.list(&kept))
 }}

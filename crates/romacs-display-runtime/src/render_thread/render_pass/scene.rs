@@ -16,6 +16,7 @@
 //! drawing it would resolve them against the wrong table.
 
 use crate::render_thread::frame_stats;
+use romacs_display_protocol::call_count;
 use crate::render_thread::frame_windows::GuiFrameRenderState;
 
 #[cfg(test)]
@@ -35,77 +36,22 @@ pub(super) fn render_frame_root_glyphs(
     cursor_visible: bool,
 ) {
     frame_stats::count(&frame_stats::ROOT_GLYPH_PASSES);
-    let hovered_scroll_bar = render.hovered_scroll_bar(frame);
     if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
         atlas.set_current_frame_fonts(frame.font_bindings());
     }
     // The cursor's light is the renderer's before any root is painted: a
     // child frame drawn after the root reads it too.
     renderer.cursor_focused = render.cursor.focused();
-    let size = romacs_renderer_wgpu::SnapshotSize::new(renderer.width(), renderer.height())
-        .filter(|_| pictured(render, frame, hovered_scroll_bar.is_some()));
-    if let Some(size) = size
-        && render.compositor.root_picture.as_ref().is_none_or(|picture| !picture.fits(size))
-    {
-        render.compositor.root_picture = Some(romacs_renderer_wgpu::RootPicture::new(renderer, size));
+    let atlas = render.compositor.glyph_atlas.as_mut().unwrap();
+    let rows = render.compositor.root_picture.get_or_insert_with(romacs_renderer_wgpu::RowCache::default);
+    let replays = call_count::of(romacs_renderer_wgpu::cost::ROOT_REPLAYS);
+    renderer.render_frame_rows(surface_view, frame, atlas, rows, present_mapping, cursor_visible);
+    if call_count::of(romacs_renderer_wgpu::cost::ROOT_REPLAYS) > replays {
+        frame_stats::count(&frame_stats::RETAINED_ROOT_BLITS);
     }
-    renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
-        let atlas = render.compositor.glyph_atlas.as_mut().unwrap();
-        match render.compositor.root_picture.as_mut().filter(|_| size.is_some()) {
-            Some(picture) => {
-                let target = romacs_renderer_wgpu::PaintTarget {
-                    view: surface_view,
-                    mapping: present_mapping,
-                    cursor_visible,
-                };
-                let painted = picture.paint(renderer, atlas, frame, target);
-                if painted == romacs_renderer_wgpu::Painted::Clean {
-                    frame_stats::count(&frame_stats::RETAINED_ROOT_BLITS);
-                }
-            }
-            None => renderer.render_frame_glyphs(
-                surface_view,
-                frame,
-                atlas,
-                present_mapping,
-                cursor_visible,
-                hovered_scroll_bar,
-            ),
-        }
-    });
+
     // The root pass draws the panes (VM2-PANE-CHROME).
     frame_stats::add(&frame_stats::CHROME_DIVIDER_QUADS, renderer.take_pane_quads() as u64);
-}
-
-/// Whether FRAME's root pass is drawn through the root picture: whether its
-/// pixels, cursors apart, are a function of its glyphs, tables and settings
-/// alone. Not under a pointer's highlight (a HOVERED scroll bar), a box border that animates, or with media glyphs, whose textures
-/// change under the frame; nor under `ROMACS_DISABLE_RETAINED_ROOT`.  A
-/// translucent frame is pictured too: through the picture it holds the same
-/// pixels, alpha and all, as its whole pass draws (root_picture_test,
-/// translucent).
-fn pictured(
-    render: &GuiFrameRenderState,
-    frame: &romacs_display_protocol::frame_glyphs::FrameGlyphBuffer,
-    hovered: bool,
-) -> bool {
-    use romacs_display_protocol::frame_glyphs::FrameGlyph;
-    let plain = |glyph: &FrameGlyph| {
-        matches!(
-            glyph,
-            FrameGlyph::Char { .. }
-                | FrameGlyph::Stretch { .. }
-                | FrameGlyph::Background { .. }
-                | FrameGlyph::Border { .. }
-                | FrameGlyph::FringeBitmap { .. }
-                | FrameGlyph::ScrollBar { .. }
-        )
-    };
-    !hovered
-        && !render.compositor.renderer_effects.needs_redraw()
-        && !frame.faces.values().any(|face| face.box_corner_radius > 0 && face.box_border_style.is_fancy())
-        && frame.glyphs.iter().all(plain)
-        && std::env::var_os("ROMACS_DISABLE_RETAINED_ROOT").is_none()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -123,7 +69,7 @@ pub(super) fn render_frame_content_overlays(
         .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
     let (shown, unseen) = shown_children(render, frame, sample, |clip| renderer.child_clip_shows(clip, target));
     let mut drawn = Vec::with_capacity(shown.len());
-    let result = renderer.with_frame_effects(&mut render.compositor.renderer_effects, |renderer| {
+    let result = (|| {
         renderer.render_motion_overlays(surface_view, content_size, &frame.motion_overlays, ((0.0, 0.0), None, 1.0));
         for (item, (alpha, dy, clip_in_root)) in shown {
             let Some((child_entry, _)) = render.compositor.child_frames.drawn(item, sample) else { continue };
@@ -150,7 +96,7 @@ pub(super) fn render_frame_content_overlays(
             drawn.push((item, painted));
         }
         Ok(())
-    });
+    })();
     // Restore the root font bindings even when a later child fails preparation.
     if let Some(atlas) = render.compositor.glyph_atlas.as_mut() {
         atlas.set_current_frame_fonts(frame.font_bindings());
@@ -158,7 +104,7 @@ pub(super) fn render_frame_content_overlays(
     result?;
     // Only a pass that succeeded drew anything to fade or resume from.
     render.compositor.child_frames.note_pass(sample, drawn, &unseen);
-    if render.compositor.renderer_effects.needs_redraw() || render.compositor.child_frames.animating() {
+    if render.compositor.child_frames.animating() {
         render.mark_dirty();
     }
     Ok(())
@@ -247,7 +193,7 @@ fn draw_child(
         width = child.width,
         height = child.height,
         alpha,
-        glyphs = child.glyphs.len(),
+        glyphs = child.len(),
         "child_frame_lifecycle: render_child_frame_start"
     );
     renderer.render_child_frame_prepared(

@@ -1,8 +1,10 @@
 //! `--compile-lisp FILE` says by its exit status whether FILE compiled
 //! (romacs#406): 0 when its artifact is compiled, or source by the file's
-//! own word (`no-byte-compile'); `COMPILE_FAILED_EXIT' (2) when its compile
+//! own word (`no-byte-compile`); `COMPILE_FAILED_EXIT` (2) when its compile
 //! failed (the file loads as source), with the failure on standard error,
 //! for a fresh compile and for the artifact the store holds already alike.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 
@@ -60,5 +62,12 @@ fn a_compile_that_fails_exits_two_fresh_or_held_and_others_exit_zero() {
     let (code, said, held) = compile(&store, &tree, &skipped);
     assert_eq!((code, held), (Some(0), Some(false)), "a file that asks to load as source: {said}");
     assert!(said.contains("t-exit-skipped.el: no-byte-compile"), "it loads as source by its own word: {said}");
+    let dynamic = root.join("lib/t-exit-dynamic.el");
+    std::fs::write(&dynamic, ";;; -*- lexical-binding: nil; -*-\n(defun read-dynamic (x) (symbol-value 'x))").unwrap();
+    for cached in [false, true] {
+        let (code, said, held) = compile(&store, &tree, &dynamic);
+        assert_eq!((code, held), (Some(0), Some(cached)), "{said}");
+        assert!(said.contains("t-exit-dynamic.el: lexical-binding: nil"), "{said}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

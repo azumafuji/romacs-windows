@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact frozen baseline workloads, new VM2 candidate only. No source rewriting."""
+"""Exact frozen baseline workloads, new Romacs candidate only. No source rewriting."""
 import os as _portable_os
 import tempfile as _portable_tempfile
 from pathlib import Path as _PortablePath

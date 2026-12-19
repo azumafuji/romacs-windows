@@ -38,14 +38,21 @@
 
 ;;; Link extraction
 
+(defconst gnosis-links--id-link-regexp
+  (concat "\\[\\[\\(?:id:\\([^]\n]+\\)"
+          "\\|gnosis-cite:\\([^]:\n]+\\)\\(?:::[^]\n]*\\)?\\)"
+          "\\]\\(?:\\[\\|\\]\\)")
+  "Regexp matching a bracketed ID link or a library source citation.
+Group 1 is an ID link's target, group 2 a citation's source ID.")
+
 (defun gnosis-extract-id-links (input &optional start)
-  "Extract bracketed Org ID links from INPUT in order.
-Handle links with or without descriptions.  START is the optional
-zero-based search starting position."
+  "Extract bracketed Org ID link targets from INPUT in order.
+Handle links with or without descriptions.  A `gnosis-cite' link
+yields its library source ID, its page left out.  START is the
+optional zero-based search starting position."
   (let ((start (or start 0)))
-    (cl-loop while (string-match "\\[\\[id:\\([^]\n]+\\)\\]\\(?:\\[\\|\\]\\)"
-                                 input start)
-             collect (match-string 1 input)
+    (cl-loop while (string-match gnosis-links--id-link-regexp input start)
+             collect (or (match-string 1 input) (match-string 2 input))
              do (setq start (match-end 0)))))
 
 ;;; Node graph selection

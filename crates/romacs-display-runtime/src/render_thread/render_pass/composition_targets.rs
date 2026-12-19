@@ -1,7 +1,7 @@
 //! The offscreen textures a frame composes *through*, and the accounting for
 //! the ones the pool does not own.
 //!
-//! Owns: the frame-post source lease, the native content lease, the single
+//! Owns: the native content lease, the single
 //! place a refused GPU-budget lease is counted and logged, and the per-frame
 //! census of this window's unpooled full-frame textures.
 //!
@@ -12,23 +12,25 @@
 use crate::render_thread::frame_stats;
 use crate::render_thread::frame_windows::GuiFrameRenderState;
 use romacs_renderer_wgpu::{
-    BudgetExceeded, GpuBudgetOwner, SnapshotLease, SnapshotSize, UnpooledTexture, WgpuGlyphAtlas,
+    BudgetExceeded, GpuBudgetOwner, SnapshotLease, SnapshotSize, WgpuGlyphAtlas,
     WgpuRenderer,
 };
 
+/// Only the exact value 1.0 can bypass blending, including for a
+/// background supplied by a scene rather than a native control.
+fn opaque(alpha: f32) -> bool {
+    alpha.to_bits() == 1.0_f32.to_bits()
+}
+
 /// Only provably opaque native output may bypass encoded-premultiplied
 /// conversion. This same pure proof governs early obsolete-owner retirement.
-fn native_content_required(
-    render: &GuiFrameRenderState,
-    surface: romacs_display_protocol::DrawableSurface,
-) -> bool {
-    surface.content_insets() != Default::default()
-        || render.applied_frame_alpha != 1.0
+fn native_content_required(render: &GuiFrameRenderState) -> bool {
+    !opaque(render.applied_frame_alpha)
         || render
             .compositor
             .current_frame
             .as_ref()
-            .is_some_and(|frame| frame.background_alpha != 1.0)
+            .is_some_and(|frame| !opaque(frame.background_alpha))
 }
 
 /// Native conversion and overlay insets require a charged content target;
@@ -38,15 +40,12 @@ pub(super) fn native_content_target(
     render: &mut GuiFrameRenderState,
     surface: romacs_display_protocol::DrawableSurface,
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
-    if !native_content_required(render, surface) {
+    if !native_content_required(render) {
         render.native_content_src = None;
         return Ok(None);
     }
-    let content = surface
-        .content_surface()
-        .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
     let size =
-        SnapshotSize::new(content.device_width().get(), content.device_height().get()).unwrap();
+        SnapshotSize::new(surface.device_width().get(), surface.device_height().get()).unwrap();
     if !render
         .native_content_src
         .as_ref()
@@ -59,39 +58,6 @@ pub(super) fn native_content_target(
         })?);
     }
     Ok(render.native_content_src.clone())
-}
-
-/// Lease the intermediate composition texture for the full-frame post
-/// shader at the window's physical size; returns its view.
-///
-/// `None` means the budget refused the lease, and the caller composes
-/// straight to the swapchain without the post shader: one unshaded frame
-/// is a better answer than a dropped one.
-pub(super) fn ensure_frame_post_src(
-    renderer: &mut WgpuRenderer,
-    render: &mut GuiFrameRenderState,
-    size: SnapshotSize,
-) -> Option<wgpu::TextureView> {
-    if !render
-        .frame_post_src
-        .as_ref()
-        .is_some_and(|lease| lease.size() == size)
-    {
-        // Dropped before the acquire so the pool can re-cut the old-size
-        // slot rather than allocate beside it.
-        render.frame_post_src = None;
-        match renderer.acquire_snapshot(size) {
-            Ok(lease) => render.frame_post_src = Some(lease),
-            Err(exceeded) => {
-                note_refused_full_frame_texture(&exceeded, "frame post source");
-                return None;
-            }
-        }
-    }
-    render
-        .frame_post_src
-        .as_ref()
-        .map(|lease| lease.view().clone())
 }
 
 fn note_refused_full_frame_texture(exceeded: &BudgetExceeded, what: &'static str) {
@@ -115,14 +81,6 @@ pub(super) fn report_unpooled_gpu_textures(
     render: &GuiFrameRenderState,
 ) {
     let owner = GpuBudgetOwner::FrameWindow(render.emacs_frame_id);
-    match render.compositor.retained_static.as_ref() {
-        Some(retained) => renderer.record_full_frame_texture(owner, &retained.texture),
-        None => renderer.retire_full_frame_texture(owner, UnpooledTexture::RetainedStaticScene),
-    }
-    match render.compositor.root_picture.as_ref() {
-        Some(picture) => renderer.record_full_frame_texture(owner, picture.texture()),
-        None => renderer.retire_full_frame_texture(owner, UnpooledTexture::RetainedRootScene),
-    }
     let atlas_bytes = render
         .compositor
         .glyph_atlas
@@ -146,47 +104,19 @@ pub(super) struct FrameTargets {
     pub(super) native: Option<SnapshotLease>,
 }
 
-#[cfg(test)]
 pub(super) fn prepare_frame_targets(
     renderer: &mut WgpuRenderer,
     render: &mut GuiFrameRenderState,
     surface: romacs_display_protocol::DrawableSurface,
-    plan: &crate::render_thread::render_quality::RenderFeaturePlan,
 ) -> Result<FrameTargets, super::surface::FrameRenderFailure> {
-    prepare_frame_targets_for_scene(renderer, render, surface, plan, true)
-}
-
-pub(super) fn prepare_frame_targets_for_scene(
-    renderer: &mut WgpuRenderer,
-    render: &mut GuiFrameRenderState,
-    surface: romacs_display_protocol::DrawableSurface,
-    plan: &crate::render_thread::render_quality::RenderFeaturePlan,
-    compositor_only_hint: bool,
-) -> Result<FrameTargets, super::surface::FrameRenderFailure> {
-    let content = surface
-        .content_surface()
-        .ok_or(super::surface::FrameRenderFailure::WindowNotReady)?;
     let size =
-        SnapshotSize::new(content.device_width().get(), content.device_height().get()).unwrap();
-    if !plan.apply_frame_post
-        || render
-            .frame_post_src
-            .as_ref()
-            .is_some_and(|lease| lease.size() != size)
-    {
-        render.frame_post_src = None;
-    }
-    if !super::retained_static::is_valid(render, size)
-        || !super::retained_static::is_eligible(compositor_only_hint, render)
-    {
-        render.compositor.retained_static = None;
-    }
+        SnapshotSize::new(surface.device_width().get(), surface.device_height().get()).unwrap();
     // A dropped unpooled picture must stop charging admission in this retry,
     // not in a successful draw which that stale census could prevent.
     report_unpooled_gpu_textures(renderer, render);
     // Reclaim only ownership proven obsolete, before mandatory child admission.
     // No surface, motion sample or interactive projection is consumed.
-    if !native_content_required(render, surface)
+    if !native_content_required(render)
         || render
             .native_content_src
             .as_ref()
@@ -231,7 +161,7 @@ pub(super) fn prepare_child_targets(
 ) -> Result<Option<SnapshotLease>, super::surface::FrameRenderFailure> {
     let sample = renderer.frame_sample();
     let needs_picture = render.compositor.child_frames.all_drawn(sample).any(|(entry, (alpha, _))| {
-        entry.frame.background_alpha != 1.0 || alpha < 1.0
+        !opaque(entry.frame.background_alpha) || alpha < 1.0
     });
     mandatory_child_target(renderer, needs_picture, size)
 }

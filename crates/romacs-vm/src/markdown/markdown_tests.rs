@@ -52,6 +52,9 @@ fn fenced_and_indented_code() {
     // the window's edge there too; an indented one from its text.
     assert_eq!(covered(text, Kind::CodeBlock), ["```rust title\nfn x() {}\n```\n", "indented\n"]);
     assert_eq!(covered(text, Kind::Language), ["rust title"]);
+    let raw = "~~~  c&#43;&#43; τίτλος\t\r\n";
+    assert_eq!(covered(raw, Kind::Language), ["c&#43;&#43; τίτλος"]);
+    assert_eq!(spans(raw).codes[0].language.as_deref(), Some("c&#43;&#43;"));
     assert_eq!(kinds_at(text, "fn x"), [Kind::CodeBlock]);
     assert_eq!(kinds_at(text, "```\n\n"), [Kind::Markup, Kind::CodeBlock]);
     assert_eq!(kinds_at(text, "\n\n    indented"), [Kind::CodeBlock]);
@@ -91,6 +94,8 @@ fn tables() {
     assert_eq!(covered(text, Kind::TableHeader).len(), 1);
     assert_eq!(kinds_at(text, "a |"), [Kind::TableHeader, Kind::Table]);
     assert_eq!(kinds_at(text, "|---"), [Kind::Markup, Kind::Table]);
+    assert_eq!(kinds_at(text, ":-:"), [Kind::Markup, Kind::Table]);
+    assert_eq!(kinds_at("| h |\n|---|\n", "---"), [Kind::Markup, Kind::Table]);
     assert_eq!(kinds_at(text, "| d"), [Kind::Markup, Kind::Table]);
     assert_eq!(kinds_at(text, "d |"), [Kind::Table]);
     // An escaped pipe is the cell's.
@@ -455,4 +460,30 @@ fn index_keeps_repeated_definitions_once() {
     let mut fresh = Index::default();
     fresh.sync(text.len(), &mut read(&text));
     assert_eq!(index.defs(), fresh.defs());
+}
+
+/// Clipped flat runs (`runs_in`) match full `runs` clipped to every sub-range.
+#[test]
+fn runs_in_matches_clipped_runs() {
+    let text = "---\nk: v\n---\n\n# **Head** `αβ`\n\n> - [link *em*](https://example.org) and ~~strike~~\n\n```rust\nlet x = 1;\n```\n\n| a | b |\n|---|---|\n| `c` | **d** |\n";
+    let parsed = spans(text);
+    let full = runs(&parsed.spans);
+    let cuts = [0, 1, 5, 13, 20, 35, 60, 90, 120, text.len()];
+    for &start in &cuts {
+        for &end in &cuts {
+            let expected: Vec<(usize, usize, Vec<Kind>)> = if start >= end {
+                Vec::new()
+            } else {
+                full.iter()
+                    .filter(|r| r.end > start && r.start < end)
+                    .map(|r| (r.start.max(start), r.end.min(end), r.kinds.clone()))
+                    .collect()
+            };
+            let actual: Vec<(usize, usize, Vec<Kind>)> = runs_in(&parsed.spans, start..end)
+                .iter()
+                .map(|(s, e, ks)| (s, e, ks.to_vec()))
+                .collect();
+            assert_eq!(actual, expected, "range {start}..{end}");
+        }
+    }
 }

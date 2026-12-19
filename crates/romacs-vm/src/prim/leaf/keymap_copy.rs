@@ -1,13 +1,13 @@
 //! keymap.c copy-keymap: sub-keymaps and menu-item cells are copied;
 //! a symbol whose function is a keymap is not.
-use super::*;
+use super::{Fault, Kind, Leaf, Value, data};
 
 impl Leaf<'_> {
     pub(crate) fn copy_keymap(&mut self, keymap: Value, depth: usize) -> super::super::Out {
         if depth > 100 { return Err(Fault::Error("Possible infinite recursion when copying keymap".into())); }
         // get_keymap (keymap, 1, 0): a symbol's function cell, no autoloading.
         let keymap = self.vm.resolve_keymap(keymap).ok_or_else(|| Fault::Wrong("keymapp", keymap))?;
-        let head = self.intern("keymap");
+        let head = self.known_symbol(crate::known::Known::Keymap);
         let mut items = Vec::new();
         let mut tail = self.pair(keymap).map_or(Value::NIL, |(_, rest)| rest);
         while let Some((element, rest)) = self.pair(tail) {
@@ -35,7 +35,7 @@ impl Leaf<'_> {
         let Some(data::Object::CharTable(original)) = self.vm.object_if(table) else { unreachable!() };
         // map_char_table visits effective bindings, which a parent supplies too.
         if original.parent() != Value::NIL {
-            return Err(Fault::Error("VM2 copy-keymap of a char-table with a parent is unsupported".into()));
+            return Err(Fault::Error("Romacs VM copy-keymap of a char-table with a parent is unsupported".into()));
         }
         let mut copy = (**original).clone();
         // Each entry is copied on its own: equal prefixes stay independent.
@@ -54,7 +54,7 @@ impl Leaf<'_> {
 
     fn copy_keymap_item(&mut self, element: Value, depth: usize) -> super::super::Out {
         let Some((first, rest)) = self.pair(element) else { return Ok(element); };
-        let (head, menu_item) = (self.intern("keymap"), self.intern("menu-item"));
+        let (head, menu_item) = (self.known_symbol(crate::known::Known::Keymap), self.intern("menu-item"));
         if first == menu_item {
             // (menu-item NAME BINDING . PROPS): copy the three spine cells.
             let Some((name, after_name)) = self.pair(rest) else { return Ok(self.cons(first, rest)); };

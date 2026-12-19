@@ -1,7 +1,7 @@
-//! A bare worker isolate: a `Vm::new` with the Lisp prelude, serving the
-//! spawner on the descriptor `--isolate` names, its standard input
-//! (`romacs_vm::isolate`). The GUI binary is the worker for its own
-//! launches; this one is for tests and embedders whose VM is bare.
+//! A bare worker isolate (`Vm::bare_worker`), serving the spawner on the
+//! descriptor `--isolate` names, its standard input (`romacs_vm::isolate`).
+//! The GUI binary is the worker for its own launches; this one is for tests
+//! and embedders whose VM is bare.
 use romacs_vm::Vm;
 
 fn main() {
@@ -25,8 +25,7 @@ fn run() -> Result<(), String> {
         }
     }
     let socket = romacs_vm::isolate_worker_socket(fd.ok_or("--isolate FD required")?, parent)?;
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude()?;
+    let mut vm = Vm::bare_worker()?;
     vm.serve_isolate(socket, "bare")?;
     vm.shutdown_background_processes()
 }

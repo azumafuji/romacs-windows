@@ -21,7 +21,7 @@ const OWN: &[&str] = &["cef_version_info"];
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let out = PathBuf::from(std::env::var("OUT_DIR")?);
-    let bindings = manifest.join("../vendor/cef-dll-sys/src/bindings/x86_64_unknown_linux_gnu.rs");
+    let bindings = manifest.join("../vendor/cef-dll-sys/src/bindings/linux_gnu.rs");
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed={}", bindings.display());
     let text = std::fs::read_to_string(&bindings).map_err(|error| format!("reading {}: {error}", bindings.display()))?;

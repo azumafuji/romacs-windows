@@ -16,10 +16,10 @@ fn valid_shader_composes_and_validates() {
     let uniforms = vec![("speed".to_owned(), 1u8), ("tint".to_owned(), 3u8)];
     let composed =
         validate_surface_wgsl(PLASMA, &uniforms, SurfaceContract::V1).expect("valid shader");
-    assert!(composed.contains("struct NeoUniforms"));
+    assert!(composed.contains("struct RomacsUniforms"));
     assert!(composed.contains("fn u_speed() -> f32 { return u.custom[0].x; }"));
     assert!(composed.contains("fn u_tint() -> vec3<f32> { return u.custom[1].xyz; }"));
-    assert!(composed.contains("neo_fs_main"));
+    assert!(composed.contains("romacs_fs_main"));
     assert!(composed.ends_with("}\n"));
 }
 
@@ -132,7 +132,7 @@ fn glsl_shadertoy_procedural_validates() {
     let composed = validate_surface_glsl(GLSL_PLASMA, &[], SurfaceContract::V1)
         .expect("shadertoy template validates");
     assert!(composed.starts_with("#version 450\n"));
-    assert!(composed.contains("layout(set = 0, binding = 0, std140) uniform NeoUniforms"));
+    assert!(composed.contains("layout(set = 0, binding = 0, std140) uniform RomacsUniforms"));
     // Shadertoy y-up fragCoord in the generated footer.
     assert!(composed.contains("iResolutionV.y - gl_FragCoord.y"));
 }
@@ -179,9 +179,9 @@ fn glsl_uniform_accessors_validate() {
     ];
     let composed =
         validate_surface_glsl(source, &uniforms, SurfaceContract::V1).expect("accessors resolve");
-    assert!(composed.contains("float u_speed() { return neo_custom[0].x; }"));
-    assert!(composed.contains("vec3 u_tint() { return neo_custom[1].xyz; }"));
-    assert!(composed.contains("float u_glow_strength() { return neo_custom[2].x; }"));
+    assert!(composed.contains("float u_speed() { return romacs_custom[0].x; }"));
+    assert!(composed.contains("vec3 u_tint() { return romacs_custom[1].xyz; }"));
+    assert!(composed.contains("float u_glow_strength() { return romacs_custom[2].x; }"));
 }
 
 #[test]

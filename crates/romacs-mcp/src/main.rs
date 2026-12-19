@@ -12,13 +12,11 @@ fn main() {
             std::process::exit(inspect(&args));
         }
         if args.iter().any(|arg| arg == "--reconnect") {
-            match reconnecting(&args) {
-                Some(config) => reconnect::main(config),
-                None => {
-                    eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
-                    std::process::exit(1);
-                }
-            }
+            let Some(config) = reconnecting(&args) else {
+                eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
+                std::process::exit(1);
+            };
+            reconnect::main(config);
         }
         relay::main();
     }
@@ -72,20 +70,25 @@ pub(crate) fn inspect_answer(socket: &std::path::Path) -> std::io::Result<Vec<u8
     Ok(answer)
 }
 
-/// The native socket of the Romacs server NAME (lisp/session/romacs-server.el):
-/// `$XDG_RUNTIME_DIR/romacs/NAME/server.sock'.
+/// The native socket `romacs/NAME/server.sock` under `$XDG_RUNTIME_DIR`.
+/// Without it, `romacs-server-directory` and
+/// `romacs_keeper::run::runtime_base` use `romacsUID` under `$TMPDIR` or
+/// `/tmp` (always `/tmp` on macOS), with the effective uid. Returns
+/// `None` for an invalid name.
 #[cfg(unix)]
 pub(crate) fn server_socket(name: &str) -> Option<std::path::PathBuf> {
     let valid = (1..=32).contains(&name.len()) && !name.starts_with('.')
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(format!("/tmp/romacs{}", uid())));
+    let var = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    let runtime = runtime_base(var("XDG_RUNTIME_DIR"), var("TMPDIR"), rustix::process::geteuid().as_raw());
     valid.then(|| runtime.join("romacs").join(name).join("server.sock"))
 }
 
+/// Match the keeper's fallback. macOS's `$TMPDIR` leaves little room for socket names.
 #[cfg(unix)]
-fn uid() -> u32 {
-    std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").expect("/proc/self"))
+fn runtime_base(runtime: Option<std::path::PathBuf>, temporary: Option<std::path::PathBuf>, uid: u32) -> std::path::PathBuf {
+    let temporary = temporary.filter(|_| !cfg!(target_os = "macos"));
+    runtime.unwrap_or_else(|| temporary.unwrap_or_else(|| std::path::PathBuf::from("/tmp")).join(format!("romacs{uid}")))
 }
 
 /// `--socket PATH | --server NAME', `--reconnect --session ID [--reply-timeout S] [--restart-pending FILE]',
@@ -93,7 +96,7 @@ fn uid() -> u32 {
 #[cfg(unix)]
 fn reconnecting(args: &[String]) -> Option<reconnect::Config> {
     let (mut socket, mut session, mut restart_pending) = (None, None, None);
-    let mut reply_timeout = std::time::Duration::from_secs(120);
+    let mut reply_timeout = std::time::Duration::from_mins(2);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -109,4 +112,18 @@ fn reconnecting(args: &[String]) -> Option<reconnect::Config> {
     }
     let socket = socket.filter(|s| s.is_absolute())?;
     Some(reconnect::Config { socket, session: session.filter(|s| !s.is_empty())?, reply_timeout, restart_pending })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_runtime_directory_uses_the_platform_fallback() {
+        let (runtime, temporary) = (Some(PathBuf::from("/run/user/7")), Some(PathBuf::from("/var/folders/x/T")));
+        assert_eq!(super::runtime_base(runtime, temporary.clone(), 7), PathBuf::from("/run/user/7"));
+        let fallback = if cfg!(target_os = "macos") { "/tmp/romacs7" } else { "/var/folders/x/T/romacs7" };
+        assert_eq!(super::runtime_base(None, temporary, 7), PathBuf::from(fallback));
+        assert_eq!(super::runtime_base(None, None, 7), PathBuf::from("/tmp/romacs7"));
+    }
 }

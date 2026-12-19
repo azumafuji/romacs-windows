@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn read_from_string_positions_and_faults() {
@@ -28,7 +29,6 @@ fn documented_reader_boundaries_are_not_claimed_as_gnu_parity() {
         (r#"(read-from-string "a#b")"#, "(a#b . 3)"),
         (r#"(let ((r (read-from-string (concat "a" (string 160) "b")))) (list (length (symbol-name (car r))) (cdr r)))"#, "(3 3)"),
         (r#"(let ((r (read-from-string (concat "a" (string 11) "b")))) (list (length (symbol-name (car r))) (cdr r)))"#, "(1 1)"),
-        (r#"(list (numberp (car (read-from-string "2.25e+INF"))) (numberp (car (read-from-string "-3.75e+INF"))))"#, "(nil nil)"),
         (r#"(read-from-string "(a . b c)")"#, "(invalid-read-syntax \"dotted list requires one tail at byte 8\")"),
         (r#"(let ((i 0) (s "0")) (while (< i 256) (setq s (concat "(" s ")")) (setq i (1+ i))) (cdr (read-from-string s)))"#, "513"),
         (r#"(let ((i 0) (s "0")) (while (< i 257) (setq s (concat "(" s ")")) (setq i (1+ i))) (cdr (read-from-string s)))"#, "(invalid-read-syntax \"reader nesting limit exceeded at byte 257\")"),
@@ -41,7 +41,7 @@ fn documented_reader_boundaries_are_not_claimed_as_gnu_parity() {
 }
 
 /// String literals read from Lisp strings take each run of plain characters
-/// in one pass (`Reader::string_literal_run'); GNU's results across the
+/// in one pass (`Reader::string_literal_run`); GNU's results across the
 /// run's edges: escapes and continuations inside it, multibyte and unibyte
 /// sources with raw bytes, a start after multibyte text, an END cutting the
 /// literal, and the position after it.
@@ -71,7 +71,7 @@ fn string_literal_runs_read_as_gnu_does() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{case}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

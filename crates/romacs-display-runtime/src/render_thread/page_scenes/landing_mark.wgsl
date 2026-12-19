@@ -1,41 +1,36 @@
 // The *Romacs* landing's mark as a lit object: the R and its crescent
 // extruded into a slab with rounded edges, ray marched through the distance
-// field in iChannel0 (landing_field.wgsl), lit in the Ember Lattice manner
-// (a warm key light, a gold rim, a cool fill) and turning slowly.  On open it
-// assembles: braille dots, on the lattice of the text cells the page is
-// laid out in, rain into the mark's shape, swell into a solid, and the solid
-// gains depth and turns.  A band of light crosses it once a cycle and the
-// dots of that lattice, etched in its face, glint as the band passes.
+// field in iChannel0 (landing_field.wgsl). A spiral of sparks
+// contracts onto the outline. The crescent rings out through the metal
+// and gilds the edges as it releases the ribbons.
 //
 // Ideas, not code: extruded and rounded distance fields after Inigo
 // Quilez's distance-function notes (iquilezles.org/articles/distfunctions),
-// the glyph rain after Rezmason's matrix (MIT), a glow after Paper Shaders'
-// glow border (Apache-2.0).
+// a glow after Paper Shaders’ glow border (Apache-2.0).
 //
 // Uniforms (the scene node's, in order): u0 yaw and u1 pitch in degrees, u2
 // the light cycle's phase in [0, 1), u3 how far the mark has assembled in
 // [0, 1], u4 and u5 the braille dot pitch in logical pixels, u6 the margin
-// around the mark in logical pixels, u7 the key light as 0xRRGGBB (the
-// theme's `romacs-landing-mark', landing.rs key_light).  Rust prepends FIELD_HALF and
+// around the mark in logical pixels, u7.x the key light as 0xRRGGBB (the
+// theme's `romacs-landing-mark', landing.rs key_light), u7.y the ribbon
+// accent as 0xRRGGBB (-1 for a plain mark). Rust prepends FIELD_HALF and
 // MARK_HALF.  The output is straight alpha.
 
 const FIELD_RANGE: f32 = 0.35;
-const DEPTH: f32 = 0.34;
-const ROUND: f32 = 0.05;
+const DEPTH: f32 = 0.14;
+const ROUND: f32 = 0.022;
 const CAMERA: f32 = 7.0;
 const STEPS: i32 = 48;
 
-const RED: vec3<f32> = vec3<f32>(1.0, 0.113, 0.1);
-const BLUE: vec3<f32> = vec3<f32>(0.028, 0.43, 1.0);
-const GOLD: vec3<f32> = vec3<f32>(0.66, 0.254, 0.014);
-const BRIGHT: vec3<f32> = vec3<f32>(0.905, 0.797, 0.546);
-const FILL: vec3<f32> = vec3<f32>(0.25, 0.36, 0.62);
-const EMBER: vec3<f32> = vec3<f32>(1.0, 0.16, 0.05);
+const RED: vec3<f32> = vec3<f32>(0.48, 0.006, 0.027);
+const BLUE: vec3<f32> = vec3<f32>(0.004, 0.22, 1.0);
 
-// The key light, the theme's (u7, 0xRRGGBB).
-fn key_light() -> vec3<f32> {
-    let k = u32(u_u7());
+fn unpack_rgb(k: u32) -> vec3<f32> {
     return vec3<f32>(f32((k >> 16u) & 255u), f32((k >> 8u) & 255u), f32(k & 255u)) / 255.0;
+}
+
+fn key_light() -> vec3<f32> {
+    return unpack_rgb(u32(u_u7().x));
 }
 
 struct Field {
@@ -48,7 +43,9 @@ fn field(p: vec2<f32>) -> Field {
     let uv = vec2<f32>(p.x / FIELD_HALF.x, -p.y / FIELD_HALF.y) * 0.5 + 0.5;
     let t = textureSampleLevel(iChannel0, iChannel0Sampler, uv, 0.0);
     let n = t.gb * 2.0 - 1.0;
-    return Field((t.r - 0.5) * 2.0 * FIELD_RANGE, n / max(length(n), 1e-4), t.a);
+    let packed = t.r * 2.0 - 1.0;
+    let distance = FIELD_RANGE * packed / (4.0 - 3.0 * abs(packed));
+    return Field(distance, n / max(length(n), 1e-4), t.a);
 }
 
 // Object to view: yaw about y, then pitch about x.
@@ -64,43 +61,111 @@ fn unturn(v: vec3<f32>, yaw: f32, pitch: f32) -> vec3<f32> {
 
 // The slab of half depth h whose edges are rounded by r: the field eroded by
 // r, extruded, then grown by r.
+fn profile(f: Field, z: f32, h: f32, r: f32) -> vec2<f32> {
+    // The thin glass inlay sits flush with the front. A deep side wall
+    // would project past its pointed ends when the mark turns.
+    let depth = mix(h, min(h, 0.012), f.m);
+    return vec2<f32>(f.d + r, abs(z - (h - depth)) - depth + r);
+}
+
 fn body(p: vec3<f32>, h: f32, r: f32) -> f32 {
-    let w = vec2<f32>(field(p.xy).d + r, abs(p.z) - h + r);
+    let w = profile(field(p.xy), p.z, h, r);
     return min(max(w.x, w.y), 0.0) + length(max(w, vec2<f32>(0.0))) - r;
 }
 
-fn hash(n: vec3<f32>) -> f32 {
-    return fract(sin(dot(n, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+fn gaussian(x: f32) -> f32 {
+    return exp(-x * x);
 }
 
-fn ease_out(x: f32) -> f32 {
-    let y = 1.0 - clamp(x, 0.0, 1.0);
-    return 1.0 - y * y * y;
+// Work backwards from the screen to the lattice the sparks settle on.
+// A radial twist unwinds as the cloud contracts. One cell per fragment,
+// independent of the number of sparks or how often the scene was paused.
+fn whirl(s: vec2<f32>, pixel: f32, pitch: f32, t: f32) -> vec4<f32> {
+    let loose = 1.0 - smoothstep(0.0, 0.33, t);
+    let radius = length(s);
+    let angle = loose * (4.7 - 2.85 * radius);
+    let axis = vec2<f32>(cos(angle), sin(angle));
+    let local = vec2<f32>(dot(s, axis), dot(s, vec2<f32>(-axis.y, axis.x))) / (1.0 + loose * 0.20);
+    let cell = local / pitch;
+    let id = floor(cell);
+    let seed = fract(vec3<f32>(id.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    let hash = seed + dot(seed, seed.yzx + 33.33);
+    let random = fract((hash.xxy + hash.yzz) * hash.zyx);
+    let centre = 0.5 + (random.xy - 0.5) * 0.62;
+    let grain = field((id + centre) * pitch);
+    let off = length(fract(cell) - centre) * pitch;
+    let size = (0.22 + random.z * random.z * 1.14) * pixel;
+    let core = 1.0 - smoothstep(size * 0.4, size + pixel, off);
+    let dust = core + 0.22 * gaussian(off / (size * 2.4));
+    let edge = exp(-abs(grain.d) * 24.0);
+    let density = 1.0 - smoothstep(-0.02, 0.05 + loose * 0.22, grain.d);
+    let colour = mix(vec3<f32>(1.0, 0.072, 0.028), vec3<f32>(0.02, 0.54, 1.0), grain.m);
+    let fire = mix(colour, key_light(), random.z * random.z * 0.86);
+    let alpha = min(1.0, density * (dust * (0.65 + edge) + edge * 0.15));
+    return vec4<f32>(fire * alpha, alpha);
 }
 
-// The band of light: its strength at object point p in this phase.
-fn band(p: vec2<f32>, phase: f32) -> f32 {
-    let along = dot(p, vec2<f32>(0.8, 0.6));
-    let at = mix(-2.0, 2.0, phase / 0.42);
-    return exp(-pow((along - at) / 0.14, 2.0)) * step(phase, 0.42);
+// Two wavefronts and a short diffraction flare at the sapphire. The same
+// travelling phase bends the ribbons and lights the bevel as it passes.
+const STRIKE = vec2<f32>(0.34, 0.42);
+
+fn resonance(delta: vec2<f32>, wave: f32, t: f32, pixel: f32) -> vec4<f32> {
+    let ring = gaussian(wave / max(0.007, pixel * 1.1)) + 0.18 * gaussian((wave - 0.17) * 100.0);
+    let bloom = gaussian(wave * 17.0) * 0.18;
+    let flash = gaussian((t - 0.49) * 25.0);
+    let ray = gaussian(delta.y * 85.0) * exp(-abs(delta.x) * 1.55);
+    let star = flash * (ray + 1.5 * exp(-length(delta) * 6.0));
+    let echo = (0.62 * ring + bloom) * smoothstep(0.45, 0.5, t) * (1.0 - smoothstep(0.52, 0.81, t));
+    let colour = mix(vec3<f32>(0.018, 0.39, 1.0), vec3<f32>(0.82, 0.97, 1.0), min(1.0, star + 0.48 * ring));
+    let alpha = min(1.0, echo + star);
+    return vec4<f32>(colour * alpha, alpha);
 }
 
-// How much of a braille dot of RADIUS logical pixels at q's lattice point
-// covers q, which is in lattice units of PITCH.
-fn dot_cover(q: vec2<f32>, pitch: vec2<f32>, radius: f32, scale: f32) -> f32 {
-    let off = (fract(q) - 0.5) * pitch;
-    return clamp((radius - length(off)) * scale + 0.5, 0.0, 1.0);
+// Shape the studio reflections along the calligraphic strokes in object
+// space. The reflected view slides them over the enamel as the R turns.
+fn enamel(p: vec2<f32>, ray: vec3<f32>, depth: f32) -> vec3<f32> {
+    let x = p.x + 0.095 * ray.x;
+    let y = p.y + 0.075 * ray.y;
+    let shoulder = y - 0.936 + 0.23 * (x - 0.04) * (x - 0.04);
+    let crown = gaussian(shoulder * 28.0) * gaussian((x + 0.04) * 1.65);
+    let stem = x + 0.58 - 0.23 * y - 0.12 * y * y;
+    let pen = gaussian(stem * 18.0) * gaussian((y - 0.13) * 2.2);
+    let foot = y + 0.88 - 0.87 * (x - 0.86) * (x - 0.86);
+    let kick = gaussian(foot * 19.0) * gaussian((x - 0.44) * 3.8);
+    let flash = gaussian((depth - 0.04) * 108.0);
+    let serif = gaussian((p.y - 0.818 - 0.1 * x) * 47.0) * gaussian((x + 0.58) * 7.0);
+    let line = serif + crown + 0.99 * pen + kick + 0.27 * flash * (1.0 - smoothstep(0.0, 0.6, y));
+    let rim = gaussian((depth - 0.048) * 34.0);
+    let bounce = 0.091 + 0.23 * rim + 0.15 * gaussian((p.y - p.x - 0.15) * 2.7);
+    return RED * bounce + vec3<f32>(0.72, 0.014, 0.042) * line
+        + key_light() * (0.52 * pow(min(line, 1.0), 12.0));
 }
 
-struct Lit {
-    colour: vec3<f32>,
-    face: f32,
+fn sapphire(p: vec2<f32>, ray: vec3<f32>, depth: f32) -> vec3<f32> {
+    let y = p.y + 0.054 * ray.y;
+    let lens = smoothstep(0.0, 0.061, depth);
+    let x = p.x + 0.12 * ray.x;
+    let sky = gaussian((y + 0.38 * x - 0.745) * 24.0);
+    let caustic = gaussian((y - 0.56 * x - 0.069) * 16.0);
+    let rim = gaussian((depth - 0.011) * 110.0);
+    return vec3<f32>(0.001, 0.004, 0.047) + BLUE * (0.11 * rim + 0.11 * lens + sky + caustic)
+        + vec3<f32>(0.65, 0.91, 1.0) * pow(sky, 6.0) * lens
+        + vec3<f32>(0.01, 0.86, 1.0) * caustic * (0.04 + lens * lens);
 }
 
-fn shade(p: vec3<f32>, h: f32, r: f32, eye: vec3<f32>, yaw: f32, pitch: f32, phase: f32,
-         flash: f32, lattice: vec2<f32>, pitch_px: vec2<f32>, k: f32, scale: f32) -> Lit {
+// Alternate dark and bright studio reflections across the narrow setting.
+fn gold(p: vec2<f32>, ray: vec3<f32>, depth: f32) -> vec3<f32> {
+    let band = 0.6 * ray.x + ray.y + 1.7 * p.y - p.x;
+    let glint = gaussian((abs(band) - 0.68) * 5.0);
+    let lip = gaussian((depth - 0.013) * 250.0);
+    return vec3<f32>(1.0, 0.39, 0.092) * (0.09 + 0.36 * abs(sin(3.0 * band)) + 0.88 * glint)
+        + vec3<f32>(1.0, 0.75, 0.38) * (glint * glint + 0.48 * lip);
+}
+
+fn shade(p: vec3<f32>, h: f32, r: f32, eye: vec3<f32>, yaw: f32, pitch: f32,
+         wave: f32, ignition: f32, pixel: f32) -> vec3<f32> {
     let f = field(p.xy);
-    let w = vec2<f32>(f.d + r, abs(p.z) - h + r);
+    let w = profile(f, p.z, h, r);
     var g = vec2<f32>(0.0, 1.0);
     if w.x > 0.0 && w.y > 0.0 {
         g = normalize(w);
@@ -108,34 +173,15 @@ fn shade(p: vec3<f32>, h: f32, r: f32, eye: vec3<f32>, yaw: f32, pitch: f32, pha
         g = vec2<f32>(1.0, 0.0);
     }
     let side = select(-1.0, 1.0, p.z >= 0.0);
-    let n = turn(normalize(vec3<f32>(f.n * g.x, side * g.y)), yaw, pitch);
-    let albedo = mix(RED, BLUE, f.m) * 0.62;
-    let key = normalize(vec3<f32>(-0.45, 0.6, 0.66));
-    let rim = normalize(vec3<f32>(0.75, 0.35, -0.55));
-    let fill = normalize(vec3<f32>(-0.6, -0.5, 0.45));
-    let back = clamp((p.z + h) / max(2.0 * h, 1e-3), 0.0, 1.0);
-    let ndv = max(dot(n, eye), 0.0);
-    let spec = pow(max(dot(n, normalize(key + eye)), 0.0), 90.0);
-    let fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
-    // A studio around it: dark floor, a warm soft box above, a gold kicker
-    // behind on the right.  Its reflection is the gloss.
-    let mirrored = reflect(-eye, n);
-    let studio = mix(vec3<f32>(0.012, 0.01, 0.009), key_light() * 0.75, smoothstep(0.05, 0.85, mirrored.y))
-        + GOLD * 1.6 * smoothstep(0.35, 0.95, dot(mirrored, rim));
-    let face = g.y * step(0.0, p.z);
-    let sheen = mix(0.8, 1.12, clamp(p.y * 0.5 + 0.5, 0.0, 1.0));
-    var c = albedo * (0.06 + 0.7 * max(dot(n, key), 0.0)) * mix(0.25, 1.0, back) * mix(1.0, sheen, face)
-        + albedo * FILL * max(dot(n, fill), 0.0) * 0.4
-        + studio * (0.08 + fresnel)
-        + key_light() * spec * 1.1
-        + GOLD * pow(1.0 - ndv, 4.0) * (0.2 + 1.6 * max(dot(n, rim), 0.0));
-    let light = band(p.xy, phase);
-    // The face keeps the lattice it assembled on: its dots are pressed in
-    // and catch the band of light.
-    let etched = dot_cover(lattice, pitch_px, 0.22 * min(pitch_px.x, pitch_px.y), scale) * face;
-    c = c * (1.0 - 0.1 * etched) + BRIGHT * light * (0.12 + 1.4 * spec + 0.9 * fresnel + 0.6 * etched);
-    c += BRIGHT * flash * (0.06 + 1.8 * fresnel);
-    return Lit(c, face);
+    let depth = max(0.0, -f.d);
+    let ray = reflect(-eye, turn(vec3<f32>(0.0, 0.0, 1.0), yaw, pitch));
+    let bevel = turn(normalize(vec3<f32>(f.n * g.x, side * g.y)), yaw, pitch);
+    let metal = gold(p.xy, reflect(-eye, bevel), depth);
+    let setting = 1.0 - smoothstep(0.018 - pixel, 0.018 + pixel, depth);
+    let gilded = smoothstep(-0.15, 0.08, wave) * setting;
+    let ruby = mix(enamel(p.xy, ray, depth) * (0.32 + 0.68 * g.y), metal, gilded);
+    let light = mix(vec3<f32>(0.6, 0.04, 0.08), BLUE, f.m) * ignition;
+    return mix(ruby, sapphire(p.xy, ray, depth), f.m) + light;
 }
 
 fn tone(c: vec3<f32>) -> vec3<f32> {
@@ -144,6 +190,43 @@ fn tone(c: vec3<f32>) -> vec3<f32> {
 
 fn over(top: vec4<f32>, under: vec4<f32>) -> vec4<f32> {
     return top + under * (1.0 - top.a);
+}
+
+// A twist of fine fibres. Project the bundle into one sine grating so
+// strand count costs no extra samples. Fade the grating near crossings.
+fn fibres(y: f32, width: f32, pulse: f32, pixel: f32) -> f32 {
+    let v = y / width;
+    let edge = abs(y) - width;
+    let strands = 0.5 + 0.5 * cos(v * 31.41593);
+    let woven = strands * strands * smoothstep(7.0, 29.0, width / pixel);
+    let veil = (1.0 - smoothstep(0.5, 1.0, abs(v))) * (0.09 + 0.3 * woven);
+    let thread = 1.0 / (1.0 + pow(abs(edge) / (pixel * 1.25), 2.0));
+    let shine = 0.25 * exp(-abs(edge) * 38.0);
+    return (veil + thread * 0.65 + shine) * (0.55 + pulse);
+}
+
+// The two wings draw out of the mark in opposite directions. The crest
+// carries a glint across the weave once per cycle of the existing light.
+fn ribbons(p: vec2<f32>, pixel: f32, phase: f32, extent: vec2<f32>, ink: vec3<f32>) -> vec4<f32> {
+    let x = abs(p.x);
+    let mask = smoothstep(0.32, 1.04, x) *
+        (1.0 - smoothstep(extent.x * 0.68, extent.x, x)) *
+        (1.0 - smoothstep(0.88, 1.23, abs(p.y)));
+    if mask <= 0.0 { return vec4<f32>(0.0); }
+    let time = phase * 6.2831853;
+    let a = p.x * 2.32 - 0.55 * sin(time);
+    let b = p.x * 1.8 + 0.7 * cos(time);
+    let pulse = pow(0.5 + 0.5 * cos(2.4 * x - time), 7.0);
+    let y = p.y - 0.36 * sin(a) - 0.12 * sin(b + time);
+    let z = p.y + 0.33 * sin(b) + 0.18 * cos(a - time);
+    let front = fibres(y, length(vec2<f32>(0.028, 0.28 * sin(a + 0.4))), pulse, pixel);
+    let back = fibres(z, length(vec2<f32>(0.023, 0.23 * cos(b))), 0.55 * (1.0 - pulse), pixel);
+    let hot = mix(ink, vec3<f32>(1.0), 0.55 * pulse);
+    let cool = mix(ink, BLUE, 0.78);
+    let intensity = front + back * 0.73;
+    let colour = (front * hot + back * 0.73 * cool) / max(intensity, 1e-4);
+    let alpha = mask * min(1.0, intensity) * mix(0.82, 1.0, smoothstep(0.8, 1.75, x));
+    return vec4<f32>(colour * alpha * smoothstep(0.0, 0.055, alpha), alpha);
 }
 
 fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
@@ -156,57 +239,56 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
     let pitch_px = max(vec2<f32>(u_u4(), u_u5()), vec2<f32>(1.0));
     let assembled = clamp(u_u3(), 0.0, 1.0);
     let phase = fract(u_u2());
-    let shape = smoothstep(0.62, 1.0, assembled);
-    let yaw = radians(u_u0()) * shape;
-    let pitch = radians(u_u1()) * shape;
+    let shape = smoothstep(0.38, 0.91, assembled);
+    let kick = sin(3.14159265 * shape);
+    let yaw = radians(u_u0() * shape - 23.0 * kick);
+    let pitch = radians(u_u1() * shape + 9.0 * kick);
     let h = 0.5 * DEPTH * shape + 0.004;
-    let r = min(ROUND, h);
-    let flash = exp(-pow((assembled - 0.74) / 0.07, 2.0));
-
     let eye_ray = normalize(vec3<f32>(s, -CAMERA));
     let origin = unturn(vec3<f32>(0.0, 0.0, CAMERA), yaw, pitch);
     let ray = unturn(eye_ray, yaw, pitch);
-
-    // The glow: the field where the ray crosses the face's plane.
     let front = origin + ray * ((h - origin.z) / ray.z);
     let near = field(front.xy);
-    let reach = max(near.d, 0.0);
-    let breath = 0.82 + 0.18 * cos(6.2831853 * phase * 2.0);
-    let glow = (exp(-reach / 0.045) * 0.32 + exp(-reach / 0.11) * 0.14)
-        * (1.0 - smoothstep(0.12, 0.27, reach)) * breath * smoothstep(0.45, 1.0, assembled);
-    var out = vec4<f32>(tone(mix(EMBER, BLUE * 0.7, near.m)) * glow, glow);
+    let r = min(mix(ROUND, 0.010, near.m), h);
 
-    // Braille dots falling into the mark, column by column.
-    let dots_on = 1.0 - smoothstep(0.80, 0.95, assembled);
-    if dots_on > 0.0 {
-        let col = floor(q.x / pitch_px.x);
-        let landed = clamp((assembled - hash(vec3<f32>(col, 1.0, 7.0)) * 0.36) / 0.3, 0.0, 1.0);
-        let fall = (1.0 - ease_out(landed)) * size.y * 0.8;
-        // The mark's lattice waits as a ghost of the braille the page
-        // showed, until its column lands.
-        let still = (floor(q / pitch_px) + 0.5) * pitch_px;
-        let ghost = field(vec2<f32>(still.x - size.x * 0.5, size.y * 0.5 - still.y) / k);
-        if ghost.d < 0.0 && landed < 1.0 {
-            let faint = dot_cover(q / pitch_px, pitch_px, 0.3 * min(pitch_px.x, pitch_px.y), scale)
-                * 0.22 * (1.0 - landed) * dots_on;
-            out = over(vec4<f32>(tone(mix(RED, BLUE, ghost.m)) * faint, faint), out);
+    let extent = size / (2.0 * k);
+    let delta = s - STRIKE;
+    let wave = (assembled - 0.47) * 8.0 - length(delta);
+    let pulse = gaussian(wave * 7.0) * (1.0 - smoothstep(0.75, 0.9, assembled));
+    let fuse = assembled + 0.07 * (s.y - s.x) - near.m * 0.05;
+    let solid = smoothstep(0.30, 0.47, fuse);
+    let ignition = gaussian((fuse - 0.405) * 27.0);
+    var out = vec4<f32>(0.0);
+    if u_u7().y >= 0.0 {
+        let accent = unpack_rgb(u32(u_u7().y));
+        let ink = accent / max(max(accent.r, max(accent.g, accent.b)), 0.4);
+        // Draw both wings inward to wind up the spiral. The strike sends
+        // a taller crest back along them, then the weave falls quiet.
+        let incoming = abs(s.x) + 6.0 * assembled - 2.45;
+        let pull = gaussian(incoming * 2.3);
+        let ripple = pulse * sin(wave * 11.0) - 0.68 * pull * sin(incoming * 6.0);
+        let bent = s - vec2<f32>(0.0, ripple * 0.48);
+        let streams = ribbons(bent, pixel, phase, extent, mix(ink, BLUE, pulse));
+        let draw = 0.62 * smoothstep(-0.24, 0.16, wave);
+        let strength = max(0.93 * pull, draw + 0.3 * pulse);
+        let crest = mix(streams.rgb, vec3<f32>(streams.a), 0.33 * max(pulse, pull));
+        out = vec4<f32>(crest, streams.a) * strength;
+    }
+    if assembled < 0.9 {
+        let fade = 1.0 - smoothstep(0.68, 0.96, max(abs(s.x / extent.x), abs(s.y / extent.y)));
+        if assembled < 0.53 {
+            let pitch = max(4.0 * pixel, 1.35 * min(pitch_px.x, pitch_px.y) / k);
+            let sparks = whirl(s, pixel, pitch, assembled);
+            out = over(sparks * fade * (1.0 - smoothstep(0.25, 0.45, assembled)), out);
         }
-        let lattice = vec2<f32>(q.x, q.y + fall) / pitch_px;
-        let home = (floor(lattice) + 0.5) * pitch_px;
-        let at = field(vec2<f32>(home.x - size.x * 0.5, size.y * 0.5 - home.y) / k);
-        if at.d < 0.0 {
-            let swell = smoothstep(0.55, 0.85, assembled);
-            let radius = mix(0.3, 0.82, swell) * min(pitch_px.x, pitch_px.y);
-            let flicker = select(1.0, step(0.3, hash(vec3<f32>(floor(lattice), floor(assembled * 40.0)))), landed < 1.0);
-            let cover = dot_cover(lattice, pitch_px, radius, scale) * flicker * dots_on;
-            let hot = 1.0 - landed;
-            let colour = tone(mix(RED, BLUE, at.m) * (0.9 + 1.4 * hot) + GOLD * hot * 1.5);
-            out = over(vec4<f32>(colour * cover, cover), out);
-        }
+        let trace = smoothstep(0.19, 0.32, assembled) * (1.0 - solid);
+        let edge = exp(-abs(near.d) * 53.0) * max(ignition, 0.62 * trace);
+        let rim = mix(vec3<f32>(1.0, 0.042, 0.095), BLUE, near.m);
+        out = over(vec4<f32>(rim * edge, edge), out);
+        out = over(resonance(delta, wave, assembled, pixel) * fade, out);
     }
 
     // The solid: march the slab within its bounds.
-    let solid = smoothstep(0.58, 0.86, assembled);
     if solid > 0.0 {
         let bound = vec3<f32>(MARK_HALF.x + 0.06, MARK_HALF.y + 0.06, h + 0.01);
         let safe = select(ray, vec3<f32>(1e-6), abs(ray) < vec3<f32>(1e-6));
@@ -235,13 +317,11 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
                 t += max(d * 0.9, 0.3 * pixel);
                 if t > t_far { break; }
             }
-            let cover = select(clamp(1.0 - closest / (1.5 * pixel), 0.0, 1.0), 1.0, hit) * solid;
+            let cover = (1.0 - smoothstep(0.25 * pixel, 1.65 * pixel, closest)) * solid;
             if cover > 0.0 {
                 let p = origin + ray * select(closest_t, t, hit);
-                let screen = vec2<f32>(p.x * k + size.x * 0.5, size.y * 0.5 - p.y * k);
-                let lit = shade(p, h, r, -eye_ray, yaw, pitch, phase, flash, screen / pitch_px,
-                                pitch_px, k, scale);
-                out = over(vec4<f32>(tone(lit.colour) * cover, cover), out);
+                let lit = shade(p, h, r, -eye_ray, yaw, pitch, wave, ignition, pixel);
+                out = over(vec4<f32>(tone(lit + pulse * (0.045 + near.m * 0.9) * vec3<f32>(0.21, 0.74, 1.0)) * cover, cover), out);
             }
         }
     }

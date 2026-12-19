@@ -6,99 +6,13 @@
 
 use std::num::NonZeroU32;
 
-use crate::PresentationId;
+use crate::{PresentationId, px};
 use crate::geometry::{
     DeviceScale, FrameSpace, GeometryError, GeometryPoint, GeometryRect, GeometrySize,
-    GeometryUnit, LogicalPixels, RootSurfaceSpace,
+    LogicalPixels, RootSurfaceSpace,
 };
 
-/// Device-pixel coordinates on the live native surface.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DevicePixels(f32);
-
-impl DevicePixels {
-    pub fn new(value: f32) -> Result<Self, GeometryError> {
-        if value.is_finite() {
-            Ok(Self(value))
-        } else {
-            Err(GeometryError::InvalidGeometry)
-        }
-    }
-
-    #[must_use]
-    pub const fn get(self) -> f32 {
-        self.0
-    }
-}
-
-impl GeometryUnit for DevicePixels {
-    fn valid_coordinate(self) -> bool {
-        self.0.is_finite()
-    }
-
-    fn valid_extent(self) -> bool {
-        self.valid_coordinate() && self.0 >= 0.0
-    }
-}
-
-/// The coordinate space of a winit/wgpu surface, before conversion to logical pixels.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum DeviceSurfaceSpace {}
-
-pub(crate) type DeviceSurfacePoint = GeometryPoint<DeviceSurfaceSpace, DevicePixels>;
 pub type PresentedFramePoint = GeometryPoint<FrameSpace, LogicalPixels>;
-
-/// Native occupied space, in physical pixels. Insets are clamped to each
-/// observed surface: transient fullscreen/resize observations may exceed it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ContentInsets {
-    pub left: u32,
-    pub top: u32,
-    pub right: u32,
-    pub bottom: u32,
-}
-
-impl ContentInsets {
-    pub const fn new(left: u32, top: u32, right: u32, bottom: u32) -> Self {
-        Self {
-            left,
-            top,
-            right,
-            bottom,
-        }
-    }
-
-    pub fn content_size(self, width: u32, height: u32) -> (u32, u32) {
-        (
-            width.saturating_sub(self.left).saturating_sub(self.right),
-            height.saturating_sub(self.top).saturating_sub(self.bottom),
-        )
-    }
-
-    /// Full surface needed to hold an editor content size and native chrome.
-    pub fn surface_size(self, width: u32, height: u32) -> (u32, u32) {
-        (
-            width.saturating_add(self.left).saturating_add(self.right),
-            height.saturating_add(self.top).saturating_add(self.bottom),
-        )
-    }
-}
-
-impl DeviceSurfacePoint {
-    pub fn from_px(x: f32, y: f32) -> Result<Self, GeometryError> {
-        Self::try_from_units(DevicePixels::new(x)?, DevicePixels::new(y)?)
-    }
-
-    #[must_use]
-    pub const fn x(&self) -> f32 {
-        self.x_unit().get()
-    }
-
-    #[must_use]
-    pub const fn y(&self) -> f32 {
-        self.y_unit().get()
-    }
-}
 
 /// A non-zero native surface whose logical extent is known to be finite.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,25 +21,28 @@ pub struct DrawableSurface {
     device_height: NonZeroU32,
     device_scale: DeviceScale,
     logical_size: GeometrySize<LogicalPixels>,
-    content_insets: ContentInsets,
 }
 
 impl DrawableSurface {
+    /// Convert nonzero device dimensions to a drawable logical surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if dividing by the scale overflows a logical dimension.
     pub fn new(
         device_width: NonZeroU32,
         device_height: NonZeroU32,
         device_scale: DeviceScale,
     ) -> Result<Self, GeometryError> {
         let logical_size = GeometrySize::<LogicalPixels>::from_px(
-            device_width.get() as f32 / device_scale.get(),
-            device_height.get() as f32 / device_scale.get(),
+            px::of(device_width.get()) / device_scale.get(),
+            px::of(device_height.get()) / device_scale.get(),
         )?;
         Ok(Self {
             device_width,
             device_height,
             device_scale,
             logical_size,
-            content_insets: ContentInsets::default(),
         })
     }
 
@@ -148,38 +65,6 @@ impl DrawableSurface {
     pub const fn logical_size(self) -> GeometrySize<LogicalPixels> {
         self.logical_size
     }
-
-    #[must_use]
-    pub fn with_content_insets(mut self, insets: ContentInsets) -> Self {
-        self.content_insets = ContentInsets {
-            left: insets.left.min(self.device_width().get()),
-            top: insets.top.min(self.device_height().get()),
-            right: insets
-                .right
-                .min(self.device_width().get().saturating_sub(insets.left)),
-            bottom: insets
-                .bottom
-                .min(self.device_height().get().saturating_sub(insets.top)),
-        };
-        self
-    }
-
-    pub const fn content_insets(self) -> ContentInsets {
-        self.content_insets
-    }
-
-    /// Unobscured editor target, without the native-surface offset.
-    pub fn content_surface(self) -> Option<Self> {
-        let (width, height) = self
-            .content_insets
-            .content_size(self.device_width().get(), self.device_height().get());
-        Self::new(
-            NonZeroU32::new(width)?,
-            NonZeroU32::new(height)?,
-            self.device_scale,
-        )
-        .ok()
-    }
 }
 
 /// Native surface lifecycle. A zero extent is suspension, not drawable geometry.
@@ -190,6 +75,11 @@ pub enum SurfaceState {
 }
 
 impl SurfaceState {
+    /// A zero width or height suspends drawing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a drawable surface has an unrepresentable logical size.
     pub fn from_device_size(
         width: u32,
         height: u32,
@@ -246,25 +136,14 @@ pub struct PresentMapping {
 impl PresentMapping {
     #[must_use]
     pub fn top_left_clip(surface: DrawableSurface, content: PresentationExtent) -> Self {
-        let (width, height) = surface
-            .content_insets
-            .content_size(surface.device_width().get(), surface.device_height().get());
-        let scale = surface.device_scale().get();
+        let surface_size = surface.logical_size();
         let content_size = content.logical_size();
-        let width = (width as f32 / scale).min(content_size.width());
-        let height = (height as f32 / scale).min(content_size.height());
+        let width = surface_size.width().min(content_size.width());
+        let height = surface_size.height().min(content_size.height());
         let visible_content = if width == 0.0 || height == 0.0 {
             None
         } else {
-            Some(
-                GeometryRect::<RootSurfaceSpace, LogicalPixels>::new(
-                    surface.content_insets.left as f32 / scale,
-                    surface.content_insets.top as f32 / scale,
-                    width,
-                    height,
-                )
-                .expect("minimums of validated extents remain valid geometry"),
-            )
+            GeometryRect::<RootSurfaceSpace, LogicalPixels>::new(0.0, 0.0, width, height).ok()
         };
         Self {
             surface,
@@ -300,27 +179,14 @@ impl PresentMapping {
         self.visible_content
     }
 
-    pub(crate) fn device_from_frame(
-        self,
-        point: PresentedFramePoint,
-    ) -> Result<DeviceSurfacePoint, GeometryError> {
-        let scale = self.surface.device_scale().get();
-        DeviceSurfacePoint::from_px(
-            point.x() * scale + self.surface.content_insets.left as f32,
-            point.y() * scale + self.surface.content_insets.top as f32,
-        )
-    }
-
+    /// Where frame POINT is drawn on the root surface: the presentation is
+    /// placed at the surface's top-left, one logical pixel to one.
+    #[must_use]
     pub fn surface_from_frame(
         self,
         point: PresentedFramePoint,
-    ) -> Result<GeometryPoint<RootSurfaceSpace, LogicalPixels>, GeometryError> {
-        let device = self.device_from_frame(point)?;
-        let scale = self.surface.device_scale().get();
-        GeometryPoint::<RootSurfaceSpace, LogicalPixels>::from_px(
-            device.x() / scale,
-            device.y() / scale,
-        )
+    ) -> GeometryPoint<RootSurfaceSpace, LogicalPixels> {
+        point.retag()
     }
 
     #[must_use]

@@ -1,6 +1,6 @@
-//! The SQLite library behind GNU sqlite.c's primitives. This module is the
+//! The `SQLite` library behind GNU sqlite.c's primitives. This module is the
 //! only unsafe boundary: `prim/leaf/sqlite.rs` and `prims/sqlite.rs` use the
-//! safe types below. SQLite is linked from the bundled amalgamation, so no
+//! safe types below. `SQLite` is linked from the bundled amalgamation, so no
 //! system library is required.
 //!
 //! Why raw libsqlite3-sys and not rusqlite (in Cargo.lock for romacs-mail):
@@ -49,7 +49,7 @@ struct Watch<'a> {
 
 impl Watch<'_> {
     /// A recovered nested interrupt belongs to this step only. An SQL
-    /// function can return SQLITE_INTERRUPT itself in a later step.
+    /// function can return `SQLITE_INTERRUPT` itself in a later step.
     fn step(&self, statement: &mut Statement) -> Step {
         self.stopped.set(false);
         self.statement.set(statement.raw());
@@ -184,10 +184,10 @@ pub(crate) struct Statement {
     /// database open. In an atomic pointer to be `Send` and `Sync` with no
     /// unsafe impl, which holds because a shared borrow reaches nothing of
     /// the statement but the pointer's value (`raw`, `address`): every call
-    /// into SQLite with it takes `&mut self` (step, bind, reset, a row's or
+    /// into `SQLite` with it takes `&mut self` (step, bind, reset, a row's or
     /// the column names' copy, the read-only flags, the step count), so
-    /// SQLite's pointers into the statement live only while no other thread
-    /// can touch it. The database itself is serialized (SQLITE_OPEN_FULLMUTEX).
+    /// `SQLite`'s pointers into the statement live only while no other thread
+    /// can touch it. The database itself is serialized (`SQLITE_OPEN_FULLMUTEX`).
     stmt: std::sync::atomic::AtomicPtr<ffi::sqlite3_stmt>,
     connection: Arc<Connection>,
 }
@@ -230,12 +230,12 @@ pub(crate) enum Step {
     Error(c_int),
 }
 
-/// sqlite_prepare_errdata: (ERRSTR ERRMSG CODE EXTENDED-CODE).
+/// `sqlite_prepare_errdata`: (ERRSTR ERRMSG CODE EXTENDED-CODE).
 pub(crate) struct PrepareError {
     pub errstr: String,
     pub errmsg: Option<String>,
-    pub code: i64,
-    pub extended: i64,
+    pub code: c_int,
+    pub extended: c_int,
 }
 
 fn text(pointer: *const std::ffi::c_char) -> Option<String> {
@@ -271,7 +271,7 @@ pub(crate) fn version() -> String {
 }
 
 impl Connection {
-    /// sqlite3_open_v2 of NAME (UTF-8 file name or `:memory:N`); None on failure.
+    /// `sqlite3_open_v2` of NAME (UTF-8 file name or `:memory:N`); None on failure.
     pub(crate) fn open(name: &[u8], readonly: bool, uri: bool, memory: bool) -> Option<Arc<Self>> {
         let mut flags = if readonly { ffi::SQLITE_OPEN_READONLY } else { ffi::SQLITE_OPEN_CREATE | ffi::SQLITE_OPEN_READWRITE };
         flags |= ffi::SQLITE_OPEN_FULLMUTEX;
@@ -281,7 +281,7 @@ impl Connection {
         let mut db = std::ptr::null_mut();
         // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `name` is NUL-terminated and `db` receives the handle.
-        let result = unsafe { ffi::sqlite3_open_v2(name.as_ptr(), &mut db, flags, std::ptr::null()) };
+        let result = unsafe { ffi::sqlite3_open_v2(name.as_ptr(), &raw mut db, flags, std::ptr::null()) };
         // A failed open may still return a handle, which closing frees.
         let connection = Self { db };
         (result == ffi::SQLITE_OK).then(|| Arc::new(connection))
@@ -320,7 +320,7 @@ impl Connection {
             while rest.len() > 1 {
                 let (mut statement, used) = match self.prepare_next(rest, -1) {
                     Ok(prepared) => prepared,
-                    Err(e) => return Step::Error(c_int::try_from(e.code).unwrap_or(ffi::SQLITE_ERROR)),
+                    Err(e) => return Step::Error(e.code),
                 };
                 let used = used.min(rest.len() - 1);
                 // A prepare that consumed nothing leaves nothing it could run.
@@ -396,9 +396,9 @@ impl Connection {
     /// `sqlite3_prepare_v2` of the first statement in SQL, read for LENGTH
     /// bytes (or, with -1, to its NUL), and the bytes of SQL it used. An
     /// EXPLAIN writes nothing, whatever it explains.
-    /// Prepare stays synchronous over the SQL and schema. SQLite's
+    /// Prepare stays synchronous over the SQL and schema. `SQLite`'s
     /// connection-wide progress callback cannot attribute a stop to the
-    /// right operation when preparation reenters SQLite.
+    /// right operation when preparation reenters `SQLite`.
     fn prepare_next(self: &Arc<Self>, sql: &[u8], length: c_int) -> Result<(Statement, usize), PrepareError> {
         let mut stmt = std::ptr::null_mut();
         let mut tail = std::ptr::null();
@@ -407,7 +407,7 @@ impl Connection {
         // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `db` is open; SQL is read for LENGTH bytes or, with -1, up
         // to the NUL it then ends with (`exec`), and TAIL is left within them.
-        let code = unsafe { ffi::sqlite3_prepare_v2(self.db, sql.as_ptr().cast(), length, &mut stmt, std::ptr::from_mut(&mut tail)) };
+        let code = unsafe { ffi::sqlite3_prepare_v2(self.db, sql.as_ptr().cast(), length, &raw mut stmt, &raw mut tail) };
         // On an error the library leaves STMT null: nothing to finalize.
         if code != ffi::SQLITE_OK {
             // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
@@ -421,8 +421,8 @@ impl Connection {
             return Err(PrepareError {
                 errstr: text(errstr).unwrap_or_default(),
                 errmsg: text(errmsg),
-                code: i64::from(code),
-                extended: i64::from(extended),
+                code,
+                extended,
             });
         }
         // SQLite left TAIL within SQL, at or past its start.
@@ -460,7 +460,7 @@ impl Statement {
         unsafe { ffi::sqlite3_reset(self.raw()) };
     }
     /// Bind VALUE to parameter INDEX (from 1); the database's message when
-    /// SQLite refuses it.
+    /// `SQLite` refuses it.
     pub(crate) fn bind(&mut self, index: usize, value: &Bind) -> Result<(), String> {
         let index = c_int::try_from(index).unwrap_or(c_int::MAX);
         // Through the message's copy: the error is this bind's.
@@ -471,7 +471,7 @@ impl Statement {
         // the call returns.
         let result = unsafe {
             match value {
-                Bind::Text(bytes) => ffi::sqlite3_bind_text64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8 as u8),
+                Bind::Text(bytes) => ffi::sqlite3_bind_text64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8.to_le_bytes()[0]),
                 Bind::Blob(bytes) => ffi::sqlite3_bind_blob64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT()),
                 Bind::Integer(n) => ffi::sqlite3_bind_int64(self.raw(), index, *n),
                 Bind::Float(x) => ffi::sqlite3_bind_double(self.raw(), index, *x),
@@ -486,7 +486,7 @@ impl Statement {
     }
     /// Visit every row with one progress handler. The visitor reads the row
     /// and builds VM values without calling Lisp or starting another query.
-    /// SQLite may still mark the statement busy between rows, so the watch
+    /// `SQLite` may still mark the statement busy between rows, so the watch
     /// names it only during the step. A visitor error also ends the watch.
     pub(crate) fn visit_rows<E>(&mut self, stop: &crate::quit::NativeStop, mut visit: impl FnMut(&mut Self) -> Result<(), E>) -> Result<Step, E> {
         watching(self.connection.db, stop, |watch| loop {
@@ -513,7 +513,7 @@ impl Statement {
             code => Step::Error(code),
         }
     }
-    /// row_to_value's columns of the current row.
+    /// `row_to_value`'s columns of the current row.
     pub(crate) fn row(&mut self) -> Vec<Column> {
         // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: called after sqlite3_step returned SQLITE_ROW; column
@@ -522,7 +522,7 @@ impl Statement {
             let count = ffi::sqlite3_column_count(self.raw());
             (0..count).map(|i| {
                 let bytes = |pointer: *const u8| {
-                    let length = ffi::sqlite3_column_bytes(self.raw(), i) as usize;
+                    let length = usize::try_from(ffi::sqlite3_column_bytes(self.raw(), i)).unwrap_or_default();
                     if pointer.is_null() { Vec::new() } else { std::slice::from_raw_parts(pointer, length).to_vec() }
                 };
                 match ffi::sqlite3_column_type(self.raw(), i) {
@@ -610,7 +610,7 @@ pub(crate) struct Handle {
     pub(crate) state: State,
 }
 
-/// A copy owns nothing: `copy-sequence' refuses sqlite objects, so no Lisp
+/// A copy owns nothing: `copy-sequence` refuses sqlite objects, so no Lisp
 /// operation copies one, and a copy cannot share the statement.
 impl Clone for Handle {
     fn clone(&self) -> Self {
@@ -630,7 +630,7 @@ pub(crate) enum State {
 }
 
 impl Handle {
-    /// Whether it still holds SQLite's connection or statement.
+    /// Whether it still holds `SQLite`'s connection or statement.
     pub(crate) fn is_live(&self) -> bool {
         match &self.state {
             State::Database(db) => db.is_some(),
@@ -649,7 +649,7 @@ impl Handle {
             State::Set { statement, .. } => format!(
                 "#<sqlite db={} stmt={} name={}>",
                 pointer(statement.as_ref().map_or(0, |s| s.connection().address())),
-                pointer(statement.as_ref().map_or(0, |s| s.address())),
+                pointer(statement.as_ref().map_or(0, Statement::address)),
                 self.name
             ),
         }
@@ -678,7 +678,7 @@ mod extension_tests {
                         let sql = format!("select * from {table}");
                         let Err(error) = db.prepare(sql.as_bytes()) else { panic!("{table} exists") };
                         assert_eq!(error.errmsg.as_deref(), Some(format!("no such table: {table}").as_str()));
-                        assert_eq!(error.extended, i64::from(ffi::SQLITE_ERROR));
+                        assert_eq!(error.extended, ffi::SQLITE_ERROR);
                         assert!(db.errmsg().starts_with("no such table: missing_"));
                     }
                 });

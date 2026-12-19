@@ -1,5 +1,5 @@
-//! The line plans' primitives (prims/line_events.rs): each runs its pass
-//! (`line_events.rs`, `regexp_lines.rs`) in chunks, polling for quit
+//! The line plans' primitives (`prims/line_events.rs`): each runs its pass
+//! (`line_events.rs`, `regexp/lines.rs`) in chunks, polling for quit
 //! between them, declines what the pass cannot plan, and gives Lisp the
 //! plan in character positions.
 use super::{Fault, Leaf};
@@ -76,7 +76,7 @@ impl Leaf<'_> {
         Ok(self.vector(&[spans, int(plan.count)?, first, last, late]))
     }
 
-    /// GROUPS as `match-data' lists them, the last that matched ending it.
+    /// GROUPS as `match-data` lists them, the last that matched ending it.
     fn line_groups(&mut self, groups: Option<Vec<Option<(usize, usize)>>>) -> R<Value> {
         groups.unwrap_or_default().iter().rev().skip_while(|group| group.is_none())
             .try_fold(Value::NIL, |tail, group| {
@@ -120,7 +120,7 @@ impl Leaf<'_> {
     /// The numbers of the span vector SPANS.
     fn line_span_numbers(&mut self, spans: Value) -> R<Vec<usize>> {
         self.vector_values(spans)?.iter()
-            .map(|v| v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", *v)))
+            .map(|v| v.index_value().ok_or_else(|| Fault::Wrong("natnump", *v)))
             .collect()
     }
 }

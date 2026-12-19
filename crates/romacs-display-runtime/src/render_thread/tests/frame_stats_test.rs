@@ -1,7 +1,5 @@
 use super::*;
-use crate::render_thread::frame_sched::{
-    ClockSource, DemandReason, DemandReasonSet, FrameTick, RenderWork,
-};
+use crate::render_thread::frame_sched::{DemandReason, DemandReasonSet, FrameTick, Invalidation};
 
 fn at(start: EventTime, ms: u64) -> EventTime {
     start.plus(Duration::from_millis(ms))
@@ -11,14 +9,8 @@ fn at(start: EventTime, ms: u64) -> EventTime {
 fn plan(reasons: &[DemandReason]) -> FramePlan {
     let now = romacs_display_protocol::frame_time::observe_platform_now();
     FramePlan {
-        tick: FrameTick {
-            frame_time: now,
-            target_presentation_time: now,
-            estimated_interval: Duration::from_millis(16),
-            source: ClockSource::Synthetic,
-        },
-        work: RenderWork::RebuildScene,
-        should_present: true,
+        tick: FrameTick { frame_time: now, estimated_interval: Duration::from_millis(16) },
+        work: Invalidation::Repaint,
         reasons: reasons.iter().copied().collect::<DemandReasonSet>(),
     }
 }
@@ -64,9 +56,10 @@ fn a_presented_frame_counts_under_each_of_its_reasons() {
 
 #[test]
 fn a_frame_that_did_not_reach_the_surface_is_not_presented() {
-    // No other test presents a debug capture, so its count is this test's own.
-    let capture = plan(&[DemandReason::DebugCapture]);
-    let presented = || snapshot().presented_reasons[DemandReason::DebugCapture.index()];
+    // No other test presents a shader-surface frame, so its count is this
+    // test's own.
+    let capture = plan(&[DemandReason::ShaderSurface]);
+    let presented = || snapshot().presented_reasons[DemandReason::ShaderSurface.index()];
     let before = presented();
     for failed in [
         SubmissionResult::AwaitingContent,
@@ -80,4 +73,14 @@ fn a_frame_that_did_not_reach_the_surface_is_not_presented() {
     }
     count_drawn(&capture, SubmissionResult::Submitted);
     assert_eq!(presented(), before + 1);
+}
+
+#[test]
+fn elapsed_ticks_reserve_zero_and_saturate_instead_of_wrapping() {
+    assert_eq!(elapsed_tick(Duration::ZERO), 1);
+    assert_eq!(elapsed_tick(Duration::from_nanos(999)), 1);
+    assert_eq!(elapsed_tick(Duration::from_micros(1)), 2);
+    assert_eq!(elapsed_tick(Duration::from_micros(u64::MAX - 1)), u64::MAX);
+    assert_eq!(elapsed_tick(Duration::from_micros(u64::MAX)), u64::MAX);
+    assert_eq!(elapsed_tick(Duration::MAX), u64::MAX);
 }

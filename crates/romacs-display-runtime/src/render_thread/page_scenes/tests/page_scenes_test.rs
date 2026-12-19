@@ -10,14 +10,13 @@ pub(super) fn frame(window: u64, rows: u32, cols: u16) -> FrameGlyphBuffer {
     frame.char_width = 9.0;
     for row in 0..rows {
         for col in 0..cols {
-            let (x, y) = (5.0 + f32::from(col) * 9.0, 20.0 + row as f32 * 22.0);
-            frame.glyphs.push(FrameGlyph::Char {
-                window_id: DisplayWindowId::new(window as i64),
+            let (x, y) = (5.0 + f32::from(col) * 9.0, 20.0 + px::of(row) * 22.0);
+            frame.rows.push(FrameGlyph::Char {
+                window_id: DisplayWindowId::new(window.cast_signed()),
                 row_role: GlyphRowRole::Text,
                 clip_rect: None,
                 ink_clip: None,
-                slot_id: DisplaySlotId { window_id: DisplayWindowId::new(window as i64), row, col },
-                bidi_level: 0,
+                slot_id: DisplaySlotId { window_id: DisplayWindowId::new(window.cast_signed()), row, col },
                 char: ' ',
                 composed: None,
                 x,
@@ -37,7 +36,7 @@ pub(super) fn frame(window: u64, rows: u32, cols: u16) -> FrameGlyphBuffer {
 
 fn logo(window: u64, top: i32) -> TextAnimation {
     TextAnimation { window, top, cols: 10, rows: 4, anchor: None, rise: None, row_byte: None, fps: 25, moving: true, still: false,
-                    kind: TextAnimationKind::Logo { cell_aspect: 0.4, epoch: 0, colours: Default::default() } }
+                    kind: TextAnimationKind::Logo { cell_aspect: 0.4, epoch: 0, colours: LogoColours::default() } }
 }
 
 #[test]
@@ -58,4 +57,16 @@ fn a_block_scrolled_above_its_window_starts_above_it() {
 fn a_block_needs_a_text_cell_of_its_own_window() {
     assert_eq!(block(&frame(2, 6, 12), &logo(1, 0)), None, "another window's text");
     assert_eq!(block(&frame(1, 6, 12), &logo(1, -6)), None, "scrolled out of view");
+}
+
+#[test]
+fn pointer_tilt_tracks_the_mark_and_holds_while_paused() {
+    let mut tilt = Tilt::default();
+    let mark = Rect::new(100.0, 100.0, 400.0, 300.0);
+    let at = Some(Point::new(375.0, 145.0));
+    let pose = tilt.sample(0.04, at, mark);
+    assert!(pose[0] > 0.0 && pose[0] < 8.0 && pose[1] < 0.0);
+    assert_eq!(tilt.sample(0.04, None, mark).map(f32::to_bits), pose.map(f32::to_bits));
+    let away = tilt.sample(0.08, Some(Point::new(30.0, 40.0)), mark);
+    assert!(away[0] > 0.0 && away[0] < pose[0]);
 }

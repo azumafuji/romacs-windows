@@ -1,6 +1,7 @@
 //! Filesystem queries, reads (`Input`), directory listings (`ReadDir`) and
 //! file write effects: what is recorded, refused and counted of each. How
 //! it is asked is its system's side's (`fs_unix.rs`, `fs_windows.rs`).
+//! File notifications live in `host::notify`.
 use serde_json::{Value as Json, json};
 use std::ffi::{CStr, OsString};
 use std::fs::{File, FileType, Metadata};
@@ -21,17 +22,26 @@ mod side;
 #[path = "fs_windows.rs"]
 mod side;
 
-pub use side::{OpenOptions, inotify_add_watch, inotify_init, inotify_read, inotify_rm_watch};
+pub use side::OpenOptions;
+#[cfg(target_os = "linux")]
+pub use side::{directory_flags, filesystem_type};
 #[cfg(unix)]
-pub use side::{directory_flags, filesystem_type, open_child_input, posix_acl, random_source, set_posix_acl};
+pub use side::{open_child_input, posix_acl, random_source, set_posix_acl};
 #[cfg(windows)]
 pub use side::{NO_FOLLOW, access_rules, case_sensitive, copy_streams, replace_file_by, set_access_rules, set_umask, streams_fit, umask};
 #[cfg(windows)]
 pub(super) use side::is;
 pub(super) use side::stat_facts;
 
+mod chunks;
+
 // Reads and probes.
 
+/// Read the entire file at PATH as bytes.
+///
+/// # Errors
+/// Propagates open and read errors. A world build refuses credential files with
+/// `EPERM`.
 // HOST(block): reads by path: a FIFO, socket or device can block
 pub fn read_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     read_path(path.as_ref())
@@ -47,6 +57,11 @@ pub(super) fn read_path(path: &Path) -> io::Result<Vec<u8>> {
     result
 }
 
+/// Read the entire file at PATH as UTF-8.
+///
+/// # Errors
+/// Propagates open and read errors, including invalid UTF-8. A world build
+/// refuses credential files with `EPERM`.
 // HOST(block): reads by path: a FIFO, socket or device can block
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     credential_in_build(path.as_ref())?;
@@ -79,6 +94,10 @@ pub fn probe(kind: Probe, path: impl AsRef<Path>) -> bool {
     observed
 }
 
+/// Read metadata for PATH, following symlinks.
+///
+/// # Errors
+/// Propagates `stat` errors, including a missing symlink target.
 // HOST(pure): a stat
 pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     let result = crate::host_calls::counted("stat", || std::fs::metadata(&path));
@@ -89,13 +108,14 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 /// Whether DIR names the directory this process runs in (`.`), by device
-/// and inode, as GNU's emacs_wd asks it of PWD. The working directory is a
+/// and inode, as GNU's `emacs_wd` asks it of PWD. The working directory is a
 /// per-process fact, pinned in a world build ([`super::current_dir`]), and so is
 /// this answer: every process asks it again (`startup_directory`), and
 /// nothing of either stat is recorded, as a copy or restore of the store
 /// gives the builder's pinned directory another device and inode.
 // HOST(pure): stats DIR and the working directory
 #[cfg(unix)]
+#[must_use]
 pub fn names_working_directory(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let stat = |path: &Path| {
@@ -107,10 +127,15 @@ pub fn names_working_directory(dir: &Path) -> bool {
 /// As above, by the two directories' numbers; no when that cannot be told.
 // HOST(pure): stats DIR and the working directory
 #[cfg(windows)]
+#[must_use]
 pub fn names_working_directory(dir: &Path) -> bool {
     crate::host_calls::counted("stat", || super::identity::same_directory(dir, Path::new(".")).unwrap_or(false))
 }
 
+/// Read metadata for the entry at PATH, including a symlink itself.
+///
+/// # Errors
+/// Propagates `lstat` errors if the directory entry cannot be reached.
 // HOST(pure): a stat
 pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     let result = crate::host_calls::counted("lstat", || std::fs::symlink_metadata(&path));
@@ -121,6 +146,9 @@ pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 /// fstat on an output file this module opened.
+///
+/// # Errors
+/// Propagates `fstat` errors on FILE.
 // HOST(pure): an fstat
 pub fn file_metadata(file: &File) -> io::Result<Metadata> {
     crate::host_calls::counted("fstat", || file.metadata())
@@ -152,6 +180,11 @@ impl Captured {
 
 /// open(2) of PATH for reading, with FLAGS: on Unix its own (`O_NONBLOCK`,
 /// `O_NOFOLLOW` …), on Windows none or `NO_FOLLOW`.
+///
+/// # Errors
+/// A world build refuses credential files with `EPERM`. Open errors are
+/// returned here. A failed read during capture is saved for the later read
+/// calls.
 // HOST(block): opens by path, nonblocking only when FLAGS asks: a FIFO's open can block; a regular
 // file is pure
 pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
@@ -188,7 +221,7 @@ pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
 
 /// Whether PATH names a credential store, read only for its secrets: an
 /// authinfo or netrc file (auth-source's defaults and their variants, a
-/// `.gpg' one too), a file in a password-store tree, or in a GnuPG home.
+/// `.gpg` one too), a file in a password-store tree, or in a `GnuPG` home.
 fn credential_path(path: &Path) -> bool {
     let name = path.file_name().map(super::os_bytes).unwrap_or_default();
     let bare = name.strip_prefix(b".").or_else(|| name.strip_prefix(b"_")).unwrap_or(&name);
@@ -213,6 +246,9 @@ fn credential_in_build(path: &Path) -> io::Result<()> {
 
 impl Input {
     /// fstat.
+    ///
+    /// # Errors
+    /// Propagates `fstat` errors on the open input.
     // HOST(pure): an fstat
     pub fn stat(&self) -> io::Result<Metadata> {
         let result = crate::host_calls::counted("fstat", || self.0.metadata());
@@ -223,7 +259,10 @@ impl Input {
     }
 
     /// At most LIMIT bytes from OFFSET: a seek, then reads until LIMIT or the
-    /// end. An error from either discards what was read.
+    /// end.
+    ///
+    /// # Errors
+    /// Returns the seek or read error, discarding any partial data.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range(&mut self, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
         let read = blocking("read-range", "block", || self.live_read_range(offset, limit));
@@ -248,6 +287,9 @@ impl Input {
 
     /// At most LIMIT bytes from OFFSET, read directly into CHUNK_BYTES-sized
     /// buffers so the buffer store can take them without copying.
+    ///
+    /// # Errors
+    /// Returns the seek or read error, discarding all chunks read so far.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range_chunks(&mut self, offset: u64, limit: u64, chunk_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
         let read = blocking("read-range", "block", || self.live_read_range_chunks(offset, limit, chunk_bytes));
@@ -263,11 +305,14 @@ impl Input {
             return Ok(captured.take(usize::try_from(limit).unwrap_or(usize::MAX))?.chunks(step).map(<[u8]>::to_vec).collect());
         }
         self.0.seek(SeekFrom::Start(offset))?;
-        let size_left = self.0.metadata().map_or(0, |m| m.len()).saturating_sub(offset).min(limit);
-        crate::prim::prims::fileio_stream::read_chunks_exact(&mut self.0, size_left, limit, step)
+        let size_left = self.0.metadata().map_or(0, |m| m.len()).saturating_sub(offset);
+        chunks::read(&mut self.0, size_left, limit, step)
     }
 
     /// One read into BUFFER: the count, 0 at the end.
+    ///
+    /// # Errors
+    /// Returns the underlying read error or the error saved at capture.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = blocking("read", "block", || self.live_read(buffer));
@@ -282,6 +327,10 @@ impl Input {
         Ok(bytes.len())
     }
 
+    /// Fill BUFFER from the current input position.
+    ///
+    /// # Errors
+    /// Returns `UnexpectedEof` for a short input or propagates the read error.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
         let read = blocking("read-exact", "block", || self.live_read_exact(buffer));
@@ -315,14 +364,19 @@ impl Input {
         side::open_mode(&self.0, path)
     }
 
-    /// Whether the file carries an extended (POSIX or NFSv4) ACL; on
+    /// Whether the file carries an extended (POSIX or `NFSv4`) ACL; on
     /// Windows, access rules of its own.
     // HOST(pure): a stat, a listing or a path query
+    #[must_use]
     pub fn has_acl(&self) -> bool {
         crate::host_calls::counted("has-acl", || side::has_acl(&self.0))
     }
 
     /// close(2), with its error.
+    ///
+    /// # Errors
+    /// Returns any error from `close`. The descriptor is consumed even on
+    /// error.
     // HOST(escape): closes a descriptor, with no inverse (the closing rule); a regular file's read
     // end refines to pure
     pub fn close(self) -> io::Result<()> {
@@ -330,6 +384,10 @@ impl Input {
     }
 }
 
+/// Read the target stored in a symlink without resolving it.
+///
+/// # Errors
+/// Returns the `readlink` error, including `EINVAL` for a non-symlink.
 // HOST(pure): a stat, a listing or a path query
 pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let result = crate::host_calls::counted("readlink", || std::fs::read_link(&path));
@@ -341,7 +399,11 @@ pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 }
 
 /// The entries of PATH, as the host yields them. In build mode the listing
-/// records the names in enumeration order and how it ended (§6.3 DirList).
+/// records the names in enumeration order and how it ended (§6.3 `DirList`).
+///
+/// # Errors
+/// Returns the directory open error. Later enumeration errors appear as items
+/// of the iterator.
 // HOST(pure): a stat, a listing or a path query
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     let result = crate::host_calls::counted("opendir", || std::fs::read_dir(&path));
@@ -402,16 +464,22 @@ pub struct DirEntry(std::fs::DirEntry, bool);
 
 impl DirEntry {
     // HOST(pure): a stat, a listing or a path query
+    #[must_use]
     pub fn file_name(&self) -> OsString {
         self.0.file_name()
     }
 
     // HOST(pure): a stat, a listing or a path query
+    #[must_use]
     pub fn path(&self) -> PathBuf {
         self.0.path()
     }
 
     /// The type the listing gave, else an lstat's.
+    ///
+    /// # Errors
+    /// Returns the metadata error if the directory entry lacks type information
+    /// and the lookup fails.
     // HOST(pure): a stat, a listing or a path query
     pub fn file_type(&self) -> io::Result<FileType> {
         let result = crate::host_calls::counted("entry-type", || self.0.file_type());
@@ -425,6 +493,9 @@ impl DirEntry {
 /// The type of the entry PATH names, not following a symlink: an lstat
 /// whose record is only the type, so the entry's times and size are not
 /// keyed facts.
+///
+/// # Errors
+/// Returns the `lstat` error if the entry cannot be reached.
 // HOST(pure): a stat, a listing or a path query
 pub fn entry_type(path: &Path) -> io::Result<FileType> {
     let result = crate::host_calls::counted("entry-type", || std::fs::symlink_metadata(path).map(|m| m.file_type()));
@@ -441,6 +512,11 @@ fn entry_type_json(result: &io::Result<FileType>) -> Json {
     }
 }
 
+/// Resolve PATH to an absolute path, following symlinks.
+///
+/// # Errors
+/// Returns the resolution error, including missing components and symlink
+/// loops.
 // HOST(pure): a stat, a listing or a path query
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let result = crate::host_calls::counted("canonicalize", || std::fs::canonicalize(&path));
@@ -455,10 +531,14 @@ pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 
 /// PATH made absolute against the working directory, lexically. A relative
 /// PATH reads the working directory, a P fact.
+///
+/// # Errors
+/// Rejects an empty path and propagates errors obtaining the working directory
+/// for a relative path.
 // HOST(pure): a stat, a listing or a path query
 pub fn absolute(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     if building() && path.as_ref().is_relative() {
-        p_read(Fact::CurrentDir, format!("working directory, for {}", bytes(path.as_ref())));
+        p_read(Fact::CurrentDir, &format!("working directory, for {}", bytes(path.as_ref())));
     }
     crate::host_calls::counted("absolute", || std::path::absolute(&path))
 }
@@ -471,6 +551,10 @@ pub enum Ids {
 }
 
 /// faccessat: whether IDS may access PATH in MODE.
+///
+/// # Errors
+/// Returns the `faccessat` error for denied access, invalid flags or an
+/// inaccessible path.
 // HOST(pure): a stat, a listing or a path query
 pub fn access(path: &CStr, mode: i32, ids: Ids) -> io::Result<()> {
     let named = side::named(path)?;
@@ -494,6 +578,10 @@ pub struct FsUsage {
     pub available: u64,
 }
 
+/// Read space usage for the filesystem containing PATH.
+///
+/// # Errors
+/// Returns the `statvfs` error if the filesystem cannot be queried.
 // HOST(pure): a stat, a listing or a path query
 pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
     let named = side::named(path)?;
@@ -504,6 +592,25 @@ pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
             Err(e) => errno(e),
         };
         probed("statvfs", &named, observed);
+    }
+    result
+}
+
+/// Whether the filesystem holding DIRECTORY tells names apart by case
+/// (macOS's pathconf `_PC_CASE_SENSITIVE`, as GNU asks there).
+///
+/// # Errors
+/// Returns `EINVAL` for an embedded NUL or propagates the `pathconf` error.
+// HOST(pure): a stat, a listing or a path query
+#[cfg(target_os = "macos")]
+pub fn case_sensitive(directory: &Path) -> io::Result<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let result = crate::host_calls::counted("case-sensitive", || {
+        let name = std::ffi::CString::new(directory.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        sys::case_sensitive(&name)
+    });
+    if building() {
+        probed("case-sensitive", directory, result.as_ref().map_or_else(errno, |f| json!(f)));
     }
     result
 }

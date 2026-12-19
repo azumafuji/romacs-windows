@@ -8,7 +8,7 @@
 //!
 //! The checks run in GNU's order, and the order is observable: BASE's value is
 //! copied from NEW *before* the let-binding check can still refuse.
-use super::*;
+use super::{Leaf, Value};
 use crate::prim::Fault;
 use crate::prim::leaf::Kind;
 
@@ -54,11 +54,10 @@ fn defvaralias(cx, new_alias: Value, base_variable: Value; optional docstring: V
         // eval.c:682-685: old code that set NEW before the alias existed
         // keeps working. A void NEW leaves BASE void.
         (None, Some(value)) => cx.variable_bound(base_variable, value)?,
-        (None, None) => {}
-        (Some(base), Some(new)) if !cx.eq(base, new) => cx.batch_warning("defvaralias", &format!(
+        (Some(base), Some(new)) if !cx.eq(base, new) => Leaf::batch_warning("defvaralias", &format!(
             "Overwriting value of \u{2018}{}\u{2019} by aliasing to \u{2018}{}\u{2019}",
             cx.symbol_name(new_alias)?, cx.symbol_name(base_variable)?)),
-        (Some(_), _) => {}
+        (None, None) | (Some(_), _) => {}
     }
     if cx.variable_let_bound(new_alias)? {
         return Err(Fault::Error(format!(
@@ -73,9 +72,8 @@ fn defvaralias(cx, new_alias: Value, base_variable: Value; optional docstring: V
 
 // GNU eval.c:2411. Installs `(autoload FILE DOCSTRING INTERACTIVE TYPE)` in
 // FUNCTION's cell through defalias's fset (data.c:971-1000), unless FUNCTION
-// is already defined other than as an autoload. Calling the object later is
-// the evaluator's business, not this primitive's (ledger/divergences
-// VM2-AUTOLOAD1: VM2 does not load FILE on call).
+// is already defined other than as an autoload. The evaluator loads FILE
+// when called (autoload.rs, ledger/divergences VM2-AUTOLOAD1).
 defsubr! { name = "autoload", gnu = "eval.c:2411", effect = Global,
 fn autoload(cx, function: Value, file: Value; optional docstring: Value, interactive: Value, kind: Value) {
     let function = symbol(cx, function)?;
@@ -99,7 +97,7 @@ fn autoload(cx, function: Value, file: Value; optional docstring: Value, interac
 
 // GNU data.c:1960 `default_value`: the default binding through aliases, or
 // `None` when void. An interned keyword is bound to itself in GNU
-// (lread.c intern_sym); VM2 self-evaluates keywords without filling the value
+// (lread.c intern_sym); Romacs self-evaluates keywords without filling the value
 // cell, so an empty keyword cell reads as the keyword. An uninterned `:x` is an
 // ordinary symbol in both.
 pub(crate) fn default_value(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
@@ -152,11 +150,9 @@ pub(crate) fn function_p(cx: &mut Leaf<'_>, object: Value) -> std::result::Resul
                 if object == slow && symbolp(cx, object) { return Ok(false); }
             }
         }
-        if let Some((head, mut rest)) = cx.pair(object) {
-            if head == cx.known_symbol(crate::known::Known::Autoload) {
-                for _ in 0..3 { match cx.pair(rest) { Some((_, next)) => rest = next, None => break } }
-                return Ok(!cx.pair(rest).is_some_and(|(kind, _)| kind != Value::NIL));
-            }
+        if let Some((head, mut rest)) = cx.pair(object) && head == cx.known_symbol(crate::known::Known::Autoload) {
+            for _ in 0..3 { match cx.pair(rest) { Some((_, next)) => rest = next, None => break } }
+            return Ok(!cx.pair(rest).is_some_and(|(kind, _)| kind != Value::NIL));
         }
     }
     Ok(match cx.kind(object) {
@@ -170,9 +166,9 @@ pub(crate) fn function_p(cx: &mut Leaf<'_>, object: Value) -> std::result::Resul
 // keyword is SYMBOL_NOWRITE and may only be "set" to itself, which is a no-op;
 // every other constant signals setting-constant. A plain variable's value cell
 // is its current binding, a `let' binding included (set_internal); a localized
-// variable's default cell is written whatever buffer is current. VM2 holds
-// both in the slot at the end of the alias chain (Leaf::default_cell_set).
-// Variable watchers are not modelled (ledger/divergences VM2-VARALIAS1).
+// variable's default cell is written whatever buffer is current. Romacs holds
+// both in the slot at the end of the alias chain (Leaf::default_cell_set),
+// which notifies variable watchers.
 defsubr! { name = "set-default", gnu = "data.c:2130", effect = Global,
 fn set_default(cx, symbol: Value, value: Value) {
     let symbol = self::symbol(cx, symbol)?;
@@ -184,7 +180,7 @@ fn set_default(cx, symbol: Value, value: Value) {
 }}
 
 /// An empty value cell read as GNU would: SYMBOL itself when it is an
-/// interned keyword (see `default_value'), else void.
+/// interned keyword (see `default_value`), else void.
 fn interned_keyword(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
     let name = cx.symbol_name(v)?;
     Ok((name.starts_with(':') && cx.obarray_lookup(&name) == Some(v)).then_some(v))
@@ -192,8 +188,8 @@ fn interned_keyword(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<V
 
 /// GNU `find_symbol_value` (data.c:1619): the current binding through
 /// aliases and buffer-local values, `None` when void; a non-symbol signals
-/// `(wrong-type-argument symbolp X)' (CHECK_SYMBOL). An interned keyword's
-/// empty cell reads as the keyword, as in `default_value'.
+/// `(wrong-type-argument symbolp X)` (`CHECK_SYMBOL`). An interned keyword's
+/// empty cell reads as the keyword, as in `default_value`.
 pub(crate) fn find_symbol_value(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
     let v = symbol(cx, v)?;
     match cx.variable_value(v)? {
@@ -244,7 +240,7 @@ fn internal_delete_indirect_variable(cx, symbol: Value) {
     let symbol = self::symbol(cx, symbol)?;
     if cx.variable_alias(symbol)?.is_none() {
         let text = cx.byte_string(b"Cannot undeclare a variable that is not an alias");
-        let data = cx.coding_list(&[text, symbol]);
+        let data = cx.list(&[text, symbol]);
         return Err(Fault::Signal(cx.intern("error"), data));
     }
     cx.delete_variable_alias(symbol);

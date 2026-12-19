@@ -24,6 +24,10 @@ pub(crate) struct Selection {
 pub(crate) struct Swapped {
     user: Selection,
     own: Option<u64>,
+    /// Input belongs to another buffer for this resumption.
+    pub(super) background: bool,
+    /// No window still shows this turn's buffer. Signal once at its next quit check.
+    window_lost: bool,
 }
 
 impl Vm {
@@ -33,7 +37,7 @@ impl Vm {
         Some(Selection { window: window.id, frame: self.frame(window.frame).ok()?.id })
     }
 
-    /// Select WINDOW, live: no hook, no use time, no `buffer-list' change,
+    /// Select WINDOW, live: no hook, no use time, no `buffer-list` change,
     /// and the current buffer kept.
     fn select_quietly(&mut self, window: Value) {
         let current = self.buffer_cell();
@@ -67,7 +71,7 @@ impl Vm {
         let mut windows = Vec::new();
         if self.window_leaves(f.root, &mut windows).is_err() { return Vec::new(); }
         if mini { windows.push(f.minibuffer); }
-        windows.retain(|&w| self.window(w).is_ok_and(|w| w.live()));
+        windows.retain(|&w| self.window(w).is_ok_and(super::window::Window::live));
         windows
     }
 
@@ -87,12 +91,13 @@ impl Vm {
     /// give back (`swap_out_selection`). False when its window went and no
     /// other shows its buffer: the user's stays selected, and the turn
     /// must not run on in it.
-    pub(crate) fn swap_in_selection(&mut self, own: Option<Selection>) -> bool {
+    pub(crate) fn swap_in_selection(&mut self, own: Option<Selection>, background: bool) -> bool {
         let Some(user) = self.selection_now() else { return true };
         let window = own.map(|own| self.own_window(own, user));
         if let Some(Some(window)) = window { self.select_quietly(window); }
-        self.owner_turns.swapped = Some(Swapped { user, own: self.selected_window_id_peek() });
-        !matches!(window, Some(None))
+        let window_lost = matches!(window, Some(None));
+        self.owner_turns.swapped = Some(Swapped { user, background, own: self.selected_window_id_peek(), window_lost });
+        !window_lost
     }
 
     /// The running turn parks or ends: the user's selection back, or its
@@ -108,7 +113,7 @@ impl Vm {
     /// The running turn's window went with no stand-in (`swap_in_selection`):
     /// the error its quit look signals, once.
     pub(crate) fn take_window_lost(&mut self) -> Option<Escape> {
-        if !std::mem::take(&mut self.owner_turns.window_lost) { return None; }
+        if !std::mem::take(&mut self.owner_turns.swapped.as_mut()?.window_lost) { return None; }
         let error = self.known_symbol(Known::Error);
         let message = self.allocate_object(Object::String(Box::new(LispString::new("Window of a waiting command was deleted"))));
         let data = self.list_value(&[message]);

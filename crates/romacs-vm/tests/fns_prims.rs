@@ -1,10 +1,8 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 fn shown(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(v) => v.display().unwrap(),
-        Err(e) => format!("ERROR: {e}"),
-    }
+    eval_signal(vm, source, "ERROR:")
 }
 
 #[test]
@@ -82,6 +80,11 @@ fn rassoc_contract() {
     ] { assert_eq!(shown(&mut vm, source), expected, "rassoc contract: {source}"); }
 }
 
+const LONG_ROW: &str = "(let ((s (make-string 70000 ?x)))
+  (aset s 65535 ?a) (aset s 65536 ?b) (aset s 65537 ?c)
+  (list (string-distance s \"abc\") (string-distance \"abc\" s)
+        (string-distance s \"abc\" t) (string-distance (concat s \"λ\") \"abcλ\")))";
+
 #[test]
 fn string_distance_contract() {
     let mut vm = Vm::new();
@@ -95,5 +98,8 @@ fn string_distance_contract() {
         ("(condition-case e (string-distance 'wrong 'also-wrong) (error e))", "(wrong-type-argument stringp wrong)"),
         ("(condition-case e (string-distance \"ok\" 'wrong) (error e))", "(wrong-type-argument stringp wrong)"),
         ("(funcall #'string-distance \"ABC\" \"abc\")", "3"),
+        // A row of more than one run, the match across the first's end (the
+        // pinned GNU segfaults on a STRING1 this long).
+        (LONG_ROW, "(69997 69997 69997 69997)"),
     ] { assert_eq!(shown(&mut vm, source), expected, "string-distance contract: {source}"); }
 }

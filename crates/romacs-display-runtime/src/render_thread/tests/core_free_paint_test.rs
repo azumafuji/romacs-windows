@@ -12,9 +12,6 @@ pub(super) fn make_test_app() -> RenderApp {
         800,
         600,
         "core-free test".into(),
-        std::sync::Arc::default(),
-        std::sync::Arc::default(),
-        true,
     )
 }
 
@@ -31,7 +28,7 @@ fn paint(revision: u64, background: Color) -> FrameGlyphBuffer {
     frame.background = background;
     frame
         .char_fonts
-        .insert(romacs_display_protocol::FaceId::new(77), Default::default());
+        .insert(romacs_display_protocol::FaceId::new(77), rustc_hash::FxHashMap::default());
     frame
 }
 
@@ -86,9 +83,9 @@ fn core_free_paint_rejects_incoherent_and_stale_presentations() {
         .unwrap();
     assert_eq!(active.presentation_id.get(), 2);
     assert_eq!(active.background, Color::RED);
-    assert!(producer.input_rx.try_iter().any(|event| matches!(
+    assert!(!producer.input_rx.try_iter().any(|event| matches!(
         event,
-        crate::thread_comm::InputEvent::PresentationDiscarded {
+        crate::thread_comm::InputEvent::PresentationActivated {
             presentation: 1,
             ..
         }
@@ -230,12 +227,59 @@ fn core_free_paint_marks_a_keys_scene_until_it_draws() {
     app.process_commands();
     producer.cmd_tx.try_send(RenderCommand::Paint(scene(2, false))).unwrap();
     app.process_commands();
-    assert_eq!(app.scene, SceneDraw::Arrived { input: true }, "the key's effect is in the newer scene too");
-    app.scene = SceneDraw::Drawn;
+    assert_eq!(app.frame_windows.get(1).unwrap().scene, SceneDraw::Arrived { input: true }, "the key's effect is in the newer scene too");
+    app.frame_windows.get_mut(1).unwrap().scene = SceneDraw::Drawn;
     producer.cmd_tx.try_send(RenderCommand::Paint(scene(2, true))).unwrap();
     app.process_commands();
-    assert_eq!(app.scene, SceneDraw::Drawn, "a stale scene is refused, and draws nothing");
+    assert_eq!(app.frame_windows.get(1).unwrap().scene, SceneDraw::Drawn, "a stale scene is refused, and draws nothing");
     producer.cmd_tx.try_send(RenderCommand::Paint(scene(3, false))).unwrap();
     app.process_commands();
-    assert_eq!(app.scene, SceneDraw::Arrived { input: false });
+    assert_eq!(app.frame_windows.get(1).unwrap().scene, SceneDraw::Arrived { input: false });
+}
+
+#[test]
+fn two_native_roots_keep_independent_scenes_and_lifetimes() {
+    let mut app = make_test_app();
+    app.handle_window(WindowCommand::AdoptPrimaryFrame { frame: FrameRef::Frame(1) });
+    app.ingest_paint(paint(9, Color::RED).into());
+    app.handle_window(WindowCommand::RealizeFrame {
+        frame: FrameRef::Frame(2), title: "other".into(), width: 800, height: 600,
+        visual: None, adopt_primary: false, request: Some(12),
+    });
+    assert!(app.frame_windows.get(2).is_some(), "a second native root has its own pending window");
+    assert!(app.frame_windows.take_answers().is_empty());
+    let mut other = paint(3, Color::WHITE);
+    other.frame_placement = PresentedFramePlacement::new(
+        DisplayFrameId::new(2), other.presentation_id, None,
+        ParentFrameRect::new(0.0, 0.0, 800.0, 600.0).unwrap(), 0,
+    );
+    app.ingest_paint(other.into());
+    let current = |app: &RenderApp, id| app.frame_windows.get(id).unwrap()
+        .render.compositor.current_frame.as_ref().unwrap().presentation_id.get();
+    assert_eq!((current(&app, 1), current(&app, 2)), (9, 3));
+    app.handle_window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(1) });
+    assert!(app.frame_windows.get(1).is_none());
+    app.ingest_paint(paint(10, Color::RED).into());
+    assert_eq!(current(&app, 2), 3, "a late paint for a retired root cannot replace the survivor");
+    app.handle_window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(2) });
+    assert!(matches!(app.frame_windows.take_answers()[..], [(12, Err(_))]));
+}
+
+#[test]
+fn failed_peer_wakes_the_reader_without_closing_the_session() {
+    let (producer, render) = ThreadComms::new().split();
+    let mut app = RenderApp::new(render, 800, 600, "two surfaces".into());
+    app.handle_window(WindowCommand::AdoptPrimaryFrame { frame: FrameRef::Frame(1) });
+    app.handle_window(WindowCommand::RealizeFrame {
+        frame: FrameRef::Frame(2), title: "other".into(), width: 800, height: 600,
+        visual: None, adopt_primary: false, request: Some(12),
+    });
+    app.failed_window(2, "cannot create peer surface");
+    assert!(app.frame_windows.get(1).is_some());
+    assert!(app.frame_windows.get(2).is_none());
+    assert!(matches!(app.frame_windows.take_answers()[..], [(12, Err(_))]));
+    assert!(matches!(producer.input_rx.try_recv(), Ok(crate::thread_comm::InputEvent::WindowFailed { emacs_frame_id: 2 })));
+    app.failed_window(1, "no surface left");
+    assert!(matches!(producer.input_rx.try_recv(), Ok(crate::thread_comm::InputEvent::WindowFailed { emacs_frame_id: 1 })));
+    assert!(producer.input_rx.is_empty());
 }

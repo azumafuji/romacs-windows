@@ -14,7 +14,7 @@ tikv-jemalloc-sys = { version = "0.7", default-features = false, features = ["st
 # The file heap's, which Windows does not have.
 [target.'cfg(not(windows))'.dependencies]
 libc.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["param"] }
 
 [lints]
 workspace = true

@@ -2,25 +2,12 @@
 //! focused helpers so every function stays small and legible.
 use romacs_core::window_geometry;
 
-use super::SELECTED;
+use super::{SELECTED, WindowReq};
 use crate::{Primitive, Result, Value, Vm, data::Object};
-
-fn window_primitive_arity_ok(p: Primitive, n: usize) -> bool {
-    match p {
-        Primitive::SelectedWindow => n == 0,
-        Primitive::SetWindowPoint | Primitive::WindowParameter => n == 2,
-        Primitive::SetWindowStart | Primitive::SetWindowMargins | Primitive::SetWindowNewPixel => (2..=3).contains(&n),
-        Primitive::SetWindowParameter => n == 3,
-        Primitive::SplitWindowInternal => n == 4 || n == 5,
-        Primitive::WindowTotalHeight | Primitive::WindowTotalWidth | Primitive::WindowResizeApply => n <= 2,
-        Primitive::DeleteWindowInternal | Primitive::Windowp | Primitive::WindowLiveP => n == 1,
-        _ => n <= 1,
-    }
-}
 
 impl Vm {
     pub(crate) fn window_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        if !window_primitive_arity_ok(p, n) {
+        if !p.accepts(n) {
             return Err("wrong primitive arity".into());
         }
         let arg = |i: usize| if i < n { self.mutator.stack[start + i] } else { Value::NIL };
@@ -36,23 +23,20 @@ impl Vm {
         if p == Primitive::WindowResizeApply {
             return self.prim_window_resize_apply(args[0], args[1]);
         }
-        let live = matches!(
-            p,
+        let req = match p {
             Primitive::SetWindowPoint
-                | Primitive::SetWindowStart
-                | Primitive::WindowPoint
-                | Primitive::WindowStart
-                | Primitive::SetWindowMargins
-                | Primitive::WindowMargins
-        );
-        let dead_ok = matches!(
-            p,
+            | Primitive::SetWindowStart
+            | Primitive::WindowPoint
+            | Primitive::WindowStart
+            | Primitive::SetWindowMargins
+            | Primitive::WindowMargins => WindowReq::Live,
             Primitive::DeleteWindowInternal
-                | Primitive::WindowParameter
-                | Primitive::SetWindowParameter
-                | Primitive::WindowBuffer
-        );
-        let v = self.decode_window(args[0], live, dead_ok)?;
+            | Primitive::WindowParameter
+            | Primitive::SetWindowParameter
+            | Primitive::WindowBuffer => WindowReq::Any,
+            _ => WindowReq::Valid,
+        };
+        let v = self.decode_window(args[0], req)?;
         let value = self.dispatch_window_primitive(p, v, args)?;
         if matches!(
             p,
@@ -72,7 +56,7 @@ impl Vm {
         // `frame-root-window` and `frame-selected-window` take FRAME-OR-WINDOW:
         // a valid window stands for its frame (window.c WINDOW_VALID_P).
         let frame = match self.window(a) {
-            Ok(w) if !w.dead && matches!(p, Primitive::FrameSelectedWindow | Primitive::FrameRootWindow) => w.frame,
+            Ok(w) if !w.dead() && matches!(p, Primitive::FrameSelectedWindow | Primitive::FrameRootWindow) => w.frame,
             _ if p == Primitive::SelectedWindow => self.frame_value_peek(),
             _ => self.frame_arg(a)?,
         };
@@ -95,35 +79,35 @@ impl Vm {
         Ok(Value::TRUE)
     }
 
-    fn dispatch_window_primitive(&mut self, p: Primitive, v: Value, args: [Value; 5]) -> Result<Value> {
-        let [_, b, c, d, e] = args;
-        match p {
-            Primitive::DeleteWindowInternal => self.delete_window_value(v),
+    fn dispatch_window_primitive(&mut self, op: Primitive, window: Value, args: [Value; 5]) -> Result<Value> {
+        let [_, arg, extra, normal, refer] = args;
+        match op {
+            Primitive::DeleteWindowInternal => self.delete_window_value(window),
             Primitive::SplitWindowInternal => self.split_window_value(
-                v,
-                u32::try_from(b.as_integer()?).map_err(|_| "positive size required")?,
-                c,
-                d,
-                e,
+                window,
+                u32::try_from(arg.as_integer()?).map_err(|_| "positive size required")?,
+                extra,
+                normal,
+                refer,
             ),
-            Primitive::WindowBuffer => Ok(self.window(v)?.buffer),
-            Primitive::WindowPoint => self.window_point_value(v),
-            Primitive::SetWindowPoint => self.prim_set_window_point(v, b),
-            Primitive::WindowStart => self.marker_position_value(self.window(v)?.start),
-            Primitive::SetWindowStart => self.set_window_start(v, b, c != Value::NIL),
-            Primitive::WindowParent => Ok(self.window(v)?.parent),
-            Primitive::WindowChild => Ok(self.window(v)?.children.first().copied().unwrap_or(Value::NIL)),
-            Primitive::WindowNextSibling | Primitive::WindowPrevSibling => self.prim_window_sibling(v, p == Primitive::WindowNextSibling),
-            Primitive::SetWindowNewPixel => self.prim_set_window_new_pixel(v, b, c != Value::NIL),
-            Primitive::WindowNewPixel => Value::integer(i64::from(self.window(v)?.new_pixel)),
-            Primitive::WindowPixelHeight => Value::integer(i64::from(self.window(v)?.height)),
-            Primitive::WindowPixelWidth => Value::integer(i64::from(self.window(v)?.width)),
-            Primitive::WindowTotalHeight | Primitive::WindowTotalWidth => self.prim_window_total_size(v, b, p == Primitive::WindowTotalHeight),
-            Primitive::WindowParameter => Ok(self.window(v)?.parameters.iter().find(|(k, _)| *k == b).map_or(Value::NIL, |(_, v)| *v)),
-            Primitive::SetWindowParameter => self.prim_set_window_parameter(v, b, c),
-            Primitive::WindowParameters => self.prim_window_parameters(v),
-            Primitive::WindowMargins => self.prim_window_margins(v),
-            Primitive::SetWindowMargins => self.prim_set_window_margins(v, b, c),
+            Primitive::WindowBuffer => Ok(self.window(window)?.buffer),
+            Primitive::WindowPoint => self.window_point_value(window),
+            Primitive::SetWindowPoint => self.prim_set_window_point(window, arg),
+            Primitive::WindowStart => self.marker_position_value(self.window(window)?.start),
+            Primitive::SetWindowStart => self.set_lisp_window_start(window, arg, extra != Value::NIL),
+            Primitive::WindowParent => Ok(self.window(window)?.parent),
+            Primitive::WindowChild => Ok(self.window(window)?.children.first().copied().unwrap_or(Value::NIL)),
+            Primitive::WindowNextSibling | Primitive::WindowPrevSibling => self.prim_window_sibling(window, op == Primitive::WindowNextSibling),
+            Primitive::SetWindowNewPixel => self.prim_set_window_new_pixel(window, arg, extra != Value::NIL),
+            Primitive::WindowNewPixel => Value::integer(self.window(window)?.new_pixel),
+            Primitive::WindowPixelHeight => Value::integer(self.window(window)?.height),
+            Primitive::WindowPixelWidth => Value::integer(self.window(window)?.width),
+            Primitive::WindowTotalHeight | Primitive::WindowTotalWidth => self.prim_window_total_size(window, arg, op == Primitive::WindowTotalHeight),
+            Primitive::WindowParameter => Ok(self.window(window)?.parameters.iter().find(|(k, _)| *k == arg).map_or(Value::NIL, |(_, value)| *value)),
+            Primitive::SetWindowParameter => self.prim_set_window_parameter(window, arg, extra),
+            Primitive::WindowParameters => self.prim_window_parameters(window),
+            Primitive::WindowMargins => self.prim_window_margins(window),
+            Primitive::SetWindowMargins => self.prim_set_window_margins(window, arg, extra),
             _ => Err("unknown window primitive".into()),
         }
     }
@@ -162,7 +146,7 @@ impl Vm {
         let pixels = window_geometry::compute_new_pixel(current, delta.as_integer()?, add)
             .ok_or("new pixel size out of range")?;
         self.window_mut(v)?.new_pixel = pixels;
-        Value::integer(i64::from(pixels))
+        Value::integer(pixels)
     }
 
     fn prim_window_total_size(&mut self, v: Value, round: Value, height: bool) -> Result<Value> {
@@ -195,8 +179,8 @@ impl Vm {
 
     fn prim_window_margins(&mut self, v: Value) -> Result<Value> {
         let (left, right) = { let w = self.window(v)?; (w.left_margin, w.right_margin) };
-        let l = if left == 0 { Value::NIL } else { Value::integer(i64::from(left))? };
-        let r = if right == 0 { Value::NIL } else { Value::integer(i64::from(right))? };
+        let l = if left == 0 { Value::NIL } else { Value::integer(left)? };
+        let r = if right == 0 { Value::NIL } else { Value::integer(right)? };
         Ok(self.alloc_cons(l, r))
     }
 
@@ -220,7 +204,7 @@ impl Vm {
         }
         w.left_margin = new[0];
         w.right_margin = new[1];
-        w.end_valid = false;
+        w.viewport.current = false;
         Ok(Value::TRUE)
     }
 }

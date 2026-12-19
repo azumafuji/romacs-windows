@@ -1,6 +1,11 @@
 //! The initial obarray's name table. Multibyte and ASCII names are looked
 //! up by their own bytes. Other unibyte names use a distinct key so names
 //! with the same bytes and different character counts stay distinct.
+//!
+//! Key text that starts `#:` names one of the VM's own symbols (its hidden
+//! state, `#:vm2-buffer:NAME` and the like). No Lisp name has such key text
+//! (`symkey::from_lisp`), and the table keeps those names apart from the
+//! obarray's: no lookup by a Lisp string's bytes, walk or clear reaches them.
 use std::hash::{BuildHasher, Hasher};
 use std::borrow::Cow;
 
@@ -12,6 +17,16 @@ pub(crate) struct Names {
     /// only such a key could equal, byte for byte, key text that escapes
     /// (`get`).
     escaped: bool,
+    /// The VM's own symbols, by their key text (`is_private`): in no obarray.
+    private: std::collections::HashMap<Box<[u8]>, usize, KeyState>,
+}
+
+/// Whether key text NAME names one of the VM's own symbols, which Lisp
+/// cannot name: Rust spells them, and a Lisp name spelling `#:` has its
+/// `#` escaped in its key text (`symkey::from_lisp`).
+#[inline]
+pub(crate) fn is_private(name: &str) -> bool {
+    name.as_bytes().starts_with(b"#:")
 }
 
 /// The names table's hashing: `NameState`'s (a random seed per table) over
@@ -87,8 +102,9 @@ impl Names {
     /// text without the escape is its own key, and key text with it can equal
     /// only a key holding the escape's bytes: unless one is interned, NAME's
     /// own bytes find it, and only a miss asks whether NAME escapes.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn get(&self, name: &str) -> Option<&usize> {
+        if is_private(name) { return self.private.get(name.as_bytes()); }
         if self.escaped { return self.get_text(name); }
         match self.slots.get(name.as_bytes()) {
             Some(slot) => Some(slot),
@@ -130,17 +146,26 @@ impl Names {
             && key.windows(ESC_BYTES.len()).any(|w| w == ESC_BYTES);
         self.slots.insert(key, slot)
     }
-    /// Forget the name with key text NAME.
+    /// Make the VM's own name NAME (`is_private`) name SLOT.
+    pub(crate) fn insert_private(&mut self, name: &str, slot: usize) {
+        debug_assert!(is_private(name), "{name:?} is no private name");
+        self.private.insert(name.as_bytes().into(), slot);
+    }
+    /// Forget the name with key text NAME, an obarray's.
     pub(crate) fn remove(&mut self, name: &str) {
         self.slots.remove(&*text_key(name));
     }
-    /// Forget every name: the slots they named.
+    /// Forget every obarray name, the VM's own kept: the slots they named.
     pub(crate) fn take_slots(&mut self) -> Vec<usize> {
         self.escaped = false;
         self.slots.drain().map(|(_, slot)| slot).collect()
     }
     pub(crate) fn len(&self) -> usize {
         self.slots.len()
+    }
+    /// The VM's own slots, in no order.
+    pub(crate) fn private_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.private.values().copied()
     }
     /// The interned slots, in no order.
     pub(crate) fn slots(&self) -> impl Iterator<Item = usize> + '_ {

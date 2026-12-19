@@ -20,11 +20,11 @@ members = [
     "crates/romacs-relay",
     "crates/romacs-allocator",
     "crates/romacs-display-protocol",
+    "crates/romacs-model",
     "crates/romacs-display-runtime",
     "crates/romacs-face",
     "crates/romacs-font",
     "crates/romacs-gui-oracle",
-    "crates/romacs-gui-tests",
     "crates/romacs-attach",
     "crates/romacs-imaging",
     "crates/romacs-renderer-wgpu",
@@ -60,7 +60,7 @@ passthrough = ["CARGO_INCREMENTAL"]
 image = "ghcr.io/cross-rs/x86_64-pc-windows-gnu:edge"
 
 [workspace.package]
-version = "0.1.2"
+version = "0.3.0"
 edition = "2024"
 authors = ["Thanos Apollo <public@thanosapollo.org>"]
 license = "GPL-3.0-or-later"
@@ -80,6 +80,7 @@ unsafe_op_in_unsafe_fn = "deny"
 # Internal crates
 romacs-allocator = { path = "crates/romacs-allocator" }
 romacs-display-protocol = { path = "crates/romacs-display-protocol" }
+romacs-model = { path = "crates/romacs-model" }
 romacs-logo = { path = "crates/romacs-logo" }
 romacs-font = { path = "crates/romacs-font" }
 romacs-test-fonts = { path = "crates/romacs-test-fonts" }
@@ -97,6 +98,7 @@ tracing-test = "0.2.6"
 # Concurrency & threading
 crossbeam-channel = "0.5"
 crossbeam-deque = "0.8"
+rayon = "1.12"
 
 # Documents: MuPDF (AGPL-3.0), built from its bundled C sources. Only the
 # base 14 fonts: PDF needs them, and system fonts would pull in font-kit.
@@ -106,12 +108,13 @@ mupdf = { version = "0.8.0", default-features = false, features = ["base14-fonts
 libc = "0.2"
 # use-libc-auxv: aux values (the page size, the vDSO) from libc, not by
 # reading and checking the vDSO's header, which valgrind does not map.
-rustix = { version = "1", features = ["event", "fs", "use-libc-auxv"] }
+rustix = { version = "1.1.6", features = ["event", "fs", "use-libc-auxv"] }
 
 # Crypto
 sha2 = "0.11"
 getrandom = "0.4"
 base64 = "0.22"
+data-encoding = "2.11"
 
 # Misc
 # Direct dep for the regex-emacs multi-literal SIMD prefilter
@@ -122,7 +125,6 @@ regex-automata = { version = "0.4", default-features = false, features = ["std",
 memchr = "2"
 rustc-hash = "2"
 num_enum = "0.7.6"
-enum_dispatch = "0.3.13"
 enumset = "1.1.14"
 enum-map = "3.1.0"
 strum = { version = "0.28", features = ["derive"] }
@@ -136,7 +138,6 @@ fontconfig = "0.11.0"
 # FreeType re-hinting upgrades do not break frozen corpus checks.
 freetype-rs = "0.38.0"
 yeslogic-fontconfig-sys = "6.0.0"
-core-foundation = "0.10.1"
 serde = { version = "1", features = ["derive", "rc"] }
 nutype = { version = "0.8", features = ["serde"] }
 serde_json = "1"
@@ -155,22 +156,13 @@ image = "0.25"
 # crates/romacs-renderer-wgpu/src/xpm.rs), so this is a smoke check and
 # never a runtime dependency; the restricted feature set adds no codecs.
 image-extras = { version = "0.1", default-features = false, features = ["xpm"] }
-# The renderer decodes PNG rows itself for banded decoding, instead of
-# handing the file to `image` and waiting for the whole frame. Same
-# version `image` itself builds against, so the tree gains no second copy.
+# The decoder reads a PNG's header itself to tell intrinsic alpha from a
+# `tRNS` mask. Same version `image` itself builds against, so the tree gains
+# no second copy.
 png = "0.18"
-# The renderer reads baseline JPEG one MCU row at a time, for the same reason
-# and through the same `image_bands` seam as `png` above. It is a direct
-# dependency only so this crate can name the reader; `[patch.crates-io]` is
-# what points the version at the fork that has one, and it is the same
-# `zune-jpeg` `image` builds against, so the tree gains no second copy. Its
-# `zune_core` is reached through `zune_jpeg::zune_core`, which is the only way
-# to be sure the two are the same types.
-zune-jpeg = "0.5"
 imagesize = "0.15"
-# Tests only: `image` 0.25's `jpeg` feature is decode-only, so the renderer's
-# JPEG tests encode their own fixtures — baseline and progressive, at sizes
-# either side of `BANDING_MIN_PIXELS`.
+# Tests only: `image`'s JPEG encoder writes baseline frames, and the decoder's
+# progressive-JPEG test needs a progressive one.
 jpeg-encoder = "0.7"
 allsorts = "0.17.0"
 
@@ -179,7 +171,11 @@ flate2 = "1"
 
 # GPU / windowing
 # The fork revision and branch are documented in [patch.crates-io].
-winit = "=0.31.0-beta.3"
+# On Wayland without server decorations, use font fallback for
+# characters missing from the title font, as in a frame named 中文.md.
+winit = { version = "=0.31.0-beta.3", default-features = false, features = [
+    "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-cosmic-text",
+] }
 # "glsl" gates ShaderSource::Glsl, which the render thread needs to compile
 # composed Shadertoy-dialect surface shaders (shader_surface.rs).
 wgpu = { version = "30", features = ["glsl"] }
@@ -206,14 +202,14 @@ taffy = { version = "0.13", default-features = false, features = ["std", "taffy_
 tiny-skia = "0.12"
 svgtypes = "0.16.1"
 simplecss = "0.2.2"
-cosmic-text = "0.18.2"
 # >=0.2.9 required: 0.2.7 rebuilt the TrueType hinting instance for every
 # rasterized glyph (dfrg/swash#114 -- default-weight variation coords made the
 # hinting-cache key never match, ~7.7% of our redisplay CPU); 0.2.8 fixed that
 # but regressed to wrong-size glyphs after cache eviction (dfrg/swash#120);
 # 0.2.9 has both fixes.
 swash = "0.2.9"
-fontdb = "0.23"
+# Exact-face shaping of clusters layout leaves to the renderer.
+harfrust = "0.5.2"
 ttf-parser = "0.25"
 arboard = "3.4"
 smithay-clipboard = "0.7.3"
@@ -227,14 +223,29 @@ proptest = "1.6"
 tempfile = "3.27.0"
 
 [profile.release]
-lto = true
-codegen-units = 1
+# ThinLTO + parallel codegen: 2.5x faster clean and 6.6x faster incremental
+# builds than fat LTO + cgu=1, within ~1-2% of fat LTO runtime speed.
+# Use `--profile release-dist` (or `release-pgo`) for fat LTO + cgu=1.
+lto = "thin"
+codegen-units = 16
 debug = false
 # macOS 27's linker emits malformed proc-macro dylibs when Cargo strips their
 # debuginfo, which surfaces later as E0463 while loading crates such as strum.
 # Keep release artifacts loadable; debug=false still avoids embedding debug info
 # in the first place.
 strip = "none"
+
+# SQLite upstream recommends -O2: compiling the 260k-line amalgamation at -O3
+# sits alone on the clean critical path (~85-100s) for no runtime gain.
+[profile.release.package.libsqlite3-sys]
+opt-level = 2
+
+# Opt-in maximum-optimization build (fat LTO, single codegen unit). Default
+# `--release`, Nix, and CI intentionally use ThinLTO + 16 CGUs above.
+[profile.release-dist]
+inherits = "release"
+lto = true
+codegen-units = 1
 
 [profile.stage]
 inherits = "release"
@@ -290,6 +301,11 @@ opt-level = 3
 [profile.dev.package.romacs-gui-oracle]
 opt-level = 3
 
+# Compiling sqlite3.c at -O3 dominated clean dev/dev-fast builds (~51s);
+# -O1 halves it (~25s) and takes it off the critical path.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1
+
 # Optimized build driven by a PGO profile. Same codegen settings as release,
 # but cargo gives it its own target/release-pgo directory, so a PGO build never
 # replaces an ordinary release binary (or invalidates its pdump fingerprint).
@@ -315,19 +331,20 @@ strip = "none"
 # training, so LTO buys it nothing and disabling it unblocks PGO builds.
 [profile.release-pgo-gen]
 inherits = "release"
-lto = false
+lto = "off"
 codegen-units = 16
 
 # Test gate: release code generation (opt-level 3, no debug assertions) without
 # the link-time work that only shipped binaries need. Fat LTO with one codegen
 # unit made each romacs-core test binary a 30+ minute single-threaded build;
-# here codegen spreads over every job and nonincremental builds let sccache
-# cache workspace crates while giving cost/codegen tests exact codegen in one build.
-# Used by tools/gate; never for shipped artifacts.
+# 16 codegen units beat 256 on both clean (-23%) and incremental (-15%, -27% CPU)
+# nonincremental builds while letting sccache cache workspace crates and giving
+# cost/codegen tests exact codegen in one build. Used by tools/gate; never for
+# shipped artifacts.
 [profile.gate]
 inherits = "release"
 lto = "off"
-codegen-units = 256
+codegen-units = 16
 incremental = false
 
 # Cheap correctness feedback only; tools/dev-loop selects a bounded subset.
@@ -357,21 +374,7 @@ tikv-jemalloc-sys = { path = "crates/vendor/tikv-jemalloc-sys" }
 # Fork branch: patch (includes inherited fixes and explicit Wayland connections
 # with failed-construction retry; deferred daemon startup never mutates display env).
 winit = { git = "https://github.com/thanosapollo/winit", rev = "6884804b87b93c228b97ba683ddcc7d0acb4d023" }
-# Fork branch: patch (based on neomacs-variable-weight-match).
-# Scoped font-cache insertion is maintained in the cosmic-text fork.
-cosmic-text = { git = "https://github.com/eval-exec/cosmic-text", rev = "5951ae9b0a4c794e594c56f596ba04e5f57416a1" }
 # cef-rs's bindings at CEF 151, cut to the API floor the browser helper
 # checks for, and building and linking nothing: crates/vendor/cef/ROMACS.md.
 cef = { path = "crates/vendor/cef" }
 cef-dll-sys = { path = "crates/vendor/cef-dll-sys" }
-# Fork branch: patch (based on the 0.5.15 release revision, 31d81fed).
-# Row-wise baseline JPEG: `McuRowReader` hands back one MCU row at a time, and
-# `is_progressive` is public so a progressive image can be routed to the
-# whole-image path instead. See `image_bands`'s JPEG arm. Both crates are
-# listed because the fork is a workspace and `zune-jpeg` reaches `zune-core` by
-# path, so patching only the decoder leaves `image` -- which names `zune-core`
-# itself -- holding a second copy whose `ZCursor` is a different type. That
-# revision's `crates/zune-jpeg` and `crates/zune-core` are otherwise identical
-# to the registry's `zune-jpeg` 0.5.15 and `zune-core` 0.5.1.
-zune-jpeg = { git = "https://github.com/eval-exec/zune-image", rev = "39dd805e32d74b2092405b5da0bec86747f04e34" }
-zune-core = { git = "https://github.com/eval-exec/zune-image", rev = "39dd805e32d74b2092405b5da0bec86747f04e34" }

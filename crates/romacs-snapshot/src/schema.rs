@@ -19,7 +19,9 @@
 //!
 //! At-rest fields are not walked: an image holds them empty
 //! (`world_quiescent`).
+mod cells;
 mod impls;
+mod store;
 
 use crate::copy::{Copier, Partial};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -27,8 +29,8 @@ use std::any::{Any, TypeId, type_name};
 use std::collections::BTreeMap;
 
 /// A type whose values a walk visits field by field. `#[derive(Snapshot)]`
-/// implements it; the standard library's and other crates' data types are
-/// implemented in `impls`.
+/// implements it. See `cells` for cells and locks, `store` for buffer state
+/// and `impls` for scalars, containers and pointers.
 pub trait Schema: 'static {
     /// Values with nothing to visit and no allocation: numbers and flags. A
     /// container counts its leaves without meeting each.
@@ -50,6 +52,7 @@ pub trait Schema: 'static {
     /// copying thread's allocator (`crate::copy`). At-rest fields are their
     /// defaults in it, at-rest variants disarmed (`Disarm`), and no hash
     /// table in it is empty, so it is settled.
+    #[must_use]
     fn copy(&self, c: &mut Copier) -> Self
     where
         Self: Sized;
@@ -315,7 +318,7 @@ impl<'o> Walk<'o> {
     }
 
     /// Meet the field NAME of the value the walk is in, which must be
-    /// SnapshotSafe: the derive's check of every field it walks.
+    /// `SnapshotSafe`: the derive's check of every field it walks.
     pub fn field<F: crate::SnapshotSafe + Schema>(&mut self, name: &'static str, value: &F) {
         if let Some((kind, at, variant, true)) = self.layout("") {
             let offset = (std::ptr::from_ref(value).cast::<u8>() as usize).wrapping_sub(at);

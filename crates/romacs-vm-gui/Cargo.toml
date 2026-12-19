@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [build-dependencies]
+data-encoding.workspace = true
 sha2 = "0.11"
 
 [dependencies]
+data-encoding.workspace = true
 base64.workspace = true
 romacs-vm = { path = "../romacs-vm" }
 romacs-core = { path = "../romacs-core" }
@@ -25,7 +27,7 @@ romacs-imaging.workspace = true
 romacs-renderer-wgpu.workspace = true
 romacs-display-runtime = { path = "../romacs-display-runtime" }
 serde_json.workspace = true
-rustix = { workspace = true, features = ["event", "net", "process", "termios", "time"] }
+rustix = { workspace = true, features = ["event", "net", "process", "system", "termios", "time"] }
 libc.workspace = true
 crossbeam-channel.workspace = true
 romacs-record = { path = "../romacs-record" }
@@ -37,12 +39,17 @@ alacritty_terminal = { path = "../vendor/alacritty-terminal", default-features =
 
 [dev-dependencies]
 romacs-display-runtime = { path = "../romacs-display-runtime", features = ["browser-testing"] }
-rustix = { workspace = true, features = ["process"] }
+romacs-infra.workspace = true
+rustix = { workspace = true, features = ["process", "pty"] }
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }
 romacs-test-fonts.workspace = true
+tempfile.workspace = true
 wgpu.workspace = true
 # The `all` target's module list (tests/all/main.rs), made when the tests build.
 romacs-vm-gui-test-build = { path = "../romacs-vm-gui-test-build" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13.2", features = ["xtest"] }
 
 [lints]
 workspace = true

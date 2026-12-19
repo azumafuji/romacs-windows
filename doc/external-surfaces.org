@@ -1,0 +1,408 @@
+#+title: External surfaces, key edges and the surface pointer
+
+Another process (a game, an emulator, a video player) can paint pictures
+into a Romacs surface, and a buffer can read every key's press and
+release and the pointer over its surfaces, captured or not.  This file is the contract: the socket protocol byte for byte,
+and the Lisp that drives it.
+
+The display side lives in =crates/romacs-display-runtime/src/external_frames.rs=,
+the record layouts in =crates/romacs-record/src/surface.rs=, and the
+primitives in =crates/romacs-vm/src/prims/surface.rs=.
+
+* Model
+
+- A *stream* is one unix stream socket to one peer.  Lisp connects it
+  (=romacs-surface-connect-stream=); the display reads it on a thread of
+  its own.  The VM never sees a picture.
+- A *producer* is a peer's own id for one picture it keeps (a view, a
+  layer).  Producer ids are the peer's: two streams may both use 1.
+- Lisp *binds* (stream, producer) to a surface.  A paint of a producer
+  bound to nothing is dropped.  Each paint replaces the surface's
+  picture; a texture is made again only when the size or format changes.
+- *Every paint is acked*, dropped or not, once the GPU is done with its
+  pixels.  After its ack the peer may reuse the buffer.  When the GPU
+  does not finish a paint within a second, it may still be reading the
+  buffer: that paint gets no ack, and Romacs ends the stream.
+- However a stream ends (the peer's hello shares no class, a record
+  cannot be read, a timeout), Romacs shuts the socket: the peer reads
+  end of file.
+
+* Lisp
+
+** =(romacs-surface-connect-stream PATH)=
+
+Connect to the unix socket at PATH and hand it to the display: the
+stream's id, a natural number.  Signals when there is no display (=--batch=)
+or the connection fails.  It never waits: a peer whose listen queue is
+full refuses at once.
+
+** =(romacs-surface-detach-stream ID)=
+
+Close stream ID; its producers' bindings go with it.  =t= when it was
+attached, else =nil=.  Signals while the display is too busy to take the
+request; the stream stays attached, for a retry.
+
+** =(romacs-surface-bind STREAM PRODUCER)=
+
+A new surface id showing PRODUCER's paints on STREAM, from its next paint
+on; =nil= without a display.  Show it as a display spec
+=(surface :id ID ...)=.  Binding a producer again moves it to the new
+surface; the old one keeps its last picture until it is destroyed.
+
+** =(romacs-surface-unbind STREAM PRODUCER)=
+
+PRODUCER's paints are dropped from now on.  The surface keeps its last
+picture until it is destroyed.
+
+** =(romacs-surface-destroy ID)=
+
+Free surface ID, unbinding whatever it showed.  =t= when it was live.
+
+** Showing a surface: =(surface :id ID :fit FIT :aspect RATIO :filter FILTER)=
+
+The display spec's =:width= and =:height= make the glyph's box; the
+optional keys say how the picture fills it.  The draw and the pointer's
+hit test place it the same way: a pointer on a letterbox bar hits no
+surface, and one on the picture names the texture point under it.
+
+- =:fit= =native= draws one texture pixel per device pixel from the box's
+  top-left, cropped where the picture is larger, short where it is
+  smaller.  =contain= draws the largest rectangle of the picture's aspect
+  centered in the box.  =fill= stretches it over the whole box.  Omitted
+  or =nil=: =native= for a stream's surface, =fill= for a shader's, a
+  model's or a document's.
+- =:aspect= a positive number, width over height, that =contain= keeps
+  instead of the texture's: a 256x224 console picture shown 4:3 is
+  =:aspect 1.3333=.
+- =:filter= =nearest= samples each device pixel's nearest texel, so a
+  scaled pixel-art picture stays sharp; omitted, =nil= or =linear=
+  blends.
+
+Any other value of these keys makes the spec invalid: its text shows
+instead.  Other keys are ignored.
+Under =truncate-lines= a surface wider than the window is clipped at its
+edge, never replaced by the =$= glyph; text and images still truncate.
+
+** =romacs-device-scale-change-functions=
+
+Functions called with FRAME, OLD-SCALE and NEW-SCALE when the display's
+device scale (=romacs-device-scale=) changes, the window moved to an
+output of another scale: once per frame, after
+=window-size-change-functions= ran for the change (a new scale is a size
+change though no pixel size changed).  A stream peer painting at native
+size resizes its buffers here.
+
+** =romacs-surface-stream-ended-functions=
+
+When a stream ends on its own (one =romacs-surface-connect-stream=
+made, or the browser helper's frame socket), Lisp reads the special event
+
+#+begin_src emacs-lisp
+(romacs-surface-stream-ended STREAM-ID REASON)
+#+end_src
+
+REASON is =closed= when the peer hung up, =error= when the stream broke,
+carried what Romacs does not read, its hello shared no class, or the GPU
+did not finish a paint in time.  Its default binding in
+=special-event-map= runs =romacs-surface-stream-ended-functions= with
+STREAM-ID and REASON.  A stream Lisp detached is not heard.  The stream
+stays attached and its surfaces keep their last picture until Lisp
+calls =romacs-surface-detach-stream= and =romacs-surface-destroy=.
+
+** =romacs-key-edge-events=
+
+A buffer-local variable, =nil= by default.  While the selected window
+shows a buffer where it is non-nil, the display also sends each key's
+press and release as the special event
+
+#+begin_src emacs-lisp
+(romacs-key-edge CODE PRESSED REPEAT MODIFIERS)
+#+end_src
+
+- CODE: the key's W3C =KeyboardEvent.code= as a string, by its place on
+  the keyboard whatever the layout: ="KeyA"= to ="KeyZ"=, ="Digit0"= to
+  ="Digit9"=, ="ArrowUp"= ="ArrowDown"= ="ArrowLeft"= ="ArrowRight"=,
+  ="Space"= ="Enter"= ="Escape"= ="Tab"= ="Backspace"=, ="ControlLeft"=
+  ="ControlRight"= ="ShiftLeft"= ="ShiftRight"= ="AltLeft"= ="AltRight"=
+  ="SuperLeft"= ="SuperRight"=, ="Minus"= ="Equal"= ="BracketLeft"=
+  ="BracketRight"= ="Backquote"= ="Comma"= ="Period"= ="Slash"=
+  ="Semicolon"= ="Quote"= ="Backslash"=, ="Pause"= ="Insert"= ="Delete"=
+  ="Home"= ="End"= ="PageUp"= ="PageDown"=, ="F1"= to ="F12"=.  Other
+  keys send no edge.
+- PRESSED: =t= for a press, =nil= for a release.
+- REPEAT: =t= for a press the platform repeats while the key is held.
+- MODIFIERS: the modifier symbols held, in =event-modifiers= order
+  (=shift control meta alt super hyper=).  Alt reads as =meta=.  A
+  modifier key's own edge counts itself held as it goes down and let go
+  as it comes up.
+
+A modifier pressed alone sends its edges too.  Compare CODE with
+=equal= (it is a string); =reset= is a symbol.  When the frame loses focus
+the display sends =(romacs-key-edge reset nil nil nil)=: every key is let
+go, as no release will come.
+
+The event runs at once, between commands or inside a read, and never
+counts as pending input.  Its global binding in =special-event-map=
+calls the selected buffer's =romacs-key-edge-function= (below); a buffer
+that sets only this variable reads nothing.
+
+The keys' ordinary events still come as before: =C-g= quits as always.
+With the variable =nil= everywhere, nothing changes.
+
+** =romacs-key-edge-function=
+
+A buffer-local variable, =nil= by default.  A function here asks for key
+edges as =romacs-key-edge-events= does, and reads them: while the
+selected window shows the buffer, each edge calls it with the buffer
+current, as =(FUNCTION CODE PRESSED REPEAT MODIFIERS)=.  Each buffer has
+its own; two games in two buffers never see each other's keys.
+
+#+begin_src emacs-lisp
+(setq-local romacs-key-edge-function
+            (lambda (code pressed _repeat _modifiers)
+              (my-game-key code pressed)))
+#+end_src
+
+** =romacs-surface-pointer-function=
+
+A buffer-local variable, =nil= by default.  While the selected window
+shows a buffer where it is a function, the pointer over any surface that
+is no native model or document view comes as the special event
+
+#+begin_src emacs-lisp
+(romacs-surface-pointer ID KIND U V DATA MODIFIERS)
+#+end_src
+
+whose global binding calls the function with the buffer current, as
+=(FUNCTION ID KIND U V DATA MODIFIERS)=:
+
+| KIND       | U, V          | DATA                                       |
+|------------+---------------+--------------------------------------------|
+| =move=     | the place     | =nil=                                      |
+| =leave=    | =nil=         | =nil=                                      |
+| =down=     | the place     | the button: 1 left, 2 middle, 3 right, 4 back, 5 forward |
+| =up=       | place or =nil= | the button                                |
+| =wheel=    | the place     | =(DX . DY)=, lines, from mice and touchpads |
+| =relative= | =nil=         | =(DX . DY)=, the device's raw units        |
+| =capture=  | =nil=         | =active=, =released= or =(failed REASON)=  |
+| =reset=    | =nil=         | =quit=, =focus-lost=, =occluded=, =destroyed=, =buffer-changed= or =released= |
+
+U and V name the texture point under the pointer as fractions of the
+picture from its top-left, in =[0, 1)=, placed as it is drawn (=:fit=,
+=:aspect=): a letterbox bar is no surface.  A touchpad's wheel comes in
+lines too, 50 logical pixels a line.  MODIFIERS is the list of modifier
+symbols held, as for key edges.  An uncaptured surface's events go to
+the selected window's buffer whichever buffer shows that surface, so a
+function compares ID with its own surfaces' ids.  A
+=down= over a surface holds it: its =up= goes there even after the
+pointer has left (with no place).  The wheel over the surface is the
+surface's and scrolls no buffer.  Motion is coalesced: at most one
+=move= or summed =relative= goes about every 4 ms, however fast the
+mouse reports, ahead of any other event.  The ordinary mouse events
+still come beside these, until a capture; a press they carried before a
+capture began still gets its release, so no drag or press stays open.
+
+** =(romacs-surface-capture-pointer ID)=
+
+Capture the pointer for surface ID on behalf of the current buffer:
+=t= when asked, =nil= without a display; an error when ID is no live
+surface (never made, or destroyed).  The display hides the pointer
+and grabs it: locked in place on Wayland, confined to the window on
+X11 (which winit cannot lock); either way its raw motion comes as
+=relative= events, and its buttons (1 to 5) and wheel as the surface's,
+not as mouse clicks.  A =capture= event says =active=, or =(failed REASON)=
+when the window is not focused or the grab is refused.  The buffer's own
+capture of ID, asked again, stays as it is; any other capture held is
+released first, and hears its own =reset= and =capture released=.  A
+capture asked for before, which the display has not taken yet, is
+superseded and hears nothing: however often Lisp asks while the display
+is busy, one capture waits.
+
+The display lets go on its own, never waiting on a busy evaluator, on
+=C-g= (which still quits), focus loss, occlusion and the window's end:
+the surface hears =reset= with the reason, then =capture released=.  A
+request still waiting at that point fails even if the window regains
+focus before the display handles it.  A newer request can still
+supersede it.  The evaluator lets go as soon as the selected window
+shows another buffer (the minibuffer too), when the surface is
+destroyed, and on
+=(romacs-surface-release-pointer)=, which is idempotent.  The buffer
+that asked hears its capture's =capture= and =reset= events wherever it
+shows, until =capture released= or =failed=; every other event goes to
+the selected window's buffer.
+
+** =romacs-surface-view-mode=
+
+A major mode (lisp/graphics/romacs-surface.el), from =special-mode=, for
+a buffer that is a surface: no cursor, fringes, scroll bars or line
+numbers, lines truncated and never scrolled sideways.  Derive a game's
+or a player's mode from it.  A press of the first button only selects
+its window (=romacs-surface-view-select-window=): no region drag starts,
+so a handler may capture the pointer on =down=.
+=romacs-surface-view-toggle-fullscreen= gives the frame to the surface:
+one window, no header line, mode line or pane header, and the frame's
+=fullscreen= parameter =fullboth=; again, it restores the windows, each
+line's own value and the frame's =fullscreen= as they were, as killing
+the buffer or changing its mode does.  A frame where no window shows a
+mode line or a header line runs no redisplay for a handler that changes
+nothing shown, so forwarding input to a process costs no layout.
+
+* Wire
+
+All integers are little-endian.  A =str= or =bytes= field is a u32 length,
+then that many bytes.  Descriptors ride as =SCM_RIGHTS= on the first byte
+of the =sendmsg= that carries their record; at most 8 to a send.
+
+** Header
+
+Every record starts with 16 bytes:
+
+| offset | size | field                                   |
+|--------+------+-----------------------------------------|
+|      0 |    8 | seq: u64, from 1 per sender             |
+|      8 |    2 | class: u16                              |
+|     10 |    2 | kind: u16                               |
+|     12 |    4 | len: u32, payload bytes, at most 16 MiB |
+|     16 |  len | payload                                 |
+
+** Hello
+
+Each side's first record: class 0, kind 0, seq 0.
+
+| offset | size | field                                       |
+|--------+------+---------------------------------------------|
+|      0 |    8 | magic ="ROMACSR\n"=                         |
+|      8 |    8 | framing hash: u64 =0xf7089680e3aaab94=      |
+|     16 |    8 | epoch: u64, 0                               |
+|     24 |    4 | pid: u32                                    |
+|     28 |    2 | count: u16                                  |
+|     30 |      | count × (id u16, min u16, max u16, name str) |
+
+The framing hash is FNV-1a 64 over the =FRAMING= text in
+=crates/romacs-record/src/hello.rs=; a peer with another hash is
+refused.  Romacs's hello lists two classes:
+
+| id | name             | versions |
+|----+------------------+----------|
+|  5 | =surface-frames= | 1–1      |
+|  4 | =browser-frames= | 5–5      |
+
+A peer lists the classes it speaks; a hello that shares neither ends the
+stream.  A general peer lists =surface-frames= 1 only.  =browser-frames=
+is the browser helper's own: its page popups are composed over the page,
+which is not a general model.
+
+** =surface-frames= (class 5, version 1)
+
+| kind | name           | from   | descriptors  | payload bytes |
+|------+----------------+--------+--------------+---------------|
+|    1 | =REGION_MAP=   | peer   | 1            |            16 |
+|    2 | =REGION_UNMAP= | peer   | 0            |             8 |
+|    3 | =SHM_PAINT=    | peer   | 0            |            48 |
+|    4 | =DMABUF_PAINT= | peer   | one a plane  |  37 + 20/plane |
+|    5 | =ACK=          | Romacs | 0            |            16 |
+
+Records of another class or kind are passed over.
+
+*** =REGION_MAP= (1)
+
+| offset | size | field                  |
+|--------+------+------------------------|
+|      0 |    8 | region: u64, the peer's id |
+|      8 |    8 | size: u64, 1 to 64 MiB |
+
+The descriptor beside it must be a memfd *sealed against shrinking and
+growing* (=F_SEAL_SHRINK | F_SEAL_GROW=) and at least SIZE bytes long:
+reading a mapping whose file shrank would kill Romacs, so an unsealed
+region is refused.  Romacs maps it read-only.  Mapping a region id again
+replaces it; a stream maps at most 16 regions.
+
+#+begin_src c
+int fd = memfd_create("frames", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+ftruncate(fd, size);
+fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW);
+#+end_src
+
+macOS has no memfd: there the descriptor must be a POSIX shared memory
+object, unlinked once open.  The kernel fixes its size the first time it
+is set, in whole pages, and refuses every later resize, which is the
+seal.  Romacs refuses any other kind of file, and one never sized.
+
+#+begin_src c
+int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+shm_unlink(name);
+ftruncate(fd, size);
+#+end_src
+
+*** =REGION_UNMAP= (2)
+
+| offset | size | field       |
+|--------+------+-------------|
+|      0 |    8 | region: u64 |
+
+*** =SHM_PAINT= (3)
+
+| offset | size | field                               |
+|--------+------+-------------------------------------|
+|      0 |    8 | producer: u64                       |
+|      8 |    8 | seq: u64, the paint's own number    |
+|     16 |    8 | region: u64                         |
+|     24 |    8 | offset: u64, of the first row       |
+|     32 |    4 | width: u32, pixels                  |
+|     36 |    4 | height: u32, pixels                 |
+|     40 |    4 | stride: u32, bytes between rows     |
+|     44 |    4 | format: u32, a pixel format below   |
+
+The picture covers =offset= to =offset + (height - 1) × stride + width × 4=,
+which must lie in the region; =stride= is at least =width × 4=; width and
+height are at least 1 and at most the GPU's largest texture edge.  A paint
+that breaks any of these, names an unmapped region or an unknown format,
+or names an unbound producer is dropped, and acked.
+
+*** =DMABUF_PAINT= (4)
+
+| offset | size | field                         |
+|--------+------+-------------------------------|
+|      0 |    8 | producer: u64                 |
+|      8 |    8 | seq: u64                      |
+|     16 |    4 | width: u32                    |
+|     20 |    4 | height: u32                   |
+|     24 |    4 | fourcc: u32, DRM format       |
+|     28 |    8 | modifier: u64, DRM modifier   |
+|     36 |    1 | planes: u8, 1 to 4            |
+|     37 |      | planes × (stride u32, offset u64, size u64) |
+
+One descriptor per plane rides beside it, in plane order.  Romacs copies
+it on the GPU before the ack.  A =DMABUF_PAINT= that does not decode
+ends the stream: how many descriptors belong to it is unknown.
+
+*** =ACK= (5)
+
+| offset | size | field         |
+|--------+------+---------------|
+|      0 |    8 | producer: u64 |
+|      8 |    8 | seq: u64      |
+
+Romacs's answer to every =SHM_PAINT= and =DMABUF_PAINT=, in the order
+they came, once the GPU is done with the pixels (see Model for the one
+case with no ack).
+
+** Pixel formats
+
+Four bytes a pixel, colour premultiplied by alpha:
+
+| code | name         | bytes in memory | GPU format        |
+|------+--------------+-----------------+-------------------|
+|    1 | =Rgba8Srgb=  | R G B A         | =Rgba8UnormSrgb=  |
+|    2 | =Bgra8Srgb=  | B G R A         | =Bgra8UnormSrgb=  |
+|    3 | =Rgba8Unorm= | R G B A         | =Rgba8Unorm=      |
+|    4 | =Bgra8Unorm= | B G R A         | =Bgra8Unorm=      |
+
+* A peer, in order
+
+1. Listen on a unix socket; Lisp calls =romacs-surface-connect-stream=
+   on it and =romacs-surface-bind= for each producer.
+2. Accept; send a hello listing =surface-frames= 1; read Romacs's.
+3. Create a sealed memfd, send =REGION_MAP= with it.
+4. For each frame: write the pixels, send =SHM_PAINT=, and reuse that
+   part of the region only after its =ACK=.

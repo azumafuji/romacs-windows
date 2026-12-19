@@ -91,7 +91,7 @@ before its entry is cleared and its connection is published.")
   "Return a validated database connection for DIRECTORY without publishing it.
 Create DIRECTORY if needed.  When VERIFY is non-nil, or when DIRECTORY's
 canonical database path previously failed integrity verification, run
-`gnosis-db-verify' (schema, foreign-key, and `PRAGMA quick_check' checks)
+`gnosis-db-verify' (schema plus the whole-file integrity checks)
 before clearing the failure record and returning.  Close the candidate on
 any nonlocal exit."
   (let ((gnosis-dir (expand-file-name directory)))
@@ -1056,14 +1056,16 @@ not a general SQL equivalence test: unknown guard definitions are refused."
       (error "Gnosis database must have one active scheduler configuration"))))
 
 (defun gnosis-db--check-integrity (db)
-  "Run SQLite B-tree integrity check (`PRAGMA quick_check') on DB.
-Record DB's canonical file path in `gnosis-db--failed-integrity' on failure."
+  "Run whole-file `PRAGMA quick_check' and foreign-key checks on DB.
+Record DB's canonical path in `gnosis-db--failed-integrity' on failure."
   (let ((path (or gnosis-db--opening-path (gnosis-db--file-path db)))
         ok)
     (unwind-protect
         (progn
           (unless (equal '(("ok")) (sqlite-select db "PRAGMA quick_check"))
             (error "Gnosis database integrity check failed"))
+          (when (sqlite-select db "PRAGMA foreign_key_check")
+            (error "Gnosis database has foreign-key violations"))
           (setq ok t))
       (unless ok
         (gnosis-db--record-integrity-failure path)))))
@@ -1079,7 +1081,7 @@ Record DB's canonical file path in `gnosis-db--failed-integrity' on failure."
         (gnosis-sqlite-execute db sql)))))
 
 (defun gnosis-db--check-schema (db version)
-  "Check DB's tables, columns, ownership, guards and foreign keys at VERSION.
+  "Check DB's tables, columns, ownership and guards at VERSION, not its rows.
 This is a compatibility check, not an exact DDL fingerprint or a check of
 all application values.  Reject damaged required objects before any writes."
   (let ((tables (mapcar #'car (sqlite-select db
@@ -1088,15 +1090,13 @@ all application values.  Reject damaged required objects before any writes."
                    "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'")))
     (gnosis-db--check-tables db version tables)
     (gnosis-db--check-guards version triggers)
-    (gnosis-db--check-ownership db version)
-    (when (sqlite-select db "PRAGMA foreign_key_check")
-      (error "Gnosis database has foreign-key violations"))))
+    (gnosis-db--check-ownership db version)))
 
 ;;;###autoload
 (defun gnosis-db-verify (&optional db)
   "Verify schema, foreign-key constraints, and SQLite B-tree health of DB.
-Runs `gnosis-db--check-schema' and `PRAGMA quick_check' on DB (default
-the active Gnosis database).  Return t when all checks pass."
+Runs `gnosis-db--check-schema' and `gnosis-db--check-integrity' on DB
+\(default the active Gnosis database).  Return t when all checks pass."
   (interactive)
   (let* ((db (or db (gnosis--ensure-db)))
          (version (caar (gnosis-sqlite-select db "PRAGMA user_version"))))

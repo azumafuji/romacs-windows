@@ -1,7 +1,7 @@
 //! VM construction, built-in primitive registration, and startup special declarations.
 use crate::{
-    CALL_OBSERVING, CALL_PROFILER, GcAccounting, HashMap, HashSet, LocalZone, NameSet, PRIMITIVES,
-    Primitive, RECENT_KEYS, Result, TreesitRedisplay, Value, Vm, buffer_order, cell_pairs,
+    CALL_OBSERVING, CALL_PROFILER, HashSet, PRIMITIVES,
+    Primitive, Result, Value, Vm, buffer_order, cell_pairs,
     change_hold, char_table, charset, command_loop, command_set, display, environment, file_watch,
     forwarded, frozen, functions, gc_image, gc_mark, handle, isolate, known, loader, macro_record,
     mutator, names, prim, process_jobs, profiler, properties, random, regexp, request_code, slots,
@@ -11,27 +11,31 @@ use crate::{
 use crate::TestStats;
 
 impl Vm {
-    /// The specials that say how text properties are read and yanked
-    /// (textprop.c, subr.el), and the slots `get-text-property' reads.
-    fn declare_text_property_specials(&mut self) {
-        self.declare_special_raw("default-text-properties", Value::NIL);
-        self.declare_special_raw("char-property-alias-alist", Value::NIL);
-        for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
-            self.declare_special_name(name);
-        }
+    /// Build a cold machine in symbol-slot order, before loading Lisp.
+    #[must_use]
+    pub fn new() -> Self {
+        // Capture emacs_wd when the machine starts.
+        let _ = environment::startup_directory();
+        let mut vm = Self::empty();
+        vm.register_builtins();
+        vm.declare_core_specials();
+        vm.capture_symbol_slots();
+        vm.declare_editor_specials();
+        vm.declare_search_specials();
+        vm.initialize_conditions();
+        vm.declare_output_specials();
+        vm.declare_command_specials();
+        vm.initialize_forwarded_symbols();
+        vm.finish_initialization()
     }
 
-    // SMELL(long-function): the VM's one constructor, a field a line
-    pub fn new() -> Self {
-        // emacs_wd is taken when Emacs starts, not when first used.
-        let _ = environment::startup_directory();
-        let mut vm = Self {
+    // SMELL(long-function): the VM's initial field values, one per line
+    fn empty() -> Self {
+        Self {
             charsets: charset::Registry::default(),
-            standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
-            known_slots: [usize::MAX; known::KNOWN_COUNT],
             print_number_index: 0,
-            display_state: display::DisplayState::new(),
+            display_state: display::DisplayState::default(),
             window_state: window::WindowState::default(),
             world_version: 1,
             call_flags: 0,
@@ -39,32 +43,25 @@ impl Vm {
             test_stats: TestStats::default(),
             mutator: mutator::Mutator::new(),
             mutator_rest: mutator::MutatorRest::default(),
-            owner_turns: Default::default(),
-            turn_claims: Default::default(),
+            owner_turns: crate::owner_turn::Turns::default(),
+            turn_claims: crate::turn_claims::TurnClaims::default(),
             treesit_queries: treesit::query_memo::Memo::default(),
             file_name_patterns: regexp::FileNamePatterns::default(),
             flat_tables: char_table::FlatTables::default(),
-            string_pool: Default::default(),
-            constant_names: [Value::UNBOUND; 2],
+            string_pool: Vec::new(),
             store_pool: store_val::StorePool::default(),
-            next_anchor_serial: 1,
-            payload_settled: 0,
-            images: Default::default(),
-            lambda_lists: Default::default(),
+            anchor_ids: crate::text_access::AnchorIds::default(),
+            images: crate::graphics::ImageCache::default(),
+            lambda_lists: std::collections::HashMap::new(),
+            lambda_list_writes: crate::HashSet::default(),
             pane_headers: crate::display::HeaderParts::default(),
             loader: loader::Loader::default(),
             source_cache: source_cache::SourceCache::default(),
             macros_inhibited: false,
             profiler: profiler::Profiler::default(),
-            deferred_event: None,
             typing: typing::Typing::default(),
-            ui_key: None,
-            visual: Box::default(),
-            idle_since: None,
-            redisplay_since_mark: None,
-            treesit_redisplay: TreesitRedisplay::default(),
+            ui: crate::ui::Ui::default(),
             deferred_escapes: 0,
-            face_keys: crate::prim::FaceKeys::EMPTY,
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -73,7 +70,7 @@ impl Vm {
             doc_file: None,
             terminal_bindings: crate::terminal::binding::TerminalRegistry::default(),
             buffer_order: buffer_order::BufferOrder::default(),
-            window_change_seen: Vec::new(),
+            buffer_suffixes: crate::buffer::suffixes::Suffixes::default(),
             macro_record: macro_record::MacroRecord::default(),
             regions: frozen::Regions::default(),
             isolates: isolate::Isolates::default(),
@@ -83,102 +80,99 @@ impl Vm {
             file_watch: file_watch::FileWatch::default(),
             remote: std::sync::Arc::new(romacs_remote::client::RemoteManager::default()),
             agent_logs: prim::AgentLogs::default(),
-            defun_start_epoch: 0, suspension_ids: 0,
+            directory_jobs: crate::worker_jobs::JobTickets::default(),
+            temp_file_jobs: crate::worker_jobs::JobTickets::default(),
+            scan_ids: crate::syntax_index::ScanIds::default(),
             variable_redirects: Vec::new(),
             forwarded: forwarded::Forwarded::default(),
             streams: command_loop::Streams::default(),
             reads: command_loop::Reads::default(),
-            gc: GcAccounting::new(),
+            gc: crate::gc::Accounting::new(),
             world_image: gc_image::WorldImage::default(),
-            job_budget: None,
-            allocation: Default::default(),
+            allocation: crate::gc::Allocation::default(),
             names: names::Names::default(),
             symbol_names: vec![],
-            native_case_serials: [0; 4],
             char_table_writes: 0,
             list_indexes: crate::list_index::ListIndexes::default(),
-            obarray_free_slots: Vec::new(),
-            generated_symbols: HashMap::default(),
-            generated_slots: HashMap::default(),
             slots: slots::Slots::default(),
-            unmade_specials: NameSet::default(),
-            special_changes: 0,
-            kept_memo: Default::default(),
+            specials: crate::local_specials::Declarations::default(),
             functions: functions::Functions::default(),
             request_code: request_code::RequestCode::default(),
             reader_trampolines: Vec::new(),
-            closures: Default::default(),
-            cells: Default::default(),
+            closures: crate::table::Table::default(),
+            cells: crate::table::Table::default(),
             cell_pairs: cell_pairs::CellPairs::default(),
             random: random::Random::from_entropy(),
             tracking: None,
-            map_cursors: Default::default(),
-            local_zone: LocalZone::Process,
-            zone_cache: None,
-            recent_keys: std::collections::VecDeque::new(),
-            lossage_limit: RECENT_KEYS,
-            conses: Default::default(),
-            objects: Default::default(),
+            map_cursors: crate::map_keymap::Cursors::default(),
+            time_zone: prim::prims::time_zone::TimeZone::default(),
+            recent_keys: crate::command::RecentKeys::default(),
+            conses: crate::table::Table::default(),
+            objects: crate::table::Table::default(),
+            standard_cases: char_table::StandardCaseTables::EMPTY,
             referrers: None,
-            completion_walks: 0,
+            completion_walks: prim::CompletionWalks::default(),
             command_set: command_set::CommandSet::default(),
-            completion_case_memo: None,
-            finalizers: vec![],
-            doomed_finalizers: Default::default(),
-            post_gc_due: false,
-            undo_offers_due: false,
+            aftermath: crate::gc::Aftermath::default(),
             rooted: handle::RootSet::default(),
             settle: gc_mark::ArenaSettle,
-        };
+        }
+    }
+
+    fn register_builtins(&mut self) {
         // The built-in property keys are the first symbols, each at its
         // place among them: Rust names them as constants.
         for (index, name) in properties::Key::BUILTIN.iter().enumerate() {
-            assert_eq!(vm.slot(name), index, "the built-in property key `{name}' is not symbol {index}");
+            assert_eq!(self.slot(name), index, "the built-in property key `{name}' is not symbol {index}");
         }
-        for index in 0..PRIMITIVES.len() {
-            let d = prim::descriptor(index).unwrap();
-            let i = vm.slot(d.name());
-            vm.slots[i].function = Value::reference(index, 6);
+        for &(name, primitive) in PRIMITIVES {
+            let slot = self.slot(name);
+            self.slots[slot].function = primitive.value();
         }
-        vm.register_generated();
-        let not = vm.slot("not");
-        vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
-        vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
-        vm.declare_special_raw(change_hold::HOLD, Value::NIL);
-        vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
-        vm.declare_special_raw(
+        self.register_generated();
+        let not = self.slot("not");
+        self.slots[not].function = Primitive::Null.value();
+    }
+
+    fn declare_core_specials(&mut self) {
+        self.declare_special_raw("#:vm2-current-buffer", Value::NIL);
+        self.declare_special_raw(change_hold::HOLD, Value::NIL);
+        self.declare_special_raw("enable-multibyte-characters", Value::TRUE);
+        self.declare_special_raw(
             "most-positive-fixnum",
-            Value::integer(Value::MAX_FIXNUM).unwrap(),
+            Value::expect_fixnum(Value::MAX_FIXNUM),
         );
-        vm.declare_special_raw(
+        self.declare_special_raw(
             "most-negative-fixnum",
-            Value::integer(Value::MIN_FIXNUM).unwrap(),
+            Value::expect_fixnum(Value::MIN_FIXNUM),
         );
-        vm.initialize_loader();
-        vm.initialize_autoload();
-        vm.declare_fileio_specials();
+        self.initialize_loader();
+        self.initialize_autoload();
+        self.declare_fileio_specials();
         // HOST(slot:exec-path, slot:initial-environment, slot:process-environment): declares the
         // environment specials by name; reads no slot
-        for name in ["process-environment", "initial-environment", "exec-path"] { vm.declare_special_name(name); }
+        for name in ["process-environment", "initial-environment", "exec-path"] { self.declare_special_name(name); }
         // C specials are special before their symbols are first interned, so
         // already-read forms compile their bindings dynamically.
         for name in forwarded::C_SPECIALS.iter().map(|v| v.name).filter(|name| !forwarded::NOT_SPECIAL.contains(name)) {
-            vm.declare_special_name(name);
+            self.declare_special_name(name);
         }
-        vm.capture_symbol_slots();
-        vm.declare_special_raw("inhibit-eol-conversion", Value::NIL);
-        vm.declare_special_raw("text-quoting-style", Value::NIL);
-        vm.declare_special_raw("internal--text-quoting-flag", Value::TRUE);
-        vm.declare_text_property_specials();
-        vm.declare_special_raw("font-lock-defaults", Value::NIL);
+    }
+
+    fn declare_editor_specials(&mut self) {
+        self.declare_special_raw("inhibit-eol-conversion", Value::NIL);
+        self.declare_special_raw("text-quoting-style", Value::NIL);
+        self.declare_special_raw("internal--text-quoting-flag", Value::TRUE);
+        self.declare_text_property_specials();
+        self.declare_special_raw("font-lock-defaults", Value::NIL);
         // callproc.c's exec-suffixes, which GNU's bindings.el sets on each
         // system: the workspace loads no bindings.el, so Windows's list is
         // given here for `romacs--find-program`; loadup's setq keeps it.
         #[cfg(windows)]
         {
-            let suffixes: Vec<Value> = [".exe", ".com", ".bat", ".cmd", ".btm", ""].iter().map(|s| vm.make_lisp_string(s.as_bytes().to_vec(), false)).collect();
-            let suffixes = vm.list_value(&suffixes);
-            vm.declare_special_raw("exec-suffixes", suffixes);
+            let suffixes: Vec<Value> = [".exe", ".com", ".bat", ".cmd", ".btm", ""].iter().map(|s| self.make_lisp_string(s.as_bytes().to_vec(), false)).collect();
+            let suffixes = self.list_value(&suffixes);
+            self.declare_special_raw("exec-suffixes", suffixes);
             // init_callproc's shell is SHELL, else /bin/sh (forwarded.rs).
             // With no SHELL, Windows names its command interpreter in
             // ComSpec, else cmd.exe found on `exec-path`; such a system
@@ -187,15 +181,15 @@ impl Vm {
             if crate::host::per_process_env("SHELL").is_none() {
                 let shell = crate::host::per_process_env("ComSpec").map_or_else(|| b"cmd.exe".to_vec(), |path| crate::host::lisp_name(&path));
                 let multibyte = !shell.is_ascii();
-                let shell = vm.make_lisp_string(shell, multibyte);
-                vm.declare_special_raw("shell-file-name", shell);
-                let switch = vm.make_lisp_string(b"/c".to_vec(), false);
-                vm.declare_special_raw("shell-command-switch", switch);
+                let shell = self.make_lisp_string(shell, multibyte);
+                self.declare_special_raw("shell-file-name", shell);
+                let switch = self.make_lisp_string(b"/c".to_vec(), false);
+                self.declare_special_raw("shell-command-switch", switch);
             }
         }
         // keyboard.c:13843: the command that entered the innermost
         // minibuffer, which read_minibuf binds (lisp/vm/minibuf.el).
-        vm.declare_special_raw("current-minibuffer-command", Value::NIL);
+        self.declare_special_raw("current-minibuffer-command", Value::NIL);
         for name in [
             "kill-ring",
             "kill-buffer-hook",
@@ -207,60 +201,79 @@ impl Vm {
             // restores are input-stream cells (forwarded.rs, Fwd::Stream).
             "command-history",
             // minibuf.c / buffer.c DEFVARs read by call-interactively's
-            // add-to-history fallback and `*' code. GNU's buffer-read-only
-            // is per-buffer; VM2's is one global (DIVERGENCES VM2-CALLINT1).
+            // add-to-history fallback and `*' code (VM2-CALLINT1).
             "history-delete-duplicates",
             "buffer-read-only",
             "inhibit-read-only",
             "inhibit-mouse-event-check",
         ] {
-            vm.declare_special_raw(name, Value::NIL);
+            self.declare_special_raw(name, Value::NIL);
         }
-        vm.declare_special_raw("kill-ring-max", Value::integer(120).unwrap());
+        self.declare_special_raw("kill-ring-max", Value::expect_fixnum(120));
         // minibuf.c: DEFVAR_LISP ("history-length", ...) = make_fixnum (100).
-        vm.declare_special_raw("history-length", Value::integer(100).unwrap());
-        vm.declare_special_raw("case-fold-search", Value::TRUE);
-        vm.declare_special_raw("completion-ignore-case", Value::NIL);
-        vm.declare_special_raw("completion-regexp-list", Value::NIL);
-        vm.declare_special_raw("case-symbols-as-words", Value::NIL);
+        self.declare_special_raw("history-length", Value::expect_fixnum(100));
+    }
+
+    fn declare_search_specials(&mut self) {
+        self.declare_special_raw("case-fold-search", Value::TRUE);
+        self.declare_special_raw("completion-ignore-case", Value::NIL);
+        self.declare_special_raw("completion-regexp-list", Value::NIL);
+        self.declare_special_raw("case-symbols-as-words", Value::NIL);
         // Declared automatically local at its first lookup (`Vm::binding`).
-        vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
-        vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
-        vm.declare_special_raw("#:vm2-standard-syntax", Value::NIL);
-        vm.declare_special_raw("parse-sexp-lookup-properties", Value::NIL);
-        vm.initialize_conditions();
+        self.declare_special_raw("inhibit-changing-match-data", Value::NIL);
+        self.declare_special_raw("#:vm2-match-buffer", Value::NIL);
+        self.declare_special_raw("#:vm2-standard-syntax", Value::NIL);
+        self.declare_special_raw("parse-sexp-lookup-properties", Value::NIL);
+    }
+
+    fn declare_output_specials(&mut self) {
         for name in ["float-output-format", "print-gensym", "print-continuous-numbering", "print-number-table", "print-integers-as-characters", "print-unreadable-function", "print-charset-text-property", "print-symbols-bare"] {
-            vm.declare_special_raw(name, Value::NIL);
+            self.declare_special_raw(name, Value::NIL);
         }
-        vm.declare_special_raw("print-quoted", Value::TRUE);
-        vm.declare_special_raw("standard-output", Value::TRUE);
+        self.declare_special_raw("print-quoted", Value::TRUE);
+        self.declare_special_raw("standard-output", Value::TRUE);
         // xdisp.c: GNU ERT uses the native log limit when collecting results.
-        vm.declare_special_raw("message-log-max", Value::integer(1000).unwrap());
-        vm.declare_special_raw("meta-prefix-char", Value::integer(27).unwrap());
-        let command_error_default = vm.intern("command-error-default-function");
-        vm.declare_special_raw("command-error-function", command_error_default);
-        let ignore = vm.intern("ignore");
-        vm.declare_special_raw("pre-redisplay-function", ignore);
-        vm.declare_special_raw("this-command-keys-shift-translated", Value::NIL);
+        self.declare_special_raw("message-log-max", Value::expect_fixnum(1000));
+    }
+
+    fn declare_command_specials(&mut self) {
+        self.declare_special_raw("meta-prefix-char", Value::expect_fixnum(27));
+        let command_error_default = self.intern("command-error-default-function");
+        self.declare_special_raw("command-error-function", command_error_default);
+        let ignore = self.intern("ignore");
+        self.declare_special_raw("pre-redisplay-function", ignore);
+        self.declare_special_raw("this-command-keys-shift-translated", Value::NIL);
         // HOST(delayed-variable): declares the variable; reads no slot
-        vm.declare_special_raw("transient-mark-mode", Value::NIL);
-        vm.declare_special_raw("standard-input", Value::TRUE);
+        self.declare_special_raw("transient-mark-mode", Value::NIL);
+        self.declare_special_raw("standard-input", Value::TRUE);
         for name in ["print-length", "print-level", "print-escape-nonascii", "print-escape-multibyte", "print-escape-control-characters", "print-circle", "print-escape-newlines", "menu-bar-mode", "truncate-lines"] {
-            vm.declare_special_raw(name, Value::NIL);
+            self.declare_special_raw(name, Value::NIL);
         }
-        vm.declare_special_raw("buffer-list-update-hook", Value::NIL);
-        vm.declare_special_raw("macroexp--dynvars", Value::NIL);
-        vm.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
-        vm.declare_special_name("major-mode");
+        self.declare_special_raw("buffer-list-update-hook", Value::NIL);
+        self.declare_special_raw("macroexp--dynvars", Value::NIL);
+        self.declare_special_raw("menu-bar-lines", Value::expect_fixnum(0));
+        self.declare_special_name("major-mode");
+    }
+
+    fn initialize_forwarded_symbols(&mut self) {
         // GNU's DEFVAR macros mark every built-in variable special.
         for name in forwarded::Forwarded::names() {
-            vm.declare_special_name(name);
+            self.declare_special_name(name);
         }
         for k in [known::Known::KeyNull, known::Known::KeyFalse] {
-            let slot = vm.known_slot(k);
-            vm.set_var(slot, Value::reference(slot + 1, 7));
+            let slot = self.known_slot(k);
+            self.set_var(slot, Value::reference(slot + 1, 7));
         }
-        vm.finish_initialization()
+    }
+
+    /// The specials that say how text properties are read and yanked
+    /// (textprop.c, subr.el), and the slots `get-text-property` reads.
+    fn declare_text_property_specials(&mut self) {
+        self.declare_special_raw("default-text-properties", Value::NIL);
+        self.declare_special_raw("char-property-alias-alist", Value::NIL);
+        for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
+            self.declare_special_name(name);
+        }
     }
 
     fn finish_initialization(mut self) -> Self {
@@ -273,20 +286,23 @@ impl Vm {
     }
 
     /// The symbols the VM reads by slot from its first form on, interned in
-    /// this order: the quit polls', the face primitives', `debug-on-event''s
-    /// and the user signals', and the echo guard's public functions.
+    /// this order: the quit polls', the face primitives', `debug-on-event`'s
+    /// and the user signals', the echo guard's public functions, then a
+    /// syntax table's purpose and a macro cell's head, whatever their names
+    /// are later interned as (GNU's DEFSYMs).
     fn capture_symbol_slots(&mut self) {
-        for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
-        self.face_keys = crate::prim::FaceKeys::new(self);
         use known::Known as K;
+
+        for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
+        self.display_state.faces.keys = crate::prim::FaceKeys::new(self);
         for k in [
             K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters, K::SymbolsWithPosEnabled,
             K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,
-            K::DefaultTextProperties, K::CaseSymbolsAsWords, K::TruncateLines,
-            K::PermanentLocal, K::PermanentLocalHook, K::ChangeMajorModeHook,
+            K::DefaultTextProperties, K::CaseSymbolsAsWords, K::TruncateLines, K::CaseFoldSearch,
+            K::PermanentLocal, K::PermanentLocalHook, K::ChangeMajorModeHook, K::OverridingPlistEnvironment,
             K::DebugOnEvent, K::Sigusr2, K::Sigusr1, K::CurrentMessage, K::MinibufferDepth,
             K::TimerList, K::TimerIdleList, K::RomacsTimerPassBudget, K::UnreadCommandEvents,
-            K::InternalTimerStartIdle, K::RomacsTimerRun,
+            K::InternalTimerStartIdle, K::RomacsTimerRun, K::SyntaxTable, K::Macro,
         ] {
             self.known_slot(k);
         }
@@ -305,24 +321,22 @@ impl Vm {
     /// The collector's measure of the heap: private objects plus the
     /// weight of the frozen regions attached (`frozen.rs`).
     pub fn heap_objects(&self) -> usize {
-        self.private_objects() + self.region_weight()
+        self.private_objects() + self.regions.weight()
     }
 
     pub(crate) fn private_objects(&self) -> usize {
         self.conses.live() + self.cells.live() + self.closures.live() + self.objects.live()
     }
 
-    /// Update one bit of `Vm::call_flags`, keeping the call fast-path summary in sync.
-    #[inline]
-    pub(crate) fn set_call_flag(&mut self, bit: u8, on: bool) {
-        if on { self.call_flags |= bit; } else { self.call_flags &= !bit; }
+    /// Recompute the call fast path when a hook or the running stack changes,
+    /// including when a restored world starts with an idle profiler.
+    pub(crate) fn sync_call_flags(&mut self) {
+        self.call_flags = self.computed_call_flags();
     }
 
-    /// Recompute `Vm::call_flags` from `profiler` and `backtrace` after restoring
-    /// a snapshot whose `#[snapshot(at_rest)]` profiler was renewed idle.
-    pub(crate) fn sync_call_flags(&mut self) {
-        self.call_flags = (u8::from(self.profiler.active) * CALL_PROFILER)
-            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING);
+    pub(crate) fn computed_call_flags(&self) -> u8 {
+        (u8::from(self.needs_call_hooks()) * CALL_PROFILER)
+            | (u8::from(self.mutator.backtrace.observing()) * CALL_OBSERVING)
     }
 
     /// Execute a live zero-argument function. Invalid or retired IDs return an
@@ -335,7 +349,7 @@ impl Vm {
     /// Keep embedder-held Values alive and rewrite them across automatic GC.
     /// Values omitted here must not be used after a collecting execution.
     pub(crate) fn execute_rooted(&mut self, function: usize, roots: &mut [Value]) -> Result<Value> {
-        self.require_live_function(function)?;
+        self.request_code.require_live(function)?;
         let f = &self.functions[function];
         if f.arity != 0 || f.captures != 0 {
             return Err("entry function needs arguments or captures".into());

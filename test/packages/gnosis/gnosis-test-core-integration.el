@@ -105,16 +105,17 @@
                 ;; real predecessor explicitly to observe escaped callback errors.
                 (setq gnosis-dir b default-directory b)
                 (funcall sentinel (car processes) "finished\n")
-                (gnosis-test-vc--wait
-                 (lambda () (seq-every-p
-                             (lambda (p) (memq (process-status p) '(exit signal)))
-                             processes)))
+                (let ((warning (if (eq failure 'launch)
+                                   "Automatic Git commit failed: Deferred"
+                                 "git commit failed")))
+                  (gnosis-test-vc--wait
+                   (lambda ()
+                     (and (seq-every-p
+                           (lambda (p) (memq (process-status p) '(exit signal)))
+                           processes)
+                          (seq-some (lambda (text) (string-match-p warning text))
+                                    messages)))))
                 (should (equal (reverse directories) (list a a)))
-                (should (seq-some
-                         (lambda (text)
-                           (string-match-p
-                            (if (eq failure 'launch) "Automatic Git commit failed: Deferred"
-                              "git commit failed") text)) messages))
                 (should (= 1 (length (gnosis-select '* table))))
                 (let ((events (gnosis-select '* table)))
                   (gnosis-review--show-summary (gnosis-review--read-session))

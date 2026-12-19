@@ -1,9 +1,9 @@
 //! Window display metrics, body/text size queries, fringes/bands/scroll-bars,
 //! visibility checks, and pixel hit-testing on the `Windows` surface.
-use romacs_core::window_geometry::{self, BodyWidthSpec, Part, Rect, WindowPartMetrics};
+use romacs_core::window_geometry::{self, BodyWidthSpec, Part, WindowPartMetrics};
 
 use super::{Out, SELECTED, Windows, internal};
-use crate::{Value, data::Object, prim::Fault};
+use crate::{Value, coordinates::{CharOffset, text_count}, data::Object, prim::Fault};
 
 /// A live window as the display iterator sees it, in columns but for
 /// the mode line's pixels and the frame's character size.
@@ -71,12 +71,11 @@ impl Windows<'_> {
     }
 
     /// GNU dispnew.c:3252 `redraw-display`: clear and redisplay every frame.
-    pub(crate) fn redraw_display(&mut self) -> Out {
+    pub(crate) fn redraw_display(&mut self) {
         self.vm.display_state.free_realized_faces();
-        Ok(Value::NIL)
     }
 
-    /// Decorations VM2 does not draw: scroll bars are 0 pixels.
+    /// Decorations Romacs does not draw: scroll bars are 0 pixels.
     pub(crate) fn live_zero(&mut self, window: Value) -> Out {
         self.live(window)?;
         Self::int(0)
@@ -136,7 +135,7 @@ impl Windows<'_> {
 
     fn header_line_pixels(&mut self, w: Value, mode_line: bool) -> std::result::Result<i64, Fault> {
         if self.header_line_format_beside(w, mode_line)? == Value::NIL { return Ok(0); }
-        Ok(i64::from(if self.vm.display_state.hosted && self.vm.has_layout_host() {
+        Ok(i64::from(if self.vm.display_state.hosted && self.vm.ui.has_layout() {
             self.vm.host_band_height(w, true).map_err(internal)?
         } else {
             self.vm.window_state.line
@@ -146,7 +145,7 @@ impl Windows<'_> {
     /// The refusal for a question about what a host has laid out, when no
     /// host layout is attached to answer it (VM2-POSVIS1).
     pub(crate) fn displayed_window(caller: &str) -> Fault {
-        internal(format!("VM2 {caller} in a displayed window is unsupported"))
+        internal(format!("Romacs VM {caller} in a displayed window is unsupported"))
     }
 
     /// `Fpos_visible_in_window_p`'s checks before `pos_visible_p`.
@@ -163,7 +162,7 @@ impl Windows<'_> {
         if posint.is_some_and(|p| p < top || p > zv) || top < begv || top > zv || !self.vm.display_state.hosted {
             return Ok(None);
         }
-        if !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
+        if !self.vm.ui.has_layout() { return Err(Self::displayed_window(caller)); }
         Ok(Some((w, posint.unwrap_or(-1), top)))
     }
 
@@ -191,21 +190,21 @@ impl Windows<'_> {
     /// `Fwindow_end` (window.c:1782) for WINDOW.
     pub(crate) fn window_end(&mut self, window: Value) -> std::result::Result<(Value, i64, i64), Fault> {
         let w = self.live(window)?;
-        let (start, buffer, distance) = { let x = self.get(w)?; (x.start, x.buffer, x.end_distance as i64) };
+        let (start, buffer, distance) = { let x = self.get(w)?; (x.start, x.buffer, text_count(x.viewport.distance)) };
         let top = self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)?;
         self.vm.mirror_shown(buffer).map_err(internal)?;
         let b = self.vm.shown_text(buffer).map_err(internal)?;
         let accessible = b.accessible();
-        let char_at = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(internal);
+        let char_at = |byte| b.char_of_byte(byte).map(CharOffset::position).map_err(internal);
         let (begv, zv) = (char_at(accessible.start)?, char_at(accessible.end)?);
-        Ok((w, b.len_chars() as i64 + 1 - distance, top.clamp(begv, zv)))
+        Ok((w, CharOffset(b.len_chars()).position() - distance, top.clamp(begv, zv)))
     }
 
     /// `decode_live_window` and what xdisp.c `init_iterator` reads of the window.
     pub(crate) fn text_area(&mut self, window: Value, caller: &str) -> std::result::Result<TextArea, Fault> {
         let w = self.live(window)?;
         let hosted = self.vm.display_state.hosted;
-        if hosted && !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
+        if hosted && !self.vm.ui.has_layout() { return Err(Self::displayed_window(caller)); }
         let buffer = self.get(w)?.buffer;
         self.vm.mirror_shown(buffer).map_err(internal)?;
         let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
@@ -221,7 +220,7 @@ impl Windows<'_> {
         let buffer = self.get(w)?.buffer;
         let current_line = self.vm.hscrolls_current_line(w, buffer).map_err(internal)?;
         let x = self.get(w)?;
-        let first_visible = if current_line { x.min_hscroll } else { x.hscroll };
+        let first_visible = if current_line { x.viewport.min_hscroll } else { x.viewport.hscroll };
         let width = i64::from(x.width);
         let body_width = (width - i64::from(x.left_margin + x.right_margin) * column - i64::from(fringes[0] + fringes[1]) - right_divider).max(0);
         let body_height = (i64::from(x.height) - mode_line - tab_line - header_line - bottom_divider).max(0);
@@ -250,7 +249,7 @@ impl Windows<'_> {
         let w = self.valid(window)?;
         let x = self.get(w)?;
         let (column, line) = (self.vm.window_state.column.max(1), self.vm.window_state.line.max(1));
-        Value::integer(i64::from(if top { x.y / line } else { x.x / column })).map_err(internal)
+        Value::integer(if top { x.y / line } else { x.x / column }).map_err(internal)
     }
 
     /// window.c `Fwindow_scroll_bars`: `(nil 0 t nil 0 t nil)`.
@@ -263,7 +262,7 @@ impl Windows<'_> {
     pub(crate) fn window_pixel_edge(&mut self, window: Value, top: bool) -> Out {
         let w = self.valid(window)?;
         let x = self.get(w)?;
-        Value::integer(i64::from(if top { x.y } else { x.x })).map_err(internal)
+        Value::integer(if top { x.y } else { x.x }).map_err(internal)
     }
 
     pub(crate) fn window_body_size(&mut self, window: Value, pixelwise: Value, width: bool) -> Out {
@@ -274,7 +273,7 @@ impl Windows<'_> {
             let slot = self.vm.slot("face-remapping-alist");
             let alist = self.vm.variable_value(slot).map_err(internal)?;
             if alist != Value::NIL && alist != Value::UNBOUND {
-                return Err(Fault::Error("VM2 window body sizes in remapped face characters are unsupported".into()));
+                return Err(Fault::Error("Romacs VM window body sizes in remapped face characters are unsupported".into()));
             }
         }
         let px = self.text_area_pixels(w, width, true)?;
@@ -295,10 +294,10 @@ impl Windows<'_> {
         if width {
             let (win_rect, margins) = {
                 let x = self.get(w)?;
-                (Rect::new(x.x, x.y, x.width, x.height), [x.left_margin, x.right_margin])
+                (x.rect(), [x.left_margin, x.right_margin])
             };
             let root = self.vm.root_of(w).map_err(internal)?;
-            let root_rect = self.vm.window(root).ok().map(|r| Rect::new(r.x, r.y, r.width, r.height));
+            let root_rect = self.vm.window(root).ok().map(super::Window::rect);
             let fringes = self.vm.window_fringe_widths(w).map_err(internal)?;
             let [right_divider, _] = self.vm.window_dividers(w).map_err(internal)?;
             Ok(window_geometry::body_width_pixels(BodyWidthSpec {
@@ -309,7 +308,7 @@ impl Windows<'_> {
                 right_divider,
                 column: self.vm.window_state.column,
                 count_border: border,
-                window_system: self.vm.window_system_open(),
+                window_system: self.vm.ui.window_system_open(),
             }))
         } else {
             let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
@@ -326,8 +325,7 @@ impl Windows<'_> {
         let w = self.live(window)?;
         let [left, right] = self.vm.window_fringe_widths(w).map_err(internal)?;
         let x = self.get(w)?;
-        let flag = |b: bool| if b { Value::TRUE } else { Value::NIL };
-        let (outside, persistent) = (flag(x.fringes_outside_margins), flag(x.fringes_persistent));
+        let (outside, persistent) = (Value::from_bool(x.fringes.outside_margins), Value::from_bool(x.fringes.persistent));
         let (l, r) = (Self::int(i64::from(left))?, Self::int(i64::from(right))?);
         Ok(self.vm.list_value(&[l, r, outside, persistent]))
     }
@@ -389,7 +387,7 @@ impl Windows<'_> {
     /// right, in pixels from its left edge.
     pub(crate) fn side_edges(&mut self, window: Value, area: &TextArea) -> std::result::Result<[[i64; 2]; 2], Fault> {
         let fringes = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
-        let outside = self.get(window)?.fringes_outside_margins;
+        let outside = self.get(window)?.fringes.outside_margins;
         let margins = [area.left_margin * area.column, area.right_margin * area.column];
         Ok(window_geometry::side_edges(fringes, margins, area.body_width, outside))
     }
@@ -404,7 +402,7 @@ impl Windows<'_> {
         for window in leaves {
             let w = self.get(window)?;
             let (left, top, width, height) = (i64::from(w.x), i64::from(w.y), i64::from(w.width), i64::from(w.height));
-            let outside = w.fringes_outside_margins;
+            let outside = w.fringes.outside_margins;
             if !(left..left + width).contains(&x) || !(top..top + height).contains(&y) { continue; }
             let area = self.text_area(window, caller)?;
             let fringes = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);

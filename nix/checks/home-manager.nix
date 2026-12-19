@@ -42,7 +42,10 @@ pkgs.runCommand "romacs-home-manager-contract"
     # Home Manager wraps the graphical editor; VM2 has no emacsclient or
     # batch startup interface. Keep this a composition/launcher contract.
     test -x ${package}/bin/romacs-vm-gui
-    grep -Fq '${package}/bin/emacs' ${finalPackage}/bin/emacs
+    # Nixpkgs' wrapper execs the package's emacs either from bin/emacs itself
+    # or, behind a compiled wrapper, from bin/.emacs-wrapped.
+    grep -Fqs '${package}/bin/emacs' \
+      ${finalPackage}/bin/emacs ${finalPackage}/bin/.emacs-wrapped
 
     touch "$out"
   ''

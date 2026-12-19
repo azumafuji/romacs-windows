@@ -15,6 +15,8 @@
 //! Every `// NOPOLL:` in the crate's sources names a bound and stands above
 //! a loop, so an annotation cannot outlive its loop.
 
+#[path = "support/source_files.rs"]
+mod source_files;
 use std::path::{Path, PathBuf};
 
 /// The long loops: a file under `crates/romacs-vm/src` and the text that
@@ -29,7 +31,9 @@ const LONG: &[(&str, &str)] = &[
     ("syntax_scan/lists.rs", "fn comments_backward(&mut self"),
     ("syntax_scan/lists.rs", "pub(crate) fn backward_prefix_chars(&mut self"),
     ("syntax_scan/lists.rs", "pub(crate) fn lists(&mut self"),
-    ("prim/leaf/json/parser.rs", "fn parse(&mut self, whole: bool)"),
+    ("prim/leaf/json/parser.rs", "fn parse(&mut self, whole: bool, truncated: bool)"),
+    ("prim/leaf/json/parser.rs", "pub(super) fn scan_prefix_complete("),
+    ("prim/leaf/json.rs", "fn append_json_window("),
     ("prim/leaf/json.rs", "fn json_out(&mut self"),
     ("digest.rs", "pub(crate) fn digest_until("),
     ("digest.rs", "fn sha3("),
@@ -48,24 +52,58 @@ const LONG: &[(&str, &str)] = &[
     ("prim/leaf/coding.rs", "fn coding_convert(&mut self"),
     ("prim/leaf/coding.rs", "fn coding_encode_tokens(&mut self"),
     ("prim/leaf/casing.rs", "pub(crate) fn case_mappings("),
-    ("prim/leaf/casing.rs", "fn casify_characters("),
+    ("prim/leaf/casing/batch.rs", "fn apply_stepwise("),
+    // romacs#345's: each reads before its change starts, or makes a new value.
+    ("prim/leaf/casing.rs", "pub(crate) fn per_code_polled<T>("),
+    ("prim/leaf/casing.rs", "fn region_codes(&mut self"),
+    ("prim/leaf/casing.rs", "fn region_case_unibyte_fast(&mut self"),
+    ("prim/leaf/casing.rs", "fn unibyte_case_span(&mut self"),
+    ("prim/leaf/casing/batch.rs", "pub(super) fn stream_utf8_bulk_plan("),
+    ("prim/leaf/casing/batch.rs", "pub(super) fn build_bulk_plan("),
+    ("prim/leaf/casing/prep.rs", "fn map_point_byte_polled("),
+    ("prim/leaf/casing/prep.rs", "fn remap_markers_polled("),
+    ("prim/leaf/casing/prep.rs", "fn build_spliced_props_polled("),
+    ("prim/leaf/casing/prep.rs", "fn collect_prop_runs_polled("),
+    ("prim/leaf/charset.rs", "fn visit_charset_bytes("),
+    ("prim/leaf/charset.rs", "fn collect_buffer_multibyte("),
+    ("prim/leaf/charset.rs", "fn scan_multibyte_charsets("),
+    ("prim/leaf/coding_safe.rs", "pub(crate) fn translation_dag("),
+    ("prim/leaf/coding_safe.rs", "pub(crate) fn apply_translation_dag("),
+    ("prim/leaf/coding_safe.rs", "pub(crate) fn translation_char_tables("),
+    ("prim/leaf/coding_safe.rs", "pub(super) fn decode_utf16_tokens("),
+    ("prim/leaf/coding_safe.rs", "pub(super) fn encode_utf16_tokens("),
+    ("prim/leaf/json.rs", "fn json_out_cons(&mut self"),
+    ("digest.rs", "fn pbkdf2_block<"),
+    ("tails.rs", "fn reversed_characters<"),
     ("prim/leaf/subst_char.rs", "fn find_subst_hits("),
     ("prim/leaf/subst_char.rs", "pub fn subst_char_write("),
     ("prim/leaf/width.rs", "pub(crate) fn uncomposed_width("),
     ("prim/leaf/skip_chars.rs", "pub fn skip_characters("),
-    ("prims/fns_distance.rs", "fn string_distance(cx"),
+    ("prims/fns_distance.rs", "fn common_prefix_u8_polled("),
+    ("prims/fns_distance.rs", "fn common_suffix_u8_polled("),
+    ("prims/fns_distance.rs", "fn decode_chars_polled("),
+    ("prims/fns_distance.rs", "fn strip_affixes_u32_polled("),
+    ("prims/fns_distance.rs", "fn myers_u8_polled("),
+    ("prims/fns_distance.rs", "fn myers_multi_u8("),
+    ("prims/fns_distance.rs", "fn myers_u32_polled("),
+    ("prims/fns_distance.rs", "fn myers_multi_u32("),
     ("prims/compare_buffer.rs", "fn compare_buffer_substrings(cx"),
-    ("annotation_primitives.rs", "fn property_single_change("),
+    // Buffer motion and forward character-property queries supply the
+    // poll to the same loop. Check both suppliers as well as that loop.
+    ("motion.rs", "fn hidden_run_end_in("),
+    ("annotation_primitives/changes.rs", "fn next_char_change("),
+    ("annotation_primitives/changes.rs", "fn next_value_change_with<"),
+    ("annotation_primitives/changes.rs", "fn previous_char_change("),
+    ("annotation_primitives/runs.rs", "fn find_property_run("),
     // 500 rows a call from a list, any number from Lisp.
     ("prim/leaf/insert_rows/print.rs", "fn print_rows_until("),
     ("prim/leaf/match_rows.rs", "fn matching_rows("),
-    // A list's or vector's elements: `sequence`, which `form_inner` dispatches to.
-    ("reader/parse.rs", "fn sequence(&mut self, vector: bool"),
-    ("reader/parse.rs", "fn aggregate(&mut self"),
+    // Lists, vectors, records, char-tables and propertized strings share one loop.
+    ("reader/parse.rs", "fn sequence(&mut self, kind: Sequence"),
 ];
 
 /// What a poll looks like in a loop's function.
-const POLLS: &[&str] = &["native_poll", ".due()", "stop_due()", "self.poll()", "self.poll_counted(", "pass.", "stop()", "native_stop_due()"];
+const POLLS: &[&str] = &["native_poll", "kernel_poll", ".due()", "stop_due()", "self.poll()", "poll(self)?", "self.poll_counted(", "pass.", "stop()", "native_stop_due()"];
 
 const MARK: &str = "// NOPOLL:";
 
@@ -116,19 +154,10 @@ fn every_long_loop_polls_or_names_its_bound() {
     assert!(wrong.is_empty(), "long loops off the quit rule:\n{}", wrong.join("\n"));
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("a source directory").flatten() {
-        let path = entry.path();
-        if path.is_dir() { rust_files(&path, out); } else if path.extension().is_some_and(|e| e == "rs") { out.push(path); }
-    }
-}
-
 #[test]
 fn every_nopoll_names_a_bound_above_a_loop() {
-    let mut files = Vec::new();
-    rust_files(&src(), &mut files);
     let mut wrong = Vec::new();
-    for path in files {
+    for path in source_files::under(&src(), Some("rs")) {
         let source = std::fs::read_to_string(&path).expect("a source file");
         let lines: Vec<&str> = source.lines().collect();
         for (i, line) in lines.iter().enumerate() {

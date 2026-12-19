@@ -29,25 +29,61 @@ use super::unavailable;
 use crate::subprocess::endpoint::{Endpoint, EndpointRef, WaitSource};
 
 /// FD nonblocking: a worker's inherited control socket.
+///
+/// # Errors
+/// Returns the `fcntl` error reading or updating the descriptor status flags.
 // HOST(escape): changes a descriptor's flags: no inverse (the closing rule)
 #[cfg(unix)]
 pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     set_blocking(fd, false)
 }
 
+/// Whether this system can run worker VMs: their channel is a unix
+/// `SOCK_SEQPACKET` pair, which macOS and Windows lack.
+// HOST(pure): a constant of the system it was built for
+#[must_use]
+pub fn workers_possible() -> bool {
+    cfg!(target_os = "linux")
+}
+
 /// A connected pair of close-on-exec, nonblocking `SOCK_SEQPACKET` sockets:
 /// one packet per `send_packet`, received whole or not at all; a full
-/// buffer makes a send fail with `WouldBlock` rather than wait.
+/// buffer makes a send fail with `WouldBlock` rather than wait. macOS has
+/// no unix `SOCK_SEQPACKET`, so there worker VMs are refused here, before
+/// any process starts.
+///
+/// # Errors
+/// A world build returns `EPERM` and macOS returns `Unsupported`. Otherwise
+/// returns the error creating the socket pair.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 #[cfg(unix)]
 pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
-    use rustix::net::{AddressFamily, SocketFlags, SocketType};
     gate(|| "socketpair".into())?;
-    rustix::net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).map_err(os)
+    if !workers_possible() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "worker VMs are not available on this system yet (no SOCK_SEQPACKET)"));
+    }
+    super::platform::socketpair(rustix::net::SocketType::SEQPACKET, true).map_err(os)
 }
 
-/// BYTES as one packet on SOCKET, with FD passed beside it (`SCM_RIGHTS`);
-/// `WouldBlock` when the peer's buffer is full (a bounded queue).
+/// What a send to a worker passes: no SIGPIPE (macOS's sockets carry
+/// `SO_NOSIGPIPE` instead).
+#[cfg(target_os = "linux")]
+const SEND: rustix::net::SendFlags = rustix::net::SendFlags::NOSIGNAL;
+#[cfg(target_os = "macos")]
+const SEND: rustix::net::SendFlags = rustix::net::SendFlags::empty();
+
+/// What a receive from a worker passes: descriptors close-on-exec as they
+/// arrive, which only Linux can ask.
+#[cfg(target_os = "linux")]
+const RECEIVE: rustix::net::RecvFlags = rustix::net::RecvFlags::CMSG_CLOEXEC;
+#[cfg(target_os = "macos")]
+const RECEIVE: rustix::net::RecvFlags = rustix::net::RecvFlags::empty();
+
+/// Send BYTES as one packet on SOCKET, passing FD with `SCM_RIGHTS` when present.
+///
+/// # Errors
+/// A world build returns `EPERM`. Propagates `sendmsg` errors after retrying
+/// interruptions, including `WouldBlock` on a full queue.
 // HOST(escape): a packet to an isolate worker: a send
 #[cfg(unix)]
 pub fn send_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
@@ -58,7 +94,7 @@ pub fn send_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'
 /// `send_packet`'s sendmsg.
 #[cfg(unix)]
 fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage};
     let fds = fd.as_slice();
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
@@ -66,7 +102,7 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
         control.push(SendAncillaryMessage::ScmRights(fds));
     }
     loop {
-        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, SendFlags::NOSIGNAL) {
+        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, SEND) {
             Ok(_) => return Ok(()),
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),
@@ -77,16 +113,20 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
 /// One packet from SOCKET, up to CAPACITY bytes, with the descriptors passed
 /// beside it (close-on-exec); None once the peer has closed. A packet the
 /// buffer cannot hold whole is an error, never a prefix.
+///
+/// # Errors
+/// Returns `InvalidData` for a truncated payload or propagates `recvmsg`
+/// errors, including `WouldBlock` on an empty nonblocking socket.
 // HOST(block): one packet, consumed; an inherited socket whose O_NONBLOCK could not be set can wait
 // (rule 2); on socketpair's nonblocking sockets it never does: a take. SCM_RIGHTS fds are part of it
 #[cfg(unix)]
 pub fn recv_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
-    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, ReturnFlags};
     let mut bytes = vec![0u8; capacity];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let received = loop {
-        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::CMSG_CLOEXEC) {
+        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, RECEIVE) {
             Ok(received) => break received,
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),
@@ -113,6 +153,10 @@ const PIDFD_SIGNAL_PROCESS_GROUP: libc::c_uint = 1 << 2;
 /// process group (Linux 6.9 and later; `EINVAL` before). A pidfd names one
 /// process for good, so this never reaches a reused pid: a reaped process
 /// gives `ESRCH`, while its group, still alive without it, is signalled.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates the kernel error for
+/// PIDFD, SIGNAL and the requested target.
 // HOST(escape): a signal to a process
 #[cfg(unix)]
 pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io::Result<()> {
@@ -120,24 +164,29 @@ pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io:
     sys::pidfd_send_signal(pidfd, signal, if group { PIDFD_SIGNAL_PROCESS_GROUP } else { 0 })
 }
 
-/// prctl(PR_SET_PDEATHSIG): SIGNAL once the thread that made this process
+/// `prctl(PR_SET_PDEATHSIG)`: SIGNAL once the thread that made this process
 /// exits. The caller checks `parent_pid` after, for a parent gone before.
+///
+/// # Errors
+/// A world build returns `EPERM`. An unknown signal gives `EINVAL`. Otherwise
+/// propagates the `prctl` error.
 // HOST(escape): sets the kernel's death signal: a process attribute the host keeps
 #[cfg(unix)]
 pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
     gate(|| "pdeathsig".into())?;
     let signal = rustix::process::Signal::from_named_raw(signal).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    rustix::process::set_parent_process_death_signal(Some(signal)).map_err(os)
+    super::platform::parent_death_signal(signal).map_err(os)
 }
 
 // HOST(pure): a process, user or system query
 #[cfg(unix)]
+#[must_use]
 pub fn parent_pid() -> i32 {
     if building() {
-        p_read(Fact::Pid, "ppid".into());
+        p_read(Fact::Pid, "ppid");
         return 0;
     }
-    crate::host_calls::counted("ppid", || std::os::unix::process::parent_id() as i32)
+    crate::host_calls::counted("ppid", || std::os::unix::process::parent_id().cast_signed())
 }
 
 /// The worker's end of an isolate's signals: SIGUSR1 notes an interrupt for
@@ -179,7 +228,7 @@ extern "C" fn note_terminate(_: libc::c_int) {
     wake_isolate_wait();
 }
 
-/// The read end of the wake pipe, once `catch_isolate_signals' made it.
+/// The read end of the wake pipe, once `catch_isolate_signals` made it.
 // HOST(pure): the wake pipe's descriptor number
 #[cfg(unix)]
 pub fn isolate_wake_fd() -> Option<RawFd> {
@@ -208,9 +257,12 @@ pub fn isolate_wake_fd() -> Option<WaitSource> {
 #[cfg(windows)]
 pub fn drain_isolate_wake() {}
 
-/// For `romacs--test-block' alone (prims/block_test_hooks.rs): write the
+/// For `romacs--test-block` alone (`prims/block_test_hooks.rs`): write the
 /// file READY, then sleep SECONDS polling nothing, std's sleep retrying a
 /// signal's EINTR, so no signal ends the wait. Test builds only.
+///
+/// # Errors
+/// Returns the error writing READY before any sleep.
 // HOST(acquisition): the test hook that blocks, but first makes the file READY (acquisition comes first)
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn test_block(ready: &Path, seconds: u64) -> io::Result<()> {
@@ -227,14 +279,18 @@ pub fn limit_termination(seconds: u32) {
     TERMINATE_LIMIT.store(seconds, Ordering::SeqCst);
 }
 
+/// Install worker interrupt and termination handlers with a shared wake pipe.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise returns errors creating the pipe or
+/// installing a handler. Earlier installations remain in effect.
 // HOST(acquisition): installs the SIGUSR1 and SIGTERM handlers and makes the wake pipe
 #[cfg(unix)]
 pub fn catch_isolate_signals() -> io::Result<()> {
     if WAKE_READ.load(Ordering::SeqCst) < 0 {
-        use rustix::pipe::PipeFlags;
         use std::os::fd::IntoRawFd;
         gate(|| "isolate wake pipe".into())?;
-        let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(os)?;
+        let (read, write) = super::platform::pipe(true).map_err(os)?;
         // For the process's life: a handler may write to it at any time.
         WAKE_WRITE.store(write.into_raw_fd(), Ordering::SeqCst);
         WAKE_READ.store(read.into_raw_fd(), Ordering::SeqCst);
@@ -257,7 +313,7 @@ pub fn interrupt_pending() -> bool {
 
 /// What the engine's safepoints poll: an interrupt or termination, or a
 /// user signal that arrived since one last looked, which may be a debug
-/// event (`Vm::take_debug_event'). Three relaxed loads.
+/// event (`Vm::take_debug_event`). Three relaxed loads.
 // HOST(pure): looks at a signal flag, takes nothing
 #[expect(clippy::inline_always, reason = "polled on every evaluator safepoint")]
 #[inline(always)]
@@ -265,17 +321,17 @@ pub fn safepoint_pending() -> bool {
     interrupt_pending() || USER_SIGNAL_ARRIVED.load(Ordering::Relaxed)
 }
 
-/// keyboard.c handle_user_signal: SIGUSR1 and SIGUSR2 are input, counted
-/// here until read as `sigusr1' and `sigusr2' events, never the end of the
+/// keyboard.c `handle_user_signal`: SIGUSR1 and SIGUSR2 are input, counted
+/// here until read as `sigusr1` and `sigusr2` events, never the end of the
 /// process. An isolate worker gives SIGUSR1 its own meaning afterwards
-/// (`catch_isolate_signals').
+/// (`catch_isolate_signals`).
 static USER_SIGNALS: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-/// Their numbers, in USER_SIGNAL_NAMES's order.
+/// Their numbers, in `USER_SIGNAL_NAMES`'s order.
 #[cfg(unix)]
 const USER_SIGNAL_NUMBERS: [libc::c_int; 2] = [libc::SIGUSR2, libc::SIGUSR1];
 /// A user signal arrived since a safepoint last looked: it may name
-/// `debug-on-event', which GNU's handler acts on at once
-/// (`Vm::take_debug_event').
+/// `debug-on-event`, which GNU's handler acts on at once
+/// (`Vm::take_debug_event`).
 static USER_SIGNAL_ARRIVED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -298,7 +354,7 @@ pub fn clear_user_signal_arrival() {
     USER_SIGNAL_ARRIVED.store(false, Ordering::SeqCst);
 }
 
-/// The user signal events, in the order store_user_signal_events reads them:
+/// The user signal events, in the order `store_user_signal_events` reads them:
 /// GNU's list holds SIGUSR2 first, the one registered last. Bit I of a mask
 /// is the Ith.
 pub const USER_SIGNAL_NAMES: [&str; 2] = ["sigusr2", "sigusr1"];
@@ -315,10 +371,15 @@ pub fn user_signal_waiting(mask: u8) -> bool {
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_user_signals(mask: u8) -> bool {
     USER_SIGNALS.iter().enumerate().filter(|&(i, count)| {
-        mask & 1 << i != 0 && count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+        mask & 1 << i != 0 && count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
     }).count() != 0
 }
 
+/// Receive SIGUSR2 and SIGUSR1 as pending input events.
+///
+/// # Errors
+/// Propagates the first handler installation error. A handler installed earlier
+/// in the loop stays in effect.
 // HOST(acquisition): installs the SIGUSR1 and SIGUSR2 handlers
 #[cfg(unix)]
 pub fn catch_user_signals() -> io::Result<()> {
@@ -332,7 +393,7 @@ pub fn catch_user_signals() -> io::Result<()> {
 // HOST(take): takes a signal the host delivered: consumed, nonblocking
 pub fn take_user_signal() -> Option<&'static str> {
     USER_SIGNALS.iter().zip(USER_SIGNAL_NAMES).find_map(|(count, event)| {
-        count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .ok().map(|_| event)
     })
 }
@@ -359,17 +420,24 @@ pub fn take_terminate_quit() -> bool {
 
 /// A worker process: PROGRAM with ARGS after `--isolate 0`, SOCKET as its
 /// standard input, this process's stderr. Its standard output is null: a
-/// worker's Lisp is batch, but the output it would write (`ding''s BEL,
-/// `princ' to t) is no one's, and this process's may be a session's log.
+/// worker's Lisp is batch, but the output it would write (`ding`'s BEL,
+/// `princ` to t) is no one's, and this process's may be a session's log.
+/// It runs this process's runtime tree, named to it as `ROMACS_RUNTIME_ROOT`,
+/// wherever PROGRAM lies: workers are accepted by build, not by place.
 /// Its pid; the caller reaps.
 /// Spawned, never forked, as a world builder is (`World::start_builder`):
-/// no pre_exec, so no driver's atfork handler runs.
+/// no `pre_exec`, so no driver's atfork handler runs.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates errors starting the
+/// worker with its control socket.
 // HOST(acquisition): starts a child process (a spawn)
 #[cfg(unix)]
 pub fn spawn_isolate(program: &Path, args: &[OsString], socket: OwnedFd) -> io::Result<i32> {
     let mut command = command(program)?;
     command.arg("--isolate").arg("0").args(args).stdin(socket).stdout(std::process::Stdio::null());
-    Ok(command.spawn()?.id() as i32)
+    if let Ok(root) = super::env::found_runtime() { command.env("ROMACS_RUNTIME_ROOT", root); }
+    Ok(command.spawn()?.id().cast_signed())
 }
 
 /// End this process now with CODE: no destructor, atexit handler or
@@ -385,10 +453,17 @@ static FORKED: AtomicBool = AtomicBool::new(false);
 
 /// The threads of this process other than its main thread and the
 /// caller (/proc/self/task): those a fork from the caller would lose.
+///
+/// # Errors
+/// Returns `Unsupported` on macOS. On Linux, returns directory or entry errors
+/// from `/proc/self/task`, or a parse error for a nonnumeric thread ID.
 // HOST(pure): reads /proc/self/task
 #[cfg(unix)]
 pub fn other_threads() -> io::Result<Vec<i32>> {
-    let (main, caller) = (std::process::id() as i32, rustix::thread::gettid().as_raw_nonzero().get());
+    if cfg!(target_os = "macos") {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "listing a process's threads is not available on this system"));
+    }
+    let (main, caller) = (std::process::id().cast_signed(), sys::thread_id());
     let mut others = Vec::new();
     for entry in std::fs::read_dir("/proc/self/task")? {
         let tid = entry?.file_name().to_string_lossy().parse::<i32>().map_err(io::Error::other)?;
@@ -401,6 +476,10 @@ pub fn other_threads() -> io::Result<Vec<i32>> {
 /// caller and its parked main thread exists (`other_threads`): 0 in the child, whose one
 /// thread is the caller, else the child's pid. The child resets what is
 /// its own with `forked_child_reset`.
+///
+/// # Errors
+/// A world build returns `EPERM`. A failed `fork` returns its error after
+/// restoring the signal mask.
 // HOST(acquisition): starts a child process (a spawn)
 #[cfg(unix)]
 pub fn fork_isolate() -> io::Result<i32> {
@@ -450,6 +529,11 @@ impl Drop for RestoreForkMask {
 // HOST(acquisition): starts a child process (a spawn)
 #[cfg(unix)]
 pub(crate) fn fork_threaded() -> io::Result<i32> {
+    // macOS has no parent-death signal, without which the child could
+    // outlive the thread: no fork there.
+    if cfg!(target_os = "macos") {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "a fork that dies with its thread is not available on this system"));
+    }
     let parent = std::process::id();
     let pid = crate::world::arena::across_fork(|| romacs_allocator::file_heap::lazily(fork))?;
     if pid == 0 && (set_parent_death_signal(libc::SIGKILL).is_err() || std::os::unix::process::parent_id() != parent) {
@@ -475,6 +559,11 @@ pub fn forked_child() -> bool {
 /// yet, a wake pipe of its own (the zygote's would wake both), SIGTERM
 /// once the zygote is gone (fork clears it), and its own instruction
 /// counter (the inherited one counts the zygote's thread).
+///
+/// # Errors
+/// Returns the first error setting the process name, wake pipe, handlers or
+/// parent death signal, or an error if ZYGOTE is gone. The saved signal mask is
+/// restored on every return.
 // HOST(acquisition): in a forked child: its own wake pipe and handlers, then its name and death signal
 #[cfg(unix)]
 pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
@@ -507,8 +596,9 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
 /// The calling thread's id.
 // HOST(pure): a process, user or system query
 #[cfg(unix)]
+#[must_use]
 pub fn thread_id() -> i32 {
-    crate::host_calls::counted("tid", || rustix::thread::gettid().as_raw_nonzero().get())
+    crate::host_calls::counted("tid", sys::thread_id)
 }
 
 /// The calling thread's id, Windows's unsigned number in as many bits.
@@ -520,8 +610,9 @@ pub fn thread_id() -> i32 {
 
 /// The processors thread TID may run on: how many, and a digest of which;
 /// None once it is gone.
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
-#[cfg(unix)]
+#[must_use]
 pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     use std::hash::{Hash, Hasher};
     let cpus = rustix::thread::sched_getaffinity(rustix::process::Pid::from_raw(tid)).ok()?;
@@ -538,13 +629,21 @@ pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
 /// names. Only a worker is asked, and there is none yet.
 // HOST(pure): asks nothing
 #[cfg(windows)]
+#[must_use]
 pub fn thread_affinity(_: i32) -> Option<(u32, u64)> {
     None
 }
 
-/// PID's proportional set size, in kilobytes (/proc/PID/smaps_rollup);
+/// None: macOS binds no thread to processors.
+#[cfg(target_os = "macos")]
+#[must_use]
+// HOST(pure): a process, user or system query
+pub fn thread_affinity(_tid: i32) -> Option<(u32, u64)> { None }
+
+/// PID's proportional set size, in kilobytes (`/proc/PID/smaps_rollup`);
 /// None once it is gone.
 // HOST(pure): a process, user or system query
+#[must_use]
 pub fn process_pss(pid: i32) -> Option<u64> {
     let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
     rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.split_whitespace().next()?.parse().ok())
@@ -555,23 +654,30 @@ pub fn process_pss(pid: i32) -> Option<u64> {
 // HOST(escape): waits for the gate's byte, then closes its read end, which a later write sees as
 // EPIPE (rule 1: escape first)
 #[cfg(unix)]
+#[must_use]
 pub fn await_gate(gate: OwnedFd) -> bool {
     let mut byte = [0u8];
-    loop {
+    let opened = loop {
         match rustix::io::read(&gate, &mut byte) {
-            Ok(1) => return true,
+            Ok(1) => break true,
             Err(rustix::io::Errno::INTR) if !terminate_pending() => {}
-            _ => return false,
+            _ => break false,
         }
-    }
+    };
+    drop(gate);
+    opened
 }
 
 /// Open GATE, the write end `await_gate` waits on: one byte, then closed.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates the write error,
+/// including a closed reader. Either way the write end closes.
 // HOST(escape): writes the gate's byte, waking the process that waits
 #[cfg(unix)]
 pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
     self::gate(|| "gate".into())?;
-    rustix::io::write(&gate, &[1u8]).map(drop).map_err(os)
+    rustix::io::write(gate, &[1u8]).map(drop).map_err(os)
 }
 
 // What a worker's process, its socket and its gate are on Windows: refused

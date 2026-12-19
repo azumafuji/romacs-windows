@@ -620,6 +620,22 @@ Return the matching note text."
       (should (seq-some (lambda (step) (string-match-p "\\`SEARCH s USING INTEGER PRIMARY KEY" step))
                         plan)))))
 
+(ert-deftest gnosis-weak-buffer-nodes-anchor-only-real-drawers ()
+  "A drawer belongs to its heading even when the visible region omits it."
+  (with-temp-buffer
+    (org-mode)
+    (insert gnosis-test-weak--note ":ID: lungs\n")
+    (let ((expected (mapcar (lambda (item)
+                              (goto-char (point-min))
+                              (search-forward (cdr item))
+                              (cons (car item) (line-beginning-position)))
+                            '(("heart" . "#+title:") ("valves" . "* Valves")
+                              ("lungs" . "* Lungs")))))
+      (narrow-to-region (point) (point-max))
+      (let ((pos (point)))
+        (should (equal expected (gnosis-weak--buffer-nodes)))
+        (should (= pos (point) (point-min)))))))
+
 (ert-deftest gnosis-weak-refresh-walks-the-buffer-once ()
   "A refresh finds the buffer's nodes once and places from that walk."
   (gnosis-test-weak--fixture

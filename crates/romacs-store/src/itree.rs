@@ -11,9 +11,10 @@
 //! Nodes live in a chunked arena and ids in a hash trie (`persist`), so a
 //! snapshot shares them. Positions are below 4 GiB, as the anchors'.
 
-use crate::anchors::AnchorId;
+use crate::anchors::{AnchorId, narrow};
 use crate::overlays::Overlay;
 use crate::persist::{PMap, PVec};
+use crate::tree::slot_priority;
 use crate::props::{DisplayKey, FaceKey, InvisibleKey};
 use std::ops::RangeInclusive;
 
@@ -33,20 +34,11 @@ struct Node {
     /// insert at a subtree's limit moves it only when this is there.
     rear: u32,
     lazy: u32,
+    prop_mask: u64,
+    subtree_prop_mask: u64,
     /// None for a free slot, whose `l` is the next free one.
     id: Option<AnchorId>,
     ov: Overlay,
-}
-
-fn prio(i: u32) -> u32 {
-    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7FEB_352D);
-    x ^ (x >> 15)
-}
-
-pub(crate) fn narrow(pos: usize) -> u32 {
-    u32::try_from(pos).unwrap_or(u32::MAX - 1)
 }
 
 fn wide(pos: u32) -> usize {
@@ -120,14 +112,19 @@ impl Itree {
         }
     }
 
-    /// T's limit and rear from its own and its children's (T pushed).
+    /// T's limit, rear and subtree property mask from its own and its children's (T pushed).
     fn fix(&mut self, t: u32) {
-        let Node { l, r, end, ov, .. } = *self.n(t);
-        let (mut limit, mut rear) = (end, if ov.rear_advance { end } else { NO_REAR });
+        let Node { l, r, end, ov, prop_mask, .. } = *self.n(t);
+        let (mut limit, mut rear, mut sub) = (
+            end,
+            if ov.rear_advance { end } else { NO_REAR },
+            prop_mask,
+        );
         for c in [l, r] {
             if c != NIL {
                 let n = self.n(c);
                 limit = limit.max(n.limit);
+                sub |= n.subtree_prop_mask;
                 if n.rear != NO_REAR {
                     rear = if rear == NO_REAR {
                         n.rear
@@ -137,9 +134,10 @@ impl Itree {
                 }
             }
         }
-        if (self.n(t).limit, self.n(t).rear) != (limit, rear) {
+        let cur = self.n(t);
+        if (cur.limit, cur.rear, cur.subtree_prop_mask) != (limit, rear, sub) {
             let n = self.n_mut(t);
-            (n.limit, n.rear) = (limit, rear);
+            (n.limit, n.rear, n.subtree_prop_mask) = (limit, rear, sub);
         }
     }
 
@@ -178,7 +176,7 @@ impl Itree {
         if b == NIL {
             return a;
         }
-        let top = if prio(a) > prio(b) {
+        let top = if slot_priority(a) > slot_priority(b) {
             self.push(a);
             let m = self.merge(self.n(a).r, b);
             self.n_mut(a).r = m;
@@ -285,6 +283,36 @@ impl Itree {
         self.flags_mut(id).map(|ov| ov.display = key).is_some()
     }
 
+    /// Union of every overlay's property mask in this tree, in O(1).
+    #[inline]
+    pub(crate) fn prop_mask(&self) -> u64 {
+        if self.root == NIL { 0 } else { self.n(self.root).subtree_prop_mask }
+    }
+
+    /// ID's 64-bit property mask; None when absent.
+    #[inline]
+    pub(crate) fn prop_mask_of(&self, id: AnchorId) -> Option<u64> {
+        Some(self.n(self.slot(id)?).prop_mask)
+    }
+
+    /// Sets ID's 64-bit property mask; false when it is not here.
+    pub(crate) fn set_prop_mask(&mut self, id: AnchorId, mask: u64) -> bool {
+        let Some(slot) = self.slot(id) else { return false; };
+        if self.n(slot).prop_mask == mask { return true; }
+        self.n_mut(slot).prop_mask = mask;
+        let mut x = slot;
+        while x != NIL {
+            let Node { l, r, p, prop_mask, subtree_prop_mask, .. } = *self.n(x);
+            let mut sub = prop_mask;
+            if l != NIL { sub |= self.n(l).subtree_prop_mask; }
+            if r != NIL { sub |= self.n(r).subtree_prop_mask; }
+            if sub == subtree_prop_mask { break; }
+            self.n_mut(x).subtree_prop_mask = sub;
+            x = p;
+        }
+        true
+    }
+
     /// ID's start and end.
     pub(crate) fn range(&self, id: AnchorId) -> Option<(usize, usize)> {
         let slot = self.slot(id)?;
@@ -297,13 +325,14 @@ impl Itree {
         Some((wide(b), wide(e)))
     }
 
-    /// Puts ID over BEGIN..END, as new or moved.
-    pub(crate) fn set(&mut self, id: AnchorId, begin: usize, end: usize, ov: Overlay) {
+    /// Puts ID over BEGIN..END, as new (with MASK) or moved (preserving mask).
+    pub(crate) fn set_with_mask(&mut self, id: AnchorId, begin: usize, end: usize, ov: Overlay, mask: u64) {
         let (begin, end) = (narrow(begin), narrow(end.max(begin)));
         if let Some(slot) = self.slot(id) {
             self.detach(slot);
             let n = self.n_mut(slot);
-            (n.begin, n.end, n.limit, n.rear, n.ov) = (begin, end, end, NO_REAR, ov);
+            (n.begin, n.end, n.limit, n.rear, n.subtree_prop_mask, n.ov) =
+                (begin, end, end, NO_REAR, n.prop_mask, ov);
             self.place(slot);
             return;
         }
@@ -316,6 +345,8 @@ impl Itree {
             limit: end,
             rear: NO_REAR,
             lazy: 0,
+            prop_mask: mask,
+            subtree_prop_mask: mask,
             id: Some(id),
             ov,
         };
@@ -330,6 +361,11 @@ impl Itree {
         };
         self.slots.insert(id, slot);
         self.place(slot);
+    }
+
+    /// Puts ID over BEGIN..END, as new (conservative mask) or moved (preserving mask).
+    pub(crate) fn set(&mut self, id: AnchorId, begin: usize, end: usize, ov: Overlay) {
+        self.set_with_mask(id, begin, end, ov, u64::MAX);
     }
 
     /// Drops ID; its record.
@@ -525,50 +561,90 @@ impl Itree {
     /// nodes on the paths to them, which `f` filters. A subtree ending
     /// before REACH is skipped, and so is a side whose starts lie outside
     /// BEGINS, so a query costs O(log o) for each overlay it finds.
-    pub(crate) fn walk<'a>(
-        &'a self,
-        reach: usize,
-        begins: RangeInclusive<usize>,
-        f: &mut impl FnMut(Hit<'a>),
-    ) {
-        self.walk_in(self.root, 0, (reach, &begins), f);
+    pub(crate) fn walk<'a>(&'a self, reach: usize, begins: RangeInclusive<usize>, f: &mut impl FnMut(Hit<'a>)) {
+        self.walk_in(self.root, 0, (reach, &begins), u64::MAX, f);
     }
 
-    fn walk_in<'a>(
-        &'a self,
-        t: u32,
-        off: u32,
-        (reach, begins): (usize, &RangeInclusive<usize>),
-        f: &mut impl FnMut(Hit<'a>),
-    ) {
-        if t == NIL {
-            return;
+    /// Masked [`walk`]: skips subtrees whose `subtree_prop_mask & mask == 0` (`u64::MAX` = unmasked).
+    pub(crate) fn walk_masked<'a>(&'a self, reach: usize, begins: RangeInclusive<usize>, mask: u64, f: &mut impl FnMut(Hit<'a>)) {
+        if self.root != NIL && (mask == u64::MAX || (self.n(self.root).subtree_prop_mask & mask) != 0) {
+            self.walk_in(self.root, 0, (reach, &begins), mask, f);
         }
-        visit();
+    }
+
+    fn walk_in<'a>(&'a self, t: u32, off: u32, (reach, begins): (usize, &RangeInclusive<usize>), mask: u64, f: &mut impl FnMut(Hit<'a>)) {
+        if t == NIL { return; }
         let n = self.n(t);
-        let (begin, limit) = (
-            wide(n.begin.wrapping_add(off)),
-            wide(n.limit.wrapping_add(off)),
-        );
-        if limit < reach {
-            return;
-        }
+        if mask != u64::MAX && (n.subtree_prop_mask & mask) == 0 { return; }
+        visit();
+        let (begin, limit) = (wide(n.begin.wrapping_add(off)), wide(n.limit.wrapping_add(off)));
+        if limit < reach { return; }
         let child = off.wrapping_add(n.lazy);
-        if begin >= *begins.start() {
-            self.walk_in(n.l, child, (reach, begins), f);
+        if begin >= *begins.start() { self.walk_in(n.l, child, (reach, begins), mask, f); }
+        if let Some(id) = n.id && (mask == u64::MAX || (n.prop_mask & mask) != 0) {
+            f(Hit { id, begin, end: wide(n.end.wrapping_add(off)), ov: &n.ov });
         }
-        if let Some(id) = n.id {
-            let end = wide(n.end.wrapping_add(off));
-            f(Hit {
-                id,
-                begin,
-                end,
-                ov: &n.ov,
-            });
+        if begin <= *begins.end() { self.walk_in(n.r, child, (reach, begins), mask, f); }
+    }
+
+    /// Is any begin below END paired with an end above START?
+    pub(crate) fn intersects(&self, start: usize, end: usize) -> bool {
+        let (mut t, mut off) = (self.root, 0u32);
+        while t != NIL {
+            let n = self.n(t);
+            visit();
+            let child = off.wrapping_add(n.lazy);
+            if wide(n.begin.wrapping_add(off)) >= end {
+                t = n.l;
+            } else {
+                // All left begins qualify, so their maximum end suffices.
+                if wide(n.end.wrapping_add(off)) > start
+                    || (n.l != NIL && wide(self.n(n.l).limit.wrapping_add(child)) > start)
+                { return true; }
+                t = n.r;
+            }
+            off = child;
         }
-        if begin <= *begins.end() {
-            self.walk_in(n.r, child, (reach, begins), f);
-        }
+        false
+    }
+
+    /// The smallest start strictly after POS matching MASK, in O(log o) (O(1) on root miss).
+    pub(crate) fn first_begin_after_masked(&self, pos: usize, mask: u64) -> Option<usize> {
+        if mask == u64::MAX { return self.first_begin_after(pos); }
+        if self.root == NIL || (self.n(self.root).subtree_prop_mask & mask) == 0 { return None; }
+        self.first_begin_after_in(self.root, 0, narrow(pos), mask).map(wide)
+    }
+
+    fn first_begin_after_in(&self, t: u32, off: u32, pos: u32, mask: u64) -> Option<u32> {
+        if t == NIL { return None; }
+        let n = self.n(t);
+        if (n.subtree_prop_mask & mask) == 0 { return None; }
+        visit();
+        let (begin, child) = (n.begin.wrapping_add(off), off.wrapping_add(n.lazy));
+        if begin <= pos { return self.first_begin_after_in(n.r, child, pos, mask); }
+        if let Some(found) = self.first_begin_after_in(n.l, child, pos, mask) { return Some(found); }
+        if (n.prop_mask & mask) != 0 { return Some(begin); }
+        self.first_begin_after_in(n.r, child, pos, mask)
+    }
+
+    /// The largest start strictly before POS matching MASK, in O(log o) (O(1) on root miss).
+    pub(crate) fn last_begin_before_masked(&self, pos: usize, mask: u64) -> Option<usize> {
+        if pos == 0 { return None; }
+        if mask == u64::MAX { return self.last_begin_before(pos); }
+        if self.root == NIL || (self.n(self.root).subtree_prop_mask & mask) == 0 { return None; }
+        self.last_begin_before_in(self.root, 0, narrow(pos), mask).map(wide)
+    }
+
+    fn last_begin_before_in(&self, t: u32, off: u32, pos: u32, mask: u64) -> Option<u32> {
+        if t == NIL { return None; }
+        let n = self.n(t);
+        if (n.subtree_prop_mask & mask) == 0 { return None; }
+        visit();
+        let (begin, child) = (n.begin.wrapping_add(off), off.wrapping_add(n.lazy));
+        if begin >= pos { return self.last_begin_before_in(n.l, child, pos, mask); }
+        if let Some(found) = self.last_begin_before_in(n.r, child, pos, mask) { return Some(found); }
+        if (n.prop_mask & mask) != 0 { return Some(begin); }
+        self.last_begin_before_in(n.l, child, pos, mask)
     }
 
     /// The smallest start strictly after POS, in O(log o).

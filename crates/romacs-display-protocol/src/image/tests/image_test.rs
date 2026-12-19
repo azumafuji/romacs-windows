@@ -1,7 +1,6 @@
 use crate::{
-    ImageCacheUsage, ImageColorContext, ImageId, ImageLoadAttempt, ImageLoadToken,
+    ImageColorContext,
     ImageNativeExtent, ImageRealization, ImageRgb, ImageRotation, ImageSequenceId, ImageSizeSpec,
-    ImageStateEvent,
 };
 
 #[test]
@@ -18,30 +17,9 @@ fn image_realization_resolves_each_geometry_space_without_crossing_units() {
 }
 
 #[test]
-fn decode_completion_carries_the_exact_load_attempt() {
-    let load = ImageLoadToken::new(
-        ImageId::new(17),
-        ImageLoadAttempt::new(3).expect("non-zero attempt"),
-    );
-
-    let event = ImageStateEvent::DecodeCompleted(load);
-
-    assert_eq!(event.image(), ImageId::new(17));
-    assert_eq!(event, ImageStateEvent::DecodeCompleted(load));
-}
-
-#[test]
 fn image_sequence_identity_excludes_the_retirement_sentinel() {
     assert!(ImageSequenceId::new(0).is_none());
     assert_eq!(ImageSequenceId::new(7).map(ImageSequenceId::get), Some(7));
-}
-
-#[test]
-fn image_cache_usage_keeps_texture_and_sequence_domains_distinct() {
-    let usage = ImageCacheUsage::new(4_096, 768);
-
-    assert_eq!(usage.texture_bytes(), 4_096);
-    assert_eq!(usage.total_bytes(), 4_864);
 }
 
 #[test]

@@ -1,7 +1,7 @@
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "file-system-info", gnu = "fileio.c:6659", effect = Global,
-fn file_system_info(cx, filename: Value) -> Step {
+fn file_system_info(cx, filename: Value) -> Next {
     super::fileio::expanding(cx, filename, filesystem_expanded, vec![])
 }}
 
@@ -12,10 +12,10 @@ fn filesystem_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next 
     if handler != Value::NIL {
         return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: filesystem_handler_returned, saved: vec![] });
     }
-    let bytes = match cx.file_system_bytes(&path) {
+    let bytes = match Leaf::file_system_bytes(&path) {
         Ok(bytes) => bytes,
         Err(error) if matches!(crate::host::c_number(&error), Some(libc::ENOENT | libc::ENOTDIR | libc::ENOSYS)) => return Ok(Step::Done(Value::NIL)),
-        Err(error) => return Err(super::fileio::file_errno(cx, "Getting attributes", expanded, &error)),
+        Err(error) => return Err(super::file_error::file_errno(cx, "Getting attributes", expanded, &error)),
     };
     let mut result = Value::NIL;
     for n in bytes.into_iter().rev() {

@@ -6,19 +6,23 @@
 //! line/column caches of tracking buffers. Byte positions are GNU's
 //! 1-based ones; `TextBody` offsets are 0-based.
 pub(crate) mod ahead;
+mod input;
 pub(crate) mod native;
+pub(crate) mod owner;
 pub(crate) mod query_memo;
 pub(crate) mod view;
 mod query;
+#[cfg(test)]
+mod linecol_tests;
 
 use crate::text::{FrozenText, TextBody};
-use std::sync::OnceLock;
 use crate::Value;
-use native::{TSInputEdit, TSPoint, Tree};
+pub(crate) use input::{Chunks, Reader, byte_position, relative, visible_bytes, zero_based};
+use native::{InputEdit, Point, Tree};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 
 /// A grammar linked into the executable (ledger/divergences VM2-TREESIT-BUNDLED):
 /// GNU's language symbol name, its `tree_sitter_LANG` function, and the
@@ -72,6 +76,9 @@ pub(crate) struct Core {
     pub waiting_slot: bool,
 }
 
+/// A worker's tree after replay, its resulting region and whether it saw edits.
+type Finished = (Tree, (i64, i64), bool);
+
 /// One text change, GNU's `treesit_record_change` arguments: 1-based bytes
 /// and, in a tracking buffer, the linecols of its three positions.
 #[derive(Clone, Copy)]
@@ -120,7 +127,7 @@ impl romacs_snapshot::Schema for Registry {
 /// The most first parses running at once, whatever a session visits.
 const EARLY_LIMIT: usize = 4;
 static EARLY_RUNNING: AtomicUsize = AtomicUsize::new(0);
-/// Whether a first parse ended since `take_early_landed'.
+/// Whether a first parse ended since `take_early_landed`.
 static EARLY_LANDED: AtomicBool = AtomicBool::new(false);
 /// Whether a first parse ended since the last call.
 pub(crate) fn take_early_landed() -> bool {
@@ -135,7 +142,7 @@ pub(crate) struct EarlySlot;
 impl EarlySlot {
     /// A slot, unless too many are running.
     pub(crate) fn take() -> Option<Self> {
-        EARLY_RUNNING.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < EARLY_LIMIT).then_some(n + 1)).ok().map(|_| EarlySlot)
+        EARLY_RUNNING.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < EARLY_LIMIT).then_some(n + 1)).ok().map(|_| EarlySlot)
     }
 }
 /// Whether no thread holds a frozen text, which shares its rope's reference
@@ -154,33 +161,31 @@ impl Drop for EarlySlot {
 const EARLY_CHANGES_LIMIT: usize = 1024;
 
 /// A first parse on a thread of its own, overlapping what a visit does
-/// before a parser asks for the tree (`set-auto-mode', the mode's body),
+/// before a parser asks for the tree (`set-auto-mode`, the mode's body),
 /// and whatever a person types while it runs: it reads a frozen copy of the
 /// text, and the changes made since are kept to edit its tree with. Dropped,
 /// the thread ends alone.
 pub(crate) struct Early {
     pub language: native::Language,
     pub visible: (i64, i64),
-    /// The text's changes since the copy; None past EARLY_CHANGES_LIMIT.
+    /// The text's changes since the copy; None past `EARLY_CHANGES_LIMIT`.
     // CELL(Plain)
     changes: RefCell<Option<Vec<Change>>>,
-    result: mpsc::Receiver<Option<native::Loose>>,
-    /// What the thread sent, once `ready' saw it.
-    landed: Option<Option<native::Loose>>,
+    result: ahead::Receipt<native::Loose>,
 }
 impl Early {
     /// The parse of TEXT's VISIBLE region (1-based bytes) in SLOT, calling
     /// WAKE when it ends.
     pub(crate) fn start(slot: EarlySlot, language: native::Language, text: FrozenText, visible: (i64, i64),
                         wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) -> Option<Self> {
-        let (sender, result) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel();
         let grammar = language.clone();
         // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         std::thread::Builder::new().name("treesit-parse".into()).spawn(move || {
             let text = text;
             let mut parser = native::Parser::new();
             parser.set_language(&grammar);
-            let tree = parser.parse(None, &Reader::new(Some(&text), ((visible.0 - 1) as usize, (visible.1 - 1) as usize)));
+            let tree = parser.parse(None, &Reader::new(Some(&text), visible));
             // The slot outlives the text, and is free before the wake, so
             // the frame it wakes finds it for a parse waiting on one.
             drop(text);
@@ -189,7 +194,7 @@ impl Early {
             note_early_landed();
             if let Some(wake) = wake { wake(); }
         }).ok()?;
-        Some(Self { language, visible, changes: RefCell::new(Some(Vec::new())), result, landed: None })
+        Some(Self { language, visible, changes: RefCell::new(Some(Vec::new())), result: ahead::Receipt::Waiting { receiver } })
     }
     /// Whether the thread has sent its result.
     pub(crate) fn ready(&mut self) -> bool {
@@ -199,17 +204,11 @@ impl Early {
     /// Whether the thread has sent its result (or ended without one),
     /// waiting at most SLICE for it.
     pub(crate) fn wait(&mut self, slice: std::time::Duration) -> bool {
-        if self.landed.is_none() {
-            self.landed = match self.result.recv_timeout(slice) {
-                Ok(landed) => Some(landed),
-                Err(mpsc::RecvTimeoutError::Disconnected) => Some(None),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-            };
-        }
-        self.landed.is_some()
+        // HOST(pure): receives only from the in-process parser thread (rule 5)
+        self.result.wait(slice)
     }
     /// Whether a parser of LANGUAGE that sees LENGTH bytes whole can use
-    /// this parse's tree (`ts_early_tree'), and the thread is still on it.
+    /// this parse's tree (`ts_early_tree`), and the thread is still on it.
     pub(crate) fn pending_for(&mut self, language: Option<&native::Language>, sees_all: bool) -> bool {
         sees_all && language == Some(&self.language) && self.pending()
     }
@@ -226,18 +225,16 @@ impl Early {
             }
         }
     }
-    /// The tree, waiting for the thread, as `Core::record' left it after the
+    /// The tree, waiting for the thread, as `Core::record` left it after the
     /// text's changes since the copy, with the region those left and whether
     /// there were any.
-    pub(crate) fn finish(mut self, text: &TextBody) -> Option<(Tree, (i64, i64), bool)> {
-        let changes = self.changes.take()?;
-        let tree = self.landed.take().or_else(|| self.result.recv().ok()).flatten()?.tree();
-        let mut core = Core::new(self.visible, None);
-        core.tree = Some(tree);
-        for change in &changes {
-            core.record(Change { linecols: None, ..*change }, text);
-        }
-        core.tree.take().map(|tree| (tree, core.visible, !changes.is_empty()))
+    pub(crate) fn finish(self, text: &TextBody) -> Option<Finished> {
+        let changes = self.changes.into_inner()?;
+        let tree = match self.result {
+            ahead::Receipt::Ready(tree) => tree,
+            ahead::Receipt::Waiting { receiver } => receiver.recv().ok()?,
+        }?;
+        Core::replay(self.visible, tree.tree(), &changes, text)
     }
 }
 
@@ -251,14 +248,14 @@ impl Registry {
         }
     }
     /// Whether a parse is due: a parser still to reparse, its reparse not
-    /// landed (`Vm::defer_parse').
+    /// landed (`Vm::defer_parse`).
     pub(crate) fn reparse_due(&self, shared: bool) -> bool {
         self.parsers.iter().any(|(_, core)| {
             let mut core = core.borrow_mut();
             core.need_reparse && core.can_parse_ahead(shared) && !core.ahead.as_mut().is_some_and(ahead::Ahead::current)
         })
     }
-    /// treesit_record_change_1 for every parser of TEXT, edited already.
+    /// `treesit_record_change_1` for every parser of TEXT, edited already.
     pub(crate) fn record(&self, change: Change, text: &TextBody) {
         for (_, core) in &self.parsers {
             core.borrow_mut().record(change, text);
@@ -269,14 +266,14 @@ impl Registry {
     }
 }
 
-fn edit(start: i64, old_end: i64, new_end: i64, points: [TSPoint; 3]) -> TSInputEdit {
-    TSInputEdit {
-        start_byte: start as u32,
-        old_end_byte: old_end as u32,
-        new_end_byte: new_end as u32,
-        start_point: points[0],
-        old_end_point: points[1],
-        new_end_point: points[2],
+fn edit(start: i64, old_end: i64, new_end: i64, points: [Point; 3]) -> InputEdit {
+    InputEdit {
+        start_byte: relative(start) as usize,
+        old_end_byte: relative(old_end) as usize,
+        new_end_byte: relative(new_end) as usize,
+        start_position: points[0],
+        old_end_position: points[1],
+        new_end_position: points[2],
     }
 }
 
@@ -288,7 +285,16 @@ impl Core {
     pub(crate) fn new(visible: (i64, i64), linecols: Option<(Linecol, Linecol)>) -> Self {
         Self { tree: None, need_reparse: true, visible, linecols, ahead: None, waiting_slot: false }
     }
-    /// treesit_record_change_1 for this parser: the change clipped to the
+    /// Catch up a worker's tree with the edits since it took its snapshot.
+    fn replay(visible: (i64, i64), tree: Tree, changes: &[Change], text: &TextBody) -> Option<Finished> {
+        let mut core = Self::new(visible, None);
+        core.tree = Some(tree);
+        for change in changes {
+            core.record(Change { linecols: None, ..*change }, text);
+        }
+        core.tree.map(|tree| (tree, core.visible, !changes.is_empty()))
+    }
+    /// `treesit_record_change_1` for this parser: the change clipped to the
     /// visible region, the region moved, and the tree edited.
     fn record(&mut self, c: Change, text: &TextBody) {
         if self.ahead.as_mut().is_some_and(|ahead| !ahead.record(c)) {
@@ -318,7 +324,7 @@ impl Core {
         tree.edit(&edit(start_offset, old_end_offset, new_end_offset, points));
         self.need_reparse = true;
     }
-    /// treesit_sync_visible_region: the tree's view moved to the buffer's
+    /// `treesit_sync_visible_region`: the tree's view moved to the buffer's
     /// accessible region BEGV..ZV (1-based bytes), the parse forced when it
     /// moved. LINECOLS are the buffer's for BEGV and ZV, when tracking.
     pub(crate) fn sync_visible(&mut self, begv: i64, zv: i64, linecols: Option<(Linecol, Linecol)>) {
@@ -333,29 +339,29 @@ impl Core {
         }
         let track = linecols.zip(self.linecols);
         let (mut beg_lc, mut end_lc) = self.linecols.unwrap_or((EMPTY_LINECOL, EMPTY_LINECOL));
-        let (begv_lc, zv_lc) = linecols.unwrap_or((EMPTY_LINECOL, EMPTY_LINECOL));
+        let (new_start, new_limit) = linecols.unwrap_or((EMPTY_LINECOL, EMPTY_LINECOL));
         let point = |from: Linecol, to: Linecol| if track.is_some() { ts_point(from, to) } else { native::POINT_1_0 };
         let one = native::POINT_1_0;
         if beg > begv {
-            tree.edit(&edit(0, 0, beg - begv, [one, one, point(begv_lc, beg_lc)]));
+            tree.edit(&edit(0, 0, beg - begv, [one, one, point(new_start, beg_lc)]));
             beg = begv;
-            beg_lc = begv_lc;
+            beg_lc = new_start;
         }
         if end < zv {
             let start = point(beg_lc, end_lc);
-            tree.edit(&edit(end - beg, end - beg, zv - beg, [start, start, point(beg_lc, zv_lc)]));
+            tree.edit(&edit(end - beg, end - beg, zv - beg, [start, start, point(beg_lc, new_limit)]));
             end = zv;
-            end_lc = zv_lc;
+            end_lc = new_limit;
         } else if end > zv {
-            let start = point(beg_lc, zv_lc);
+            let start = point(beg_lc, new_limit);
             tree.edit(&edit(zv - beg, end - beg, zv - beg, [start, point(beg_lc, end_lc), start]));
             end = zv;
-            end_lc = zv_lc;
+            end_lc = new_limit;
         }
         if beg < begv {
-            tree.edit(&edit(0, begv - beg, 0, [one, point(beg_lc, begv_lc), one]));
+            tree.edit(&edit(0, begv - beg, 0, [one, point(beg_lc, new_start), one]));
             beg = begv;
-            beg_lc = begv_lc;
+            beg_lc = new_start;
         }
         self.visible = (beg, end);
         if self.linecols.is_some() {
@@ -364,17 +370,17 @@ impl Core {
     }
 }
 
-/// treesit_make_ts_point: POS relative to VISIBLE_BEG.
-fn ts_point(visible_beg: Linecol, pos: Linecol) -> TSPoint {
+/// `treesit_make_ts_point`: POS relative to `VISIBLE_BEG`.
+fn ts_point(visible_beg: Linecol, pos: Linecol) -> Point {
     if visible_beg.line == pos.line {
-        TSPoint { row: 0, column: (pos.col - visible_beg.col) as u32 }
+        Point { row: 0, column: relative(pos.col - visible_beg.col) as usize }
     } else {
-        TSPoint { row: (pos.line - visible_beg.line) as u32, column: pos.col as u32 }
+        Point { row: relative(pos.line - visible_beg.line) as usize, column: relative(pos.col) as usize }
     }
 }
 
-/// compute_new_linecol_by_change: the linecol of TARGET in TEXT after a
-/// change (START, OLD_END, NEW_END), from POS's before it.
+/// `compute_new_linecol_by_change`: the linecol of TARGET in TEXT after a
+/// change (START, `OLD_END`, `NEW_END`), from POS's before it.
 pub(crate) fn linecol_by_change(text: &TextBody, pos: Linecol, (start, old_end, new_end): (Linecol, Linecol, Linecol), target: i64) -> Linecol {
     let moved = if start.bytepos >= pos.bytepos {
         pos
@@ -386,100 +392,44 @@ pub(crate) fn linecol_by_change(text: &TextBody, pos: Linecol, (start, old_end, 
     } else {
         linecol_of_pos(text, target, new_end)
     };
-    if moved.bytepos != target { linecol_of_pos(text, target, moved) } else { moved }
+    if moved.bytepos == target { moved } else { linecol_of_pos(text, target, moved) }
 }
 
-/// treesit_count_lines: from START toward LIMIT (1-based bytes, whole
-/// text), at most one newline in COUNT's direction; the newlines counted
-/// and where it stopped: after the newline going forward, on it going
-/// backward, else at LIMIT.
-fn count_lines(text: &TextBody, start: i64, limit: i64, forward: bool) -> (i64, i64) {
-    let (from, to) = ((start - 1) as usize, (limit - 1) as usize);
-    let found = if forward { text.newline_after(from, to).map(|n| n as i64 + 2) } else { text.newline_before(from, to).map(|n| n as i64 + 1) };
-    found.map_or((0, limit), |at| (1, at))
-}
-
-/// treesit_linecol_of_pos: the linecol of TARGET (1-based byte), scanned
+/// `treesit_linecol_of_pos`: the linecol of TARGET (1-based byte), computed
 /// from CACHE, which must be valid.
 pub(crate) fn linecol_of_pos(text: &TextBody, target: i64, cache: Linecol) -> Linecol {
     if target == cache.bytepos {
         return cache;
     }
-    let (mut at, mut previous, mut delta) = (cache.bytepos, 0, 0);
+    if cache.bytepos <= 0 {
+        return Linecol {
+            line: cache.line,
+            col: cache.col + (target - cache.bytepos),
+            bytepos: target,
+        };
+    }
+    let store = text.store_text();
+    let (from, to) = input::offsets((cache.bytepos, target));
+    let (from_line, to_line) = (store.line_of_byte(from), store.line_of_byte(to));
     if cache.bytepos < target {
-        while at < target {
-            let (counted, stop) = count_lines(text, at, target, true);
-            at = stop;
-            if counted > 0 {
-                previous = at;
-            }
-            delta += counted;
-        }
-        let col = if delta > 0 { target - previous } else { target - cache.bytepos + cache.col };
-        return Linecol { line: cache.line + delta, col, bytepos: target };
-    }
-    while at > target {
-        let (counted, stop) = count_lines(text, at, target, false);
-        at = stop;
-        delta -= counted;
-    }
-    let col = if delta == 0 {
-        cache.col - (cache.bytepos - target)
+        let delta = crate::coordinates::text_count(to_line - from_line);
+        let col = if delta > 0 {
+            target - (crate::coordinates::text_count(store.byte_of_line(to_line)) + 1)
+        } else {
+            target - cache.bytepos + cache.col
+        };
+        Linecol { line: cache.line + delta, col, bytepos: target }
     } else {
-        // GNU's expression, precedence included: `target_bytepos -
-        // (byte_pos_2 + counted == 1 ? 1 : 0)`.
-        let (counted, stop) = count_lines(text, at, 1, false);
-        target - i64::from(stop + counted == 1)
-    };
-    Linecol { line: cache.line + delta, col, bytepos: target }
-}
-
-/// A text a parse can read.
-pub(crate) trait Chunks {
-    /// Underlying store text.
-    fn store_text(&self) -> &romacs_store::Text;
-}
-
-/// The text a parse reads: TEXT's bytes in the visible region, chunk by
-/// chunk, raw bytes as GNU's internal bytes (§2.3).
-pub(crate) struct Reader<'a, T> {
-    /// None for a killed buffer, which reads as empty.
-    pub text: Option<&'a T>,
-    /// 0-based bytes.
-    pub visible: (usize, usize),
-}
-impl<'a, T> Reader<'a, T> {
-    pub(crate) fn new(text: Option<&'a T>, visible: (usize, usize)) -> Self {
-        Self { text, visible }
-    }
-}
-impl<T: Chunks> native::Source for Reader<'_, T> {
-    fn read(&self, offset: usize) -> native::Chunk<'_> {
-        let at = self.visible.0 + offset;
-        let Some(text) = self.text.filter(|_| at < self.visible.1) else {
-            return native::Chunk::Text(&[]);
+        let delta = -crate::coordinates::text_count(from_line - to_line);
+        let col = if delta == 0 {
+            cache.col - (cache.bytepos - target)
+        } else {
+            // GNU's expression, precedence included: `target_bytepos -
+            // (byte_pos_2 + counted == 1 ? 1 : 0)`. `stop + counted == 1`
+            // holds iff no newline precedes TARGET.
+            target - i64::from(to_line == 0)
         };
-        let store = text.store_text();
-        let limit = self.visible.1.min(store.len_bytes());
-        let Some((slice, _)) = store.chunks(at..limit).ok().and_then(|mut it| it.next()) else {
-            return native::Chunk::Text(&[]);
-        };
-        match slice {
-            romacs_store::Slice::Utf8(s) => native::Chunk::Text(s.as_bytes()),
-            romacs_store::Slice::Verbatim(b) => native::Chunk::Text(b),
-            romacs_store::Slice::Raw(b) => {
-                let ascii = b.iter().take_while(|&&c| c < 0x80).count();
-                if ascii > 0 {
-                    native::Chunk::Text(&b[..ascii])
-                } else {
-                    let byte = b[0];
-                    native::Chunk::Raw {
-                        bytes: [0xc0 | ((byte >> 6) & 1), 0x80 | (byte & 0x3f), 0, 0],
-                        len: 2,
-                    }
-                }
-            }
-        }
+        Linecol { line: cache.line + delta, col, bytepos: target }
     }
 }
 
@@ -488,7 +438,7 @@ impl<T: Chunks> native::Source for Reader<'_, T> {
 #[derive(Clone)]
 pub(crate) enum Object {
     Parser(Parser),
-    Node(Node),
+    Node(LispNode),
     Query(Query),
     /// A primitive's state across its Lisp calls (`prim/leaf/treesit.rs`).
     Task(Task),
@@ -540,7 +490,7 @@ impl Parser {
 /// parser's timestamp was TIMESTAMP.
 #[derive(Clone)]
 // GC_PUBLIC: tree-sitter accessors
-pub(crate) struct Node {
+pub(crate) struct LispNode {
     pub parser: Value,
     pub node: native::Node,
     /// The frozen tree NODE points into, which keeps it alive.
@@ -802,7 +752,7 @@ pub(crate) fn describe(vm: &crate::Vm, object: &Object) -> String {
             };
             let beg = p.core.borrow().visible.0;
             let pos = |offset: u32| {
-                let byte = ((beg - 1 + i64::from(offset)).max(0) as usize).min(text.len_bytes());
+                let byte = zero_based(beg + i64::from(offset)).min(text.len_bytes());
                 text.char_of_byte(crate::coordinates::ByteOffset(byte)).map_or(1, |c| c.0 + 1)
             };
             let kind = String::from_utf8_lossy(n.node.kind().unwrap_or(b"")).into_owned();

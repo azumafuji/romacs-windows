@@ -23,7 +23,9 @@ font such as Iosevka paints its own two columns wide."
   (setq truncate-string-ellipsis "…"))
 
 (require 'romacs-init-load)
+(require 'romacs-editing-style)
 (declare-function romacs--reevaluate-delayed-setting "romacs-loadup-bootstrap" (symbol))
+(declare-function romacs--messages-buffer-start "romacs-loadup-bootstrap" ())
 
 (defun romacs-gui-startup ()
   "Take the per-process startup steps of an interactive session on this display.
@@ -40,15 +42,7 @@ follows; `romacs-gui-loadup-after-init' ends initialization."
         (romacs-gui--startup-ellipsis)
         ;; frame.el frame-initialize: a window session has no terminal frame.
         (setq terminal-frame nil)
-        ;; emacs.c main (emacs.c:2213) logs an empty message, so every session
-        ;; starts with *Messages*, which `kill-buffer' and `other-buffer' may
-        ;; fall back on; normal-top-level (startup.el:736) puts it in
-        ;; `messages-buffer-mode' with *scratch*'s directory.  Romacs's log
-        ;; (lisp/vm/message.el) otherwise creates it at the first message.
-        (let ((dir default-directory))
-          (with-current-buffer (get-buffer-create messages-buffer-name)
-            (messages-buffer-mode)
-            (setq default-directory (or dir (expand-file-name "~/")))))
+        (romacs--messages-buffer-start)
         ;; startup.el normal-top-level (startup.el:584): the command line is
         ;; processed once, so a later return to top level only says so.
         (setq command-line-processed t)
@@ -160,9 +154,11 @@ said, and the step that reported goes on."
   (romacs-startup-progress 'init (concat "Loading your init: " (file-name-base file))))
 
 (defun romacs-gui-loadup-before-init ()
-  "The GUI calls this just before the user's init: each library it loads
-is a step of the launch screen's progress, until
+  "The GUI calls this just before the user's init: load any persisted
+editing style default (unless `-Q') so the user's init takes precedence,
+then report each library the init loads on the launch screen until
 `romacs-gui-loadup-after-init'."
+  (romacs-editing-style-load-default)
   (add-hook 'after-load-functions #'romacs-gui-loadup--init-loaded))
 
 ;; The user's init is loaded, and an error that stops it said, by
@@ -177,6 +173,12 @@ start of `command-line-1' (startup.el:2736).  The GUI visits the file
 arguments next with `romacs-gui-visit-file-noselect', then calls
 `romacs-gui-loadup-command-line-1'."
   (remove-hook 'after-load-functions #'romacs-gui-loadup--init-loaded)
+  (unless (eq romacs-editing-style 'emacs)
+    (condition-case err
+        (romacs-set-editing-style romacs-editing-style)
+      (error
+       (setq romacs-editing-style 'emacs)
+       (display-warning 'initialization (error-message-string err)))))
   (romacs--after-init)
   (display-startup-echo-area-message))
 

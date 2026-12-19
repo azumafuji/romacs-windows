@@ -346,6 +346,71 @@ are left out of the listing by their leading space."
       (should-not romacs-mcp--deferred)
       (should-not sent))))
 
+(ert-deftest romacs-mcp-responsive-withdraw-before-the-clock-sweeps ()
+  "A withdrawn request releases its id and cleanup before the next tick."
+  (let ((romacs-mcp--generation 7) (romacs-mcp--peers '(a))
+        (romacs-mcp--active nil) (romacs-mcp--queue nil) (romacs-mcp--deferred nil)
+        (romacs-mcp--deferred-timer 'clock) (romacs-mcp--deferred-alarm nil)
+        (romacs-mcp--deferred-index (make-hash-table :test #'equal))
+        (romacs-mcp--queued (make-hash-table :test #'equal))
+        (admitted (lambda ()
+                    (let ((request (romacs-mcp-test--request 'a 1)))
+                      (romacs-mcp--unqueue request)
+                      request)))
+        (cleaned 0) calls)
+    (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+              ((symbol-function 'cancel-timer) #'ignore)
+              ((symbol-function 'romacs-mcp--send) #'ignore))
+      (romacs-mcp--defer-request (funcall admitted) 1
+                                 (lambda () (push 'old calls)) nil nil (lambda () (cl-incf cleaned)))
+      (romacs-mcp--withdraw 'a 2 1)
+      (should (= cleaned 1))
+      (should-not (romacs-mcp-in-flight-p))
+      (should-not (gethash '(a . 1) romacs-mcp--deferred-index))
+      (romacs-mcp--defer-request (funcall admitted) 1
+                                 (lambda () (push 'new calls) '("done")) nil nil)
+      (should (romacs-mcp-in-flight-p))
+      (romacs-mcp--poll-clocked)
+      (should (equal calls '(new)))
+      (should (= cleaned 1))
+      (should-not romacs-mcp--deferred)
+      (should-not romacs-mcp--deferred-timer))))
+
+(ert-deftest romacs-mcp-responsive-wake-while-poll-parked ()
+  "Only the owner may finish a poll.  Other requests stay runnable."
+  (dolist (mode '(done retry cancel))
+    (let* ((romacs-mcp--generation 7) (romacs-mcp--peers '(a))
+           (romacs-mcp--deferred nil) (romacs-mcp--deferred-timer nil)
+           (romacs-mcp--deferred-alarm nil) (romacs-mcp--deferred-woken nil)
+           (romacs-mcp--deferred-index (make-hash-table :test #'equal))
+           (calls 0) (cleaned 0) sent during)
+      (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
+                ((symbol-function 'run-at-time) (lambda (time &rest _) (list 'timer time)))
+                ((symbol-function 'cancel-timer) #'ignore)
+                ((symbol-function 'romacs-mcp--send)
+                 (lambda (_ response) (push (gethash "id" response) sent))))
+        (romacs-mcp--defer-request (romacs-mcp-test--request 'a 2) 2
+                                   (lambda () '("other")) nil 0)
+        (romacs-mcp--defer-request
+         (romacs-mcp-test--request 'a 1) 1
+         (lambda ()
+           (if (/= (cl-incf calls) 1) '("again")
+             ;; The waiting turn's dynamic bindings are absent in the next.
+             (let ((romacs-mcp--polling nil))
+               (when (eq mode 'cancel) (romacs-mcp--cancel 'a 1))
+               (romacs-mcp--poll-woken)
+               (romacs-mcp--poll-woken)
+               (setq during (list calls sent romacs-mcp--deferred-alarm)))
+             (unless (eq mode 'retry) '("first"))))
+         nil 0 (lambda () (cl-incf cleaned)))
+        (romacs-mcp--poll-woken)
+        (should (equal during '(1 (2) nil)))
+        (should (= calls (if (eq mode 'retry) 2 1)))
+        (should (equal sent (if (eq mode 'cancel) '(2) '(1 2))))
+        (should (= cleaned 1))
+        (should-not romacs-mcp--deferred)
+        (should (= 0 (hash-table-count romacs-mcp--deferred-index)))))))
+
 ;; His session idled at ~11 redisplay cycles a second: two agent waits
 ;; kept a 0.05 s poll running for minutes.
 (ert-deftest romacs-mcp-responsive-woken-deferred-needs-no-clock ()

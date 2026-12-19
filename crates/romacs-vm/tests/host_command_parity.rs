@@ -1,9 +1,10 @@
 //! The host's command and its wait in Rust (prims/keyboard.rs `host_command`,
-//! command_loop/idle.rs `event`) against the Lisp they replaced, kept here as
+//! `command_loop/idle.rs` `event`) against the Lisp they replaced, kept here as
 //! a fixture: the same session runs each case through both and sees the same
 //! value, reports, hook calls, debugger frames and recorded signaling
 //! function. The host's wait is held to what its Lisp did.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -49,7 +50,7 @@ const SETUP: &str = r#"(progn
         (lambda (data context signal) (push (list 'report data context signal) hp-log))))"#;
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 /// KEY run by HOST (`romacs--run-host-command` or the fixture): its value,
@@ -118,7 +119,7 @@ fn the_debugger_sees_the_same_frames() {
 }
 
 /// A `command-error-function` that throws to `top-level` from the report
-/// (command_turn.rs's case): the command and its error are still returned.
+/// (`command_turn.rs`'s case): the command and its error are still returned.
 #[test]
 fn a_report_that_throws_to_top_level_matches() {
     let report = "(setq command-error-function (lambda (data _context _signal) (push (list 'report (car data)) hp-log) (top-level)))";

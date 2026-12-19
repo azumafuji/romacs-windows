@@ -4,10 +4,11 @@
 //! Every expected string below is GNU's own printed answer, recorded live from
 //! `/usr/bin/emacs` (GNU 32.0.50, revision b28750b822dc) in both the
 //! interpreted and byte-compiled regimes, which agreed on every row. Rows
-//! whose GNU answer cannot be printed by VM2 (string text properties,
+//! whose GNU answer cannot be printed by Romacs (string text properties,
 //! `#<subr>`) are asserted through `text-properties-at`/`car` instead of the
 //! printer.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 /// SOURCE evaluated in a fresh VM collecting at every safepoint, printed as
 /// `(ok VALUE)` / `(sig CONDITION)`.
@@ -15,8 +16,7 @@ fn gnu(source: &str) -> String {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
     let wrapped = format!("(prin1-to-string (condition-case e (list 'ok {source}) (error (list 'sig e))))");
-    let printed = vm.eval_source(&wrapped).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
-    serde_json::from_str::<String>(&printed).unwrap_or(printed)
+    eval_printed(&mut vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn check(rows: &[(&str, &str)]) {
@@ -47,7 +47,7 @@ fn make_vector_matches_gnu_values() {
 }
 
 /// alloc.c:3536 `make_vector` -> `allocate_vectorlike` -> `memory_full`,
-/// which signals `memory-signal-data`. VM2 has no such variable and signals
+/// which signals `memory-signal-data`. Romacs has no such variable and signals
 /// alloc.c:7508's initializer text; GNU's startup.el:1738 rewrites it to the
 /// user's key binding (ledger/divergences VM2-FR5-2).
 #[test]
@@ -152,7 +152,7 @@ fn retention(make: &str, read: &str, expected: &str, objects: usize, bytes: usiz
     let before = vm.heap_stats().collections;
     vm.collect_garbage();
     assert!(vm.heap_stats().collections > before, "{make}: no collection ran");
-    let shown = vm.eval_source(&format!("(condition-case e {read} (error (list 'sig e)))")).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
+    let shown = eval_display(&mut vm, &format!("(condition-case e {read} (error (list 'sig e)))")).unwrap_or_else(|e| format!("VM-ERROR {e}"));
     assert_eq!(shown, expected, "{make}: contents after a moving collection");
     vm.collect_garbage();
     let held = vm.heap_stats();
@@ -194,14 +194,13 @@ fn propertize_result_retains_property_values_across_collection() {
               "(4000 113 \"ab\")", 2, 4000);
 }
 
-/// VM2-FR5-3: a key is its symbol, so an object that is no symbol is
-/// refused loudly. These are VM2's answers, deliberately not GNU's (GNU
-/// accepts any key). An uninterned symbol is its own key, as in GNU.
+/// Romacs requires symbol keys (VM2-FR5-3). GNU accepts any key.
+/// Both treat an uninterned symbol as its own key.
 #[test]
 fn propertize_keys_that_are_no_symbols_are_refused() {
     check(&[
-        ("(propertize \"a\" 7 1)", "(sig (error \"VM2 string properties need a symbol key\" 7))"),
-        ("(propertize \"a\" \"str\" 1)", "(sig (error \"VM2 string properties need a symbol key\" \"str\"))"),
+        ("(propertize \"a\" 7 1)", "(sig (error \"Romacs VM string properties need a symbol key\" 7))"),
+        ("(propertize \"a\" \"str\" 1)", "(sig (error \"Romacs VM string properties need a symbol key\" \"str\"))"),
         // `car` is interned in every VM, so a merge would be observable here.
         ("(let* ((u (make-symbol \"car\")) (s (propertize \"a\" u 1 'car 2))) (list (get-text-property 0 u s) (get-text-property 0 'car s)))", "(ok (1 2))"),
         ("(text-properties-at 0 (propertize \"a\" nil 1 :kw 2))", "(ok (nil 1 :kw 2))"),

@@ -1,7 +1,7 @@
 //! The syntax scanner over real files in their real modes, against pinned
-//! GNU: chained and whole `parse-partial-sexp' states, comment and string
-//! stops, and `scan-lists', `scan-sexps' and `forward-comment' both ways
-//! from positions STRIDE apart (ROMACS_SYNTAX_CORPUS_STRIDE, default 89; 1
+//! GNU: chained and whole `parse-partial-sexp` states, comment and string
+//! stops, and `scan-lists`, `scan-sexps` and `forward-comment` both ways
+//! from positions STRIDE apart (`ROMACS_SYNTAX_CORPUS_STRIDE`, default 89; 1
 //! is every position). Both sessions read the same files from this tree,
 //! each in a private HOME, and the test compares their output line by line.
 #[path = "support/installed.rs"]
@@ -47,11 +47,11 @@ const PROBE: &str = r#";;; -*- lexical-binding: t -*-
     (sc-probe (car spec) (cadr spec) stride)))
 "#;
 
-/// Elisp with strings, character literals and `syntax-propertize' at work;
+/// Elisp with strings, character literals and `syntax-propertize` at work;
 /// C with both comment styles and the preprocessor.
 const FILES: [(&str, &str); 3] = [
-    ("lisp/subr.el", "emacs-lisp-mode"),
-    ("lisp/emacs-lisp/rx.el", "emacs-lisp-mode"),
+    ("lisp/elisp/subr.el", "emacs-lisp-mode"),
+    ("lisp/elisp/rx.el", "emacs-lisp-mode"),
     // `c-mode' aliases `c-ts-mode' (VM2-TS-DEFAULT); `objc-mode' stays CC Mode in both.
     ("test/gnu/test/manual/etags/c-src/etags.c", "objc-mode"),
 ];

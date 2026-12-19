@@ -17,6 +17,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Cannot collide with a tag-6 primitive `Value` (whose low 3 bits are 6).
 pub(crate) const GC: u64 = 1;
 
+/// Runtime operations without primitive IDs. Their low bits differ
+/// from the primitive tag and the GC marker.
+#[repr(u64)]
+pub enum Phase {
+    Layout = 2,
+    Compile = 3,
+    LiveImage = 4,
+}
+
+impl Phase {
+    /// Mark this phase until the guard drops, only on the watched VM.
+    #[must_use]
+    pub fn enter(self) -> impl Sized {
+        crate::host::is_watched_evaluator().then(|| NativeGuard::enter(self as u64))
+    }
+}
+
 /// The active native primitive's tag-6 `Value` bits (or a runtime sentinel),
 /// or `0` when the evaluator is running Lisp or idle.
 static ACTIVE_NATIVE: AtomicU64 = AtomicU64::new(0);
@@ -66,6 +83,9 @@ pub fn current_native() -> Option<&'static str> {
     match ACTIVE_NATIVE.load(Ordering::Relaxed) {
         0 => None,
         GC => Some("<gc>"),
+        n if n == Phase::Layout as u64 => Some("<layout>"),
+        n if n == Phase::Compile as u64 => Some("<compile>"),
+        n if n == Phase::LiveImage as u64 => Some("<live-image>"),
         bits => crate::prim::name(Value(bits)),
     }
 }

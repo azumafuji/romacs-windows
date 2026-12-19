@@ -1,229 +1,14 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
-
-use romacs_display_protocol::frame_time::EventTime;
+use std::sync::Arc;
 
 use winit::dpi::{LogicalSize, PhysicalSize, Size};
 
 use crate::clipboard::ClipboardService;
-use crate::host_types::ResolvedImageMetadata;
-pub(crate) use crate::thread_comm::MonitorInfo;
 use crate::thread_comm::RenderComms;
-use romacs_display_protocol::{ImageCacheUsage, ImageId, ImageLoadToken, VisualConfig};
-use romacs_renderer_wgpu::{RowRange, WgpuRenderer};
+use romacs_display_protocol::{VisualConfig, px};
+use romacs_renderer_wgpu::WgpuRenderer;
 
-use super::frame_windows::{
-    FrameLifecycle, GuiFrameRenderState, GuiFrameWindowManager, GuiFrameWindowState,
-};
+use super::frame_windows::{GuiFrameWindowManager, GuiFrameWindowState};
 use super::render_quality::{RenderBackendProfile, RenderQualityPolicy};
-
-/// Decoded image facts shared from the render thread to the evaluator.
-///
-/// Only [`Self::Ready`] and [`Self::Failed`] are *terminal*: they are the
-/// answers to "what happened to this load", and reading one consumes nothing
-/// because the renderer publishes each at most once. [`Self::Band`] is
-/// intermediate — rows of an image whose decode is still running, each
-/// superseding the last — so a reader asking for the terminal state keeps
-/// waiting past any number of bands.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ImageDecodeTerminal {
-    /// One band of a decode still running: rows that exist, in source-row
-    /// coordinates.
-    Band(RowRange),
-    Ready(ResolvedImageMetadata),
-    /// The decode ended without pixels.  It carries GNU's diagnostic rather
-    /// than a bare string, because the consumer that shows it to a user is the
-    /// same one that has to word it.
-    Failed(romacs_display_protocol::image_diagnostic::ImageDiagnostic),
-}
-
-impl ImageDecodeTerminal {
-    #[cfg(test)]
-    /// Whether this publication ends a load, as opposed to advancing one.
-    #[must_use]
-    pub const fn is_terminal(&self) -> bool {
-        match self {
-            Self::Band(_) => false,
-            Self::Ready(_) | Self::Failed(_) => true,
-        }
-    }
-
-    #[cfg(test)]
-    /// The terminal state of a load, if the terminal one is what is published.
-    fn terminal(self) -> Option<Self> {
-        self.is_terminal().then_some(self)
-    }
-}
-
-/// Exclusive renderer publication capability for terminal image results.
-///
-/// The contained map is deliberately private. Holding this value models the
-/// only contention redisplay's [`ImageTerminalProbe::Busy`] path must tolerate;
-/// dropping it wakes bounded synchronous waiters once for the whole batch.
-pub(crate) struct ImageTerminalPublication<'a> {
-    terminals: MutexGuard<'a, HashMap<ImageLoadToken, ImageDecodeTerminal>>,
-    terminal_changed: &'a Condvar,
-}
-
-impl ImageTerminalPublication<'_> {
-    pub fn publish(&mut self, load: ImageLoadToken, terminal: ImageDecodeTerminal) {
-        self.terminals.insert(load, terminal);
-    }
-
-    /// Publish one band of a decode that is still running.
-    ///
-    /// A band replaces the load's previous band and is in turn replaced by the
-    /// terminal state, so a reader that never looks at bands costs one shared
-    /// buffer per in-flight load and nothing else.
-    pub fn publish_band(&mut self, load: ImageLoadToken, rows: RowRange) {
-        self.publish(load, ImageDecodeTerminal::Band(rows));
-    }
-
-    pub(crate) fn clear_image(&mut self, image: ImageId) {
-        self.terminals.retain(|load, _| load.image() != image);
-    }
-}
-
-impl Drop for ImageTerminalPublication<'_> {
-    fn drop(&mut self) {
-        self.terminal_changed.notify_all();
-    }
-}
-
-/// Cross-thread image facts published by the renderer and read by Elisp.
-///
-/// Terminal decode results need a condition variable for bounded synchronous
-/// measurement. Cache usage is an independent lock-free snapshot: querying
-/// `image-cache-size` never waits for a decode or the render thread.
-pub(crate) struct ImageRenderState {
-    terminals: Mutex<HashMap<ImageLoadToken, ImageDecodeTerminal>>,
-    terminal_changed: Condvar,
-    cache_bytes: AtomicU64,
-}
-
-impl Default for ImageRenderState {
-    fn default() -> Self {
-        Self {
-            terminals: Mutex::new(HashMap::new()),
-            terminal_changed: Condvar::new(),
-            cache_bytes: AtomicU64::new(0),
-        }
-    }
-}
-
-impl ImageRenderState {
-    fn lock_terminals(&self) -> MutexGuard<'_, HashMap<ImageLoadToken, ImageDecodeTerminal>> {
-        self.terminals
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    #[cfg(test)]
-    /// The terminal state of `load`, if it has one.
-    ///
-    /// A load whose decode is still running has bands published but no terminal
-    /// state, and reports `None` here — a band is not an answer to "how did
-    /// this load end".
-    pub fn terminal(&self, load: ImageLoadToken) -> Option<ImageDecodeTerminal> {
-        self.lock_terminals()
-            .get(&load)
-            .cloned()
-            .and_then(ImageDecodeTerminal::terminal)
-    }
-
-    pub(crate) fn begin_terminal_publication(&self) -> ImageTerminalPublication<'_> {
-        ImageTerminalPublication {
-            terminals: self.lock_terminals(),
-            terminal_changed: &self.terminal_changed,
-        }
-    }
-
-    pub(crate) fn publish_terminal(&self, load: ImageLoadToken, terminal: ImageDecodeTerminal) {
-        self.begin_terminal_publication().publish(load, terminal);
-    }
-
-    /// Publish one band of a load whose decode is still running.
-    pub fn publish_band(&self, load: ImageLoadToken, rows: RowRange) {
-        self.begin_terminal_publication().publish_band(load, rows);
-    }
-
-    #[cfg(test)]
-    /// The newest band published for `load`, if one is.
-    ///
-    /// Only the newest: a band supersedes the one before it, so what is
-    /// observable is how far the decode has come, not its history. The
-    /// terminal state supersedes the bands in turn, so a load that has ended
-    /// reports `None` here even though it published bands on the way.
-    pub fn band(&self, load: ImageLoadToken) -> Option<RowRange> {
-        match self.lock_terminals().get(&load) {
-            Some(ImageDecodeTerminal::Band(rows)) => Some(*rows),
-            Some(ImageDecodeTerminal::Ready(_) | ImageDecodeTerminal::Failed(_)) | None => None,
-        }
-    }
-
-    pub(crate) fn clear_image_terminals(&self, image: ImageId) {
-        self.begin_terminal_publication().clear_image(image);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wait_for_terminal(
-        &self,
-        load: ImageLoadToken,
-        timeout: std::time::Duration,
-    ) -> Option<ImageDecodeTerminal> {
-        // CLOCK: a Condvar::wait_timeout run on the Lisp thread, not the
-        // render loop: it bounds a wait, and samples nothing a frame shows.
-        let deadline = std::time::Instant::now() + timeout;
-        let mut terminals = self.lock_terminals();
-        loop {
-            // Bands are skipped, not returned: this waits for the load to end,
-            // and a decode that is emitting bands has not ended.
-            if let Some(terminal) = terminals
-                .get(&load)
-                .cloned()
-                .and_then(ImageDecodeTerminal::terminal)
-            {
-                return Some(terminal);
-            }
-            // CLOCK: what is left of that wait, on the Lisp thread.
-            let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
-            match self.terminal_changed.wait_timeout(terminals, remaining) {
-                Ok((guard, result)) => {
-                    terminals = guard;
-                    if result.timed_out() {
-                        return terminals
-                            .get(&load)
-                            .cloned()
-                            .and_then(ImageDecodeTerminal::terminal);
-                    }
-                }
-                Err(poisoned) => {
-                    let (guard, _) = poisoned.into_inner();
-                    terminals = guard;
-                }
-            }
-        }
-    }
-
-    pub(crate) fn publish_cache_usage(&self, usage: ImageCacheUsage) {
-        self.cache_bytes
-            .store(usage.total_bytes(), Ordering::Release);
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub fn cached_size_bytes(&self) -> u64 {
-        self.cache_bytes.load(Ordering::Acquire)
-    }
-}
-
-pub(crate) type SharedImageRenderState = Arc<ImageRenderState>;
-
-/// Shared storage for monitor info accessible from both threads.
-/// The Condvar is notified once monitors have been populated.
-pub(crate) type SharedMonitorInfo = Arc<(Mutex<Vec<MonitorInfo>>, std::sync::Condvar)>;
 
 impl super::PixelPolicy {
     pub(super) fn window_size(self, width: u32, height: u32) -> Size {
@@ -240,103 +25,9 @@ pub(super) fn emacs_pixels_from_window_size(
     effective_scale: f64,
 ) -> (u32, u32) {
     (
-        (f64::from(width) / effective_scale).round() as u32,
-        (f64::from(height) / effective_scale).round() as u32,
+        px::extent64((f64::from(width) / effective_scale).round()),
+        px::extent64((f64::from(height) / effective_scale).round()),
     )
-}
-
-/// FPS counter and frame time tracking state.
-#[derive(Clone)]
-pub(super) struct FpsCounter {
-    pub(super) enabled: bool,
-    pub(super) last_instant: EventTime,
-    pub(super) frame_count: u32,
-    pub(super) display_value: f32,
-    pub(super) frame_time_ms: f32,
-    /// Wall-clock start of this frame's CPU render span. Not frame time:
-    /// this measures work, and a frame-domain clock would read zero.
-    pub(super) cpu_span_start: Instant,
-}
-
-impl Default for FpsCounter {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            last_instant: romacs_display_protocol::frame_time::observe_platform_now(),
-            frame_count: 0,
-            display_value: 0.0,
-            frame_time_ms: 0.0,
-            // CLOCK: seeds the stopwatch over CPU render work
-            // (`begin_fps_cpu_span`), which a frame sample cannot measure.
-            cpu_span_start: Instant::now(),
-        }
-    }
-}
-
-/// One resolved native cursor policy, ordered from strongest to weakest by
-/// [`Self::resolve`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PointerCursorIntent {
-    Default,
-    ChromeAction,
-    NativeFrameResize(winit::window::ResizeDirection),
-}
-
-impl PointerCursorIntent {
-    #[must_use]
-    pub(super) const fn resolve(
-        native_resize: Option<winit::window::ResizeDirection>,
-        chrome_action: bool,
-    ) -> Self {
-        if let Some(direction) = native_resize {
-            Self::NativeFrameResize(direction)
-        } else if chrome_action {
-            Self::ChromeAction
-        } else {
-            Self::Default
-        }
-    }
-
-    #[must_use]
-    pub(super) fn icon(self) -> winit::cursor::CursorIcon {
-        match self {
-            Self::Default => winit::cursor::CursorIcon::Default,
-            Self::ChromeAction => winit::cursor::CursorIcon::Pointer,
-            Self::NativeFrameResize(direction) => winit::cursor::CursorIcon::from(direction),
-        }
-    }
-}
-
-/// Borderless native-window chrome state (title bar, resize edges, decorations).
-#[derive(Clone)]
-pub(super) struct WindowChrome {
-    pub(super) decorations_enabled: bool,
-    pub(super) resize_edge: Option<winit::window::ResizeDirection>,
-    pub(super) cursor_intent: PointerCursorIntent,
-    pub(super) title: String,
-    pub(super) titlebar_height: f32,
-    pub(super) titlebar_hover: u32,
-    /// When the titlebar was last clicked, for double-click detection.
-    /// `None` until the first click: a window has not been clicked at creation,
-    /// and pretending otherwise made the first click within the double-click
-    /// interval of opening a window maximize it instead of dragging it.
-    pub(super) last_titlebar_click: Option<EventTime>,
-    pub(super) corner_radius: f32,
-}
-
-impl Default for WindowChrome {
-    fn default() -> Self {
-        Self {
-            decorations_enabled: true,
-            resize_edge: None,
-            cursor_intent: PointerCursorIntent::Default,
-            title: String::from("romacs"),
-            titlebar_height: 30.0,
-            titlebar_hover: 0,
-            last_titlebar_click: None,
-            corner_radius: 0.0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -355,17 +46,15 @@ pub(super) struct ChildFrameStyle {
     pub(super) shadow_opacity: f32,
 }
 
-impl Default for ChildFrameStyle {
-    fn default() -> Self {
-        Self {
-            corner_radius: 0.0,
-            shadow_enabled: true,
-            shadow_layers: 4,
-            shadow_offset: 2.0,
-            shadow_opacity: 0.3,
-        }
-    }
-}
+/// How every child frame is drawn: square corners (a child's own layer
+/// radius still rounds it) and a soft drop shadow.
+pub(super) const CHILD_FRAME_STYLE: ChildFrameStyle = ChildFrameStyle {
+    corner_radius: 0.0,
+    shadow_enabled: true,
+    shadow_layers: 4,
+    shadow_offset: 2.0,
+    shadow_opacity: 0.3,
+};
 
 pub(super) struct RenderGpuContext {
     pub(super) instance: wgpu::Instance,
@@ -417,52 +106,21 @@ pub(super) struct RenderApp {
     /// `handle_about_to_wait`, which runs `recover_from_device_loss`.
     pub(super) device_lost: super::device_loss::DeviceLossDetector,
 
-    /// Shared media memory accounting. Fed from the asset-command choke
-    /// point (`asset_commands.rs`); shader surfaces only so far — see the
-    pub(super) faces: romacs_display_protocol::FrameFaceMap,
-    /// Sorted (frame_id, ingest_seq) fingerprint of the frames the current
-    /// `faces` map was aggregated from; unchanged fingerprint skips the
-    /// per-render rebuild entirely.
-    pub(super) faces_signature: Vec<(u64, u64)>,
     pub(super) modifiers: u32,
-    /// The compiled NS modifier policy (issue #442).
-    ///
-    /// Defaults to GNU's `syms_of_nsterm` values so a session where Lisp has
-    /// not pushed a policy yet cooks identically to the pre-policy
-    /// hardcode: Option -> meta, Command -> super (Cocoa defaults,
-    /// `src/nsterm.m:11576-11643`).
-    pub(super) modifier_policy: romacs_display_protocol::ModifierPolicy,
-    /// winit's aggregate answer to "which modifiers are down", kept so a
-    /// key event can be re-cooked with its own GNU kind at send time.
-    pub(super) modifier_state: winit::keyboard::ModifiersState,
-    /// Per-side down/up tracking for the command/option/control families,
-    /// which winit's aggregate `ModifiersState` cannot express; updated
-    /// from the physical modifier keys' own key events.
-    pub(super) modifier_sides: super::modifier_sides::ModifierSides,
+    /// Whether each key's edges go to the evaluator (`ConfigCommand::KeyEdges`).
+    pub(super) key_edges: bool,
+    /// The pointer over surfaces, for Lisp, and its capture.
+    pub(super) surface_pointers: super::surface_pointer::SurfacePointers,
+    /// The modifier keys the key edges saw down (`input::MODIFIER_KEYS`).
+    pub(super) edge_modifier_keys: u8,
     pub(super) key_repeats: super::key_repeat::KeyRepeats,
     /// The frame counters' diagnostic lines (`frame_stats.rs`).
     pub(super) stats_lines: super::frame_stats::StatsLines,
-    /// The evaluator's busy indicator (busy_toast.rs).
+    /// The evaluator's busy indicator (`busy_toast.rs`).
     pub(super) busy_toast: super::busy_toast::BusyToast,
-    /// How far the last scene from the evaluator got (`draw_fresh_scene').
-    pub(super) scene: SceneDraw,
-    pub(super) pending_file_drops: std::collections::HashSet<winit::event_loop::AsyncRequestSerial>,
-
-    pub(super) image_metadata: SharedImageRenderState,
-
     pub(super) requested_visual_config: VisualConfig,
 
     pub(super) frame_windows: GuiFrameWindowManager,
-    /// The child frames the last paint scene showed (core-free hosts).
-    pub(super) scene_children: Vec<u64>,
-
-    pub(super) child_frame_style: ChildFrameStyle,
-
-    pub(super) shared_monitors: Option<SharedMonitorInfo>,
-    pub(super) monitors_populated: bool,
-    pub(super) last_monitor_snapshot: Vec<MonitorInfo>,
-    pub(super) debug_first_frame_readback_pending: bool,
-    pub(super) debug_surface_readback_frames_remaining: u32,
     pub(super) lifecycle_flags: RenderLifecycle,
     /// Demand-driven frame scheduler: owns per-window redraw coalescing and
     /// wake deadlines (frame scheduling plan, Stage 2).
@@ -471,9 +129,10 @@ pub(super) struct RenderApp {
     pub(super) models: romacs_renderer_wgpu::model::ModelStore,
     /// Document views (`render_thread/documents.rs`).
     pub(super) documents: romacs_renderer_wgpu::document::DocumentStore,
-    /// The browser's frame socket and page bindings (`browser_frames.rs`).
+    /// Other processes' frame sockets and the surfaces their producers
+    /// are bound to (`external_frames.rs`).
     #[cfg(target_os = "linux")]
-    pub(super) browser_frames: super::browser_frames::BrowserFrames,
+    pub(super) external_frames: super::external_frames::ExternalFrames,
     /// The document view a left press landed on, until its release.
     pub(super) document_press: Option<u32>,
     /// Fractional wheel input over a model (design §5.1).
@@ -495,7 +154,6 @@ pub enum RenderShutdownReason {
 pub(super) struct RenderLifecycle {
     pub resumed_seen: bool,
     pub about_to_wait_seen: bool,
-    pub poll_when_idle: bool,
     shutdown_reason: Option<RenderShutdownReason>,
 }
 
@@ -512,11 +170,10 @@ impl RenderLifecycle {
         self.shutdown_reason
     }
 
-    pub fn new(poll_when_idle: bool) -> Self {
+    pub fn new() -> Self {
         Self {
             resumed_seen: false,
             about_to_wait_seen: false,
-            poll_when_idle,
             shutdown_reason: None,
         }
     }
@@ -543,19 +200,17 @@ impl RenderApp {
     pub(super) fn apply_requested_visual_config(&mut self) {
         let next_policy =
             RenderQualityPolicy::negotiate(self.backend_profile, &self.requested_visual_config);
-        tracing::info!(
-            adapter_class = ?next_policy.profile().adapter_class(),
-            quality_mode = ?next_policy.mode(),
-            "applying render-quality policy"
-        );
-        if !next_policy.allows_dynamic_effects() {
-            self.frame_windows.discard_top_level_renderer_effects();
-        }
-        let effective = next_policy.effective_visual_config();
+        tracing::info!(policy = ?next_policy, "applying render-quality policy");
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.cursor_look = effective.cursor_look.clone();
+            renderer.cursor_look = self.requested_visual_config.cursor_look.clone();
         }
         self.render_policy = next_policy;
+        if self.render_policy.face_transition().is_none() {
+            // Turned off: what is easing lands at once, not at its end.
+            for window in self.frame_windows.windows.values_mut() {
+                window.render.compositor.face_transitions.settle();
+            }
+        }
     }
 
     fn initial_frame_windows(
@@ -568,26 +223,7 @@ impl RenderApp {
         // A deferred connection is not a frame transaction. Only a consumed
         // RealizeFrame may publish its primary identity.
         if !keep_alive_without_frames {
-            frame_windows.set_primary_pending(GuiFrameWindowState {
-                pending_scale_factor: None,
-                lifecycle: FrameLifecycle::Pending {
-                    width,
-                    height,
-                    scale_factor: 1.0,
-                    mouse_hidden_for_typing: false,
-                    ime_enabled: false,
-                    last_ime_cursor_area: None,
-                    chrome: WindowChrome {
-                        title,
-                        ..WindowChrome::default()
-                    },
-                    geometry_hints: None,
-                },
-                render: GuiFrameRenderState::new_without_device(
-                    0,
-                    false,
-                ),
-            });
+            frame_windows.set_primary_pending(GuiFrameWindowState::pending(0, width, height, title));
         }
         frame_windows
     }
@@ -598,17 +234,14 @@ impl RenderApp {
         width: u32,
         height: u32,
         title: String,
-        image_metadata: SharedImageRenderState,
-        shared_monitors: SharedMonitorInfo,
-        poll_when_idle: bool,
     ) -> Self {
         let frame_windows =
             Self::initial_frame_windows(comms.keep_alive_without_frames, width, height, title);
         #[cfg(target_os = "linux")]
-        let browser_frames = super::browser_frames::BrowserFrames::new(std::sync::Arc::clone(&comms.browser_bindings));
+        let external_frames = super::external_frames::ExternalFrames::new(std::sync::Arc::clone(&comms.external_bindings));
 
         let requested_visual_config = VisualConfig::default();
-        let backend_profile = RenderBackendProfile::pending();
+        let backend_profile = RenderBackendProfile::default();
         let render_policy =
             RenderQualityPolicy::negotiate(backend_profile, &requested_visual_config);
 
@@ -619,67 +252,33 @@ impl RenderApp {
             clipboard: Err("clipboard is unavailable before display initialization".to_owned()),
             gpu: None,
             gpu_startup: None,
-            gpu_workers: Default::default(),
+            gpu_workers: super::gpu_startup::GpuWorkers::default(),
             pending_content_size: super::startup::InitialWindowSize { width, height },
-            gpu_startup_cancelled: Default::default(),
+            gpu_startup_cancelled: Arc::default(),
             startup_error: None,
-            startup_commands: Default::default(),
-            frame_opacity: Default::default(),
+            startup_commands: std::collections::VecDeque::new(),
+            frame_opacity: crate::thread_comm::FrameOpacityState::default(),
             renderer: None,
             backend_profile,
             render_policy,
             device_lost: super::device_loss::DeviceLossDetector::new(),
-            faces: rustc_hash::FxHashMap::default(),
-            faces_signature: Vec::new(),
             modifiers: 0,
-            modifier_policy: romacs_display_protocol::ModifierPolicy::gnu_ns_default(),
-            modifier_state: winit::keyboard::ModifiersState::empty(),
-            modifier_sides: super::modifier_sides::ModifierSides::default(),
+            key_edges: false,
+            surface_pointers: super::surface_pointer::SurfacePointers::default(),
+            edge_modifier_keys: 0,
             key_repeats: super::key_repeat::KeyRepeats::default(),
             stats_lines: super::frame_stats::StatsLines::default(),
             busy_toast: super::busy_toast::BusyToast::default(),
-            scene: SceneDraw::Drawn,
-            pending_file_drops: Default::default(),
-            image_metadata,
             requested_visual_config,
             frame_windows,
-            scene_children: Vec::new(),
-            child_frame_style: ChildFrameStyle::default(),
-            shared_monitors: Some(shared_monitors),
-            monitors_populated: false,
-            last_monitor_snapshot: Vec::new(),
-            debug_first_frame_readback_pending: std::env::var_os(
-                "ROMACS_DEBUG_FIRST_FRAME_READBACK",
-            )
-            .is_some(),
-            debug_surface_readback_frames_remaining: debug_surface_readback_frames(),
-            lifecycle_flags: RenderLifecycle::new(poll_when_idle),
+            lifecycle_flags: RenderLifecycle::new(),
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),
             documents: romacs_renderer_wgpu::document::DocumentStore::default(),
             #[cfg(target_os = "linux")]
-            browser_frames,
+            external_frames,
             document_press: None,
-            model_wheel: Default::default(),
+            model_wheel: super::pointer_events::ModelWheel::default(),
         }
     }
-}
-
-#[cfg(test)]
-mod tests;
-
-/// Frames to read the surface back from under `ROMACS_DEBUG_SURFACE_READBACK`:
-/// its count, 32 when it is set to anything else, none when it is unset.
-fn debug_surface_readback_frames() -> u32 {
-    std::env::var("ROMACS_DEBUG_SURFACE_READBACK")
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|count| *count > 0)
-        .unwrap_or_else(|| {
-            if std::env::var_os("ROMACS_DEBUG_SURFACE_READBACK").is_some() {
-                32
-            } else {
-                0
-            }
-        })
 }

@@ -2,7 +2,7 @@
 //!
 //! A symbol's name is a Lisp string. GNU's multibyte encoding also holds
 //! raw-byte characters and characters beyond Unicode.
-//! VM2 keys its symbol table, its read forms and its printer output by
+//! Romacs keys its symbol table, its read forms and its printer output by
 //! Rust `String`s, so such a name is carried in them through an injective
 //! escape: every Unicode scalar stands for itself except the noncharacter
 //! U+FDD0, which is doubled; any other character is U+FDD0 followed by two
@@ -11,7 +11,7 @@
 //! extra escape before the key of its bytes as raw-byte characters.
 //! This keeps it distinct from a multibyte name with those characters.
 //! Every place a name becomes Lisp
-//! text again (`symbol-name', the printer's output) decodes the key, so
+//! text again (`symbol-name`, the printer's output) decodes the key, so
 //! Lisp never sees the escape.
 
 /// The escape: a noncharacter, reserved for internal use.
@@ -31,6 +31,31 @@ pub(crate) fn is_unibyte_key(key: &str) -> bool {
 
 /// The compiler's key text for a symbol named by a Lisp string.
 pub(crate) fn from_name(name: crate::lstring::StrView<'_>) -> std::borrow::Cow<'_, str> {
+    from_lisp(spelled(name))
+}
+
+/// Key text TEXT, made from a Lisp name, kept off the VM's own names
+/// (`names::is_private`): when it starts `#:`, that `#` stands escaped, as
+/// a character no plain key holds would (`key_chars`), and decodes back to
+/// `#` wherever the name becomes Lisp text again.
+pub(crate) fn from_lisp(text: std::borrow::Cow<'_, str>) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = text.strip_prefix('#').filter(|_| crate::names::is_private(&text)) else { return text };
+    [ESCAPED_HASH, rest].concat().into()
+}
+/// The name key text KEY spells where `from_lisp` escaped its `#`: what
+/// the printer reads to know a leading `#` needs its backslash.
+pub(crate) fn lisp_text(key: &str) -> std::borrow::Cow<'_, str> {
+    match key.strip_prefix(ESCAPED_HASH).filter(|rest| rest.starts_with(':')) {
+        Some(rest) => ["#", rest].concat().into(),
+        None => key.into(),
+    }
+}
+/// `#` as `key_chars` escapes a code: the escape, then its 22 bits in two
+/// Plane 15 characters.
+const ESCAPED_HASH: &str = "\u{fdd0}\u{f0000}\u{f0023}";
+
+/// `from_name` before `from_lisp`.
+fn spelled(name: crate::lstring::StrView<'_>) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     if !name.multibyte && !name.bytes.is_ascii() {
         let mut key = String::from(UNIBYTE_PREFIX);
@@ -56,7 +81,7 @@ pub(crate) fn push_char(key: &mut String, code: u32) {
 #[inline]
 pub(crate) fn push_char_bytes(key: &mut Vec<u8>, code: u32) {
     if code < 0x80 {
-        key.push(code as u8);
+        key.push(crate::lstring::low_byte(code));
     } else {
         key_chars(code, |c| key.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()));
     }
@@ -101,7 +126,7 @@ pub(crate) fn to_internal(key: &str) -> Option<Vec<u8>> {
     let mut chars = key.chars().peekable();
     let mut buf = [0u8; 5];
     while let Some(c) = chars.next() {
-        let code = if c != ESC { u32::from(c) } else {
+        let code = if c == ESC {
             match chars.peek().copied() {
                 Some(ESC) => { chars.next(); u32::from(ESC) }
                 // Printing a unibyte name emits its bytes as raw-byte characters.
@@ -114,6 +139,8 @@ pub(crate) fn to_internal(key: &str) -> Option<Vec<u8>> {
                 // A lone escape is a genuine U+FDD0 from text no key wrote.
                 _ => u32::from(ESC),
             }
+        } else {
+            u32::from(c)
         };
         let n = crate::lstring::char_string(code.min(crate::lstring::MAX_CHAR), &mut buf);
         out.extend_from_slice(&buf[..n]);
@@ -174,5 +201,18 @@ mod tests {
         }
         assert_eq!(super::from_internal("abc".as_bytes()), "abc");
         assert_eq!(super::to_internal("abc"), None);
+    }
+
+    #[test]
+    fn a_lisp_name_never_spells_a_vm_name_yet_decodes_to_itself() {
+        let view = |bytes: &'static [u8]| crate::lstring::StrView { bytes, chars: bytes.len(), multibyte: false };
+        let key = super::from_name(view(b"#:vm2-buffer:x"));
+        assert!(!crate::names::is_private(&key), "{key:?}");
+        assert_eq!(super::to_internal(&key).as_deref(), Some(&b"#:vm2-buffer:x"[..]));
+        assert_eq!(crate::names::text_key(&key), crate::names::key_of(b"#:vm2-buffer:x", false).into(), "the obarray's key");
+        assert_eq!(super::lisp_text(&key), "#:vm2-buffer:x");
+        for plain in ["#", "#a", "a#:b", "\\#:x"] {
+            assert_eq!(super::from_lisp(plain.into()), plain, "only a leading #: escapes");
+        }
     }
 }

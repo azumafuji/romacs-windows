@@ -1,28 +1,27 @@
 //! Process facts, user database, machine identity, child spawning, pipes,
-//! ptys, termination signals, sockets, external guards, and the keeper client.
+//! ptys, termination signals and external call guards.
 use serde_json::{Value as Json, json};
 use std::ffi::{CStr, OsStr};
 use std::io;
-use std::net::{SocketAddr, TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 #[cfg(unix)]
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::Command;
 
 use super::blocking::blocking;
 use super::env::LAUNCH_MARKERS;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use super::fs::read_to_string;
 #[cfg(unix)]
 pub(super) use super::identity::euid;
 use super::record::{
-    Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record, sha256,
+    Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record,
 };
 use super::sys::{self, Passwd};
 #[cfg(unix)]
-use super::{bytes, os};
+use super::os;
 
 // Process facts.
 
@@ -39,14 +38,23 @@ pub fn event_line(tag: &str, value: &Json) {
     let _ = io::Write::write_all(&mut io::stderr().lock(), &line);
 }
 
+/// Return the working directory of the current process.
+///
+/// # Errors
+/// Propagates errors locating the working directory, including when it has been
+/// removed.
 // HOST(pure): a process, user or system query
 pub fn current_dir() -> io::Result<PathBuf> {
     if building() {
-        p_read(Fact::CurrentDir, "working directory".into());
+        p_read(Fact::CurrentDir, "working directory");
     }
     crate::host_calls::counted("cwd", std::env::current_dir)
 }
 
+/// Return the path to the running executable.
+///
+/// # Errors
+/// Returns the host error if it cannot determine the executable path.
 // HOST(pure): a process, user or system query
 pub fn current_exe() -> io::Result<PathBuf> {
     let result = crate::host_calls::counted("exe", std::env::current_exe);
@@ -59,7 +67,7 @@ pub fn current_exe() -> io::Result<PathBuf> {
 // HOST(pure): a process, user or system query
 pub fn pid() -> u32 {
     if capturing() {
-        p_read(Fact::Pid, "pid".into());
+        p_read(Fact::Pid, "pid");
         return pinned_pid();
     }
     crate::host_calls::counted("pid", std::process::id)
@@ -67,11 +75,12 @@ pub fn pid() -> u32 {
 
 /// Die with PARENT: SIGTERM when the thread that started this process
 /// ends, and exit now if PARENT is gone already. A child of a session
-/// thread then never outlives the session.
+/// thread then never outlives the session. macOS has no death signal, so
+/// there only a parent gone already is noticed.
 // HOST(escape): sets the kernel's death signal and may exit: a process attribute the host keeps
 #[cfg(unix)]
 pub fn die_with_parent(parent: u32) {
-    let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
+    let _ = super::platform::parent_death_signal(rustix::process::Signal::TERM);
     if std::os::unix::process::parent_id() != parent {
         std::process::exit(1);
     }
@@ -121,44 +130,78 @@ pub fn lower_priority(_: Priority) {}
 /// Name the calling thread NAME (the kernel keeps 15 bytes). On a
 /// process's main thread that is the process's own name, the one `ps` and
 /// `pgrep` show.
+///
+/// # Errors
+/// A world build returns `EPERM`. An embedded NUL gives `InvalidInput`.
+/// Otherwise propagates the thread name change error.
 // HOST(escape): a name `ps` shows: others observe it
 #[cfg(unix)]
 pub fn set_thread_name(name: &str) -> io::Result<()> {
     gate(|| "thread-name".into())?;
     let name = std::ffi::CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    rustix::thread::set_name(&name).map_err(os)
+    sys::set_thread_name(&name)
 }
 
 // User database.
 
+/// Look up UID using BUFFER bytes of scratch space for `getpwuid_r`.
+///
+/// # Errors
+/// Returns `Err(0)` if no entry exists or the nonzero lookup status, including
+/// `ERANGE` for a short buffer.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_uid(uid: u32, buffer: usize) -> Result<Passwd, i32> {
     let result = blocking("getpwuid", "block", || sys::passwd(Ok(uid), buffer));
-    user_db(json!({"uid": uid}), &result);
+    if building() {
+        user_db(json!({"uid": uid}), &result);
+    }
     result
 }
 
+/// Look up NAME using BUFFER bytes of scratch space for `getpwnam_r`.
+///
+/// # Errors
+/// Returns `Err(0)` if no entry exists or the nonzero lookup status, including
+/// `ERANGE` for a short buffer.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_name(name: &CStr, buffer: usize) -> Result<Passwd, i32> {
     let result = blocking("getpwnam", "block", || sys::passwd(Err(name), buffer));
-    user_db(json!({"name": encoded(name.to_bytes())}), &result);
+    if building() {
+        user_db(json!({"name": encoded(name.to_bytes())}), &result);
+    }
     result
 }
 
 /// A user-database answer, recorded as a digest of the fields read.
 fn user_db(key: Json, result: &Result<Passwd, i32>) {
-    if building() {
-        let result = match result {
-            Ok(p) => json!(sha256(&[Some(p.uid.to_string().as_bytes()), p.name.as_deref(), Some(&p.gecos), p.dir.as_deref()].map(|f| f.map(<[u8]>::to_vec)).iter()
-                .flat_map(|f| f.as_ref().map_or(vec![0xff], |f| [f.as_slice(), &[0]].concat())).collect::<Vec<u8>>())),
-            Err(status) => json!({"status": status}),
-        };
-        record("user-db", json!({"key": key, "result": result}));
-    }
+    let result = match result {
+        Ok(p) => Json::String(passwd_digest(p)),
+        Err(status) => json!({"status": status}),
+    };
+    record("user-db", Json::from_iter([("key", key), ("result", result)]));
 }
 
-/// getgrgid_r into a BUFFER-byte buffer: the group's name, or the status, 0
-/// when there is none.
+/// The recorded format ends each present field with NUL. An absent
+/// field contributes a single 0xff, distinct from an empty field.
+fn passwd_digest(entry: &Passwd) -> String {
+    let uid = entry.uid.to_string();
+    let mut bytes = Vec::new();
+    for field in [Some(uid.as_bytes()), entry.name.as_deref(), Some(entry.gecos.as_slice()), entry.dir.as_deref()] {
+        if let Some(field) = field {
+            bytes.extend_from_slice(field);
+            bytes.push(0);
+        } else {
+            bytes.push(0xff);
+        }
+    }
+    crate::digest::sha256_hex(&bytes)
+}
+
+/// Look up the group name for GID with BUFFER bytes for `getgrgid_r`.
+///
+/// # Errors
+/// Returns `Err(0)` for a missing group or name, or the nonzero lookup status,
+/// including `ERANGE` for a short buffer.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn group_by_gid(gid: u32, buffer: usize) -> Result<Vec<u8>, i32> {
     let result = blocking("getgrgid", "block", || sys::group(Ok(gid), buffer)).and_then(|(name, _)| name.ok_or(0));
@@ -169,7 +212,11 @@ pub fn group_by_gid(gid: u32, buffer: usize) -> Result<Vec<u8>, i32> {
     result
 }
 
-/// The group NAME names: its gid.
+/// Look up the group ID for NAME with BUFFER bytes for `getgrnam_r`.
+///
+/// # Errors
+/// Returns `Err(0)` if no group exists or the nonzero lookup status, including
+/// `ERANGE` for a short buffer.
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
     let result = blocking("getgrnam", "block", || sys::group(Err(name), buffer)).map(|(_, gid)| gid);
@@ -181,8 +228,8 @@ pub fn group_by_name(name: &CStr, buffer: usize) -> Result<u32, i32> {
 }
 
 /// The names getpwent (users) or getgrent (groups) walks the whole database
-/// for, in its order, then endpwent or endgrent, as dired.c Fsystem_users and
-/// Fsystem_groups do (so NSS sources count). The walk's cursor is the C
+/// for, in its order, then endpwent or endgrent, as dired.c `Fsystem_users` and
+/// `Fsystem_groups` do (so NSS sources count). The walk's cursor is the C
 /// library's, shared by the process, so one walk runs at a time.
 // HOST(block): walks the account database through NSS, which can wait on sssd or LDAP
 pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
@@ -190,7 +237,7 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
     let _walk = WALK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let names = blocking("account-names", "block", || sys::account_names(groups));
     if building() {
-        record("user-db", json!({"key": if groups { "groups" } else { "users" }, "result": sha256(&names.join(&0))}));
+        record("user-db", json!({"key": if groups { "groups" } else { "users" }, "result": crate::digest::sha256_hex(&names.join(&0))}));
     }
     names
 }
@@ -199,15 +246,18 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
 
 /// The kernel nodename, which GNU's gethostname returns, read without an
 /// unsafe syscall. HOSTNAME and DNS are not consulted.
+///
+/// # Errors
+/// Returns the read or UTF-8 error from `/proc/sys/kernel/hostname`.
 // HOST(pure): a process, user or system query
 pub fn system_name() -> io::Result<String> {
     #[cfg(unix)]
-    let result = std::fs::read_to_string("/proc/sys/kernel/hostname");
+    let result = super::platform::hostname();
     #[cfg(windows)]
     let result = sys::host_name();
     if building() {
         if is_baked_system_name() && capturing() {
-            p_read(Fact::SystemName, "system-name".into());
+            p_read(Fact::SystemName, "system-name");
         } else {
             host_fact("system-name", match &result { Ok(name) => json!(name), Err(e) => errno(e) });
         }
@@ -218,18 +268,19 @@ pub fn system_name() -> io::Result<String> {
 /// gnulib nproc's processor sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Processors {
-    /// NPROC_CURRENT: those this process may run on.
+    /// `NPROC_CURRENT`: those this process may run on.
     Current,
     /// The online processors.
     Online,
-    /// NPROC_ALL: the configured processors.
+    /// `NPROC_ALL`: the configured processors.
     All,
 }
 
 /// A per-process fact (`Fact::Processors`): no world is keyed on it.
 // HOST(pure): a process, user or system query
+#[must_use]
 pub fn processors(set: Processors) -> u64 {
-    p_read(Fact::Processors, "processors".into());
+    p_read(Fact::Processors, "processors");
     crate::host_calls::counted("processors", || count_processors(set))
 }
 
@@ -237,7 +288,7 @@ pub fn processors(set: Processors) -> u64 {
 fn count_processors(set: Processors) -> u64 {
     let name = match set {
         Processors::Current => {
-            let count = rustix::thread::sched_getaffinity(None).map_or(0, |cpus| cpus.count());
+            let count = super::platform::affinity_count().unwrap_or(0);
             if count > 0 { return u64::from(count); }
             libc::_SC_NPROCESSORS_ONLN
         }
@@ -255,6 +306,9 @@ fn count_processors(set: Processors) -> u64 {
 }
 
 /// Close this process's standard stream FD (0, 1 or 2).
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates the `close` error.
 // HOST(escape): closes stdin, stdout or stderr: the reader sees its end
 pub fn close_standard_stream(fd: i32) -> io::Result<()> {
     gate(|| format!("close standard stream {fd}"))?;
@@ -276,6 +330,10 @@ pub fn with_signals_blocked<T>(f: impl FnOnce() -> T) -> T {
 
 /// Every child process the VM starts comes from a Command made here: a
 /// world build refuses it, as an effect it cannot capture (`child`).
+///
+/// # Errors
+/// Returns `EPERM` in a world build. The caller starts the command and receives
+/// any spawn error.
 // HOST(acquisition): the world build's guard on a child: the caller's `.spawn(`, `.output(` or
 // `.status(` is classed too
 #[cfg(unix)]
@@ -306,14 +364,18 @@ pub fn child(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// A child process, as GNU's emacs_spawn starts one (callproc.c): ARGV[0],
-/// a file name with a slash, run with ARGV and ENV (each `NAME=VALUE') in
+/// A child process, as GNU's `emacs_spawn` starts one (callproc.c): ARGV[0],
+/// a file name with a slash, run with ARGV and ENV (each `NAME=VALUE`) in
 /// DIR, FDS as its standard input, output and error, in a session of its
 /// own, with SIGINT, SIGQUIT, SIGPROF and SIGPIPE at their defaults and no
-/// signal blocked. posix_spawn: the child shares this process's memory
+/// signal blocked. `posix_spawn`: the child shares this process's memory
 /// until it execs, where a fork would copy page tables whose size grows
 /// with the heap. Each of FDS must be above 2, so no descriptor is
 /// replaced before it is copied.
+///
+/// # Errors
+/// A world build returns `EPERM`. An empty ARGV or embedded NUL gives `EINVAL`.
+/// Otherwise returns the status from preparing or spawning the child.
 // HOST(acquisition): starts a child process (a spawn)
 #[cfg(unix)]
 pub fn spawn_child(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], fds: [std::os::fd::RawFd; 3]) -> io::Result<i32> {
@@ -328,6 +390,10 @@ pub fn spawn_child(argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], fds: [std::os:
 /// kill(2): SIGNAL to PID, a process group when negative. Signal 0 asks
 /// only whether PID exists and may be signalled. Not on Windows, where a file
 /// lock would read a refusal as its owner's end, and take the lock.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates `kill` errors, including
+/// a missing target or denied permission.
 // HOST(escape): a signal to a process
 #[cfg(unix)]
 pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
@@ -335,12 +401,14 @@ pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
     sys::kill(pid, signal)
 }
 
-/// A pidfd for PID, readable once it exits.
+/// A pidfd for PID, readable once it exits: on macOS a kqueue watching
+/// its exit (`romacs_keeper::spawn::Pidfd`).
 // HOST(acquisition): a pidfd: a descriptor made
 #[cfg(unix)]
+#[must_use]
 pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
     gate(|| format!("pidfd {pid}")).ok()?;
-    rustix::process::pidfd_open(rustix::process::Pid::from_raw(pid)?, rustix::process::PidfdFlags::empty()).ok()
+    romacs_keeper::spawn::Pidfd::open(pid).ok().map(OwnedFd::from)
 }
 
 /// A wait source for child PID's exit, readable once it exits, as Linux's
@@ -358,6 +426,11 @@ pub fn pidfd_open(pid: i32) -> Option<crate::subprocess::endpoint::Endpoint> {
 
 /// The process umask, from /proc/self/status (GNU reads it once at
 /// startup, fileio.c realmask).
+///
+/// # Errors
+/// Returns a read error or an error if `/proc/self/status` lacks a valid octal
+/// mask.
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
 #[cfg(unix)]
 pub fn umask() -> io::Result<u32> {
@@ -367,20 +440,42 @@ pub fn umask() -> io::Result<u32> {
     crate::host_calls::counted("umask", || mask)
 }
 
+/// The process umask (GNU reads it once at startup, fileio.c realmask).
+///
+/// # Errors
+/// Reading the cached mask on macOS cannot fail.
+#[cfg(target_os = "macos")]
+// HOST(pure): a process, user or system query
+pub fn umask() -> io::Result<u32> {
+    let mask = super::platform::umask();
+    crate::host_calls::counted("umask", || mask)
+}
+
 /// umask(2): replace the process's file mode creation mask with MASK.
 // HOST(escape): the umask (`set-default-file-modes`)
 #[cfg(unix)]
 pub fn set_umask(mask: u32) {
-    rustix::process::umask(rustix::fs::Mode::from_raw_mode(mask));
+    super::platform::set_umask(mask);
 }
 
 /// Name this process NAME (the kernel keeps 15 bytes): its thread-group
 /// leader's name, the one `ps` and `pgrep` show, from any of its threads.
+/// macOS names a process only by its executable, so there the name goes to
+/// the calling thread, as samples and crash reports show it, at best.
+///
+/// # Errors
+/// A world build returns `EPERM`. On Linux, propagates errors writing
+/// `/proc/self/comm`.
 // HOST(escape): a name `ps` shows: others observe it
 #[cfg(unix)]
 pub fn set_process_name(name: &str) -> io::Result<()> {
     gate(|| "process-name".into())?;
-    std::fs::write("/proc/self/comm", name)
+    if cfg!(target_os = "linux") {
+        std::fs::write("/proc/self/comm", name)
+    } else {
+        let _ = std::ffi::CString::new(name).map(|name| sys::set_thread_name(&name));
+        Ok(())
+    }
 }
 
 /// Name this process: refused. A Windows process has its executable's name.
@@ -391,11 +486,14 @@ pub fn set_process_name(_: &str) -> io::Result<()> {
 }
 
 /// `emacs_pipe`: a close-on-exec pipe (read end, write end).
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates the pipe creation error.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 #[cfg(unix)]
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     gate(|| "pipe".into())?;
-    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(os)
+    super::platform::pipe(false).map_err(os)
 }
 
 /// A pipe: refused.
@@ -408,7 +506,7 @@ pub fn pipe() -> io::Result<(crate::subprocess::endpoint::Endpoint, crate::subpr
 /// The SIGTERM or SIGHUP noted and not yet taken, else 0.
 static TERMINATION: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 /// The write end of the pipe the termination and user-signal handlers wake
-/// `catch_termination_signals''s thread with.
+/// `catch_termination_signals`'s thread with.
 #[cfg(unix)]
 static TERMINATION_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
@@ -433,10 +531,15 @@ extern "C" fn note_termination(signal: libc::c_int) {
     wake_termination_pipe();
 }
 
-/// sysdep.c init_signals's SIGTERM and SIGHUP, for an embedder that ends
-/// its session as emacs.c terminate_due_to_signal does, with `kill-emacs':
+/// sysdep.c `init_signals`'s SIGTERM and SIGHUP, for an embedder that ends
+/// its session as emacs.c `terminate_due_to_signal` does, with `kill-emacs`:
 /// the handler notes the signal and a thread of its own calls WAKE, which
-/// a handler may not. `termination_signal' takes it.
+/// a handler may not. `termination_signal` takes it.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates errors setting up the
+/// wake pipe, reader thread or signal handlers. Earlier handlers remain
+/// installed.
 // HOST(acquisition): a wake pipe, its reader thread and the SIGTERM and SIGHUP handlers
 #[cfg(unix)]
 pub fn catch_termination_signals(wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> io::Result<()> {
@@ -470,8 +573,8 @@ pub fn termination_signal(pending: bool) -> Option<i32> {
 
 static MESSAGES_TO_STDERR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Whether `message' also writes to stderr while `noninteractive' is nil.
-/// GNU's xdisp.c message_to_stderr writes only in batch; a bare VM's tools
+/// Whether `message` also writes to stderr while `noninteractive` is nil.
+/// GNU's xdisp.c `message_to_stderr` writes only in batch; a bare VM's tools
 /// and test runners report through stderr, so that is the default, and an
 /// interactive embedder (the GUI) turns it off: its echo area is no log.
 // HOST(pure): a process-wide flag of this process: no host access
@@ -484,9 +587,10 @@ pub fn messages_to_stderr() -> bool {
     MESSAGES_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// uname's release (editfns.c init_editfns).
+/// uname's release (editfns.c `init_editfns`).
 // HOST(pure): a process, user or system query
 #[cfg(unix)]
+#[must_use]
 pub fn os_release() -> String {
     rustix::system::uname().release().to_string_lossy().into_owned()
 }
@@ -494,27 +598,30 @@ pub fn os_release() -> String {
 /// Windows's version; empty should it give none.
 // HOST(pure): a process, user or system query
 #[cfg(windows)]
+#[must_use]
 pub fn os_release() -> String {
     sys::os_release().unwrap_or_default()
 }
 
-/// sysconf (_SC_ARG_MAX) / 4, GNU's crude bytes to characters (callproc.c:2249).
+/// sysconf (`_SC_ARG_MAX`) / 4, GNU's crude bytes to characters (callproc.c:2249).
 // HOST(pure): a process, user or system query
 #[cfg(unix)]
+#[must_use]
 pub fn command_line_max() -> i64 {
-    match sys::sysconf(libc::_SC_ARG_MAX) { n if n > 0 => n as i64 / 4, _ => 4096 }
+    match sys::sysconf(libc::_SC_ARG_MAX) { n if n > 0 => n / 4, _ => 4096 }
 }
 
 /// The characters any command line can hold: CreateProcess takes 32,767
 /// UTF-16 units, a NUL among them, and a character is one or two.
 // HOST(pure): a process, user or system query
 #[cfg(windows)]
+#[must_use]
 pub fn command_line_max() -> i64 {
     (32_767 - 1) / 2
 }
 
-/// The server this process is, as GNU's `--fg-daemon=NAME' is a daemon
-/// (emacs.c daemon_type, `IS_DAEMON'): set once, at the command line,
+/// The server this process is, as GNU's `--fg-daemon=NAME` is a daemon
+/// (emacs.c `daemon_type`, `IS_DAEMON`): set once, at the command line,
 /// for the whole process.
 static DAEMON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -523,39 +630,49 @@ pub fn set_daemon(name: &str) {
     let _ = DAEMON.set(name.to_owned());
 }
 
-/// The name `daemonp' answers, while this process is a server.
+/// The name `daemonp` answers, while this process is a server.
 // HOST(pure): a process, user or system query
 pub fn daemon() -> Option<&'static str> {
     DAEMON.get().map(String::as_str)
 }
 
-/// A close-on-exec, nonblocking eventfd: a wakeup counter no file names.
+/// A close-on-exec, nonblocking wakeup descriptor. Linux uses an eventfd
+/// and macOS uses an unlinked FIFO.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates descriptor creation errors.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 #[cfg(unix)]
 pub fn eventfd() -> io::Result<OwnedFd> {
-    use rustix::event::EventfdFlags;
     gate(|| "eventfd".into())?;
-    rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(os)
+    super::platform::wake_fd()
 }
 
-/// allocate_pty with posix_openpt: the master and the slave's name.
+/// `allocate_pty` with `posix_openpt`: the master and the slave's name.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise returns errors opening the master
+/// or granting access to, unlocking or naming its slave.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 #[cfg(unix)]
 pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
-    use rustix::pty::OpenptFlags;
     gate(|| "pty".into())?;
-    let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).map_err(os)?;
+    let master = super::platform::openpt().map_err(os)?;
     rustix::pty::grantpt(&master).and_then(|()| rustix::pty::unlockpt(&master)).map_err(os)?;
     let name = rustix::pty::ptsname(&master, Vec::with_capacity(64)).map_err(os)?;
     Ok((master, name.into_bytes()))
 }
 
 /// The pty slave NAME, opened without becoming the controlling terminal.
+///
+/// # Errors
+/// A world build returns `EPERM`. An embedded NUL gives `InvalidInput`.
+/// Otherwise propagates the terminal open error.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 #[cfg(unix)]
 pub fn open_tty(name: &[u8]) -> io::Result<OwnedFd> {
-    gate(|| format!("terminal {}", String::from_utf8_lossy(name)))?;
     use rustix::fs::OFlags;
+    gate(|| format!("terminal {}", String::from_utf8_lossy(name)))?;
     let path = std::ffi::CString::new(name).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     rustix::fs::open(&*path, OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC, rustix::fs::Mode::empty()).map_err(os)
 }
@@ -574,64 +691,14 @@ pub fn signal_text(signal: i32) -> Option<String> {
     sys::signal_text(signal)
 }
 
-// Sockets and external guards.
-
-/// HOST:PORT's addresses, from the C library's resolver.
-// HOST(block): asks the resolver, which can wait on a DNS server
-pub fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
-    gate(|| format!("resolve {host}:{port}"))?;
-    use std::net::ToSocketAddrs;
-    blocking("resolve", "block", || (host, port).to_socket_addrs().map(Iterator::collect))
-}
-
-/// The kinds of address a lookup asks for (`lookup_addresses`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Family { Any, V4, V6 }
-
-/// NAME's IP addresses as the C library's resolver gives them, one for each
-/// datagram socket address (GNU's `network-lookup-address-info'), those of
-/// FAMILY; NUMERIC treats NAME as a numeric address (`AI_NUMERICHOST'), with
-/// no DNS.  Err is the resolver's reason (`gai_strerror'), or, in build
-/// mode, that no build performs it.
-// HOST(block): asks the resolver, which can wait on a DNS server
-#[cfg(unix)]
-pub fn lookup_addresses(name: &str, family: Family, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
-    let family = match family { Family::Any => libc::AF_UNSPEC, Family::V4 => libc::AF_INET, Family::V6 => libc::AF_INET6 };
-    gate(|| format!("resolve {name}")).map_err(|e| e.to_string())?;
-    let c_name = std::ffi::CString::new(name).map_err(|_| "Name contains a NUL".to_string())?;
-    blocking("getaddrinfo", "block", || sys::lookup_addresses(&c_name, family, numeric))
-}
-
-/// NAME's IP addresses of FAMILY as Windows's resolver gives them to std;
-/// NUMERIC asks nobody.  Err is why there are none.
-// HOST(block): asks the resolver, which can wait on a DNS server
-#[cfg(windows)]
-pub fn lookup_addresses(name: &str, family: Family, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
-    use std::net::{IpAddr, ToSocketAddrs};
-    gate(|| format!("resolve {name}")).map_err(|e| e.to_string())?;
-    let mut found: Vec<IpAddr> = if numeric { vec![name.parse().map_err(|_| "Not a numeric address".to_owned())?] }
-        else { blocking("resolve", "block", || (name, 0).to_socket_addrs()).map_err(|e| e.to_string())?.map(|a| a.ip()).collect() };
-    found.retain(|ip| match family { Family::Any => true, Family::V4 => ip.is_ipv4(), Family::V6 => ip.is_ipv6() });
-    if found.is_empty() { Err("No address of that family".into()) } else { Ok(found) }
-}
-
-// HOST(acquisition): a socket: a listener or a connection
-pub fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
-    gate(|| format!("listen {addr}"))?;
-    TcpListener::bind(addr)
-}
-
-// HOST(acquisition): a socket: a listener or a connection
-pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
-    gate(|| format!("connect {addr}"))?;
-    TcpStream::connect(addr)
-}
-
 /// `sqlite-open` of NAME is about to open it: the connection is a live
-/// resource of this process, which no image holds, and SQLite reads and
+/// resource of this process, which no image holds, and `SQLite` reads and
 /// writes the file itself, past this boundary. In a build the open is an
 /// effect, so it is not made: a definition form that opens one is deferred
 /// to restore, and any other form leaves its entry to load in the session.
+///
+/// # Errors
+/// Returns `EPERM` in a world build. The caller performs the database open.
 // HOST(acquisition): the world build's guard on `sqlite-open`; its `Connection::open` is classed
 // where it runs
 pub fn sqlite_open(name: &[u8]) -> io::Result<()> {
@@ -649,125 +716,26 @@ pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
     gate(|| format!("foreign {}", what()))
 }
 
-// sockaddr_un's sun_path holds the name and its NUL.
-#[cfg(unix)]
-pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A listening local (Unix domain) stream socket bound to PATH.
-// HOST(acquisition): a socket: a listener or a connection
-#[cfg(unix)]
-pub fn listen_local(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
-    gate(|| format!("listen {}", bytes(path)))?;
-    std::os::unix::net::UnixListener::bind(path)
-}
-
-// HOST(acquisition): a socket: a listener or a connection
-#[cfg(unix)]
-pub fn connect_local(path: &Path) -> io::Result<std::os::unix::net::UnixStream> {
-    gate(|| format!("connect {}", bytes(path)))?;
-    std::os::unix::net::UnixStream::connect(path)
-}
-
-/// connect_network_socket's nonblocking connect to the local socket PATH:
-/// a close-on-exec stream socket, connected or (EINPROGRESS) connecting.
-// HOST(acquisition): a socket: a listener or a connection
-#[cfg(unix)]
-pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
-    gate(|| format!("connect {}", bytes(path)))?;
-    if path.as_os_str().len() > LOCAL_SOCKET_PATH_MAX {
-        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+    #[test]
+    fn passwd_facts_keep_the_field_boundaries_and_absent_fields() {
+        let entry = Passwd { uid: 42, name: Some(b"me".to_vec()), gecos: Vec::new(), dir: None };
+        assert_eq!(passwd_digest(&entry), crate::digest::sha256_hex(b"42\0me\0\0\xff"));
+        let entry = Passwd { name: None, gecos: vec![0xfe], dir: Some(Vec::new()), ..entry };
+        assert_eq!(passwd_digest(&entry), crate::digest::sha256_hex(b"42\0\xff\xfe\0\0"));
     }
-    let address = rustix::net::SocketAddrUnix::new(path).map_err(os)?;
-    connect_in_progress(rustix::net::AddressFamily::UNIX, &address)
-}
 
-/// A close-on-exec, nonblocking stream socket of FAMILY to ADDRESS,
-/// connected or (EINPROGRESS, or EINTR, which leaves a nonblocking connect
-/// in progress) connecting.
-#[cfg(unix)]
-fn connect_in_progress(family: rustix::net::AddressFamily, address: &impl rustix::net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
-    use rustix::net::{SocketFlags, SocketType};
-    let socket = rustix::net::socket_with(family, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None).map_err(os)?;
-    match rustix::net::connect(&socket, address) {
-        Ok(()) | Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::INTR) => Ok(socket),
-        Err(error) => Err(os(error)),
+    /// macOS names the calling thread, at best, and never refuses: a
+    /// forked child that names itself goes on.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn naming_the_process_never_refuses() {
+        std::thread::spawn(|| {
+            assert!(super::set_process_name("romacs-worker").is_ok());
+            assert!(super::set_process_name("no\0name").is_ok());
+        }).join().unwrap();
     }
-}
-
-/// accept4 on the listening socket LISTENER: the connection, close-on-exec,
-/// and the peer's address, if the kernel names one.
-///
-/// # Errors
-/// A refused effect, or what accept4(2) reports.
-// HOST(acquisition): a socket: a listener or a connection
-#[cfg(unix)]
-pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<rustix::net::SocketAddrAny>)> {
-    gate(|| format!("accept on {}", std::os::fd::AsRawFd::as_raw_fd(&listener)))?;
-    Ok(rustix::net::acceptfrom_with(listener, rustix::net::SocketFlags::CLOEXEC)?)
-}
-
-/// connect_network_socket's nonblocking connect: a close-on-exec stream
-/// socket to ADDR, connected or (EINPROGRESS) connecting.
-// HOST(acquisition): a socket: a listener or a connection
-#[cfg(unix)]
-pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
-    gate(|| format!("connect {addr}"))?;
-    let family = match addr { SocketAddr::V4(_) => rustix::net::AddressFamily::INET, SocketAddr::V6(_) => rustix::net::AddressFamily::INET6 };
-    connect_in_progress(family, &addr)
-}
-
-/// A connection begun: refused.
-// HOST(pure): does nothing
-#[cfg(windows)]
-pub fn connect_nonblocking(_: SocketAddr) -> io::Result<crate::subprocess::endpoint::Endpoint> {
-    Err(super::unavailable("Network connections are"))
-}
-
-// The keeper (crate romacs-keeper): the process that holds this session's
-// kept descriptors and is its kept children's parent (`keeper.rs`).
-
-#[cfg(unix)]
-/// Attach to the keeper listening at PATH, its handshake's waits ended by STOP.
-///
-/// # Errors
-/// An effect a build did not perform, the keeper's own refusal, in words, or STOP.
-// HOST(acquisition): a connection to the keeper
-pub fn keeper_attach(path: &Path, stop: &mut dyn FnMut() -> bool) -> Result<romacs_keeper::Client, romacs_keeper::client::WaitError> {
-    gate(|| format!("keeper {}", bytes(path))).map_err(|e| e.to_string())?;
-    romacs_keeper::Client::connect_with(path, vec![romacs_keeper::proto::class()], stop)
-}
-
-#[cfg(unix)]
-/// Link CLIENT to its keeper again, one try, after a wait broke the link.
-///
-/// # Errors
-/// An effect a build did not perform, or no keeper of the same epoch there, in words.
-// HOST(acquisition): a new connection to the keeper
-pub fn keeper_heal(client: &mut romacs_keeper::Client) -> Result<(), String> {
-    gate(|| format!("keeper {}", bytes(client.path()))).map_err(|e| e.to_string())?;
-    client.heal()
-}
-
-#[cfg(unix)]
-/// Find CLIENT's keeper again where it listens, after its exec in place.
-///
-/// # Errors
-/// An effect a build did not perform, or no keeper of the same epoch there, in words.
-// HOST(acquisition): a connection to the keeper
-pub fn keeper_reconnect(client: &mut romacs_keeper::Client) -> Result<(), String> {
-    gate(|| format!("keeper {}", bytes(client.path()))).map_err(|e| e.to_string())?;
-    client.reconnect()
-}
-
-#[cfg(unix)]
-/// Have CLIENT's keeper exec the binary at PROGRAM in place, and find it
-/// again where it listens.
-///
-/// # Errors
-/// An effect a build did not perform, the keeper's refusal of PROGRAM, or no keeper of the
-/// same epoch after it, in words.
-// HOST(acquisition): has the keeper exec in place, then reconnects to it (rule 1: acquisition first)
-pub fn keeper_exec(client: &mut romacs_keeper::Client, program: &Path) -> Result<(), String> {
-    gate(|| format!("keeper {} exec {}", bytes(client.path()), bytes(program))).map_err(|e| e.to_string())?;
-    client.exec(program)
 }

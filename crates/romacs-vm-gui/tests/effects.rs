@@ -2,16 +2,15 @@
 //! chain with a window system: every way of setting one reaches the
 //! display as a visual configuration, a refused value warns and leaves the
 //! display as it was, and each option starts at the renderer's default.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
 use romacs_vm_gui::{fonts, startup};
 use romacs_display_protocol::{CursorLookStyle, VisualConfig};
 use romacs_vm::Vm;
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
 mod home;
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
 
 /// A --loadup session whose display records each configuration it is sent.
 fn session() -> (Vm, Rc<RefCell<Vec<VisualConfig>>>) {
@@ -33,6 +32,10 @@ fn options_reach_the_display_however_they_are_set() {
     // Loading the options sends nothing: their defaults are the renderer's.
     assert_eq!(sent.borrow().len(), 0);
     assert_eq!(printed(&mut vm, "(get-buffer \"*Warnings*\")"), "nil");
+    // The plist's keys come in the order Lisp has always seen them.
+    assert_eq!(printed(&mut vm, "(let ((p (romacs-effect-get 'cursor-look)) keys)
+      (while p (push (car p) keys) (setq p (cddr p))) (nreverse keys))"),
+               "(:ghost-opacity :glow-opacity :glow-reach :style)");
 
     assert_eq!(printed(&mut vm, "(progn (setq romacs-cursor-look-style 'plain) (plist-get (romacs-effect-get 'cursor-look) :style))"), "plain");
     assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Plain, "setq draws GNU's cursor");
@@ -40,7 +43,7 @@ fn options_reach_the_display_however_they_are_set() {
     assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Soft);
 
     assert_eq!(printed(&mut vm, "(let ((romacs-cursor-look-glow-reach 9.0)) (plist-get (romacs-effect-get 'cursor-look) :glow-reach))"), "9.0");
-    assert_eq!(last(&sent).cursor_look.glow_reach, 6.0, "let's exit restores it");
+    assert_eq!(last(&sent).cursor_look.glow_reach.to_bits(), 6.0_f32.to_bits(), "let's exit restores it");
 
     let count = sent.borrow().len();
     let refused = printed(&mut vm, "(list (condition-case e (setq romacs-cursor-look-style 'bogus) (user-error (cadr e)))
@@ -86,6 +89,38 @@ fn busy_badge_motion_is_published_when_either_option_changes() {
     assert!(!motion(&sent), "unbinding restores the preference");
 }
 
+/// `romacs-motion-face-transition-ms` reaches the display however it is
+/// set, and a value the renderer refuses leaves the option as it was.
+#[test]
+fn face_transition_time_is_published_and_bounded() {
+    let (mut vm, sent) = session();
+    let ms = |sent: &Rc<RefCell<Vec<VisualConfig>>>| sent.borrow().last().map(|c| c.motion.face_transition_ms);
+    assert_eq!(printed(&mut vm, "romacs-motion-face-transition-ms"), "90");
+    printed(&mut vm, "(setopt romacs-motion-face-transition-ms 0)");
+    assert_eq!(ms(&sent), Some(0), "0 turns it off");
+    printed(&mut vm, "(let ((romacs-motion-face-transition-ms 200)) t)");
+    assert_eq!(ms(&sent), Some(0), "let's exit restores it");
+    let refused = printed(&mut vm, "(list (condition-case e (setq romacs-motion-face-transition-ms 900) (user-error (cadr e)))
+      romacs-motion-face-transition-ms)");
+    assert!(refused.contains("from 0 to 500") && refused.ends_with(" 0)"), "{refused}");
+}
+
+/// A face transition time set before romacs-effects.el loads reaches the
+/// renderer when it does; one the renderer refuses is a warning, and the
+/// file still loads.
+#[test]
+fn face_transition_time_set_before_load_is_published() {
+    let (mut vm, sent) = session();
+    let reload = |vm: &mut Vm, value: &str| printed(vm, &format!("(progn
+      (remove-variable-watcher 'romacs-motion-face-transition-ms #'romacs-effects--watch)
+      (setq romacs-motion-face-transition-ms {value})
+      (load (locate-library \"romacs-effects\") nil t)
+      (plist-get (romacs-effect-get 'motion) :face-transition-ms))"));
+    assert_eq!(reload(&mut vm, "200"), "200");
+    assert_eq!(sent.borrow().last().map(|c| c.motion.face_transition_ms), Some(200));
+    assert_eq!(reload(&mut vm, "900"), "200", "a refused value warns, loads, and leaves the renderer as it was");
+}
+
 /// `romacs-cursor-shape-mode': the bar in every buffer by default; with
 /// `romacs-cursor-view-type' set, a read-only or special buffer gets that
 /// instead, set as a buffer's mode or read-only state changes. A cursor
@@ -112,7 +147,7 @@ fn the_cursor_is_one_bar_and_a_block_where_text_does_not_go_in_is_opt_in() {
     assert_eq!(report, "((bar . 2) box box (bar . 2) hbar t hollow)");
 }
 
-/// The desktop's reduced motion turns `romacs-motion-reduced' on, unless the
+/// The desktop's reduced motion turns `romacs-motion-reduced` on, unless the
 /// user chose it already.
 #[test]
 fn reduced_motion_follows_the_desktop_unless_the_user_chose() {

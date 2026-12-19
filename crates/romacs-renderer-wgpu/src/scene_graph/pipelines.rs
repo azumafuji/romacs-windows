@@ -2,19 +2,17 @@
 //! premultiplied blending, over the renderer's existing vertex layouts.
 
 use super::targets::{SAMPLE_COUNT, TARGET_FORMAT};
-use crate::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
+use crate::vertex::{RectVertex, RoundedRectVertex};
 
 pub(super) struct Pipelines {
     pub uniform_layout: wgpu::BindGroupLayout,
-    /// Texture + filtering sampler: the glyph atlas's layout, reused for
-    /// sampled targets, images and surfaces.
+    /// Texture + filtering sampler (the glyph atlas's layout) for sampled
+    /// targets, images and surfaces.
     pub texture_layout: wgpu::BindGroupLayout,
     pub sampler: wgpu::Sampler,
     pub rect: wgpu::RenderPipeline,
     pub sample: wgpu::RenderPipeline,
     pub fill: wgpu::RenderPipeline,
-    pub glyph_mask: wgpu::RenderPipeline,
-    pub glyph_color: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -23,19 +21,7 @@ impl Pipelines {
             label: Some("scene pass"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
         });
-        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("scene uniforms"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        let uniform_layout = uniform_layout(device);
         let plain = layout(device, &[&uniform_layout]);
         let textured = layout(device, &[&uniform_layout, texture_layout]);
         let make =
@@ -61,20 +47,6 @@ impl Pipelines {
                 "vs_fill",
                 "fs_fill",
                 RectVertex::desc(),
-            ),
-            glyph_mask: make(
-                "scene glyph mask",
-                &textured,
-                "vs_glyph",
-                "fs_glyph_mask",
-                GlyphVertex::desc(),
-            ),
-            glyph_color: make(
-                "scene glyph color",
-                &textured,
-                "vs_glyph",
-                "fs_glyph_color",
-                GlyphVertex::desc(),
             ),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("scene source sampler"),
@@ -111,6 +83,22 @@ impl Pipelines {
     }
 }
 
+fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("scene uniforms"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
 fn layout(device: &wgpu::Device, groups: &[&wgpu::BindGroupLayout]) -> wgpu::PipelineLayout {
     let groups: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().copied().map(Some).collect();
     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -136,7 +124,7 @@ fn pipeline(
             module,
             entry_point: Some(vs),
             buffers: &[Some(buffer)],
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
             module,
@@ -146,7 +134,7 @@ fn pipeline(
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
         }),
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,

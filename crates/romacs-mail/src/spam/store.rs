@@ -2,10 +2,11 @@
 
 use super::bayes::{CorpusCounts, TokenCounts, combine_probabilities};
 use super::tokenize::{extract_addresses, tokenize};
+use crate::maildir::is_archive_export_folder;
 use crate::mime::{ParsedForIndex, parse_for_index};
 use crate::model::MailError;
 use rayon::prelude::*;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::Value};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -205,8 +206,7 @@ pub fn retrain_messages(conn: &mut Connection, msg_ids: &[i64], target: SpamClas
             (Some("spam"), SpamClass::Ham) => (-1, 1),
             _ => continue,
         };
-        let Some(p) = conn.query_row("SELECT path FROM files WHERE message_id = ?1 LIMIT 1", [id], |r| r.get::<_, String>(0)).optional()?
-        else { continue };
+        let Some(p) = preferred_training_path(conn, id)? else { continue };
         let Ok(bytes) = std::fs::read(&p) else { continue };
         let parsed = parse_for_index(&bytes);
         updates.push((id, delta, tokenize(&parsed, is_known(conn, &parsed.from_addr)?)));
@@ -268,18 +268,91 @@ fn query_spam_candidates(conn: &Connection) -> Result<Vec<(i64, PathBuf)>, MailE
     cap_rows(conn, stmt.query([i64::try_from(MAX_TRAIN).unwrap_or(i64::MAX)])?, None)
 }
 
+fn is_ham_excluded_folder(folder: &str) -> bool {
+    if is_archive_export_folder(folder) {
+        return true;
+    }
+    let leaf = folder.rsplit('/').next().unwrap_or(folder).to_ascii_lowercase();
+    matches!(leaf.as_str(), "trash" | "draft" | "drafts" | "spam" | "junk")
+}
+
+fn preferred_training_path(conn: &Connection, msg_id: i64) -> Result<Option<String>, MailError> {
+    let mut stmt = conn.prepare_cached("SELECT folder, path FROM files WHERE message_id = ?1 ORDER BY path ASC")?;
+    let rows = stmt.query_map([msg_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut fallback = None;
+    for row in rows {
+        let (folder, path) = row?;
+        if !is_ham_excluded_folder(&folder) {
+            return Ok(Some(path));
+        }
+        if fallback.is_none() {
+            fallback = Some(path);
+        }
+    }
+    Ok(fallback)
+}
+
+fn eligible_ham_folders(conn: &Connection) -> Result<Vec<String>, MailError> {
+    let mut stmt = conn.prepare("SELECT DISTINCT folder FROM files")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for folder in rows {
+        let folder = folder?;
+        if !is_ham_excluded_folder(&folder) {
+            out.push(folder);
+        }
+    }
+    Ok(out)
+}
+
 fn query_ham_candidates(conn: &Connection, spam_ids: &FxHashSet<i64>) -> Result<Vec<(i64, PathBuf)>, MailError> {
-    let mut stmt = conn.prepare(
+    let folders = eligible_ham_folders(conn)?;
+    if folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ph: String = (1..=folders.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+    let limit_idx = folders.len() + 1;
+    let sql = format!(
         "SELECT m.id,
                 CASE WHEN EXISTS (SELECT 1 FROM tags t WHERE t.message_id = m.id AND t.tag = 'sent')
-                     THEN NULL ELSE m.from_addr END
+                     THEN NULL ELSE m.from_addr END,
+                (SELECT f.path FROM files f
+                 WHERE f.message_id = m.id AND f.folder IN ({ph})
+                 ORDER BY f.path ASC LIMIT 1)
          FROM messages m
          WHERE m.excluded_mask = 0
-           AND (EXISTS (SELECT 1 FROM tags t WHERE t.message_id = m.id AND t.tag = 'sent')
-                OR NOT EXISTS (SELECT 1 FROM tags t WHERE t.message_id = m.id AND t.tag = 'unread'))
-         ORDER BY m.date DESC, m.id ASC LIMIT ?1",
-    )?;
-    cap_rows(conn, stmt.query([MAX_HAM_SCAN])?, Some(spam_ids))
+           AND m.id IN (
+               SELECT f.message_id FROM files f
+               WHERE f.folder IN ({ph})
+                 AND (EXISTS (SELECT 1 FROM tags t WHERE t.message_id = f.message_id AND t.tag = 'sent')
+                      OR NOT EXISTS (SELECT 1 FROM tags t WHERE t.message_id = f.message_id AND t.tag = 'unread'))
+           )
+         ORDER BY m.date DESC, m.id ASC LIMIT ?{limit_idx}"
+    );
+    let mut bind: Vec<Value> = folders.into_iter().map(Value::Text).collect();
+    bind.push(Value::Integer(MAX_HAM_SCAN));
+    let mut stmt = conn.prepare(&sql)?;
+    cap_rows_with_path(stmt.query(params_from_iter(bind))?, Some(spam_ids))
+}
+
+fn cap_rows_with_path(
+    mut rows: rusqlite::Rows<'_>,
+    skip: Option<&FxHashSet<i64>>,
+) -> Result<Vec<(i64, PathBuf)>, MailError> {
+    let (mut per_sender, mut out) = (FxHashMap::<String, usize>::default(), Vec::new());
+    while out.len() < MAX_TRAIN && let Some(row) = rows.next()? {
+        let (id, from, path): (i64, Option<String>, Option<String>) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        if skip.is_some_and(|s| s.contains(&id)) { continue; }
+        if let Some(f) = from {
+            let c = per_sender.entry(extract_addresses(&f).into_iter().next().unwrap_or_default()).or_insert(0);
+            if *c >= MAX_PER_SENDER { continue; }
+            *c += 1;
+        }
+        if let Some(p) = path {
+            out.push((id, PathBuf::from(p)));
+        }
+    }
+    Ok(out)
 }
 
 fn cap_rows(
@@ -287,7 +360,6 @@ fn cap_rows(
     mut rows: rusqlite::Rows<'_>,
     skip: Option<&FxHashSet<i64>>,
 ) -> Result<Vec<(i64, PathBuf)>, MailError> {
-    let mut path_stmt = conn.prepare_cached("SELECT path FROM files WHERE message_id = ?1 LIMIT 1")?;
     let (mut per_sender, mut out) = (FxHashMap::<String, usize>::default(), Vec::new());
     while out.len() < MAX_TRAIN && let Some(row) = rows.next()? {
         let (id, from): (i64, Option<String>) = (row.get(0)?, row.get(1)?);
@@ -297,7 +369,7 @@ fn cap_rows(
             if *c >= MAX_PER_SENDER { continue; }
             *c += 1;
         }
-        if let Some(p) = path_stmt.query_row([id], |r| r.get::<_, String>(0)).optional()? {
+        if let Some(p) = preferred_training_path(conn, id)? {
             out.push((id, PathBuf::from(p)));
         }
     }

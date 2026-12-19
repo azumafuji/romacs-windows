@@ -3,22 +3,23 @@
 //! messages both ways, interrupt, kill, pidfd child reporting and
 //! retirement, no zombie and no orphan, a refused worker, the world
 //! refusal.
+//!
+//! Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start
+//! elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
 #[path = "support/own_test.rs"]
 mod own_test;
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 
 use romacs_vm::Vm;
+include!("support/eval_or_error.rs");
 
 fn vm() -> Vm {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.eval_source(&format!("(setq isolate-worker-program {:?} isolate-pool-size 2)", env!("CARGO_BIN_EXE_romacs-vm-isolate"))).unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
 fn process_exists(pid: i64) -> bool {
@@ -31,6 +32,14 @@ fn settles(mut check: impl FnMut() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     false
+}
+
+/// A timeout past any deadline (infinity, or seconds an Instant cannot
+/// add) waits as long as it takes; with nothing to wait on, not at all.
+#[test]
+fn an_endless_timeout_waits_without_a_deadline() {
+    let mut vm = Vm::new();
+    assert_eq!(eval(&mut vm, "(list (romacs--isolate-wait 1.0e+INF) (romacs--isolate-wait 1.0e19))"), "(nil nil)");
 }
 
 #[test]
@@ -155,6 +164,20 @@ fn invalid_utf8_from_a_peer_is_a_protocol_error() {
     assert_eq!(out, r#"("Isolate text frame requires valid UTF-8" nil)"#);
 }
 
+/// A bare worker boots as GNU's `init_buffer_once` leaves a session, with
+/// `*scratch*` made and current before its prelude or any job runs Lisp;
+/// `Vm::new` itself stays lazy (romacs#314, VM2-SCRATCH1).
+#[test]
+fn a_bare_worker_boots_with_scratch_current() {
+    let probe = r#"(list (mapcar #'buffer-name (buffer-list))
+                         (condition-case e (buffer-name (make-indirect-buffer "*scratch*" "ind")) (error (car e))))"#;
+    let mut worker = Vm::bare_worker().unwrap();
+    assert_eq!(eval(&mut worker, probe), r#"(("*scratch*") "ind")"#);
+    let mut lazy = Vm::new();
+    lazy.install_lisp_prelude().unwrap();
+    assert_eq!(eval(&mut lazy, probe), "(nil error)");
+}
+
 #[test]
 fn hello_names_the_build_and_boot() {
     let mut vm = vm();
@@ -187,6 +210,36 @@ fn another_build_is_refused_at_hello() {
     std::fs::remove_file(&script).unwrap();
     assert!(out.starts_with(r#"(isolate-refused "worker is another build: expected "#), "{out}");
     assert!(out.ends_with(r#", got foreign-build" nil)"#), "{out}");
+}
+
+const COPIED_CHILD: &str = "ROMACS_ISOLATES_COPIED_WORKER_CHILD";
+
+/// A worker whose executable was copied out of its build, with no tree
+/// beside it, runs its spawner's runtime tree, which the spawner names to it
+/// (romacs#420). Run again in a process with no `ROMACS_RUNTIME_ROOT` of its
+/// own, so the worker has the tree only from its spawner.
+#[test]
+fn a_worker_copied_out_of_its_build_runs_its_spawners_runtime_tree() {
+    if std::env::var_os(COPIED_CHILD).is_none() {
+        let own = own_test::name(module_path!(), "a_worker_copied_out_of_its_build_runs_its_spawners_runtime_tree");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &own, "--nocapture"]).env(COPIED_CHILD, "1").env_remove("ROMACS_RUNTIME_ROOT").output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("romacs-isolate-copied-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let worker = dir.join("romacs-vm-isolate");
+    std::fs::copy(env!("CARGO_BIN_EXE_romacs-vm-isolate"), &worker).unwrap();
+    let mut vm = vm();
+    let out = eval(&mut vm, &format!("(let ((isolate-worker-program {worker:?}))
+                                        (list (equal (isolate-await (isolate-spawn '(lambda () data-directory)) 30) data-directory)
+                                              data-directory))"));
+    eval(&mut vm, "(isolate-kill-all)");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.starts_with("(t \""), "{out}");
 }
 
 #[test]
@@ -223,9 +276,9 @@ fn an_interrupt_quits_cpu_bound_lisp_and_the_worker_serves_on() {
 }
 
 /// Files a test and its worker's job meet at, in a directory of the
-/// test's own: the job writes `ready' just before the wait the test is
-/// about, the spawner writes `go' once it has signalled, a job writes
-/// `mark' to show it ran. Each is given as a Lisp string.
+/// test's own: the job writes `ready` just before the wait the test is
+/// about, the spawner writes `go` once it has signalled, a job writes
+/// `mark` to show it ran. Each is given as a Lisp string.
 struct Handshake(std::path::PathBuf);
 impl Handshake {
     fn new(name: &str) -> Self {
@@ -254,7 +307,7 @@ impl Drop for Handshake {
 }
 
 /// A worker's job connected to its own server, which never writes: BODY
-/// then waits on the client as `client'.
+/// then waits on the client as `client`.
 fn silent_socket_job(body: &str) -> String {
     format!("'(lambda () \
        (let* ((server (make-network-process :name \"s\" :server t :host \"127.0.0.1\" :service t :noquery t)) \
@@ -342,7 +395,7 @@ fn an_interrupt_held_by_inhibit_quit_waits_out_the_wait_without_spinning() {
 
 /// A wake that raises no quit (the interrupt is held) keeps the events it
 /// came with: output ready on the socket beside the wake byte is read, and
-/// `(accept-process-output client 0)' says so.
+/// `(accept-process-output client 0)` says so.
 #[test]
 fn a_held_interrupt_leaves_ready_output_to_its_wait() {
     let mut vm = vm();
@@ -511,7 +564,7 @@ extern "C" fn count_fork() {
 
 /// A worker is spawned, never forked: fork runs every library's atfork
 /// handlers, and a GPU driver unloading on another thread meanwhile
-/// crashes in its own (World::start_builder). Only a fork runs them.
+/// crashes in its own (`World::start_builder`). Only a fork runs them.
 #[test]
 fn a_worker_is_spawned_without_running_atfork_handlers() {
     use std::os::unix::process::CommandExt;
@@ -828,7 +881,8 @@ fn a_retired_worker_ends_without_a_wait_or_a_death_report() {
 #[test]
 fn every_condition_isolate_el_raises_is_an_isolate_error() {
     let lifecycle = tree_lisp::text("vm/isolate-lifecycle.el");
-    let source = tree_lisp::text("vm/isolate.el") + &tree_lisp::text("vm/isolate-worker.el") + &lifecycle;
+    let source = ["vm/isolate.el", "vm/isolate-zygote.el", "vm/isolate-delivery.el", "vm/isolate-worker.el"]
+        .map(tree_lisp::text).concat() + &lifecycle;
     // `(romacs--isolate-dead ISOLATE 'NAME ...)` and `(signal 'NAME ...)`.
     let quoted = |text: &str| text.strip_prefix('\'').map(|text| {
         text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()
@@ -859,16 +913,7 @@ fn every_condition_isolate_el_raises_is_an_isolate_error() {
 
 #[test]
 fn a_reported_job_of_a_refused_zygote_settles_with_the_refusal() {
-    const NAME: &str = "a_reported_job_of_a_refused_zygote_settles_with_the_refusal";
-    if std::env::var_os("ROMACS_ISOLATES_REFUSED_ZYGOTE_CHILD").is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own_test::name(module_path!(), NAME), "--nocapture"])
-            .env("ROMACS_ISOLATES_REFUSED_ZYGOTE_CHILD", "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "{NAME} in its own process: {status}");
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_reported_job_of_a_refused_zygote_settles_with_the_refusal") { return; }
     romacs_vm::isolate_set_build_id("isolates-another-master-build");
     let mut vm = vm();
     let out = eval(&mut vm, "(progn

@@ -12,9 +12,9 @@
 (require 'romacs-mail)
 
 (declare-function romacs-list-row "romacs-list" ())
-(declare-function romacs-mail-show--compute-body-data "romacs-mail-show" (msg))
-(declare-function romacs-mail-show-flat "romacs-mail-show" (thread-id &optional keep-unread))
-(declare-function romacs-mail-show "romacs-mail-show" (thread-id &optional query))
+(declare-function romacs-mail-show--compute-body-data "romacs-mail-message" (msg))
+(declare-function romacs-mail-show-flat "romacs-mail-show" (thread-id &optional keep-unread terms))
+(declare-function romacs-mail-show "romacs-mail-show" (thread-id &optional query single terms))
 (declare-function romacs-mail-send-context "romacs-mail-send" (&optional buf))
 
 (defvar romacs-mail--folders)
@@ -33,13 +33,18 @@
   "Return normalized MAILDIR path for account NAME relative to ROOT."
   (romacs-mail--normalize-maildir name maildir (or root romacs-mail-root)))
 
+(defun romacs-mail-account-get (plist key &optional fallback)
+  "Return KEY from account PLIST, falling back to its `:provider' defaults."
+  (romacs-mail--plist-get-or
+   plist key (romacs-mail--provider-defaults (plist-get plist :provider)) fallback))
+
 (defun romacs-mail-known-folders ()
   "Return cached daemon mail folders list, or nil when not fetched yet."
   (and (boundp 'romacs-mail--folders) romacs-mail--folders))
 
 (defun romacs-mail-decode-body (msg)
   "Return (:text :sig-status :sig-info) for daemon `show' message MSG."
-  (require 'romacs-mail-show)
+  (require 'romacs-mail-message)
   (romacs-mail-show--compute-body-data msg))
 
 (defun romacs-mail-view-context (buffer)

@@ -16,6 +16,14 @@
 
 (defvar vc-ops-tests--scratch nil "The scratch directory of the test running.")
 
+(defun vc-ops-tests--drain (before)
+  "Let processes started since BEFORE finish before killing their buffers.
+An operation can leave view refreshes running after it releases the repository."
+  (let ((deadline (+ (float-time) 20)))
+    (while (and (seq-difference (process-list) before) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (should-not (seq-difference (process-list) before))))
+
 (defmacro vc-ops-tests--with-repo (&rest body)
   "BODY in `root', a clone of `origin', a bare repository; `root' has one
 pushed commit (a.txt) on main, tracking origin/main.  `default-directory'
@@ -30,7 +38,8 @@ is `root'; buffers made are killed after."
                          (concat "GIT_CONFIG_GLOBAL=" (expand-file-name "gitconfig" scratch))
                          "GIT_CONFIG_NOSYSTEM=1")
                    process-environment))
-          (before (buffer-list)))
+          (before (buffer-list))
+          (processes (process-list)))
      (unwind-protect
          (save-window-excursion
            (vc-ops-tests--git scratch "config" "--global" "user.name" "t")
@@ -42,7 +51,9 @@ is `root'; buffers made are killed after."
            (vc-ops-tests--git scratch "clone" "-q" origin root)
            (vc-ops-tests--commit root "a.txt" "one\n" "one")
            (vc-ops-tests--git root "push" "-q" "-u" "origin" "main")
-           (let ((default-directory root)) ,@body))
+           (unwind-protect
+               (let ((default-directory root)) ,@body)
+             (vc-ops-tests--drain processes)))
        (clrhash vc-ops--running)
        (dolist (buffer (buffer-list))
          (unless (or (memq buffer before) (not (buffer-live-p buffer)))
@@ -82,14 +93,15 @@ is `root'; buffers made are killed after."
 (defvar vc-ops-tests--questions nil "The questions the last `vc-ops-tests--do' asked.")
 
 (defun vc-ops-tests--do (answer command &rest args)
-  "Call COMMAND with ARGS in `default-directory', answering ANSWER to each
-question (a function: what it returns, given the question), and wait for
-it to end; return its failure message, else nil.  Refuses to run
-anywhere but under the test's scratch directory."
+  "Call COMMAND with ARGS here and return its failure message or nil.
+Answer each question with ANSWER or, for a function, its result on the question.
+Wait on the main worktree since COMMAND may remove this one.
+Refuse to run outside the test's scratch directory."
   (should (string-prefix-p vc-ops-tests--scratch (expand-file-name default-directory)))
-  (should (string-prefix-p vc-ops-tests--scratch (vc-ops-root)))
   (setq vc-ops-tests--questions nil)
-  (let ((failed nil) (root (vc-ops-root)))
+  (let* ((root (vc-ops-root)) (repository (vc-ops-repository root)) failed)
+    (should (string-prefix-p vc-ops-tests--scratch root))
+    (should (string-prefix-p vc-ops-tests--scratch repository))
     (cl-letf (((symbol-function 'y-or-n-p)
                (lambda (question)
                  (push question vc-ops-tests--questions)
@@ -100,7 +112,7 @@ anywhere but under the test's scratch directory."
                    (let ((text (apply #'format-message format args)))
                      (when (string-prefix-p "Not " text) (setq failed text)))))))
       (apply command args)
-      (vc-ops-tests--wait root))
+      (vc-ops-tests--wait repository))
     failed))
 
 (defun vc-ops-tests--stash (n)
@@ -742,6 +754,7 @@ come from the backend as the prompt shows, hold it."
       (vc-ops-tests--commit tree "b.txt" "b\n" "feature b")
       (with-current-buffer (vc-ops-tests--open-row (vc-ops-tests--reviewing root) (list 'worktree tree))
         (should-not (vc-ops-tests--do t #'vc-review-change-drop))
+        (should-not (vc-ops-busy-p root))
         (should-not (file-exists-p tree))
         (should-not (member "feat" (vc-ops-tests--branches root)))))))
 

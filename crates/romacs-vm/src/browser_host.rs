@@ -9,11 +9,10 @@
 //! (`prim/leaf/browser_wait.rs`); page events queue in the host, which sets
 //! a shared flag, so the idle round asks one atomic load before it calls
 //! `romacs--browser-dispatch` (`command_loop/idle.rs`).
-use crate::Vm;
 use crate::subprocess::endpoint::Endpoint;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 /// A page's state as the host's mirror last saw it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -280,26 +279,4 @@ pub trait BrowserHost {
 pub(crate) struct Browser {
     pub(crate) host: Box<dyn BrowserHost>,
     pub(crate) pending: Arc<AtomicBool>,
-}
-
-impl Vm {
-    /// Attach the browser service (None detaches it).
-    pub fn set_browser_host(&mut self, host: Option<Box<dyn BrowserHost>>) {
-        let browser = host.map(|host| {
-            let mut host = Box::new(crate::host_calls::Counted(host)) as Box<dyn BrowserHost>;
-            Browser { pending: host.pending_flag(), host }
-        });
-        self.ui_set(browser, |ui| &mut ui.browser);
-    }
-
-    /// Whether page events wait for `romacs--browser-dispatch`: one load.
-    pub fn browser_events_pending(&self) -> bool {
-        self.ui_ref(|ui| ui.browser.as_ref().is_some_and(|browser| browser.pending.load(Ordering::Acquire))).unwrap_or(false)
-    }
-
-    /// F on the browser service, or the error a browser call gives without one.
-    pub(crate) fn with_browser_host<R>(&mut self, f: impl FnOnce(&mut (dyn BrowserHost + 'static)) -> R) -> Result<R, String> {
-        self.ui(|ui| ui.browser.as_mut().map(|browser| f(browser.host.as_mut()))).flatten()
-            .ok_or_else(|| "No browser service in this session".into())
-    }
 }

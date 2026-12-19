@@ -4,6 +4,7 @@ from pathlib import Path as _PortablePath
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import json
 import unittest
 
 spec = importlib.util.spec_from_file_location('census', _source := Path(__file__).resolve().parents[1] / 'lisp-census', loader=importlib.machinery.SourceFileLoader('census', str(_source)))
@@ -19,6 +20,16 @@ class CensusTests(unittest.TestCase):
         self.assertFalse(census.loaded({'ok': True, 'steps': [{'status': 'error'}]}))
         self.assertFalse(census.loaded({'ok': False, 'steps': []}))
         self.assertTrue(census.loaded({'ok': True, 'steps': [{'status': 'ok'}]}))
+
+    def test_default_outputs_stay_out_of_the_tree(self):
+        self.assertIsNotNone(census, 'census implementation missing')
+        for output in [*census.ARTIFACTS.values(), census.EAGER_ARTIFACT]:
+            self.assertEqual(output.parent, census.CACHE)
+            self.assertFalse(output.is_relative_to(census.ROOT), output)
+
+    def test_default_outputs_are_per_worktree(self):
+        self.assertEqual(census.CACHE, census.cache_dir(census.ROOT))
+        self.assertNotEqual(census.CACHE, census.cache_dir(census.ROOT.parent / 'other-worktree'))
 
     def test_classification(self):
         self.assertIsNotNone(census, 'census implementation missing')
@@ -41,6 +52,8 @@ class CensusTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=str(_PortablePath(_portable_tempfile.gettempdir()) / '')) as temporary:
             root = Path(temporary)
             (root / 'lisp/emacs-lisp').mkdir(parents=True)
+            (root / 'lisp/bundled.json').write_text(json.dumps(
+                {'directories': ['emacs-lisp'], 'packages': 'packages', 'off_path': ['vm'], 'runtime': []}))
             (root / 'lisp/emacs-lisp/macroexp.el').write_text('\n'.join([''] * 74 + ['(list (cadr var+list))']))
             # Form feeds separate pages, not source lines.
             (root / 'lisp/subr.el').write_text('\n'.join(['\f'] + [''] * 725 + ['(defun cadr (x)']))

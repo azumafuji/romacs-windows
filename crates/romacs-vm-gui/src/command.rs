@@ -1,12 +1,13 @@
 //! The GUI's commands run through the Lisp command loop
-//! (lisp/vm/keyboard.el `romacs--host-command'): its reader takes the
+//! (lisp/vm/keyboard.el `romacs--host-command`): its reader takes the
 //! unread queues, a keyboard macro, then the host keyboard, and applies
-//! the translation maps, as GNU's read_key_sequence does.
+//! the translation maps, as GNU's `read_key_sequence` does.
 use romacs_vm::{CommandEvent, CommandOutcome, Vm};
 #[cfg(test)]
 use romacs_vm::Fixed;
 use romacs_display_runtime::thread_comm::InputEvent;
 
+#[must_use]
 pub fn unwrap_event(event: InputEvent) -> InputEvent {
     match event {
         InputEvent::Tracked { event, .. } => unwrap_event(*event),
@@ -24,7 +25,12 @@ pub fn unwrap_event(event: InputEvent) -> InputEvent {
 pub struct Commands { pending: Vec<CommandEvent> }
 impl Commands {
     /// True between the keys of a prefix sequence such as C-x.
+    #[must_use]
     pub fn in_prefix(&self) -> bool { !self.pending.is_empty() }
+    /// Queue the event until it completes a command.
+    ///
+    /// # Errors
+    /// Propagates errors looking up the key binding or executing the sequence.
     pub fn dispatch(&mut self, vm: &mut Vm, event: CommandEvent) -> Result<Option<CommandOutcome>, String> {
         if event == CommandEvent::Character(7) { self.pending.clear(); }
         self.pending.push(event);
@@ -61,16 +67,17 @@ mod tests {
         fn input_pending(&mut self) -> bool { false }
         fn redisplay(&mut self, _: romacs_vm::HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
         fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<romacs_vm::HostEvent, String> {
-            match self.0.pop_front().ok_or("keys exhausted")? {
-                Some(key) => Ok(romacs_vm::HostEvent::Key(key)),
-                None => { std::thread::sleep(std::time::Duration::from_millis(500)); Ok(romacs_vm::HostEvent::Background) }
+            if let Some(key) = self.0.pop_front().ok_or("keys exhausted")? {
+                return Ok(romacs_vm::HostEvent::Key(key));
             }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            Ok(romacs_vm::HostEvent::Background)
         }
     }
 
     /// The workspace in a fundamental-mode buffer that logs, from
-    /// `pre-command-hook' and `post-command-hook', each command with its
-    /// event, keys and `recent-keys'.
+    /// `pre-command-hook` and `post-command-hook`, each command with its
+    /// event, keys and `recent-keys`.
     fn logged() -> Vm {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1600, 1000, 20, 10).unwrap();
@@ -83,8 +90,8 @@ mod tests {
     }
     fn printed(vm: &mut Vm, source: &str) -> String { vm.eval_source(source).unwrap().display().unwrap() }
 
-    /// Host keys go through `input-decode-map', `local-function-key-map'
-    /// and `key-translation-map' as GNU's read_key_sequence takes them, a
+    /// Host keys go through `input-decode-map`, `local-function-key-map`
+    /// and `key-translation-map` as GNU's `read_key_sequence` takes them, a
     /// translation's prefix waiting for its next key. Pinned GNU, batch,
     /// fundamental-mode, the same keys unread: ((10 [10]) (98 [98])), "\nb".
     #[test]
@@ -113,7 +120,7 @@ mod tests {
     }
 
     /// A command the active selection's deletion supersedes still consumes
-    /// the prefix argument (delsel.el makes it `ignore'). Pinned GNU, batch,
+    /// the prefix argument (delsel.el makes it `ignore`). Pinned GNU, batch,
     /// delete-selection-mode, "hello" with 2..4 selected, C-u C-d a: "halo".
     #[test]
     fn a_superseded_command_consumes_the_prefix_argument() {
@@ -125,7 +132,7 @@ mod tests {
     }
 
     /// Point before a command reaches the undo list when the command's
-    /// first change is elsewhere (record_point). Pinned GNU, batch: after
+    /// first change is elsewhere (`record_point`). Pinned GNU, batch: after
     /// an insertion at 1 from point 5, (1 . 2) then 5.
     #[test]
     fn undo_records_the_point_the_command_started_from() {
@@ -178,7 +185,7 @@ mod tests {
     }
 
     /// pre-command-hook runs before each command and post-command-hook
-    /// after it, also after a command that signalled (command_loop_1
+    /// after it, also after a command that signalled (`command_loop_1`
     /// runs it when it resumes).
     #[test]
     fn command_hooks_run_around_each_command() {
@@ -192,8 +199,8 @@ mod tests {
                    "((pre self-insert-command) (post self-insert-command) (pre backward-char) (post backward-char) (pre backward-char) (post backward-char))");
     }
 
-    /// read_char's unread queues: (no-record . EVENT) runs EVENT and keys it
-    /// for the command but leaves it out of `recent-keys' (pinned GNU:
+    /// `read_char`'s unread queues: (no-record . EVENT) runs EVENT and keys it
+    /// for the command but leaves it out of `recent-keys` (pinned GNU:
     /// [120] and no 120 in recent-keys; (t . 120) and 120 are recorded), and
     /// the queues are read post-input-method, command, input-method (pinned
     /// GNU: 97 98 99).
@@ -457,11 +464,11 @@ mod tests {
     }
     /// The same journey over UTF-8, CRLF, ASCII and Latin-1 files (with and
     /// without a coding cookie, agreeing with the bytes or not) and a UTF-8
-    /// file with a BOM: the decoded text, `last-coding-system-used' and
-    /// `buffer-file-coding-system' after the visit and after C-x C-s, and the
+    /// file with a BOM: the decoded text, `last-coding-system-used` and
+    /// `buffer-file-coding-system` after the visit and after C-x C-s, and the
     /// bytes on disk are what pinned GNU's find-file-noselect, insert and
     /// save-buffer give for a copy of the same file. Typing λ into the
-    /// Latin-1 file saves it as UTF-8 (`select-safe-coding-system'), and an X
+    /// Latin-1 file saves it as UTF-8 (`select-safe-coding-system`), and an X
     /// typed before the BOM's text stays after the signature.
     #[test]
     fn coding_journey_visits_edits_and_saves_as_pinned_gnu() {

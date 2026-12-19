@@ -1,16 +1,18 @@
 //! `--world-reset`: the store's failure records forgotten, or with `=all`
 //! the store itself, before any display is needed.
 
+use std::os::unix::fs::PermissionsExt;
+
 /// A store in a private cache, with a world's files, a failure record and
 /// a manifest of what another world's build could not capture, and a file
 /// no world owns.
 fn store(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let home = std::env::temp_dir().join(format!("romacs-world-reset-{}-{name}", std::process::id()));
+    // By its true name: a store opens no symlink (macOS's /var is one).
+    let home = std::env::temp_dir().canonicalize().unwrap().join(format!("romacs-world-reset-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let store = home.join("cache/romacs/worlds");
     std::fs::create_dir_all(store.join("ids")).unwrap();
     // As Romacs makes a store: private, and marked.
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(store.join(".romacs-world-store"), "romacs-world-store 1\n").unwrap();
     let (kept, uncaptured) = ("a".repeat(64), "b".repeat(64));
@@ -74,9 +76,20 @@ fn world_reset_refuses_a_directory_romacs_did_not_mark() {
 }
 
 #[test]
-fn help_names_the_world_options() {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui")).arg("--help").output().unwrap();
-    let text = String::from_utf8(output.stdout).unwrap();
+fn help_shows_file_positions_and_keeps_world_options_in_full_help() {
+    let help = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui")).args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let brief = help(&["--help"]);
+    for example in ["+LINE[:COLUMN] FILE", "romacs +42 ", "romacs -q +42:10 ", "-Q, --quick", "--help-all"] {
+        assert!(brief.contains(example), "{example} in {brief}");
+    }
+    assert!(!brief.contains("--world-build"));
+    assert!(help(&["--server", "demo", "--no-start", "--help"]).contains("+LINE[:COLUMN]"));
+    let text = help(&["--help-all"]);
+    assert!(text.starts_with(&brief));
     for option in ["--world-store", "--world-build", "--world-reset", "--world-reset=all", "ROMACS_WORLD=off"] {
         assert!(text.contains(option), "{option} in {text}");
     }

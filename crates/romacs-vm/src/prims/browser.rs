@@ -31,14 +31,14 @@ fn romacs_browser_resize(cx, id: Value, width: Value, height: Value, scale: Valu
 // Hide page ID when FLAG (it paints nothing), else show it.
 defsubr! { name = "romacs-browser--hidden", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_hidden(cx, id: Value, flag: Value) {
-    let page = crate::prim::leaf::browser_page(id)?;
+    let page = crate::prim::leaf::natural_number(id)?;
     cx.browser_do(|host| host.set_hidden(page, flag != Value::NIL))
 }}
 
 // Give page ID the keyboard focus when FLAG, else take it away.
 defsubr! { name = "romacs-browser--focus", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_focus(cx, id: Value, flag: Value) {
-    let page = crate::prim::leaf::browser_page(id)?;
+    let page = crate::prim::leaf::natural_number(id)?;
     cx.browser_do(|host| host.focus(page, flag != Value::NIL))
 }}
 
@@ -78,7 +78,7 @@ fn romacs_browser_unbind_surface(cx, id: Value, surface: Value) { cx.browser_unb
 // Close page ID.
 defsubr! { name = "romacs-browser--close", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_close(cx, id: Value) {
-    let page = crate::prim::leaf::browser_page(id)?;
+    let page = crate::prim::leaf::natural_number(id)?;
     cx.browser_do(|host| host.close(page))
 }}
 
@@ -90,19 +90,19 @@ fn romacs_browser_page_state(cx, id: Value) { cx.browser_page_state(id) }}
 
 // Call the DevTools METHOD with PARAMS-JSON, a JSON object, on page ID and
 // wait for its result's JSON, at most TIMEOUT seconds (nil: no limit).
-// Nothing else runs meanwhile; C-g quits the wait and drops the request.
+// Other turns can run while this one waits. C-g gives up the request.
 // Signals an error with the browser's message when the call fails.
 defsubr! { name = "romacs-browser--call", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_call(call, id: Value, method: Value, params: Value; optional timeout: Value) -> Reader {
-    crate::prim::leaf::browser_call(call)
+fn romacs_browser_call(cx, id: Value, method: Value, params: Value; optional timeout: Value) -> Next {
+    cx.browser_call(id, method, params, timeout)
 }}
 
 // Wait until page ID's current load ends (finished, failed, or the page is
 // dead), at most TIMEOUT seconds, and return its state as
-// `romacs-browser-page-state' does.  C-g quits the wait.
+// `romacs-browser-page-state' does. Other turns can run. C-g quits the wait.
 defsubr! { name = "romacs-browser--wait", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
-    crate::prim::leaf::browser_wait(call)
+fn romacs_browser_wait(cx, id: Value; optional timeout: Value) -> Next {
+    cx.browser_wait(id, timeout)
 }}
 
 // The page events queued since the last call, each (ID TYPE . PLIST),
@@ -115,7 +115,7 @@ fn romacs_browser_wait(call, id: Value; optional timeout: Value) -> Reader {
 // waiting; `download' (:download N :status STATUS ...), one per download
 // however often it changed.
 defsubr! { name = "romacs-browser--take-events", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_take_events(cx) { Ok(cx.browser_take_events()) }}
+fn romacs_browser_take_events(cx) -> Value { cx.browser_take_events() }}
 
 // Answer prompt PROMPT, a `prompt' event's :prompt: when OK, with VALUES,
 // a list of strings (a script prompt's text, the files chosen, a user and

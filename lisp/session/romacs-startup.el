@@ -1,14 +1,12 @@
-;;; romacs-startup.el --- VM2 launchable Rum workspace -*- lexical-binding: t -*-
+;;; romacs-startup.el --- Bare GUI workspace -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
 
-;; Host helpers keep VM2's own `window-child': GNU's window.el (loaded by
-;; loadup.el) replaces it with Lisp over C primitives VM2 lacks
-;; (`window-top-child'), and the GUI's selection and window commands must
-;; not depend on how far window.el got.
+;; Keep the native `window-child' for the host's window commands.
+;; Loading window.el replaces the public definition.
 
 ;;; Code:
 
@@ -17,7 +15,7 @@
 ;; registers for itself (assets/fonts, ledger/divergences VM2-FONT-BUNDLED), so
 ;; every way of starting a session gets it without a launcher saying so;
 ;; its colours, and every other face's, are the stock theme's
-;; (etc/themes/default-theme.el, lisp/ui/romacs-theme.el).
+;; (etc/themes/default-theme.el, lisp/ui/themes/romacs-theme.el).
 (defface default '((t (:family "Iosevka" :height 140))) "The launch font.")
 (defface romacs-comment '((t (:inherit font-lock-comment-face))) "A dim annotation.")
 (defface romacs-code '((t (:inherit font-lock-string-face))) "Source shown as text.")
@@ -212,8 +210,6 @@ work would end with the editor (`romacs-agent-children-working')."
             (setq delta 0 children (cdr children))))))))
 (defun romacs-gui-delete (w)
   (let ((parent (window-parent w)))
-    ;; `signal', not `error': after loadup `error' is GNU's subr.el, which
-    ;; needs the C `format-message' VM2 lacks.
     (unless parent (signal 'error (list "Cannot delete the only window")))
     (let* ((child (romacs-gui--window-child parent))
            (horizontal (< (window-pixel-width child) (window-pixel-width parent)))

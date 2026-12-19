@@ -15,7 +15,8 @@
 (ert-deftest romacs-agent-watch-reads-systemd ()
   (let ((states (romacs-agent-watch--states
                  "Id=check-a.service\nActiveState=active\n\nId=check-b.service\nActiveState=inactive\n\nId=c.service\nActiveState=failed\n")))
-    (should (equal (gethash "check-a.service" states) '("active")))
+    (should (equal (plist-get (gethash "check-a.service" states) :state) "active"))
+    (should-not (plist-get (gethash "check-a.service" states) :invocation))
     (should (equal (mapcar #'car (romacs-agent-watch--ended
                                   (list (cons "t1" '(:unit "check-a")) (cons "t2" '(:unit "check-b.service"))
                                         (cons "t3" '(:unit "c.service")) (cons "t4" '(:unit "unanswered")))
@@ -43,12 +44,14 @@
 (defmacro romacs-agent-watch-tests--with (&rest body)
   "BODY with the lead `lead' calling and its idle task `child', in a
 private directory `root'.  `told' collects (TASK . TEXT) a task is told,
-systemd reports `state' and `invocation' for each unit."
+systemd reports `state', `invocation', `loaded', `result', `main-code',
+`main-status' and `collect' for each unit; by default no result."
   (declare (indent 0))
   `(let* ((root (make-temp-file "romacs-watch-" t))
           (process-environment (copy-sequence process-environment))
           (romacs-agent--sessions (make-hash-table :test #'equal))
           (romacs-agent--children (make-hash-table :test #'equal))
+          (romacs-agent-watch--schedules (make-hash-table :test #'equal))
           (romacs-agent-watch--watches (make-hash-table :test #'equal))
           (romacs-agent-watch--timer nil) (romacs-agent-watch--asking nil)
           (lead (romacs-agent--make :id "lead" :harness 'claude :state 'idle :dir root))
@@ -56,6 +59,8 @@ systemd reports `state' and `invocation' for each unit."
                                      :dir (expand-file-name "child" root) :options '(:parent "lead")))
           (caller "lead") (state "active")
           (invocation "76c58ced7ce741669e018765c54ff31a")
+          (loaded "loaded") (result "") (main-code "0") (main-status "0")
+          (collect "inactive-or-failed")
           (real-call-process (symbol-function 'call-process))
           (issues nil)
           (told nil))
@@ -73,10 +78,13 @@ systemd reports `state' and `invocation' for each unit."
                ((symbol-function 'romacs-agent-watch--output)
                 (lambda (program args then)
                   (should (equal program "systemctl"))
-                  (should (member "Id,ActiveState,InvocationID" args))
+                  (should (member romacs-agent-watch--show-properties args))
                   (funcall then (mapconcat (lambda (unit)
-                                             (format "Id=%s\nActiveState=%s\nInvocationID=%s\n"
-                                                     unit state (or invocation "")))
+                                             (format (concat "Id=%s\nLoadState=%s\nActiveState=%s\nInvocationID=%s\n"
+                                                             "Result=%s\nExecMainCode=%s\nExecMainStatus=%s\n"
+                                                             "CollectMode=%s\n")
+                                                     unit loaded state (or invocation "") result main-code
+                                                     main-status collect))
                                            (cdr (member "--" args)) "\n")
                            0)
                   nil))
@@ -206,6 +214,35 @@ systemd reports `state' and `invocation' for each unit."
     (should (string-suffix-p "check output" (cdar told)))
     (should-not issues)))
 
+(ert-deftest romacs-agent-watch-reads-systemd-without-an-exit-record ()
+  ;; romacs#354: a unit started without the exit hook (a user's
+  ;; systemd-run) ends with systemd's own record of its invocation while
+  ;; it stays loaded, as a failed one does.  Unloaded, systemd's fields
+  ;; are its defaults, so only its CollectMode says it did not fail.
+  ;; Each case is what `systemctl show' printed for such a unit.
+  (pcase-dolist (`(,mode ,end ,text)
+                 '(("inactive" ("loaded" "failed" t "exit-code" "1" "3") "exited, status=3 (exit-code)")
+                   ("inactive" ("loaded" "failed" t "signal" "2" "9") "killed, signal=9")
+                   ;; An ExecStartPre that failed: no main process ran.
+                   ("inactive" ("loaded" "failed" t "exit-code" "0" "0")
+                    "exit-code (systemd's result; no main process exited)")
+                   ;; Exited 0, or stopped: systemd shows both alike.
+                   ("inactive" ("not-found" "inactive" nil "success" "0" "0")
+                    "succeeded or was stopped (no exit record: systemd unloaded the unit")
+                   ;; --collect unloads a failed unit too.
+                   ("inactive-or-failed" ("not-found" "inactive" nil "success" "0" "0") "no exit record")
+                   ;; Another run of the unit, not the one watched.
+                   ("inactive" ("loaded" "failed" other "exit-code" "1" "3") "no exit record")))
+    (romacs-agent-watch-tests--with
+      (setq collect mode)
+      (romacs-agent-watch-tests--watch "taskId" "child" "unit" "check")
+      (should (equal (plist-get (car (gethash "child" romacs-agent-watch--watches)) :collect) mode))
+      (pcase-setq `(,loaded ,state ,ours ,result ,main-code ,main-status) end)
+      (setq invocation (pcase ours ('t invocation) ('other (make-string 32 ?b)) (_ nil)))
+      (romacs-agent-watch--tick)
+      (should (= (length told) 1))
+      (should (string-prefix-p (concat "Unit check.service ended: " text) (cdar told))))))
+
 (ert-deftest romacs-agent-watch-retries-a-failed-tell ()
   (romacs-agent-watch-tests--with
     (romacs-agent-watch-tests--watch "taskId" "child" "unit" "check")
@@ -259,6 +296,7 @@ systemd reports `state' and `invocation' for each unit."
                    (expand-file-name "check.log" root)))
     (should (equal (plist-get (car (gethash "child" romacs-agent-watch--watches)) :invocation)
                    invocation))
+    (should (equal (plist-get (car (gethash "child" romacs-agent-watch--watches)) :collect) collect))
     (should romacs-agent-watch--timer)))
 
 (ert-deftest romacs-agent-watch-restores-a-watch-without-an-invocation ()
@@ -582,6 +620,91 @@ systemd reports `state' and `invocation' for each unit."
         (let ((restored (romacs-agent-watch-tests--intervals "child")))
           (should (<= (+ before 60) (plist-get (car restored) :next-at) (+ (float-time) 60)))
           (should (equal (plist-get (cadr restored) :next-at) future)))))))
+
+(defun romacs-agent-watch-tests--schedule (action &rest pairs)
+  (romacs-agent-watch--schedule-tool (apply #'romacs-mcp--object "action" action pairs)))
+
+(ert-deftest romacs-agent-schedule-ownership-retry-and-cancel ()
+  (romacs-agent-watch-tests--with
+    (let* ((args '("taskId" "child" "everySeconds" 1800 "prompt" "review"))
+           (first (apply #'romacs-agent-watch-tests--schedule "create" args))
+           (timer romacs-agent-watch--timer))
+      (should (timerp timer))
+      (should (equal (gethash "nextAt" first)
+                     (gethash "nextAt" (apply #'romacs-agent-watch-tests--schedule "create" args))))
+      (should (eq timer romacs-agent-watch--timer))
+      (should-not (file-exists-p (romacs-agent-watch--file child)))
+      (should-error (romacs-agent-watch-tests--schedule "create" "taskId" "child"
+                                                       "everySeconds" 60 "prompt" "changed"))
+      (should (= 1 (length (gethash "schedules" (romacs-agent-watch-tests--schedule "list")))))
+      (setq caller nil)
+      (should-error (romacs-agent-watch-tests--schedule "list"))
+      (setq caller "other")
+      (should (equal [] (gethash "schedules" (romacs-agent-watch-tests--schedule "list"))))
+      (dolist (action '("status" "cancel" "runNow"))
+        (should-error (romacs-agent-watch-tests--schedule action "taskId" "child")))
+      (setq caller "child")
+      (should (eq t (gethash "scheduled" (romacs-agent-watch-tests--schedule "status"))))
+      (dotimes (_ 2)
+        (should (eq :false (gethash "scheduled" (romacs-agent-watch-tests--schedule "cancel")))))
+      (should-not romacs-agent-watch--timer))))
+
+(ert-deftest romacs-agent-schedule-skips-busy-and-does-not-catch-up ()
+  (romacs-agent-watch-tests--with
+    (setq caller "child")
+    (let* ((created (romacs-agent-watch-tests--schedule "create" "everySeconds" 1800 "prompt" "(error \"data\")"))
+           (late (+ 9000 (gethash "nextAt" created)))
+           (worker (romacs-agent--make :id "worker" :state 'running :options '(:parent "child"))))
+      (cl-letf (((symbol-function 'romacs-agent--open-p) (lambda (&rest _) t))
+                ((symbol-function 'romacs-agent--open) #'ignore)
+                ((symbol-function 'romacs-agent--write)
+                 (lambda (task item &rest _) (push (cons task (romacs-agent-item-text item)) told))))
+        (romacs-agent-watch--run-due late)
+        (romacs-agent-watch--run-due late)
+        (should (equal told (list (cons child "[Scheduled prompt]\n(error \"data\")"))))
+        (should (= (+ late 1800) (gethash "nextAt" (romacs-agent-watch-tests--schedule "status"))))
+        (setf (romacs-agent-state child) 'running)
+        (romacs-agent-watch-tests--schedule "runNow")
+        (setf (romacs-agent-state child) 'idle)
+        (puthash "pending" t (romacs-agent-approvals child))
+        (romacs-agent-watch-tests--schedule "runNow")
+        (clrhash (romacs-agent-approvals child))
+        (setf (romacs-agent-queue child) (list (romacs-agent-item "waiting")))
+        (romacs-agent-watch-tests--schedule "runNow")
+        (setf (romacs-agent-queue child) nil)
+        (puthash "worker" worker romacs-agent--sessions)
+        (romacs-agent--index worker)
+        (romacs-agent-watch-tests--schedule "runNow")
+        (setf (romacs-agent-state worker) 'idle
+              (romacs-agent-children-rows child) '((:key watching)))
+        (romacs-agent-watch-tests--schedule "runNow")
+        (setf (romacs-agent-children-rows child) nil)
+        (cl-letf (((symbol-function 'romacs-agent--dispatch) #'ignore))
+          (should (equal "skipped" (gethash "last" (romacs-agent-watch-tests--schedule "runNow")))))
+        (should-not (romacs-agent-queue child))
+        (should (= 1 (length told)))
+        (should (= 2 (gethash "sent" (romacs-agent-watch-tests--schedule "runNow"))))
+        (setf (romacs-agent-cancelled lead) t)
+        (romacs-agent-watch--tick)
+        (should-not romacs-agent-watch--timer)))))
+
+(ert-deftest romacs-agent-schedule-refuses-sleeping-child ()
+  (romacs-agent-watch-tests--with
+    (romacs-agent--set-stopped child 'reaped)
+    (should-error (romacs-agent-watch-tests--schedule "create" "taskId" "child"
+                                                     "everySeconds" 1800 "prompt" "x")
+                  :type 'user-error)
+    (should-not romacs-agent-watch--timer)))
+
+(ert-deftest romacs-agent-schedule-self-stops-with-session ()
+  (romacs-agent-watch-tests--with
+    (should-error (romacs-agent-watch-tests--schedule "create" "everySeconds" 0 "prompt" "x"))
+    (romacs-agent-watch-tests--schedule "create" "everySeconds" 60 "prompt" "x")
+    (should (romacs-agent-watch-active-p lead))
+    (should (= 1 (length (gethash "schedules" (romacs-agent-watch-tests--schedule "list")))))
+    (romacs-agent-watch-stop lead)
+    (should-not (romacs-agent-watch-active-p lead))
+    (should-not romacs-agent-watch--timer)))
 
 (provide 'romacs-agent-watch-tests)
 ;;; romacs-agent-watch-tests.el ends here

@@ -224,5 +224,44 @@
       (should-error (gnosis-dashboard-history) :type 'user-error)
       (should (equal before (gnosis-test-dashboard-file--snapshot))))))
 
+;; romacs#105: a view's first paint reads one chunk, however many themata.
+
+(ert-deftest gnosis-dashboard-native-first-paint-reads-one-chunk ()
+  "Only the first chunk's rows are read before the view shows; the rest
+are read a chunk at a time as real timers append them, a gone thema
+leaving the view's IDs as its chunk is read."
+  (gnosis-test-dashboard-native--with-view
+    (let ((read nil))
+      (cl-letf* ((build (symbol-function 'gnosis-dashboard--output-themata))
+                 ((symbol-function 'gnosis-dashboard--output-themata)
+                  (lambda (ids) (push (length ids) read) (funcall build ids))))
+        (gnosis-dashboard-output-themata '(1 2 3 99 4 5))
+        (should (equal '(2) read))
+        (should (equal '(1 2) (mapcar #'car tabulated-list-entries)))
+        (should (equal '(3 99 4 5) gnosis-dashboard--pending-entries))
+        (gnosis-test-dashboard-native--drain)
+        (should (equal '(2 2 2) read))
+        (should (equal '(1 2 3 4 5) (mapcar #'car tabulated-list-entries)))
+        (should (equal '(1 2 3 4 5) gnosis-dashboard-themata-current-ids))))))
+
+(ert-deftest gnosis-dashboard-native-a-chunk-read-failing-stays-pending ()
+  "A chunk whose read fails, the database locked, keeps its IDs pending
+and in the view's, and is read again: its themata are not gone."
+  (gnosis-test-dashboard-native--with-view
+    (let ((locked nil) (gnosis-dashboard-retry-delay 0.01))
+      (cl-letf* ((build (symbol-function 'gnosis-dashboard--output-themata))
+                 ((symbol-function 'gnosis-dashboard--output-themata)
+                  (lambda (ids) (if locked (signal 'sqlite-locked-error '("database is locked")) (funcall build ids)))))
+        (gnosis-dashboard-output-themata '(1 2 3 4 5))
+        (setq locked t)
+        (let ((inhibit-message t))
+          (gnosis-dashboard--append-chunk (current-buffer) gnosis-dashboard--load-generation nil (point)))
+        (should (equal '(3 4 5) gnosis-dashboard--pending-entries))
+        (should (equal '(1 2 3 4 5) gnosis-dashboard-themata-current-ids))
+        (should (timerp gnosis-dashboard--timer))
+        (setq locked nil)
+        (gnosis-test-dashboard-native--drain)
+        (should (equal '(1 2 3 4 5) (mapcar #'car tabulated-list-entries)))))))
+
 (provide 'gnosis-test-dashboard-native)
 ;;; gnosis-test-dashboard-native.el ends here

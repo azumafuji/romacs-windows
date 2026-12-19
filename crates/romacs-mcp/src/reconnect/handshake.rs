@@ -1,9 +1,7 @@
-//! What the editor answers `ping` with, read from the harness's own lines:
-//! its framing, era and handshake rules (lisp/agents/romacs-mcp.el,
-//! `romacs-mcp--frame` and `romacs-mcp--dispatch`), mirrored, and the
-//! handshake the editor holds on the relay's connection, as far as the
-//! editor's own answers confirm it. Unconfirmed, a plain `ping` is the
-//! editor's to answer.
+//! Mirror the editor’s ping exchange on the relay connection.
+//! `romacs-mcp--frame` in lisp/agents/romacs-mcp.el decodes the request.
+//! `romacs-mcp--dispatch` in lisp/agents/romacs-mcp-protocol.el checks
+//! its era and produces the reply. Leave an unconfirmed ping to the editor.
 use super::id::Id;
 use super::raw;
 use serde_json::{Value as Json, json};

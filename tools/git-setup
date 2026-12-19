@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Set up a Romacs repository's local Git: once per repository.
 
-Installs the reference-transaction hook (tools/hooks/) that moves beta only
-forward and master only at a release, unless core.hooksPath points Git elsewhere, and removes
+Installs the hooks (tools/hooks/): reference-transaction, which moves beta only
+forward and master only to beta on promotion, and pre-commit, which refuses commits in
+the parked main checkout; unless core.hooksPath points Git elsewhere. Removes
 the merge drivers earlier versions installed for ledgers that are gone. Turns on
 rerere, so a conflict resolved once is resolved the same way at the next merge.
 Parks the main checkout at beta's commit (detached) when it has no changes: work
@@ -13,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+HOOKS = ('reference-transaction', 'pre-commit')
 RETIRED = ('merge.romacs-derived', 'merge.romacs-floors', 'merge.romacs-unsafe-floors')
 
 
@@ -43,11 +45,16 @@ def setup(root):
     park(common.parent)
     hooks_path = git(root, 'config', 'core.hooksPath', check=False).stdout.strip()
     if hooks_path:
-        print(f'core.hooksPath is {hooks_path}, so the reference-transaction hook is not installed.')
+        print(f'core.hooksPath is {hooks_path}, so the hooks {", ".join(HOOKS)} are not installed.')
         return
-    hook = common / 'hooks/reference-transaction'
+    for name in HOOKS:
+        install_hook(common / 'hooks' / name, Path(__file__).resolve().parent / 'hooks' / name)
+
+
+def install_hook(hook, source):
+    """Copy the hook SOURCE to HOOK, executable."""
     hook.parent.mkdir(exist_ok=True)
-    hook.write_bytes((Path(__file__).resolve().parent / 'hooks/reference-transaction').read_bytes())
+    hook.write_bytes(source.read_bytes())
     hook.chmod(0o755)
     print(f'Installed the hook {hook}; no global config changed.')
 

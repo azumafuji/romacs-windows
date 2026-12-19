@@ -9,6 +9,8 @@
 // nearest the crescent and 0 for the R.  The surface's colour encoding
 // round-trips: what this writes is what a sampler reads back.
 
+// Give the fine setting four times the precision at the silhouette.
+// The inverse in landing_mark.wgsl restores the ray march's distances.
 const FIELD_RANGE: f32 = 0.35;
 
 fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
@@ -44,6 +46,7 @@ fn mainImage(fragCoord: vec2<f32>) -> vec4<f32> {
     normal = normalize(normal) * select(1.0, -1.0, inside);
     let signed = select(distance, -distance, inside);
     let material = select(select(0.0, 1.0, crescent), 1.0, in_crescent);
-    return vec4<f32>(clamp(0.5 + signed / (2.0 * FIELD_RANGE), 0.0, 1.0), normal * 0.5 + 0.5,
+    let packed = 4.0 * signed / (FIELD_RANGE + 3.0 * distance);
+    return vec4<f32>(clamp(0.5 + 0.5 * packed, 0.0, 1.0), normal * 0.5 + 0.5,
                      select(material, 0.0, in_r));
 }

@@ -1,13 +1,11 @@
 use romacs_vm::Vm;
-
-fn answer(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as answer;
 
 #[test]
 fn malformed_symbol_arguments_are_rejected_before_side_effects() {
     // GNU eval.c uses unchecked XSYMBOL here; its native process crashes for
-    // malformed callers. VM2 deliberately rejects them without memory access.
+    // malformed callers. Romacs deliberately rejects them without memory access.
     for arg in ["1", "1.5", "\"text\"", "'(a)", "[1]"] {
         let mut vm = Vm::new();
         let source = format!("(let ((current-load-list '(untouched))) (list (condition-case e (internal--define-uninitialized-variable {arg} 7) (error (list (car e) (car (cdr e)) (equal (car (cdr (cdr e))) {arg})))) current-load-list))");

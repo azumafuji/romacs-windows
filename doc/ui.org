@@ -29,6 +29,144 @@ keymap.  Formatting and geometry are pure functions from state to strings or
 rectangles; imperative shells apply buffer writes and child-frame updates at
 batch boundaries.
 
+* Vim editing with Evil
+
+The welcome screen offers three editing styles. Click a style or press
+=E= for *Enlightened (Emacs)*, =V= for *Evil (Vim)* or =H= for *Hybrid*.
+Use Shift for these shortcuts so ordinary Vim motions cannot switch styles.
+The choice takes effect immediately and Romacs saves it for next time.
+The dot marks the active style.
+
+From the same screen, open a file with =f=, switch projects with =o= or
+start an agent with =a=. Press =C-;= for the floating menu of commands
+or =q= to close the welcome screen.
+
+Enlightened is the default and keeps your Emacs bindings. Evil brings
+Vim motions, operators and a Space leader. *Hybrid* uses Emacs bindings
+in Insert and the same navigation as Evil elsewhere. Both modal styles are experimental. The focused pane
+shows the current Evil state.
+Romacs ships Evil and goto-chg, so both modal styles work offline.
+
+In a file, use =u= to undo and =C-r= or =:redo= to redo. Press =K= to
+look up a Lisp symbol, ask the current mode for help or open a system
+manual page. =C-w f= opens the file at point in another window.
+In Vim Insert state, =C-x C-n= and =C-x C-p= complete lines. The
+expression register (~C-r =~) accepts arithmetic with parentheses,
+addition, subtraction, multiplication, division, remainder and powers.
+
+Use =romacs-set-editing-style= to switch for the session.
+=romacs-save-editing-style= also writes the choice to =editing-style=
+in =user-emacs-directory=. Your init takes precedence and =-Q= ignores
+the saved choice. Init files still use =emacs=, =vim= and =hybrid=.
+
+#+begin_src emacs-lisp
+(setq romacs-editing-style 'vim)
+#+end_src
+
+** Leader keys
+
+In Normal, Visual or Motion state, press Space and pause to see the
+menu, or type the whole sequence straight through. Escape cancels a
+prefix or a standard minibuffer prompt. Space still inserts text in Insert. On the welcome screen, Space
+opens the leader in Evil and Hybrid. Use =p= to pause or resume the
+animation in those styles, or Space in Enlightened. Press =r= to
+restart the animation. The floating composer and minibuffer keep their
+own Space bindings.
+
+| Keys    | Action                                               |
+|---------+------------------------------------------------------|
+| SPC SPC | Find a project file, or any file outside a project   |
+| SPC .   | Find any file                                        |
+| SPC ,   | Switch buffers                                       |
+| SPC `   | Return to the last buffer                            |
+| SPC /   | Search the project                                   |
+| SPC :   | Run a command (previously on SPC SPC)                |
+| SPC m   | Open the current mode's menu                         |
+
+| Prefix | Map                       | Examples                              |
+|--------+---------------------------+---------------------------------------|
+| SPC f  | romacs-evil-file-map      | f find file, s save, r recent files   |
+| SPC b  | romacs-evil-buffer-map    | b switch buffer, d kill buffer        |
+| SPC w  | romacs-evil-window-map    | v split right, s split below, w cycle |
+| SPC o  | romacs-evil-open-map      | d directory, t terminal, b browser, m mail, a agenda, c calendar |
+| SPC c  | romacs-evil-code-map      | d definition, r references, i symbols, c compile, C recompile |
+| SPC p  | romacs-evil-project-map   | f find file, s search project         |
+| SPC g  | romacs-evil-git-map       | s status, d diff, l log               |
+| SPC a  | romacs-evil-agent-map     | a start, s switch, S include subagents, b board |
+| SPC h  | romacs-evil-help-map      | f describe function, k describe key   |
+
+Use =SPC w h=, =j=, =k= or =l= to focus the window to the left, below,
+above or to the right. Use =SPC w o= to keep just the current window.
+
+** Agent chats
+
+Use Vim motions, search, visual selection and yank in the transcript.
+Press =i= or =a= to open the floating composer in Insert. =RET= sends,
+=C-j= adds a line, and Escape enters Normal for editing. A second
+Escape hides the draft. Reopen it with =i= to continue writing.
+Inline chats keep their existing typing behavior.
+
+On approval rows, =y= yanks in Normal and Visual state. Use =C-c C-y=
+to allow, =C-c C-d= to deny, or =C-c != to allow for the session.
+Dot repeat cannot answer another request or resend a message.
+The agent menu is available on =SPC m= in the transcript.
+
+** Workspace navigation
+
+Read-only views such as the agent board, Mail, Help, Info, compilation
+and search results, Ibuffer and VC keep their native actions in Emacs
+state. Use =j= and =k= to move, and Space for the leader. Where a view
+has no binding of its own, =C-w= opens the window prefix and =/= starts
+incremental search. In Terminal Attention, =K= asks before closing a
+running terminal. On the board,
+=K= stops an agent. In Mail, =J= jumps to a saved search and =K= jumps
+to a tag where supported. In VC changes and rebase plans, =x= reverts
+or drops the current item.
+
+Dired and VC status also keep their native actions.
+Use =j= and =k= to move down and up, =g= to refresh and =q= to quit.
+In VC status =x= replaces =k= for Discard. In Dired use =J= to jump
+to a file and =K= to hide marked lines from the listing. Editable
+Dired switches back to editing keys.
+
+In the browser's Normal state, =h j k l= scroll, =H= and =L= go back
+and forward, and Space opens the leader. Insert and passthrough keep
+page input intact. In a terminal, =C-c C-j= enters free mode for
+scrollback. Navigate with =h j k l=, search with =/=, open the leader
+with Space or return to shell input with =i=.
+
+Switching to Enlightened removes the Romacs leader and restores the
+previous insert binding preference. If you enabled Evil yourself before
+selecting a style, it stays enabled.
+
+** Extending the leader
+
+The root is =romacs-evil-leader-map=. Each group above is a native prefix
+map. Use =keymap-popup-add-entry= to bind a command or a new submenu and
+label it in the popup. Use =keymap-popup-remove-entry= to remove both.
+This example adds a file command and a notes menu when the leader loads.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'romacs-evil-leader
+  (keymap-popup-add-entry romacs-evil-file-map "d" "Directory" #'dired)
+  (keymap-popup-add-entry
+   romacs-evil-leader-map "n" "Notes"
+   (romacs-evil-leader-prefix
+    '(:group "Notes"
+      "a" ("Agenda" org-agenda)
+      "c" ("Capture" org-capture)))
+   "Work"))
+#+end_src
+
+To move the entire leader, change =romacs-evil-prefix-map=. This map
+also drives the preview and navigation in Dired and VC status.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'romacs-editing-style
+  (keymap-unset romacs-evil-prefix-map "SPC")
+  (keymap-set romacs-evil-prefix-map "," 'romacs-evil-leader))
+#+end_src
+
 * The 7+1 floating surface taxonomy
 
 All floating layers share =lisp/ui/romacs-layer.el= for child-frame lifecycle,
@@ -420,7 +558,7 @@ Operations on a =romacs-input-session= struct:
   =gnosis-agent-eval--read= may attach its disposable response buffer to a
   =romacs-input-session= on graphic glass displays, keeping the question
   unsplit above it.
-- *Agent composer (=lisp/agents/romacs-agent-composer.el=):* delegates surface
+- *Agent composer (=lisp/agents/chat/romacs-agent-composer.el=):* delegates surface
   face derivation, child-frame parameters, window-clamped wrapping geometry,
   header alignment, placeholder overlays, pill lifecycle (including pending
   draft/action pills across window switches), multi-frame window tracking, and
@@ -559,18 +697,23 @@ which keeps a =romacs-ui-section-heading= chevron true.
   Gnosis loads the kit only under Romacs (=(featurep 'romacs)=, through
   =gnosis-romacs=); in GNU Emacs it keeps its struck-through space and
   classic text.
-- *Org-modern:* a horizontal rule is =(space :width text :rule hairline)= in
-  =org-modern-horizontal-rule=, which =romacs-org-modern= makes inherit
-  =romacs-ui-rule=; =org-modern-tag= inherits =romacs-ui-chip=, at body
-  height; a checkbox it styles stands in for the unordered bullet before
-  it.  In buffers it styles, a checked box takes =romacs-ui-success=, an
-  open one the text's own colour, every level folds behind one filled
-  triangle, and =#+title:= hides (=org-hidden-keywords=) before a title
-  remapped above level 1 (=romacs-org-modern-title-height=, 1.45), each
-  option while it keeps its standard value.  Where a theme draws level 1
-  in the text's colour and level 2 in a colour, level 1 takes
-  =romacs-ui-accent=, bold (=romacs-org-modern-level-1=, a buffer-local
-  remap), so it leads.
+- *Org:* Romacs enables =org-presentation= by default.  To use plain Org
+  or install your own styling, put =(setopt org-presentation nil)= in
+  your init.  Use =M-x org-display-refresh= after a buffer-local change.
+  - Move onto a title, author or date line to edit the original keyword.
+    The title keeps its normal face and size.  With the Romacs defaults,
+    the file's property drawer opens folded.  Press =TAB= on the ellipsis
+    to edit it.  Use =#+startup: showeverything= to open all drawers.
+  - Move onto a block label to edit the original directive.  Arguments
+    stay visible.  Incomplete blocks keep their literal syntax.  Entries
+    in =org-block-faces= take precedence.
+  - A checkbox replaces its unordered bullet.  Progress, dates and tags
+    stay as text.  The agenda highlights today and the current time.
+    Turning presentation off preserves remote undo and columns.
+  - Tables fit each window.  Type in a table to edit its source.  Leave
+    the table to return to the formatted view.
+  - Heading markers show folded sections and the active heading.  Move
+    into emphasized text to see its delimiters.
 - *VC status:* header pills inherit =romacs-ui-pill=; ref chips through =romacs-ui-chip=,
   =romacs-ui-fit-chips=, a hairline between the header block and the
   sections, and =romacs-ui-section-heading= headings; clean, ahead and

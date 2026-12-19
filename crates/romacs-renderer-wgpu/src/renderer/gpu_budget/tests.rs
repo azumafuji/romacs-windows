@@ -36,15 +36,15 @@ fn glyph_atlas_bytes_count_against_the_same_ceiling_as_pool_slots() {
 }
 
 #[test]
-fn the_retained_static_scene_counts_against_the_ceiling_even_though_it_is_not_pooled() {
-    // If this fails, a full-frame texture the render thread genuinely owns is
-    // invisible to the only place that decides whether more memory may be
-    // taken.
+fn a_second_windows_atlas_counts_against_the_ceiling_too() {
+    // If this fails, only one window's unpooled pages are visible to the only
+    // place that decides whether more memory may be taken.
     let mut budget = budget(100);
-    budget.record_unpooled(window(1), UnpooledTexture::RetainedStaticScene, 70);
+    budget.record_unpooled(window(1), UnpooledTexture::GlyphAtlas, 30);
+    budget.record_unpooled(window(2), UnpooledTexture::GlyphAtlas, 40);
     budget
         .try_charge_pooled(40)
-        .expect_err("the retained scene leaves only 30 bytes of headroom");
+        .expect_err("two atlases leave only 30 bytes of headroom");
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn re_reporting_one_unpooled_texture_replaces_its_figure_instead_of_adding_to_it
 
 #[test]
 fn two_frame_windows_add_to_the_census_rather_than_overwriting_each_other() {
-    // If this fails, a second window's atlas and retained scene are free as
+    // If this fails, a second window's atlas is free as
     // far as the budget is concerned, which is how a multi-window session
     // would exhaust GPU memory with the ceiling reporting plenty of room.
     let mut budget = budget(1000);
@@ -77,8 +77,8 @@ fn a_destroyed_frame_window_stops_being_charged_for_the_textures_it_took_with_it
     // If this fails, closing windows ratchets the census upward for the life
     // of the process and eventually every transition degrades.
     let mut budget = budget(1000);
+    budget.record_unpooled(window(7), UnpooledTexture::GlyphAtlas, 30);
     budget.record_unpooled(window(7), UnpooledTexture::GlyphAtlas, 50);
-    budget.record_unpooled(window(7), UnpooledTexture::RetainedStaticScene, 30);
     budget.record_unpooled(window(8), UnpooledTexture::GlyphAtlas, 11);
     budget.forget_frame_window(7);
     assert_eq!(budget.unpooled_bytes(), 11);
@@ -95,51 +95,4 @@ fn refunding_a_pooled_texture_returns_exactly_what_it_cost() {
     budget
         .try_charge_pooled(100)
         .expect("the whole ceiling is free again");
-}
-
-#[test]
-fn the_shared_stencil_target_stays_charged_when_the_window_that_last_sized_it_closes() {
-    // The stencil clip target is one texture for the whole renderer, resized
-    // to whichever window is being drawn. If it were charged to that window,
-    // closing the window would refund megabytes that are still allocated and
-    // about to be resized for the next window — and the budget would hand out
-    // pool leases against memory the GPU has already given away.
-    let mut budget = budget(1000);
-    budget.record_unpooled(window(7), UnpooledTexture::GlyphAtlas, 50);
-    budget.record_unpooled(GpuBudgetOwner::Renderer, UnpooledTexture::StencilClip, 30);
-
-    budget.forget_frame_window(7);
-
-    assert_eq!(budget.unpooled_bytes(), 30);
-}
-
-#[test]
-fn a_stencil_clip_target_is_charged_one_byte_per_texel_rather_than_a_colour_texels_four() {
-    // Charging it as if it were an RGBA attachment would put four times the
-    // real figure under the ceiling, which is the same kind of untrustworthy
-    // as leaving it out: a budget is only worth consulting when its numbers
-    // are the ones the GPU actually holds.
-    let (width, height) = (2560u32, 1440u32);
-
-    assert_eq!(
-        crate::renderer::snapshot_pool::texture_bytes(
-            crate::renderer::resources::stencil_clip_size(width, height),
-            crate::renderer::resources::STENCIL_FORMAT,
-        ),
-        u64::from(width) * u64::from(height),
-    );
-}
-
-#[test]
-fn a_stencil_clip_target_is_charged_for_the_one_texel_a_degenerate_size_still_allocates() {
-    // `StencilTargets` clamps each dimension to at least one because wgpu
-    // rejects a zero-sized texture, so a zero-sized window still costs a
-    // texel. Reporting zero here would be a figure no texture matches.
-    assert_eq!(
-        crate::renderer::snapshot_pool::texture_bytes(
-            crate::renderer::resources::stencil_clip_size(0, 0),
-            crate::renderer::resources::STENCIL_FORMAT,
-        ),
-        1
-    );
 }

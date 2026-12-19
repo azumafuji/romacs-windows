@@ -1,5 +1,5 @@
 //! `romacs --restart-supervise PLAN`: a restart's supervisor, run outside
-//! the session it restarts (lisp/session/warm-restart.el `romacs-restart`).
+//! the session it restarts (lisp/session/restart/warm-restart.el `romacs-restart`).
 //! The old session wrote its image and the PLAN, a JSON file, and is
 //! ending. The supervisor waits for it to end, starts the target build
 //! as the same server, through that build's own client, restoring the
@@ -121,12 +121,18 @@ impl Record {
         let begun = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         // HOST(Instant::now, pure): the monotonic start each phase's `at' is measured from
         let start = Instant::now();
-        Record { path, json: json!({"plan": plan, "phases": [], "state": "begun", "begun": begun}), begun: start }
+        let mut json = json!({"phases": [], "state": "begun", "begun": begun});
+        json["plan"] = plan;
+        Record { path, json, begun: start }
     }
 
     fn note(&mut self, phase: &str, detail: Json) {
         let at = (self.begun.elapsed().as_secs_f64() * 100.0).round() / 100.0;
-        if let Some(phases) = self.json["phases"].as_array_mut() { phases.push(json!({"phase": phase, "at": at, "detail": detail})); }
+        if let Some(phases) = self.json["phases"].as_array_mut() {
+            let mut entry = json!({"phase": phase, "at": at});
+            entry["detail"] = detail;
+            phases.push(entry);
+        }
         self.json["state"] = json!(phase);
         let temporary = self.path.with_extension("json.tmp");
         if std::fs::write(&temporary, format!("{}\n", self.json)).is_ok() { let _ = std::fs::rename(&temporary, &self.path); }
@@ -146,11 +152,9 @@ fn wait_until(deadline: Instant, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-fn unit(server: &str) -> String { format!("romacs-server-{server}") }
-
 /// The server unit's state, or None without a user manager.
 fn unit_state(server: &str) -> Option<String> {
-    let out = romacs_vm::host::child("systemctl").args(["--user", "show", "-p", "ActiveState", "--value", &unit(server)])
+    let out = romacs_vm::host::child("systemctl").args(["--user", "show", "-p", "ActiveState", "--value", &crate::client::unit(server)])
         .stdin(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
@@ -248,17 +252,20 @@ fn ready(streams: &[Stream], exited: Option<&std::os::fd::OwnedFd>, deadline: In
     let _ = rustix::event::poll(&mut fds, timeout.as_ref());
 }
 
+/// A command's exit status and output, or why it gave none.
+type Answer = Result<(i32, String), String>;
+
 /// Run COMMAND for at most LIMIT, its output read meanwhile on this thread:
 /// its status and its output, or why not.  Once it ends, what its streams
 /// hold then is its output (`Stream::finish`): a descendant holding them
 /// open or writing on is not waited for.  Past LIMIT it is killed and
 /// reaped.
-fn run(mut command: std::process::Command, limit: Duration) -> Result<(i32, String), String> {
+fn run(mut command: std::process::Command, limit: Duration) -> Answer {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| e.to_string())?;
     let streams = [child.stdout.take().map(Stream::new), child.stderr.take().map(Stream::new)];
-    let exited = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
-        .and_then(|pid| rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok());
+    let exited = i32::try_from(child.id()).ok()
+        .and_then(|pid| romacs_keeper::spawn::Pidfd::open(pid).ok()).map(std::os::fd::OwnedFd::from);
     let deadline = Instant::now() + limit;
     let mut streams: Vec<Stream> = match streams.into_iter().flatten().collect() {
         Ok(streams) => streams,
@@ -301,8 +308,8 @@ fn server_pid(server: &str, image: &str) -> Option<u32> {
         let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
         let cmdline = std::fs::read(entry.path().join("cmdline")).ok()?;
         let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
-        let serves = args.windows(2).any(|pair| pair[0] == b"--serve" && pair[1] == server.as_bytes());
-        (serves && args.contains(&image.as_bytes())).then_some(pid)
+        let matches_name = args.windows(2).any(|pair| pair[0] == b"--serve" && pair[1] == server.as_bytes());
+        (matches_name && args.contains(&image.as_bytes())).then_some(pid)
     })
 }
 
@@ -367,7 +374,7 @@ fn judge(plan: &Plan, side: &Side, image: &Path, label: &str, record: &mut Recor
 
 /// One health ANSWER that took TOOK, read as SIDE's: the session's answer
 /// when it gave one, and what keeps it from counting as up (None: nothing).
-fn assess(answer: Result<(i32, String), String>, took: Duration, side: &Side) -> (Option<Json>, Option<String>) {
+fn assess(answer: Answer, took: Duration, side: &Side) -> (Option<Json>, Option<String>) {
     match answer {
         Ok((0, out)) => match lisp_string(&out).and_then(|text| serde_json::from_str::<Json>(&text).ok()) {
             Some(health) => {
@@ -408,7 +415,7 @@ fn tail(text: &str) -> String {
 /// finds no server answering and starts its own.
 fn stop(server: &str, pid: Option<u32>) {
     if unit_state(server).is_some_and(|state| state == "active" || state == "activating") {
-        let _ = romacs_vm::host::child("systemctl").args(["--user", "stop", &unit(server)]).status();
+        let _ = romacs_vm::host::child("systemctl").args(["--user", "stop", &crate::client::unit(server)]).status();
     }
     if let Some(pid) = pid.filter(|&pid| alive(pid)) {
         signal(pid, rustix::process::Signal::TERM);
@@ -558,251 +565,4 @@ pub fn supervise(argv: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn example() -> Json {
-        json!({"server": "s", "image": "/i/a.image", "keep": "/r/a.image", "record": "/r/a.json",
-               "old": {"pid": 7, "exe": "/old/romacs-vm-gui", "flags": ["--loadup"]},
-               "target": {"exe": "/new/romacs-vm-gui", "flags": ["--loadup"], "set": {"ROMACS_RUNTIME_ROOT": "/new"},
-                          "unset": ["ROMACS_LISP_DIR"]},
-               "deadlines": {"ready": 5}})
-    }
-
-    #[test]
-    fn a_plan_reads_its_sides_and_deadlines() {
-        let plan = plan(&example()).unwrap();
-        assert_eq!(plan.old_pid, 7);
-        assert_eq!(plan.target.set, [("ROMACS_RUNTIME_ROOT".to_owned(), "/new".to_owned())]);
-        assert_eq!(plan.target.unset, ["ROMACS_LISP_DIR"]);
-        assert_eq!(plan.old.exe, Path::new("/old/romacs-vm-gui"));
-        assert_eq!((plan.ready, plan.start), (Duration::from_secs(5), Duration::from_secs(180)));
-        let mut bad = example();
-        bad["old"]["pid"] = json!(null);
-        assert!(super::plan(&bad).is_err());
-    }
-
-    #[test]
-    fn a_session_is_up_when_it_is_the_build_with_a_window_and_its_init_and_no_failed_restore() {
-        let exe = std::env::current_exe().unwrap();
-        let side = Side { exe: exe.clone(), flags: vec![], set: vec![], unset: vec![] };
-        let up = json!({"exe": exe, "window": true, "init": true, "restore": "done"});
-        assert_eq!(missing(&up, &side), None);
-        let other = Side { exe: PathBuf::from("/nonexistent/romacs-vm-gui"), ..side.clone() };
-        assert!(missing(&up, &other).unwrap().starts_with("identity"));
-        let mut no_window = up.clone();
-        no_window["window"] = json!(false);
-        assert!(missing(&no_window, &side).unwrap().starts_with("window"));
-        let mut pending = up.clone();
-        // A restore going on: up, it goes on behind the progress bar.
-        pending["restore"] = json!("running");
-        assert_eq!(missing(&pending, &side), None);
-        let mut failed = up;
-        failed["restore"] = json!("failed");
-        failed["restoreError"] = json!("Not a usable session image");
-        assert_eq!(missing(&failed, &side).unwrap(), "restore: failed: Not a usable session image");
-    }
-
-    #[test]
-    fn what_up_waits_for_is_noted_each_time_it_changes() {
-        let exe = std::env::current_exe().unwrap();
-        let side = Side { exe: exe.clone(), flags: vec![], set: vec![], unset: vec![] };
-        let answer = |health: Json| Ok((0, format!("{:?}", health.to_string())));
-        let up = json!({"pid": 9, "exe": exe, "window": true, "init": true, "restore": "running"});
-        let quick = Duration::from_millis(50);
-        let mut no_init = up.clone();
-        no_init["init"] = json!(false);
-        let answers: Vec<(Result<(i32, String), String>, Duration)> = vec![
-            (Err("no answer within 30s".into()), Duration::from_secs(30)),
-            (Ok((1, "no server listens".into())), quick),
-            (Ok((1, "no server listens".into())), quick),
-            (answer(json!({"pid": 9, "exe": exe, "window": false})), quick),
-            (answer(no_init.clone()), quick),
-            (answer(no_init), Duration::from_millis(1500)),
-            (answer(up.clone()), Duration::from_millis(1500)),
-            (answer(up.clone()), Duration::from_millis(2500)),
-            (answer(up.clone()), quick),
-        ];
-        let mut noted: Option<String> = None;
-        let mut notes = vec![];
-        for (answer, took) in answers {
-            let (health, why) = assess(answer, took, &side);
-            match why {
-                Some(why) if new_reason(noted.as_deref(), &why) => { notes.push(why.clone()); noted = Some(why); }
-                Some(_) => {}
-                None => assert_eq!(health.unwrap()["pid"], json!(9), "an up answer is the session's"),
-            }
-        }
-        let kinds: Vec<&str> = notes.iter().map(|n| n.split_once(':').unwrap().0).collect();
-        assert_eq!(kinds, ["no answer", "client", "window", "init", "answer"]);
-        assert_eq!(notes[4], "answer: slower than 1 s: 1.5 s");
-        let slow = waiting(&notes[4], Duration::from_millis(1500), Some(up.clone()));
-        assert_eq!((slow["health"]["restore"].as_str(), slow["took"].as_f64()), (Some("running"), Some(1.5)), "a slow answer says what it answered");
-        assert!(waiting("no answer: no answer within 30s", Duration::from_secs(30), None).get("health").is_none());
-    }
-
-    /// A failed target's inspect reply, read: a fresh one names its stack;
-    /// a busy one says its snapshot is older; none says why.
-    #[test]
-    fn an_inspection_says_what_the_target_ran() {
-        let fresh = r#"{"v":1,"status":"ok","generation":7,"age_ms":3,"snapshot":{"frames":[{"fn":"romacs-agent--drain","args":"x"},{"fn":{"type":"function"}},{"fn":"timer-event-handler"}],"depth":3}}"#;
-        let said = inspection(&format!("{fresh}\n"));
-        assert_eq!(said["status"], "ok");
-        assert_eq!((said["generation"].as_u64(), said["age_ms"].as_u64(), said["depth"].as_u64()), (Some(7), Some(3), Some(3)));
-        assert_eq!(said["frames"], json!(["romacs-agent--drain", "<function>", "timer-event-handler"]));
-        let busy = r#"{"v":1,"status":"busy","detail":"no safe point","generation":2,"age_ms":290000,"snapshot":{"frames":[{"fn":"string-match"}],"depth":1}}"#;
-        let said = inspection(busy);
-        assert_eq!((said["status"].as_str(), said["age_ms"].as_u64()), (Some("busy"), Some(290_000)), "a busy reply's snapshot is an older one");
-        let deep = json!({"status": "ok", "snapshot": {"frames": vec![json!({"fn": "f"}); 40]}}).to_string();
-        assert_eq!(inspection(&deep)["frames"].as_array().unwrap().len(), INSPECT_FRAMES);
-        assert!(inspection("romacs-mcp: Connection refused").get("error").is_some());
-    }
-
-    /// A reply past a pipe's 64 KiB comes back whole and at once: the
-    /// child's output is read while it runs, not once it ends.
-    #[test]
-    fn a_large_reply_is_read_while_the_client_writes_it() {
-        let mut command = std::process::Command::new("sh");
-        command.args(["-c", r#"printf '{"v":1,"status":"ok","generation":1,"age_ms":0,"snapshot":{"depth":0,"frames":[],"pad":"'
-                               head -c 72000 /dev/zero | tr '\0' a; printf '"}}\n'"#]);
-        let begun = Instant::now();
-        let (code, out) = run(command, Duration::from_secs(10)).unwrap();
-        assert!(begun.elapsed() < Duration::from_secs(5), "took {:?}", begun.elapsed());
-        assert_eq!(code, 0);
-        assert!(out.len() > 72_000, "{} bytes", out.len());
-        assert_eq!(inspection(&out)["status"], "ok");
-    }
-
-    /// A client that never answers is killed and reaped at its limit; one
-    /// whose descendant holds its streams open is done when it ends, its
-    /// output what it wrote by then.
-    #[test]
-    fn a_hung_client_is_killed_at_its_limit() {
-        let mut hung = std::process::Command::new("sh");
-        hung.args(["-c", "echo started; exec sleep 30"]);
-        let begun = Instant::now();
-        assert_eq!(run(hung, Duration::from_millis(300)), Err("no answer within 0s".into()));
-        assert!(begun.elapsed() < Duration::from_secs(3), "took {:?}", begun.elapsed());
-        let mut held = std::process::Command::new("sh");
-        held.args(["-c", "sleep 3 & echo done"]);
-        let begun = Instant::now();
-        assert_eq!(run(held, Duration::from_secs(10)), Ok((0, "done\n".into())), "what it wrote, kept");
-        assert!(begun.elapsed() < Duration::from_millis(200), "took {:?}", begun.elapsed());
-    }
-
-    /// One turn reads a pipe's worth at most, however much more is there:
-    /// the other stream, the child's end and the deadline come round.
-    #[test]
-    fn a_turn_reads_a_pipes_worth_at_most() {
-        use std::io::Write;
-        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        writer.set_nonblocking(true).unwrap();
-        let mut written = 0;
-        while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
-        assert!(written > 64 << 10, "only {written} bytes fit");
-        let mut stream = Stream::new(reader).unwrap();
-        assert_eq!(stream.take(TURN), TURN, "one turn");
-        assert_eq!(stream.kept.len(), TURN);
-        stream.take(TURN);
-        assert_eq!(stream.kept.len(), (128 << 10).min(written));
-        assert!(stream.open);
-    }
-
-    /// Once the child ended, all its stream holds is read, past a turn,
-    /// and nothing written after: a writer going on is not read to its end.
-    #[test]
-    fn an_ended_childs_stream_is_read_to_what_it_held() {
-        use std::io::Write;
-        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        writer.set_nonblocking(true).unwrap();
-        let mut written = 0;
-        while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
-        assert!(written > 2 * TURN, "only {written} bytes fit");
-        let mut stream = Stream::new(reader).unwrap();
-        stream.finish();
-        assert_eq!(stream.kept.len(), written, "all it held, past a turn");
-        writer.write_all(b"after").unwrap();
-        stream.kept.clear();
-        stream.finish();
-        assert_eq!(stream.kept, b"after");
-    }
-
-    /// The bytes a descendant writes after the count was read stay unread,
-    /// however soon after they come.
-    #[test]
-    fn an_ended_childs_stream_is_read_to_its_count_and_no_further() {
-        use std::io::Write;
-        let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        writer.write_all(b"the reply").unwrap();
-        writer.write_all(b"and more!").unwrap();
-        let mut stream = Stream::new(reader).unwrap();
-        stream.finish_to(9);
-        assert_eq!(stream.kept, b"the reply");
-        assert_eq!(stream.take(TURN), 9, "the later bytes left unread");
-        assert_eq!(&stream.kept[9..], b"and more!");
-    }
-
-    /// A client's >3*TURN reply is read whole (enlarging the pipe when permitted).
-    #[test]
-    fn a_reply_queued_in_an_enlarged_pipe_is_read_whole() {
-        let mut command = std::process::Command::new("python3");
-        command.args(["-I", "-c", concat!(
-            "import errno, fcntl, sys\n",
-            "try:\n    fcntl.fcntl(1, 1031, 262144)\n",
-            "except OSError as e:\n    if e.errno != errno.EPERM: raise\n",
-            "sys.stdout.buffer.write(b'a' * 196608 + b'END'); sys.stdout.buffer.flush()",
-        )]);
-        let (code, out) = run(command, Duration::from_secs(10)).unwrap();
-        assert_eq!((code, out.len(), out.ends_with("aEND")), (0, 196_611, true));
-    }
-
-    /// A client writing without end meets its deadline all the same; a
-    /// descendant writing without end after the client ended is not read
-    /// to its end.
-    #[test]
-    fn endless_output_keeps_no_deadline_or_end_waiting() {
-        let mut endless = std::process::Command::new("sh");
-        endless.args(["-c", "exec yes"]);
-        let begun = Instant::now();
-        assert_eq!(run(endless, Duration::from_millis(150)), Err("no answer within 0s".into()));
-        assert!(begun.elapsed() < Duration::from_millis(500), "took {:?}", begun.elapsed());
-        let mut writing = std::process::Command::new("sh");
-        writing.args(["-c", "yes >&2 & echo done"]);
-        let begun = Instant::now();
-        let (code, out) = run(writing, Duration::from_secs(10)).unwrap();
-        assert!(begun.elapsed() < Duration::from_millis(200), "took {:?}", begun.elapsed());
-        assert_eq!(code, 0);
-        assert!(out.starts_with("done\n"), "{:?}", &out[..out.len().min(20)]);
-    }
-
-    /// A reply is kept whole and private, over a link without following it.
-    #[test]
-    fn a_reply_is_kept_private_and_whole() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("romacs-restart-keep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (keep, target) = (dir.join("r1.inspect.json"), dir.join("elsewhere"));
-        std::fs::write(&target, "untouched").unwrap();
-        std::os::unix::fs::symlink(&target, &keep).unwrap();
-        std::os::unix::fs::symlink(&target, keep.with_extension("json.tmp")).unwrap();
-        keep_private(&keep, "{\"v\":1}\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&keep).unwrap(), "{\"v\":1}\n");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched", "no link followed");
-        assert_eq!(std::fs::symlink_metadata(&keep).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(!keep.with_extension("json.tmp").exists());
-        assert!(keep_private(&dir.join("no/such/dir.json"), "x").is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_server_is_found_by_its_name_and_image_alone() {
-        assert_eq!(server_pid("no-such-server", "/no/such.image"), None);
-    }
-
-    #[test]
-    fn a_printed_lisp_string_reads_back() {
-        assert_eq!(lisp_string(r#""{\"pid\":1,\"a\\\\b\":true}""#).as_deref(), Some(r#"{"pid":1,"a\\b":true}"#));
-        assert_eq!(lisp_string("nil"), None);
-    }
-}
+mod tests;

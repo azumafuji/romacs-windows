@@ -7,7 +7,7 @@
 //! same width and stands in for it inside the buffer: each matches, sorts,
 //! cases and counts as itself. GNU's five-byte codes (#x200000..#x3FFF7F) a
 //! buffer refuses for now, loudly and without inserting the chunk; a case
-//! whose decoder makes one is compared as `five-byte'. No case prints such a
+//! whose decoder makes one is compared as `five-byte`. No case prints such a
 //! character: the printer is another story.
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
@@ -15,12 +15,13 @@ mod gnu_batch;
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 use std::path::Path;
+include!("support/eval.rs");
 
 /// What both sides define: each class's character and its twin, bytes of a
 /// fixed seed, what a buffer decoded from them holds, and a process whose
-/// output is one `cat' or one `printf', its buffer's text, point, mark and
+/// output is one `cat` or one `printf`, its buffer's text, point, mark and
 /// read-only flag, and the conditions its filter raised (their messages in
-/// `romacs-test-messages').
+/// `romacs-test-messages`).
 const PROLOGUE: &str = r#"(progn
   (setq default-process-coding-system '(utf-8-unix . utf-8-unix) romacs-test-errors nil romacs-test-messages nil)
   (setq command-error-function
@@ -117,7 +118,7 @@ fn symbols(list: &str) -> Vec<&str> {
     list.trim_matches(|c| c == '(' || c == ')').split_whitespace().collect()
 }
 
-/// Each of EXPRESSIONS run in a private `default-directory' under a scratch
+/// Each of EXPRESSIONS run in a private `default-directory` under a scratch
 /// directory NAME, printed: by Romacs, and by pinned GNU when GNU.
 fn values(name: &str, expressions: &[String], gnu: bool) -> (Vec<Result<String, String>>, Vec<String>) {
     // The world first, before this test makes any file.
@@ -136,7 +137,7 @@ fn values(name: &str, expressions: &[String], gnu: bool) -> (Vec<Result<String, 
         vec![]
     };
     let actual = expressions.iter().enumerate()
-        .map(|(index, expression)| vm.eval_source(&source(index, expression, "romacs")).and_then(|v| v.display()))
+        .map(|(index, expression)| eval_display(&mut vm, &source(index, expression, "romacs")))
         .collect();
     drop(vm);
     remove(&base);
@@ -144,7 +145,7 @@ fn values(name: &str, expressions: &[String], gnu: bool) -> (Vec<Result<String, 
 }
 
 /// The text Romacs printed, from its value as `values` gives it: the
-/// string `prin1-to-string' made, quoted.
+/// string `prin1-to-string` made, quoted.
 fn printed(value: Result<String, String>) -> String {
     let value = value.unwrap_or_else(|e| format!("Romacs signalled {e}"));
     match value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
@@ -179,7 +180,7 @@ fn output(bytes: &str, coding: &str, unibyte: bool, filter: &str) -> String {
 
 const FILTERS: [&str; 2] = ["nil", "#'romacs-test-insert"];
 
-/// Romacs's emacs-mule decoder signals "VM2 emacs-mule composition
+/// Romacs's emacs-mule decoder signals "Romacs VM emacs-mule composition
 /// sequences are not implemented" on random bytes, in decode-coding-string
 /// itself, before any buffer: a follow-up of its own.
 const MULE: &str = "emacs-mule";
@@ -226,7 +227,7 @@ fn process_output_holds_each_class_of_character() {
     hold("classes", &cases);
 }
 
-/// The lead's rehearsal: 64 KiB of seeded bytes, `cat' into a multibyte
+/// The lead's rehearsal: 64 KiB of seeded bytes, `cat` into a multibyte
 /// buffer, by sixteen coding systems; the text compared as its size and
 /// digest.
 #[test]
@@ -274,7 +275,7 @@ fn process_output_joins_a_streaming_character_split_across_reads() {
 }
 
 /// GNU keeps what any decoder could not finish for the next read; Romacs
-/// handles UTF-8, UTF-16, Shift-JIS and Big5 (`process_decode'); ISO-2022
+/// handles UTF-8, UTF-16, Shift-JIS and Big5 (`process_decode`); ISO-2022
 /// and multi-byte charsets remain to do.
 #[test]
 #[ignore = "carryover for remaining charset/iso-2022 coding systems"]
@@ -286,7 +287,7 @@ fn process_output_joins_a_character_split_across_reads() {
     ]));
 }
 
-/// GNU's setup_process_coding_systems: the default filter of a unibyte
+/// GNU's `setup_process_coding_systems`: the default filter of a unibyte
 /// buffer takes the output as bytes, whatever the coding system.
 #[test]
 fn a_unibyte_process_buffer_takes_the_output_as_bytes() {
@@ -338,9 +339,9 @@ fn decoded(codings: &[&str]) -> Vec<String> {
     cases
 }
 
-/// What a buffer does with S, the text `ab' X `c' TWIN `dé': each reads or
+/// What a buffer does with S, the text `ab` X `c` TWIN `dé`: each reads or
 /// writes it as another caller does; X is (aref s 2), TWIN (aref s 4).
-const CALLERS: &str = r###"
+const CALLERS: &str = r#"
 (progn (insert s) (list (romacs-test-codes) (point) (position-bytes (point-max)) (char-after 3) (char-before 4)))
 (progn (insert s) (list (char-after 3) (char-before 4) (char-after 5) (char-before 6) (length (buffer-string)) (string-to-list (buffer-string)) (position-bytes 4) (position-bytes 6) (byte-to-position (position-bytes 4)) (append (buffer-substring 3 6) nil)))
 (progn (insert-char x 3) (insert x ?x tw) (romacs-test-codes))
@@ -381,7 +382,7 @@ const CALLERS: &str = r###"
 (progn (insert s) (list (md5 (current-buffer) nil nil 'utf-8-emacs-unix) (buffer-hash)))
 (progn (insert s) (list (current-column) (position-bytes 3) (position-bytes 4) (byte-to-position 4)))
 (progn (insert s) (put-text-property 3 4 'face 'bold) (insert s) (list (next-property-change 1) (next-property-change 3) (text-properties-at 2)))
-"###;
+"#;
 
 /// Each caller of CALLERS, a line each, on each class's text.
 fn callers(callers: &str) -> Vec<String> {
@@ -404,10 +405,10 @@ fn a_buffer_holds_each_class_of_character() {
 /// latin, #xD800 none), which Romacs's word motion does not read
 /// (word_motion.rs); GNU's princ shows a raw byte as `\NNN'. A raw byte
 /// fails both on beta alike: neither is the text store's.
-const WORD_CALLERS: &str = r###"
+const WORD_CALLERS: &str = r"
 (progn (insert s) (list (progn (goto-char 1) (forward-word) (point)) (progn (goto-char (point-max)) (backward-word) (point)) (progn (goto-char 1) (upcase-word 2) (romacs-test-codes))))
 (progn (princ s (current-buffer)) (romacs-test-codes))
-"###;
+";
 
 #[test]
 #[ignore = "script transitions in word motion and princ of raw bytes: not the text store's, raw bytes fail alike on beta"]
@@ -466,7 +467,7 @@ fn a_buffer_refuses_a_five_byte_character_loudly() {
 }
 
 /// A file of GNU's own Lisp holds codes above U+10FFFF (international's
-/// titdic-cnv.el, five of them): `insert-file-contents' decodes it as utf-8
+/// titdic-cnv.el, five of them): `insert-file-contents` decodes it as utf-8
 /// to what GNU makes, every code and its round trip alike.
 #[test]
 fn a_file_with_codes_beyond_unicode_reads_as_gnus() {

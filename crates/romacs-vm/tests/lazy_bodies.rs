@@ -1,14 +1,16 @@
 //! Lazy function bodies in GNU's non-eager load regime (ruling R215).
 //!
-//! GNU `readevalloop' (src/lread.c:2183-2188) macroexpands each top-level
-//! form eagerly only once `internal-macroexpand-for-load' is fbound, i.e.
+//! GNU `readevalloop` (src/lread.c:2183-2188) macroexpands each top-level
+//! form eagerly only once `internal-macroexpand-for-load` is fbound, i.e.
 //! after macroexp.el is loaded. Before that -- exactly where subr.el is
-//! loaded during bootstrap -- forms go through `eval_sub', which leaves an
+//! loaded during bootstrap -- forms go through `eval_sub`, which leaves an
 //! interpreted closure's body unexpanded and expands each form only when
 //! evaluation reaches it. Every expected value below was produced by GNU
 //! Emacs 32.0.50 (`/usr/bin/emacs -Q --batch`).
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 fn source_file(name: &str, text: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lazy-bodies");
@@ -18,13 +20,8 @@ fn source_file(name: &str, text: &str) -> PathBuf {
     path
 }
 
-fn shown(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
-}
-
 /// GNU subr.el `add-hook' guards its `setf' forms so that they never run --
-/// and therefore are never expanded -- before gv.el is loaded. VM2's native
+/// and therefore are never expanded -- before gv.el is loaded. Romacs's native
 /// `setf' refuses the `alist-get' place, which is what stopped the bootstrap
 /// at subr.el form 228. GNU: (f3 nil) => skipped.
 #[test]
@@ -75,7 +72,7 @@ fn expansion_error_is_signalled_at_reach_time_with_gnus_condition() {
 }
 
 /// The reach-time signal is the macro's own condition, not a flattened
-/// `error'. GNU: (f4) => (wrong-type-argument listp 7).
+/// `error`. GNU: (f4) => (wrong-type-argument listp 7).
 #[test]
 fn reach_time_expansion_keeps_a_non_error_condition_structured() {
     let mut vm = Vm::new();
@@ -91,7 +88,7 @@ fn reach_time_expansion_keeps_a_non_error_condition_structured() {
     );
 }
 
-/// GNU data.c:541: t only for an interpreted closure. VM2 loads no .elc, so
+/// GNU data.c:541: t only for an interpreted closure. Romacs loads no .elc, so
 /// every closure built from Lisp source is interpreted in GNU's sense; a
 /// primitive is not. GNU: car => nil, nil => nil, (lambda (x) x) => t,
 /// (interpreted-function-p) => (wrong-number-of-arguments ...).
@@ -107,8 +104,7 @@ fn interpreted_function_p_reports_gnus_answers() {
     assert_eq!(shown(&mut vm, "(interpreted-function-p (symbol-function 'lz-ifp))"), "t");
 }
 
-/// A body discarded by its own expansion. Held lazily it retains every cons
-/// of the quoted list and the whole string; once expanded it retains none.
+/// The first expansion ignores both arguments. A later one can use them.
 fn discarded_body() -> String {
     let symbols: Vec<String> = (0..300).map(|i| format!("lz-sym{i}")).collect();
     format!(
@@ -125,53 +121,34 @@ fn settled(vm: &mut Vm) -> (usize, usize) {
     (stats.live_objects, stats.live_bytes)
 }
 
-/// The retained unexpanded body is collector-visible state. Measured against
-/// a twin VM loading the identical file in GNU's EAGER regime (a fbound
-/// `internal-macroexpand-for-load'), which never holds a body:
-/// 1. while lazily held, its 300+ conses and 64 KiB string stay live across
-///    a forced collection whose only path to them is the function object;
-/// 2. the collection moves it (garbage allocated first is compacted away)
-///    and the function is still callable and correct afterwards;
-/// 3. once expanded the body is reclaimed: live objects AND bytes return to
-///    exactly the eager twin's figures, so nothing leaks.
+/// Both loading regimes must retain the original arguments for live
+/// re-expansion, then reclaim them when the definition is gone.
 #[test]
-fn lazily_held_body_survives_moving_collection_and_is_reclaimed_after_expansion() {
-    let eager_path = source_file("gc-eager.el", &discarded_body());
-    let lazy_path = source_file("gc-lazy.el", &discarded_body());
-    // Identical heaps except for WHICH symbol holds the one closure: only the
-    // eager twin's makes `internal-macroexpand-for-load' fbound.
-    let mut eager = Vm::new();
-    eager.eval_source("(defalias 'internal-macroexpand-for-load (function (lambda (form _full) form)))").unwrap();
-    let mut lazy = Vm::new();
-    lazy.eval_source("(defalias 'lz-not-the-switch (function (lambda (form _full) form)))").unwrap();
-    // Garbage allocated BEFORE the definition: compacting it away moves
-    // every object allocated after it, including a lazily held body.
-    for vm in [&mut eager, &mut lazy] {
+fn live_macro_arguments_survive_compaction_and_die_with_the_caller() {
+    for regime in ["eager", "lazy"] {
+        let path = source_file(&format!("gc-{regime}.el"), &discarded_body());
+        let mut vm = Vm::new();
+        if regime == "eager" {
+            vm.eval_source("(defalias 'internal-macroexpand-for-load (function (lambda (form _full) form)))").unwrap();
+        }
+        vm.eval_source("(progn (defalias 'lz-probe nil) (setq current-load-list nil))").unwrap();
+        vm.clear_source_cache();
+        let base = settled(&mut vm);
         vm.eval_source("(let ((i 0) (g nil)) (while (< i 2000) (setq g (cons i g)) (setq i (1+ i))) nil)").unwrap();
+        vm.load_file(&path).unwrap();
+        vm.collect_garbage();
+        assert_eq!(shown(&mut vm, "(lz-probe 41)"), "42");
+        let (objects, bytes) = settled(&mut vm);
+        assert!(objects >= base.0 + 300 && bytes >= base.1 + 65_536, "{regime}: {objects}/{bytes}");
+        vm.eval_source("(defalias 'lz-ignore (cons 'macro (lambda (xs s)
+            (list 'setq 'n (list '+ (list 'length xs) (list 'length s))))) )").unwrap();
+        assert_eq!(shown(&mut vm, "(lz-probe 1)"), "65837", "{regime}");
+        vm.eval_source("(progn (defalias 'lz-probe nil) (defalias 'lz-ignore nil)
+                          (setq load-history nil current-load-list nil))").unwrap();
+        // A cached submission of (lz-probe ...) is itself a code root.
+        vm.clear_source_cache();
+        assert_eq!(settled(&mut vm), base, "{regime}: unreachable arguments or code leaked");
     }
-    eager.load_file(&eager_path).unwrap();
-    lazy.load_file(&lazy_path).unwrap();
-    let (eager_objects, eager_bytes) = settled(&mut eager);
-    let (held_objects, held_bytes) = settled(&mut lazy);
-    eprintln!("eager {eager_objects} objects / {eager_bytes} bytes; lazily held {held_objects} / {held_bytes}");
-    assert!(
-        held_objects >= eager_objects + 300 && held_bytes >= eager_bytes + 65_536,
-        "the unexpanded body must stay live across collection: eager {eager_objects}/{eager_bytes}, lazy {held_objects}/{held_bytes}"
-    );
-    assert_eq!(shown(&mut eager, "(lz-probe 41)"), "42");
-    assert_eq!(shown(&mut lazy, "(lz-probe 41)"), "42", "body must survive the moving collection");
-    // `load-history' keeps each loaded file's entry, as GNU's does; it is
-    // not the object under test, so drop it before comparing heaps.
-    for vm in [&mut eager, &mut lazy] { vm.eval_source("(setq load-history nil)").unwrap(); }
-    let (eager_after, eager_after_bytes) = settled(&mut eager);
-    let (lazy_after, lazy_after_bytes) = settled(&mut lazy);
-    eprintln!("after first call: eager {eager_after} / {eager_after_bytes}; lazy {lazy_after} / {lazy_after_bytes}");
-    assert_eq!(
-        (lazy_after, lazy_after_bytes),
-        (eager_after, eager_after_bytes),
-        "an expanded body must be reclaimed, not leaked"
-    );
-    assert_eq!(shown(&mut lazy, "(lz-probe 1)"), "2");
 }
 
 /// A body that is never expanded dies with its function: once nothing
@@ -218,7 +195,7 @@ fn lazily_held_closures_share_captured_cells_across_collection() {
     assert_eq!(shown(&mut vm, "(progn (lz-set 6) (lz-get))"), "6");
 }
 
-/// The eager regime stays eager: once `internal-macroexpand-for-load' is
+/// The eager regime stays eager: once `internal-macroexpand-for-load` is
 /// fbound, GNU expands the whole definition at load and an expansion error
 /// fails the load ("Eager macro-expansion failure").
 #[test]

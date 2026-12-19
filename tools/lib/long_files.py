@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lisp_functions  # noqa: E402
+import lisp_layout  # noqa: E402
 import rust_functions  # noqa: E402
 import unsafe_census  # noqa: E402
 
@@ -131,11 +132,24 @@ def commit_census(root, commit, limit=LONG_FILE_LINES):
     return census(rust_functions.commit_sources(root, commit), lisp, limit)
 
 
+def moves(base, tree):
+    """{TREE path: BASE path} of the Lisp files a change moved: each TREE path BASE lacks,
+    with the one BASE path TREE lacks of the same library name (unique on the load-path)."""
+    gone = {}
+    for path in base:
+        if path.endswith('.el') and path not in tree:
+            gone.setdefault(lisp_layout.library_name(path), []).append(path)
+    return {path: gone[name][0] for path in tree if path.endswith('.el') and path not in base
+            for name in [lisp_layout.library_name(path)] if len(gone.get(name, ())) == 1}
+
+
 def rises(base, tree, limit=LONG_FILE_LINES):
-    """Why TREE adds or grows an undeclared long file over BASE, one line each."""
+    """Why TREE adds or grows an undeclared long file over BASE, one line each; a moved
+    Lisp file is held to its lines at its old path."""
     found = []
+    moved = moves(base, tree)
     for path, lines in sorted(tree.items()):
-        was = base.get(path)
+        was = base.get(moved.get(path, path))
         if was is None:
             found.append(f'{KIND}: {path} is {lines} lines, over {limit}; '
                          f'fix: split it into smaller cohesive modules, or {DECLARE}')

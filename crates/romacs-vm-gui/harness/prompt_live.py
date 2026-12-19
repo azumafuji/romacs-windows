@@ -8,10 +8,10 @@ WLR_RENDERER=pixman: valid for correctness, not for performance). Keys go
 through the compositor's virtual keyboard (wtype), i.e. the editor's native
 wl_keyboard path. Each state is captured with grim; a solid cursor block in
 its bottom (minibuffer) row is found in the pixels, as GNU's screen has one
-while a prompt is active and none once it ended. VM2's renderer is never its
+while a prompt is active and none once it ended. Romacs's renderer is never its
 own oracle. What the prompt and the echo area hold at each step is
 command_errors_live.py's `prompt' workflow, read from both editors' state
-against pinned GNU: tesseract misread VM2's glyphs (`"abc"' as `"abC"').
+against pinned GNU: tesseract misread Romacs's glyphs (`"abc"' as `"abC"').
 
 Steps, typed into *scratch* in both editors:
   prompt   (read-from-minibuffer "Name: ")  C-x C-e    -> minibuffer "Name:"
@@ -47,7 +47,7 @@ def bottom_rgb(png: Path, rows: int) -> bytes:
 def cursor_block(png: Path, rows: int):
     """Leftmost x of a solid block (>= 5 adjacent columns each inked over
     >= 14 of the bottom ROWS) or None. Editor-neutral: the same rule finds
-    GNU's and VM2's box cursor; no glyph has a column that tall and wide."""
+    GNU's and Romacs's box cursor; no glyph has a column that tall and wide."""
     raw = bottom_rgb(png, rows)
     px = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
     background = max(set(px), key=px.count)
@@ -62,9 +62,9 @@ def cursor_block(png: Path, rows: int):
 
 
 def cursor_pixels(png: Path, rows: int, rgb=(0x90, 0x99, 0xd9), tol=12) -> int:
-    """Pixels of the selected-cursor colour in the bottom ROWS (VM2's cursor
+    """Pixels of the selected-cursor colour in the bottom ROWS (Romacs's cursor
     is #9099d9, main.rs). GNU's screen shows a cursor in an active minibuffer;
-    this checks VM2 draws one too, without trusting VM2's own diagnostics."""
+    this checks Romacs draws one too, without trusting Romacs's own diagnostics."""
     raw = subprocess.run(['magick', str(png), '-gravity', 'South', '-crop', f'{W}x{rows}+0+0', '+repage',
                           'rgb:-'], capture_output=True, check=True).stdout
     return sum(1 for i in range(0, len(raw), 3)
@@ -72,7 +72,7 @@ def cursor_pixels(png: Path, rows: int, rgb=(0x90, 0x99, 0xd9), tol=12) -> int:
 
 
 def wait_prompt(log: Path, text: str, timeout: float, seen: int) -> int:
-    """VM2 only: block until a prompt paint showing TEXT has RENDERED: drawn
+    """Romacs only: block until a prompt paint showing TEXT has RENDERED: drawn
     as it was painted, or a later `prompt-drawn' (or drawn prompt paint) of
     its presentation or one after it, since the evaluator never waits for
     the renderer. Synchronisation, not evidence."""
@@ -104,16 +104,21 @@ def command(args, editor: str):
     return args.binary, ('--geometry', f'{W}x{H}')
 
 
-def ready_line(log: Path, timeout: float, proc) -> dict:
-    """VM2's ready reply, the first line it writes to stdout, which shares
-    LOG with its stderr."""
-    deadline = time.time() + timeout
-    while time.time() < deadline and proc.poll() is None:
-        for line in log.read_text(errors='replace').splitlines():
-            if '"ready":' in line:
-                return json.loads(line)
-        time.sleep(.05)
-    raise TimeoutError('no ready reply')
+def exercise_prompts(env, shot):
+    wtype(env, FORM1)
+    wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
+    shot('prompt', 'Name: ')
+    wtype(env, 'abc')
+    shot('typed', 'Name: abc')
+    wtype(env, '-k', 'Return')
+    shot('returned')
+    wtype(env, '-k', 'Return')
+    wtype(env, FORM2)
+    wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
+    wtype(env, 'zz')
+    shot('quit-prompt', 'Q: zz')
+    wtype(env, '-M', 'ctrl', '-k', 'g', '-m', 'ctrl')
+    shot('quit')
 
 
 def run(args, editor: str) -> dict:
@@ -126,8 +131,7 @@ def run(args, editor: str) -> dict:
         if editor == 'gnu':
             time.sleep(4)
         else:
-            ready = ready_line(log, args.timeout, proc)
-            assert ready.get('ready') is True, ready
+            live.wait_for_frame(log, args.timeout, proc)
             time.sleep(1)
         result['command'] = [program, *argv]
         seen = 0
@@ -144,7 +148,7 @@ def run(args, editor: str) -> dict:
             subprocess.run([args.grim, str(png)], env=env, check=True, timeout=10)
             rows = args.gnu_rows if editor == 'gnu' else args.rows
             block = cursor_block(png, rows)
-            # Both cursors may blink (VM2's renderer at 500 ms, GNU's
+            # Both cursors may blink (Romacs's renderer at 500 ms, GNU's
             # blink-cursor-mode is off here): look across a full period.
             blinks = [block]
             for i in range(4):
@@ -157,20 +161,7 @@ def run(args, editor: str) -> dict:
                                        'cursor_blocks': blinks,
                                        'cursor_px': cursor_pixels(png, rows), 'rows': rows}
 
-        wtype(env, FORM1)
-        wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
-        shot('prompt', 'Name: ')
-        wtype(env, 'abc')
-        shot('typed', 'Name: abc')
-        wtype(env, '-k', 'Return')
-        shot('returned')
-        wtype(env, '-k', 'Return')
-        wtype(env, FORM2)
-        wtype(env, '-M', 'ctrl', '-k', 'x', '-k', 'e', '-m', 'ctrl')
-        wtype(env, 'zz')
-        shot('quit-prompt', 'Q: zz')
-        wtype(env, '-M', 'ctrl', '-k', 'g', '-m', 'ctrl')
-        shot('quit')
+        exercise_prompts(env, shot)
         result['alive'] = proc.poll() is None
     live.save_json(out / 'result.json', result)
     return result
@@ -187,7 +178,7 @@ def main():
     p.add_argument('--grim', default='grim')
     p.add_argument('--only', choices=['vm2', 'gnu'])
     p.add_argument('--sleep-sync', action='store_true',
-                   help="never read VM2's diagnostics: settle by time only, so the verdict rests on pixels alone")
+                   help="never read Romacs's diagnostics: settle by time only, so the verdict rests on pixels alone")
     args = p.parse_args(); args.output.mkdir(parents=True, exist_ok=True)
     runs = {e: run(args, e) for e in (['vm2', 'gnu'] if not args.only else [args.only])}
     # An active prompt shows the selected cursor in the minibuffer row; the

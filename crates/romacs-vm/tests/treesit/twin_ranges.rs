@@ -23,7 +23,7 @@ fn twin_parsers_parse_an_edit_once() {
             (prog1 (twin-string p) (treesit-parser-delete p))))) \
         (twin-string twin-a) (twin-string twin-b) (setq seen-a nil seen-b nil))");
     vm.eval_source(&setup).unwrap();
-    let check = |vm: &mut Vm, form: &str| vm.eval_source(form).and_then(|v| v.display()).unwrap();
+    let check = |vm: &mut Vm, form: &str| super::eval_display(vm, form).unwrap();
     let compared = romacs_vm::treesit_comparisons_on_this_thread;
     // One edit, the parsers asked in turn: both trees are the text's parse,
     // and each parser is told the same change once.
@@ -80,20 +80,26 @@ fn twin_comparisons_require_the_same_view() {
     }
 }
 
+/// Twin parsers of a buffer whose text `buffer-swap-text` changed, with the
+/// edits of each text in between, parse the text they now read whole: each
+/// tells its whole accessible text changed, with no comparison of trees, and
+/// its tree is a parse of that text (romacs#393).
 #[test]
-fn twin_ranges_follow_the_registry_that_edited_each_tree() {
+fn twin_parsers_of_a_swapped_buffer_report_their_whole_text() {
     let mut vm = gnu_lisp(&[]);
     vm.eval_source(&format!("(progn {SYSTEM_SETUP} (require 'treesit) \
         (setq treesit-languages-require-line-column-tracking nil) \
         (defalias 'twin-refresh (lambda (p) \
           (treesit-parser-set-included-ranges p (list (cons (point-min) (point-max)))) \
-          (treesit-parser-set-included-ranges p nil))))")).unwrap();
-    for (edit_x, edit_y, refresh, expected) in [
-        ("(goto-char 8) (insert \"static \")", "(goto-char 1) (insert \"static \")",
-         "", "(((1 . 8)) ((1 . 14)))"),
-        ("", "(subst-char-in-region 1 2 ?i ?*)", "(twin-refresh a)", "(((1 . 7)) ((1 . 7)))"),
+          (treesit-parser-set-included-ranges p nil))) \
+        (defalias 'twin-fresh-p (lambda (p) \
+          (equal (treesit-node-string (treesit-parser-root-node p)) \
+                 (let ((fresh (treesit-parser-create 'c nil t 'fresh))) \
+                   (prog1 (treesit-node-string (treesit-parser-root-node fresh)) (treesit-parser-delete fresh)))))))")).unwrap();
+    for (edit_x, edit_y, refresh) in [
+        ("(goto-char 8) (insert \"static \")", "(goto-char 1) (insert \"static \")", ""),
+        ("", "(subst-char-in-region 1 2 ?i ?*)", "(twin-refresh a)"),
     ] {
-        let parses = romacs_vm::treesit_parses_on_this_thread();
         vm.eval_source("(progn (setq x (generate-new-buffer \" *twin-x*\")) \
           (setq y (generate-new-buffer \" *twin-y*\")) \
           (with-current-buffer x (insert \"int a; int b;\n\")) \
@@ -103,18 +109,37 @@ fn twin_ranges_follow_the_registry_that_edited_each_tree() {
             (buffer-swap-text y) \
             (setq b (treesit-parser-create 'c nil t 'b)) (treesit-parser-root-node b) \
             (twin-refresh a) (treesit-parser-root-node a) (buffer-swap-text y)))").unwrap();
-        assert_eq!(romacs_vm::treesit_parses_on_this_thread() - parses, 2,
-                   "the refresh of a copied b's tree");
         let before = romacs_vm::treesit_comparisons_on_this_thread();
-        let ranges = vm.eval_source(&format!("(progn (with-current-buffer x {edit_x}) \
+        let answer = vm.eval_source(&format!("(progn (with-current-buffer x {edit_x}) \
             (with-current-buffer y {edit_y}) \
             (with-current-buffer x (buffer-swap-text y) {refresh} \
-              (list (treesit-parser-changed-regions b) (treesit-parser-changed-regions a))))"))
+              (let ((whole (list (cons (point-min) (point-max))))) \
+                (list (equal (treesit-parser-changed-regions b) whole) (equal (treesit-parser-changed-regions a) whole) \
+                      (twin-fresh-p a) (twin-fresh-p b)))))"))
             .unwrap().display().unwrap();
-        assert_eq!(ranges, expected);
-        assert_eq!(romacs_vm::treesit_comparisons_on_this_thread() - before, 2);
+        assert_eq!(answer, "(t t t t)", "{edit_x} {edit_y} {refresh}");
+        assert_eq!(romacs_vm::treesit_comparisons_on_this_thread() - before, 0);
         vm.eval_source("(kill-buffer x) (kill-buffer y)").unwrap();
     }
+}
+
+#[test]
+fn a_swapped_parser_reads_frozen_ranges_at_the_new_byte_offsets() {
+    let mut vm = gnu_lisp(&[]);
+    let answer = super::eval_display(&mut vm, &format!(r#"(progn {SYSTEM_SETUP}
+        (require 'treesit)
+        (let ((other (get-buffer-create "other")))
+          (with-current-buffer other (insert "/*é*/\nint b;\nint c;\n"))
+          (with-temp-buffer
+            (insert "/*a*/\nint a;\n")
+            (let ((p (treesit-parser-create 'c)))
+              (treesit-parser-set-included-ranges p (freeze '((7 . 13))))
+              (let ((old (treesit-parser-root-node p)))
+                (buffer-swap-text other)
+                (list (treesit-node-check old 'outdated)
+                      (frozen-p (treesit-parser-included-ranges p))
+                      (treesit-node-text (treesit-parser-root-node p))))))))"#));
+    assert_eq!(answer.as_deref(), Ok(r#"(t t "int b;")"#));
 }
 
 #[test]

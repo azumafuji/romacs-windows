@@ -149,6 +149,11 @@
           (out "{\"items\":[{\"id\":42,\"lapses\":5,\"keimenon\":\"Confusing card\"}]}"))
       (should (equal (funcall draw "gnosis_study" :ended in out) "gnosis study · leeches · 1 items"))
       (should (equal (funcall draw "gnosis_study" :body in out) "#42  5 lapses  Confusing card")))
+    (let ((in (funcall T "action" "schedule"))
+          (out "{\"due\":4,\"overdue\":1,\"retention\":0.9,\"exams\":[{}],\"weak-total\":7,\"weak\":[]}"))
+      (should (equal (funcall draw "gnosis_study" :ended in out) "gnosis study · schedule"))
+      (should (equal (funcall draw "gnosis_study" :body in out)
+                     "Due 4 (overdue 1) · retention 0.9 · 1 exams · 7 weak nodes")))
     ;; gnosis_tutor, gnosis_content, gnosis_model
     (let ((in (funcall T "action" "start" "goal" "Heme" "questions" (vector (funcall T "question" "Q1?")))))
       (should (equal (funcall draw "gnosis_tutor" :row in) "gnosis tutor · start · Heme"))

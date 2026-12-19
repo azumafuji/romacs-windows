@@ -1,7 +1,7 @@
 //! Shared test environment infrastructure for the Romacs test suites:
 //!
 //! * [`display`] — the deterministic, isolated display sessions
-//!   (loopback-TCP Xvfb, weston-headless, sway) suites run their
+//!   (loopback-TCP Xvfb, headless labwc, rootful Xwayland) suites run their
 //!   scenarios on;
 //! * [`workspace_root`] and [`crate_root!`] — the runtime-resolved
 //!   workspace identity that archive-shipped test binaries must use.
@@ -18,6 +18,7 @@ use std::path::PathBuf;
 /// This is the **build** machine's path — for binaries shipped through
 /// `cargo nextest archive`, wrong on every other runner.  Only
 /// [`workspace_root`] should read it; call sites never choose it directly.
+#[must_use]
 pub fn cargo_workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_WORKSPACE_DIR"))
 }

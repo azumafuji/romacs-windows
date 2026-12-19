@@ -4,7 +4,7 @@
 //! (`materialize`), and each context checks a leaf's end when a scan it
 //! serves reaches that leaf (`ready`), so that what a scan costs the
 //! partition, in work and in memory, stays within what it reads.
-use super::*;
+use super::{EVERY, FANOUT, Node, R, Scanner, SyntaxIndex, Text, position, scan, update};
 
 /// A leaf some context has not checked: where it starts, its characters,
 /// the contexts that have not checked it, whether any found its end
@@ -39,23 +39,27 @@ impl SyntaxIndex {
     }
 
     /// Cut a tree that is still one raw leaf into leaves, every end
-    /// checked for context slot SLOT, in one pass: the leaves `ready' makes
+    /// checked for context slot SLOT, in one pass: the leaves `ready` makes
     /// leaf by leaf, each end moved past a possible split token by at most
     /// a leaf, the characters taken from the leaves after it, or marked
-    /// unsafe for SLOT where no safe cut is in range.
-    pub(super) fn cut_fresh<T: Text>(&mut self, scanner: &Scanner<'_, T>, slot: u8) {
+    /// unsafe for SLOT where no safe cut is in range. A quit poll, asked
+    /// once a leaf, stops it with the tree still the raw leaf.
+    pub(super) fn cut_fresh<T: Text>(&mut self, scanner: &Scanner<'_, T>, slot: u8) -> R<()> {
         let leaf = self.leaf;
-        let Some(root) = &self.root else { return };
+        let Some(root) = &self.root else { return Ok(()) };
         if !(root.is_leaf() && root.raw) {
-            return;
+            return Ok(());
         }
         let total = root.chars;
         let safe = safe_cut(scanner, total);
         let bit = 1 << slot;
         let (mut leaves, mut at) = (Vec::new(), 0);
         while at < total {
+            if scanner.text.stop_uncounted() {
+                return Err(scan::Halt::Poll);
+            }
             let nominal = ((at / leaf + 1) * leaf).min(total);
-            let moved = (nominal..=(nominal + leaf).min(total)).find(|&end| safe(end));
+            let moved = preferred_cut(scanner, (nominal, leaf, total), &safe);
             let end = moved.unwrap_or(nominal);
             let mut node = Node::leaf(end - at);
             (node.unchecked, node.unsafe_ends) = (EVERY & !bit, if moved.is_none() { bit } else { 0 });
@@ -63,6 +67,7 @@ impl SyntaxIndex {
             at = end;
         }
         self.root = Some(Self::build(leaves));
+        Ok(())
     }
 
     /// The first leaf whose end context slot SLOT has not checked, ending
@@ -92,7 +97,7 @@ impl SyntaxIndex {
             });
             return;
         }
-        let moved = (end..=(end + leaf_chars).min(total)).find(|&at| safe(at));
+        let moved = preferred_cut(scanner, (end, leaf_chars, total), &safe);
         let mut unsafe_end = moved.is_none();
         if let Some(moved) = moved.filter(|&moved| moved > end) {
             let mut left = moved - end;
@@ -190,9 +195,26 @@ fn materialize_node(node: &mut Node, start: usize, (at, to): (usize, usize), lea
     node.sum();
 }
 
+/// Prefer a safe cut right after an unquoted non-nested `SENDCOMMENT` newline
+/// within a quarter leaf of `nominal` (so backward line-comment scans stop at
+/// leaf boundaries), falling back to the first safe cut within `leaf`.
+fn preferred_cut<T: Text>(
+    scanner: &Scanner<'_, T>,
+    (nominal, leaf, total): (usize, usize, usize),
+    safe: &impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if leaf >= 64
+        && scanner.has_newline_sendcomment()
+        && let Some(at) = scanner.find_line_end_cut(nominal, (nominal + leaf / 4).min(total), total)
+    {
+        return Some(at);
+    }
+    (nominal..=(nominal + leaf).min(total)).find(|&at| safe(at))
+}
+
 /// Whether a scan can stop at offset AT of SCANNER's text of TOTAL
 /// characters and resume exactly: not after an escape, a char quote or a
-/// math character, nor between the two characters of a comment starter.
+/// math character, nor between the two characters of a comment starter or ender.
 fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(usize) -> bool + 'a {
     let text = scanner.text;
     let syntax = move |at: usize| text.syntax(text.pos(position(at)));
@@ -201,8 +223,15 @@ fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(u
             return true;
         }
         let before = syntax(at - 1);
-        !matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH)
-            && !(scan::comstart_first(before) && scan::comstart_second(syntax(at)))
+        if matches!(before & 0xff, scan::SESCAPE | scan::SCHARQUOTE | scan::SMATH) {
+            return false;
+        }
+        if scan::comstartend_first(before) {
+            let after = syntax(at);
+            return !(scan::comstart_first(before) && scan::comstart_second(after))
+                && Scanner::<T>::bwd_cut_safe(before, after);
+        }
+        true
     }
 }
 

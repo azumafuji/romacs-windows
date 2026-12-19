@@ -1,26 +1,22 @@
 //! Tier B: GNU's C mode-line engine (`src/xdisp.c:display_mode_element`,
-//! `:28458`, and `decode_mode_spec`, `:29429`) over VM2's own state.
+//! `:28458`, and `decode_mode_spec`, `:29429`) over Romacs's own state.
 //!
 //! Every expected string is GNU 32.0.50's `format-mode-line` answer for the
 //! same buffer, window geometry, start and point, recorded on a tty frame with
 //! `crates/romacs-vm-gui/evidence/tierb/gnu/mode-line.el` (transcript
-//! `mode-line.txt` beside it). Where VM2 lacks the C state GNU reads (coding
+//! `mode-line.txt` beside it). Where Romacs lacks the C state GNU reads (coding
 //! systems, `mode-name`'s buffer.c default, a save point), the test pins what
-//! VM2 really shows and ledger/divergences VM2-G1B says so.
+//! Romacs really shows and ledger/divergences VM2-G1B says so.
 #[path = "support/cells.rs"]
 mod cells;
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 const LINE: u32 = 20;
 const COLUMN: u32 = 10;
 /// GNU's probe window: 23 lines total, 22 of text, 80 columns.
 const WIDTH: u32 = 80 * COLUMN;
 const HEIGHT: u32 = (23 + 1) * LINE;
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
-}
 
 /// GNU's probe buffer: `line N` for 200 lines, line 3 is `κόσμε<TAB>x`.
 fn probe() -> Vm {
@@ -155,7 +151,7 @@ fn modified_and_read_only_flags_follow_the_buffer_counters() {
     eval(&mut vm, "(setq buffer-read-only nil)");
     eval(&mut vm, r#"(progn (set-buffer (get-buffer-create "long")) (set-window-buffer nil (current-buffer)) t)"#);
     assert_eq!(band(&mut vm, r#"("%*%+")"#), "--", "fresh long buffer");
-    eval(&mut vm, r#"(insert (make-string 600 ?x))"#);
+    eval(&mut vm, r"(insert (make-string 600 ?x))");
     assert_eq!(band(&mut vm, r#"("%*%+")"#), "**", "GNU D-modified by a long insertion");
 }
 
@@ -337,11 +333,11 @@ fn precision_and_width_on_multibyte_and_specs() {
 
 /// The head of GNU's `standard-mode-line-format` (bindings.el:819), the format
 /// GNU's own Lisp installs once loadup gets past bindings.el's `propertize`
-/// forms: `%e` first, then construct variables, here still void. VM2's old
+/// forms: `%e` first, then construct variables, here still void. Romacs's old
 /// mode-line expander refused `%e` ("unsupported VM2 mode-line percent
 /// escape") and with it the whole frame. GNU (`decode_mode_spec`, `case 'e'`
-/// at 45b0f7699df): always "" on a SYSTEM_MALLOC build such as glibc's, else
-/// "!MEM FULL! " while `memory-full` is non-nil; VM2 is always "" (ledger/divergences VM2-G1B).
+/// at 45b0f7699df): always "" on a `SYSTEM_MALLOC` build such as glibc's, else
+/// "!MEM FULL! " while `memory-full` is non-nil; Romacs is always "" (ledger/divergences VM2-G1B).
 /// Oracle: `evidence/tierb/gnu/standard-head.txt` (GNU 32.0.50, tty, -Q).
 #[test]
 fn gnus_standard_mode_line_head_formats_as_gnu() {
@@ -377,11 +373,11 @@ fn two_window_eval_probe() -> Vm {
 
 fn same_buffer_point_probe() -> Vm {
     let mut vm = probe();
-    eval(&mut vm, r#"(goto-char 1)
+    eval(&mut vm, r"(goto-char 1)
         (setq real-window (selected-window))
         (set-window-new-pixel (selected-window) 240)
         (setq lower (split-window-internal (selected-window) 220 nil 0.5))
-        (set-window-point lower 9)"#);
+        (set-window-point lower 9)");
     vm
 }
 
@@ -411,9 +407,9 @@ fn same_buffer_eval_uses_point_after_forced_start_visibility() {
 fn same_buffer_eval_point_is_restored_after_non_local_exits_and_collection() {
     for exit in ["\"OK\"", "(error \"point probe\")", "(throw 'missing 1)", "(signal 'quit nil)"] {
         let mut vm = same_buffer_point_probe();
-        eval(&mut vm, &format!(r#"(setq seen nil mode-line-format
+        eval(&mut vm, &format!(r"(setq seen nil mode-line-format
             '((:eval (progn (make-string 100 ?x)
-                (setq seen (cons (list (point) (window-point)) seen)) {exit}))))"#));
+                (setq seen (cons (list (point) (window-point)) seen)) {exit}))))"));
         vm.set_collection_floor(1);
         let before = vm.heap_stats().collections;
         let bands = all_bands(&mut vm);
@@ -430,7 +426,7 @@ fn all_bands(vm: &mut Vm) -> Vec<String> {
         .filter_map(|w| w.snapshot.mode_line.as_ref().map(|b| b.utf8.clone())).collect()
 }
 
-/// GNU display_mode_lines temporarily selects W without select-window's point
+/// GNU `display_mode_lines` temporarily selects W without select-window's point
 /// side effects (xdisp.c:28114-28156); gtb-fix/gnu.txt records these answers.
 #[test]
 fn eval_window_context_is_local_and_restored() {
@@ -506,7 +502,7 @@ fn reviewed_generated_symbols_keep_identity_and_risk() {
     assert_eq!(band(&mut vm, "reviewed-format"), "<SAFE>", "risk property belongs to generated symbol");
 }
 
-/// Two `(:eval SYMBOL)' forms whose uninterned symbols share a name are two
+/// Two `(:eval SYMBOL)` forms whose uninterned symbols share a name are two
 /// forms: each evaluates its own symbol. GNU shows "<one|two>"; a cache
 /// keyed by spelling alone ran the first symbol's lookup for both.
 #[test]

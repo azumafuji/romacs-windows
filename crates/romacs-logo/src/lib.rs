@@ -1,6 +1,6 @@
 //! The Romacs mark, a red brush R with a blue crescent
 //! (crates/romacs-display-runtime/assets/window-icon.svg), over the
-//! wordmark's Iosevka ExtraBold outlines (assets/wordmark.svg), drawn as
+//! wordmark's geometric outlines (assets/wordmark.svg), drawn as
 //! braille cells: each cell's 2 by 4 dots are those the outlines cover,
 //! filled even-odd.  A band of light sweeps across the letters every
 //! [`SWEEP`] seconds and faint dots drift up behind them.  Braille
@@ -12,6 +12,7 @@
 //! host draws it while a first start prepares its world.
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub mod landing;
 pub mod working;
 
 /// One cell: its character and, unless it is empty, its colour as RGB.
@@ -20,11 +21,11 @@ pub type Cell = (char, Option<u32>);
 /// Seconds between the starts of two sweeps of light.
 pub const SWEEP: f64 = 6.0;
 
-const WORD: u32 = 0xd8d8d8;
+const WORD: u32 = 0xd8_d8_d8;
 const MARK: &str = include_str!("../../romacs-display-runtime/assets/window-icon.svg");
 const WORDMARK: &str = include_str!("../../../assets/wordmark.svg");
 
-/// What a frame shows: COLS by ROWS cells, each CELL_ASPECT as wide as it
+/// What a frame shows: COLS by ROWS cells, each `CELL_ASPECT` as wide as it
 /// is high.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -35,10 +36,28 @@ pub struct View {
 
 impl View {
     /// 1..=400 columns, 1..=200 rows, a cell aspect in (0, 2].
+    #[must_use]
     pub fn valid(&self) -> bool {
         (1..=400).contains(&self.cols) && (1..=200).contains(&self.rows)
             && self.cell_aspect.is_finite() && self.cell_aspect > 0.0 && self.cell_aspect <= 2.0
     }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "The display sends u32 cell counts, with at most four dots per axis per cell")]
+fn coordinate(index: usize) -> f64 {
+    index as f64
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+         reason = "Rasterisation takes the containing cell or dot, saturating negative coordinates at zero")]
+fn raster_index(position: f64) -> usize {
+    position as usize
+}
+
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+         reason = "Quantise a rounded RGB level with Rust’s saturating float-to-integer conversion")]
+fn channel_level(value: f64) -> u32 {
+    value as u32
 }
 
 /// A closed outline's points.
@@ -46,13 +65,13 @@ type Polygon = Vec<(f64, f64)>;
 
 /// The outlines of an SVG path's absolute M, L, H, V, Q, C and Z commands
 /// (all the mark and the wordmark use), curves cut into straight pieces.
-fn outlines(d: &str) -> Vec<Polygon> {
+fn outlines(path: &str) -> Vec<Polygon> {
     let mut tokens = vec![];
     let mut number = String::new();
     let flush = |number: &mut String, tokens: &mut Vec<Token>| {
         if !number.is_empty() { tokens.push(Token::Number(number.parse().unwrap_or(0.0))); number.clear(); }
     };
-    for c in d.chars() {
+    for c in path.chars() {
         match c {
             'A'..='Z' | 'a'..='z' if c != 'e' => { flush(&mut number, &mut tokens); tokens.push(Token::Command(c)); }
             '-' if !number.is_empty() && !number.ends_with('e') => { flush(&mut number, &mut tokens); number.push(c); }
@@ -117,17 +136,20 @@ fn paths(svg: &str) -> Vec<(Option<u32>, Vec<Polygon>)> {
 
 /// The mark's SVG paths, each its colour and `d`: the R (with its counter,
 /// filled even-odd), then the crescent.
+#[must_use]
 pub fn mark_paths() -> Vec<(u32, &'static str)> {
     path_data(MARK).into_iter().filter_map(|(fill, d)| Some((fill?, d))).collect()
 }
 
 /// The single-colour status icon's outline in its original SVG coordinates.
+#[must_use]
 pub fn status_icon_path() -> Option<&'static str> {
     let svg = include_str!("../../../assets/icons/romacs.svg");
     path_data(svg).first().map(|&(_, path)| path)
 }
 
 /// The wordmark's SVG paths' `d`, in the wordmark's own units.
+#[must_use]
 pub fn wordmark_paths() -> Vec<&'static str> {
     path_data(WORDMARK).into_iter().map(|(_, d)| d).collect()
 }
@@ -165,6 +187,7 @@ fn bounds(polygons: &[Polygon]) -> (f64, f64, f64, f64) {
 /// of the shape most of them belong to (0 none).
 struct Layout {
     view: View,
+    placement: Placement,
     cells: Vec<(u8, u32)>,
     /// The lit cells' extent: first and last column and row.
     extent: (f64, f64, f64, f64),
@@ -173,7 +196,7 @@ struct Layout {
 /// VIEW's layout, from a small cache: a frame of the same view reuses it.
 fn layout(view: View) -> Arc<Layout> {
     static CACHE: Mutex<Vec<Arc<Layout>>> = Mutex::new(Vec::new());
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(found) = cache.iter().find(|l| l.view == view) { return found.clone(); }
     let made = Arc::new(lay_out(view));
     cache.insert(0, made.clone());
@@ -191,15 +214,16 @@ fn shape_bounds() -> (Bounds, Bounds) {
 }
 
 /// The mark centred in the upper part of VIEW, the wordmark under it.
+#[must_use]
 pub fn placement(view: View) -> Placement {
     let (mark_bounds, word_bounds) = shape_bounds();
-    let (width, height) = (view.cols as f64 * view.cell_aspect, view.rows as f64);
+    let (width, height) = (coordinate(view.cols) * view.cell_aspect, coordinate(view.rows));
     let (mw, mh) = (mark_bounds.2 - mark_bounds.0, mark_bounds.3 - mark_bounds.1);
     let (ww, wh) = (word_bounds.2 - word_bounds.0, word_bounds.3 - word_bounds.1);
     // Heights in cells: the mark, a gap, the wordmark; within the width.
     let mut mark_h = height * 0.66;
     mark_h = mark_h.min(width * 0.85 * mh / mw);
-    let word_h = (mark_h * 0.2).min(width * 0.6 * wh / ww);
+    let word_h = (mark_h * 0.9).min(width * 0.78) * wh / ww;
     let gap = mark_h * 0.12;
     let top = (height - (mark_h + gap + word_h)) / 2.0;
     let centred = |w: f64, h: f64, y: f64| ((width - w) / 2.0, y, w, h);
@@ -210,7 +234,7 @@ pub fn placement(view: View) -> Placement {
 }
 
 /// VIEW's placement rasterised to dots: dot (i, j) lies at x (i + .5) / 2 and y (j + .5) / 4
-/// cells, a cell being CELL_ASPECT wide and 1 high.
+/// cells, a cell being `CELL_ASPECT` wide and 1 high.
 fn lay_out(view: View) -> Layout {
     let (mark, word) = shapes();
     let (mark_bounds, word_bounds) = shape_bounds();
@@ -229,17 +253,17 @@ fn lay_out(view: View) -> Layout {
     let mut dots = vec![0u32; dots_w * dots_h];
     for (colour, polygons) in &drawn {
         for j in 0..dots_h {
-            let y = (j as f64 + 0.5) / 4.0;
+            let y = (coordinate(j) + 0.5) / 4.0;
             let mut crossings: Vec<f64> = polygons.iter().flat_map(|p| p.iter().zip(p.iter().cycle().skip(1)))
                 .filter(|(a, b)| (a.1 <= y) != (b.1 <= y))
                 .map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0))
                 .collect();
             crossings.sort_by(f64::total_cmp);
             for span in crossings.chunks_exact(2) {
-                let first = ((span[0] / view.cell_aspect * 2.0) - 0.5).ceil().max(0.0) as usize;
+                let first = raster_index(((span[0] / view.cell_aspect * 2.0) - 0.5).ceil().max(0.0));
                 let last = ((span[1] / view.cell_aspect * 2.0) - 0.5).floor();
                 if last < 0.0 { continue; }
-                for i in first..=(last as usize).min(dots_w - 1) { dots[j * dots_w + i] = *colour; }
+                for i in first..=raster_index(last).min(dots_w - 1) { dots[j * dots_w + i] = *colour; }
             }
         }
     }
@@ -256,9 +280,9 @@ fn lay_out(view: View) -> Layout {
         }
         (bits, votes.iter().max_by_key(|(_, n)| *n).map_or(0, |(c, _)| *c))
     }).collect::<Vec<_>>();
-    let lit = cells.iter().enumerate().filter(|(_, (bits, _))| *bits != 0).map(|(i, _)| ((i % view.cols) as f64, (i / view.cols) as f64));
+    let lit = cells.iter().enumerate().filter(|(_, (bits, _))| *bits != 0).map(|(i, _)| (coordinate(i % view.cols), coordinate(i / view.cols)));
     let extent = lit.fold((f64::MAX, f64::MIN, f64::MAX, f64::MIN), |(c0, c1, r0, r1), (c, r)| (c0.min(c), c1.max(c), r0.min(r), r1.max(r)));
-    Layout { view, cells, extent }
+    Layout { view, placement: placed, cells, extent }
 }
 
 /// A braille cell's dots, column, row and bit (drawille's layout).
@@ -268,6 +292,7 @@ const BRAILLE: [(usize, usize, u8); 8] =
 /// VIEW's frame T seconds into its motion, row by row: the letters lit
 /// by the sweep, faint dots drifting up through the empty cells.  VIEW
 /// must be [`View::valid`].
+#[must_use]
 pub fn frame(view: View, t: f64) -> Vec<Cell> {
     let layout = layout(view);
     // The band runs across the letters' extent, not the whole view.
@@ -277,7 +302,7 @@ pub fn frame(view: View, t: f64) -> Vec<Cell> {
     let band = (t / SWEEP).fract() * 1.2 - 0.1;
     let mut cells: Vec<Cell> = layout.cells.iter().enumerate().map(|(i, &(bits, colour))| {
         if bits == 0 { return (' ', None); }
-        let (row, col) = ((i / view.cols) as f64 - r0, (i % view.cols) as f64 - c0);
+        let (row, col) = (coordinate(i / view.cols) - r0, coordinate(i % view.cols) - c0);
         let along = (col * view.cell_aspect + 0.55 * row) / (width + 0.55 * height);
         let light = (-((along - band) / 0.11).powi(2)).exp();
         let light = (light * 6.0).round() / 6.0;
@@ -286,16 +311,16 @@ pub fn frame(view: View, t: f64) -> Vec<Cell> {
     let count = (view.cols * view.rows / 30).max(6);
     let (dots_w, dots_h) = (view.cols * 2, view.rows * 4);
     for particle in 0..count {
-        let (a, b, c) = (hash(particle, 1), hash(particle, 2), hash(particle, 3));
-        let x = (a * dots_w as f64) as usize % dots_w;
-        let rise = (c + t * (3.0 + 6.0 * b) / dots_h as f64).fract();
-        let y = dots_h - 1 - ((rise * dots_h as f64) as usize).min(dots_h - 1);
+        let (across, speed, phase) = (hash(particle, 1), hash(particle, 2), hash(particle, 3));
+        let x = raster_index(across * coordinate(dots_w)) % dots_w;
+        let rise = (phase + t * (3.0 + 6.0 * speed) / coordinate(dots_h)).fract();
+        let y = dots_h - 1 - raster_index(rise * coordinate(dots_h)).min(dots_h - 1);
         let cell = (y / 4) * view.cols + x / 2;
         if cells[cell].1.is_some() && layout.cells[cell].0 != 0 { continue; }
         let bit = BRAILLE.iter().find(|(dx, dy, _)| *dx == x % 2 && *dy == y % 4).map_or(0, |b| b.2);
         let bits = cells[cell].0 as u32 - if cells[cell].0 == ' ' { 0x20 } else { 0x2800 };
-        let grey = 0x30 + (b * 3.0).floor() as u32 * 0x10;
-        cells[cell] = (char::from_u32(0x2800 + (bits | u32::from(bit))).unwrap_or(' '), Some(grey * 0x010101));
+        let grey = 0x30 + channel_level((speed * 3.0).floor()) * 0x10;
+        cells[cell] = (char::from_u32(0x2800 + (bits | u32::from(bit))).unwrap_or(' '), Some(grey * 0x01_01_01));
     }
     cells
 }
@@ -305,11 +330,12 @@ fn lit(colour: u32, light: f64) -> u32 {
     let lift = 0.8 * light * light;
     [16, 8, 0].iter().fold(0, |rgb, &shift| {
         let channel = f64::from((colour >> shift) & 0xff);
-        rgb | (((channel + (255.0 - channel) * lift).round() as u32).min(255) << shift)
+        rgb | (channel_level((channel + (255.0 - channel) * lift).round()).min(255) << shift)
     })
 }
 
 /// A fixed pseudo-random number in [0, 1) for PARTICLE's facet SALT.
+#[expect(clippy::cast_precision_loss, reason = "The top 53 bits of the hash and the power-of-two divisor fit f64 exactly")]
 fn hash(particle: usize, salt: u64) -> f64 {
     let mut x = (particle as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ salt.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x ^= x >> 31;
@@ -319,6 +345,7 @@ fn hash(particle: usize, salt: u64) -> f64 {
 }
 
 /// CELLS as rows of COLS joined by newlines.
+#[must_use]
 pub fn text(cells: &[Cell], cols: usize) -> String {
     let mut out = String::with_capacity(cells.len() * 3 + cells.len() / cols);
     for (i, (c, _)) in cells.iter().enumerate() {
@@ -333,8 +360,8 @@ mod tests {
     use super::*;
 
     /// The mark's two fills, as window-icon.svg gives them.
-    const RED: u32 = 0xff5f59;
-    const BLUE: u32 = 0x2fafff;
+    const RED: u32 = 0xff_5f_59;
+    const BLUE: u32 = 0x2f_af_ff;
 
     fn view() -> View { View { cols: 120, rows: 40, cell_aspect: 0.5 } }
 

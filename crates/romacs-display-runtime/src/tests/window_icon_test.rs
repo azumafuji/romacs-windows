@@ -36,3 +36,12 @@ fn wayland_argb8888_preserves_premultiplied_color_in_native_byte_order() {
 
     assert_eq!(icon.to_wayland_argb8888(), 0x4411_2233_u32.to_ne_bytes());
 }
+
+#[test]
+fn straight_alpha_truncates_fractional_channels_and_caps_overbright_ones() {
+    let alpha = 128.0 / 255.0;
+    assert_eq!(straight_channel(0, alpha), 0);
+    assert_eq!(straight_channel(1, alpha), 1);
+    assert_eq!(straight_channel(64, alpha), 127);
+    assert_eq!(straight_channel(255, alpha), 255);
+}

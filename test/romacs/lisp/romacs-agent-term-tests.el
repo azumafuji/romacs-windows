@@ -511,6 +511,7 @@
         (romacs-agent-term--watches nil)
         (romacs-term-output-hook nil)
         (romacs-term-attention-notify nil)
+        (attention-hooks (copy-sequence romacs-term-attention-change-functions))
         (running t)
         (wakes 0))
     (set-window-buffer (selected-window) other)
@@ -530,6 +531,7 @@
             (let ((done (funcall poll)))
               (should (consp done))
               (should (equal (gethash "matched_state" (car done)) "done"))))
+          (should (equal romacs-term-attention-change-functions attention-hooks))
           ;; Silent exit (`:exited t', no grid change) fires `romacs-term-exit-hook' and wakes `until_exit'.
           (setq wakes 0)
           (let* ((def (romacs-agent-term--wait

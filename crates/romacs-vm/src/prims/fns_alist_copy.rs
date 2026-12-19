@@ -1,5 +1,6 @@
 //! GNU fns.c:1516, copying only the alist spine and its entry conses.
-use super::*;
+use super::{Fault, Value};
+use crate::tails::TailWalk;
 
 defsubr! { name = "copy-alist", gnu = "fns.c:1516", effect = Pure,
 fn copy_alist(cx, alist: Value) {
@@ -9,14 +10,11 @@ fn copy_alist(cx, alist: Value) {
     };
     // Fcopy_sequence starts FOR_EACH_TAIL at CDR, not at the first cons.
     let mut elements = vec![first];
-    let mut tortoise = tail;
-    let mut steps = 0u64;
+    let mut walk = TailWalk::new(tail);
     while let Some((car, cdr)) = cx.pair(tail) {
         elements.push(car);
         tail = cdr;
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps & 4095 == 0 && steps.is_power_of_two() { tortoise = tail; }
+        if walk.cycle(tail) { return Err(Fault::Circular(tail)); }
     }
     if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
     let mut out = Value::NIL;

@@ -17,10 +17,11 @@
   nil)
 (scaling-probe frozen-dropped-regions :n 400
   :setup nil
-  :body (let ((peak 0) (start gcs-done))
-          (dotimes (_ n)
-            (scaling--freeze-and-drop)
-            (make-list 20000 nil)
-            (setq peak (max peak (length (romacs--frozen-regions)))))
-          (when (= gcs-done start) (error "No collection ran"))
-          (when (> peak 64) (error "%d frozen regions live at once" peak))))
+  :body (scaling-collecting
+         (let ((peak 0) (start gcs-done))
+           (dotimes (_ n)
+             (scaling--freeze-and-drop)
+             (make-list 20000 nil)
+             (setq peak (max peak (length (romacs--frozen-regions)))))
+           (when (= gcs-done start) (error "No collection ran"))
+           (when (> peak 64) (error "%d frozen regions live at once" peak)))))

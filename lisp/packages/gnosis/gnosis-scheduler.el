@@ -621,6 +621,14 @@ Retained retries are unchanged."
                                  "SELECT config_id FROM scheduler_active WHERE id = 1"))
       (error "Active scheduler configuration missing")))
 
+(defun gnosis-scheduler-active-retention (&optional db)
+  "Return the desired retention of DB's active scheduler configuration.
+That is the user-wide value of `gnosis-scheduler-set-retention'; a future
+exam in scope may raise it for one review (`gnosis-exam-review-retention').
+Signal an error when the active configuration is not a supported model."
+  (let ((db (or db (gnosis--ensure-db))))
+    (car (gnosis-scheduler--model-config db (gnosis-scheduler-active-config db)))))
+
 (defun gnosis-scheduler--validate-retention (retention day)
   "Validate RETENTION for the scheduler calendar in DAY's year.
 DAY is a YYYYMMDD integer.  Check the interval at the model's maximum

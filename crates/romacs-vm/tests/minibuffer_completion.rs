@@ -8,6 +8,7 @@
 //! (`icomplete-simple-completing-p`), so its display is proved through the
 //! GUI's keyboard (crates/romacs-vm-gui/tests/gnu_completion.rs).
 use std::path::Path;
+include!("support/keyboard_cases.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
@@ -187,8 +188,7 @@ fn fixture(root: &Path) -> String {
 }
 
 fn program(dir: &str) -> String {
-    let cases = CASES.iter().map(|case| format!("(kt-case (princ (prin1-to-string {case}))) (princ \"\\n\\x1e\\n\")"))
-        .collect::<String>();
+    let cases = keyboard_cases(CASES);
     format!("(progn {PRELUDE} (defvar DIR {dir:?}) {cases})")
 }
 
@@ -213,11 +213,7 @@ fn minibuffer_completion_matches_gnu() {
     vm.eval_source(&format!("(progn {PRELUDE} (defvar DIR {dir:?}))")).unwrap();
     let mut failures = vec![];
     for (case, gnu) in CASES.iter().zip(&expected) {
-        let printed = match vm.eval_source(&format!("(kt-case (prin1-to-string {case}))")) {
-            Ok(value) => value.display().unwrap(),
-            Err(e) => format!("VM-ERROR {e}"),
-        };
-        let actual: String = serde_json::from_str(&printed).unwrap_or(printed);
+        let actual = keyboard_result(&mut vm, case);
         if &actual != gnu { failures.push(format!("{case}\n  GNU    {gnu}\n  Romacs {actual}")); }
     }
     std::fs::remove_dir_all(&scratch).ok();

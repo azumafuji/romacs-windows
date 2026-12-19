@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
 use serde_json::Value;
+include!("support/eval.rs");
 
 #[test]
 fn subr_arity_matches_recorded_gnu() {
@@ -8,7 +9,7 @@ fn subr_arity_matches_recorded_gnu() {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
         let source = case["source"].as_str().unwrap();
-        let actual = vm.eval_source(source).and_then(|value| value.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(
             actual.as_deref(),
             Ok(case["expected"].as_str().unwrap()),
@@ -51,8 +52,14 @@ fn subr_arity_reports_current_native_handler_bounds() {
         ("#:vm2-closure-document", "(2 . 3)"),
     ] {
         let mut vm = Vm::new();
-        let source = format!("(subr-arity (symbol-function (intern \"{name}\")))");
-        let actual = vm.eval_source(&source).and_then(|value| value.display());
+        // The VM's own subrs (`#:vm2-...`) no Lisp name reaches: handed in.
+        let symbol = match vm.private_symbol(name) {
+            Some(symbol) => symbol.root(),
+            None => vm.eval_source(&format!("(intern \"{name}\")")).unwrap().root(),
+        };
+        vm.declare_special_rooted("subr-arity-test-symbol", &symbol).unwrap();
+        let source = "(subr-arity (symbol-function subr-arity-test-symbol))";
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual.as_deref(), Ok(expected), "{name}");
     }
 }
@@ -70,14 +77,13 @@ fn subr_arity_results_and_underlying_function_survive_collection() {
     .unwrap();
     let before = vm.heap_stats().collections;
     vm.collect_garbage();
-    let actual = vm
-        .eval_source(
-            "(list subr-arity-test-result
+    let actual = eval_display(
+        &mut vm,
+        "(list subr-arity-test-result
               (subr-arity subr-arity-test-function)
               (subr-arity (symbol-function 'subr-arity-test-alias))
               (subr-arity (symbol-function 'time-convert)))",
-        )
-        .and_then(|value| value.display());
+    );
     assert_eq!(actual.as_deref(), Ok("((1 . 2) (1 . 2) (1 . 2) (1 . 1))"));
     assert!(vm.heap_stats().collections > before);
 }

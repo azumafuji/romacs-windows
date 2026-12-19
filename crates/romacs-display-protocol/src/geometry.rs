@@ -1,14 +1,14 @@
-//! Typed coordinate spaces, units, and their explicit conversion boundaries.
+//! Typed coordinate spaces and their explicit conversion boundaries.
 //!
 //! A [`GeometryPoint`] carries signed coordinates in one space, while a
-//! [`GeometrySize`] carries nonnegative extents in one unit.  A
-//! [`GeometryRect`] combines them without erasing either distinction.  A
-//! translation is branded with its source, destination, and unit, so
-//! parent-relative geometry cannot be passed as root-surface geometry without
-//! the transform that owns that conversion.
+//! [`GeometrySize`] carries nonnegative extents.  A [`GeometryRect`] combines
+//! them without erasing either distinction.  A translation is branded with
+//! its source and destination, so parent-relative geometry cannot be passed
+//! as root-surface geometry without the transform that owns that conversion.
 //!
-//! Layout stays in logical-pixel ([`LogicalPixels`]) coordinates. Fractional
-//! display scale is applied only when a sealed frame is adapted to device space.
+//! Layout stays in logical-pixel ([`LogicalPixels`]) coordinates, the one
+//! unit geometry is measured in. Fractional display scale is applied only
+//! when a sealed frame is adapted to device space.
 
 use std::{fmt, marker::PhantomData};
 
@@ -32,6 +32,11 @@ pub enum RootSurfaceSpace {}
 pub struct LogicalPixels(f32);
 
 impl LogicalPixels {
+    /// A signed logical distance.
+    ///
+    /// # Errors
+    ///
+    /// Rejects NaN and infinite distances.
     pub fn new(value: f32) -> Result<Self, GeometryError> {
         if value.is_finite() {
             Ok(Self(value))
@@ -56,68 +61,32 @@ impl<'de> serde::Deserialize<'de> for LogicalPixels {
     }
 }
 
-/// Validation required by generic geometry constructors and deserialization.
-pub trait GeometryUnit: Copy {
-    fn valid_coordinate(self) -> bool;
-    fn valid_extent(self) -> bool;
-}
-
-impl GeometryUnit for LogicalPixels {
-    fn valid_coordinate(self) -> bool {
-        self.0.is_finite()
-    }
-
-    fn valid_extent(self) -> bool {
-        self.valid_coordinate() && self.0 >= 0.0
-    }
-}
-
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize)]
-pub struct GeometryPoint<Space, Unit> {
+/// A finite point in `Space`, measured in `Unit`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometryPoint<Space, Unit = LogicalPixels> {
     x: Unit,
     y: Unit,
-    #[serde(skip)]
     space: PhantomData<fn() -> Space>,
 }
 
-impl<Space, Unit: GeometryUnit> GeometryPoint<Space, Unit> {
-    pub(crate) fn try_from_units(x: Unit, y: Unit) -> Result<Self, GeometryError> {
-        if !x.valid_coordinate() || !y.valid_coordinate() {
-            return Err(GeometryError::InvalidGeometry);
-        }
+impl<Space> GeometryPoint<Space, LogicalPixels> {
+    /// A point at the given logical coordinates.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates.
+    pub fn from_px(x: f32, y: f32) -> Result<Self, GeometryError> {
         Ok(Self {
-            x,
-            y,
+            x: LogicalPixels::new(x)?,
+            y: LogicalPixels::new(y)?,
             space: PhantomData,
         })
     }
 
+    /// The same point named in space `Other`, for two spaces that coincide.
     #[must_use]
-    pub const fn x_unit(&self) -> Unit {
-        self.x
-    }
-
-    #[must_use]
-    pub const fn y_unit(&self) -> Unit {
-        self.y
-    }
-}
-
-impl<Space, Unit> Default for GeometryPoint<Space, Unit>
-where
-    Unit: Default + GeometryUnit,
-{
-    fn default() -> Self {
-        Self::try_from_units(Unit::default(), Unit::default())
-            .expect("a geometry unit's default must be a valid coordinate")
-    }
-}
-
-
-impl<Space> GeometryPoint<Space, LogicalPixels> {
-    pub fn from_px(x: f32, y: f32) -> Result<Self, GeometryError> {
-        Self::try_from_units(LogicalPixels::new(x)?, LogicalPixels::new(y)?)
+    pub(crate) const fn retag<Other>(self) -> GeometryPoint<Other, LogicalPixels> {
+        GeometryPoint { x: self.x, y: self.y, space: PhantomData }
     }
 
     #[must_use]
@@ -131,64 +100,25 @@ impl<Space> GeometryPoint<Space, LogicalPixels> {
     }
 }
 
-impl<'de, Space, Unit> serde::Deserialize<'de> for GeometryPoint<Space, Unit>
-where
-    Unit: GeometryUnit + serde::Deserialize<'de>,
-{
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(serde::Deserialize)]
-        struct Point<Unit> {
-            x: Unit,
-            y: Unit,
-        }
-
-        let point = Point::deserialize(deserializer)?;
-        Self::try_from_units(point.x, point.y).map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize)]
-pub struct GeometrySize<Unit> {
+/// A finite, nonnegative extent measured in `Unit`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometrySize<Unit = LogicalPixels> {
     width: Unit,
     height: Unit,
 }
 
-impl<Unit: GeometryUnit> GeometrySize<Unit> {
-    pub fn new(width: Unit, height: Unit) -> Result<Self, GeometryError> {
-        if !width.valid_extent() || !height.valid_extent() {
+impl GeometrySize<LogicalPixels> {
+    /// A size in logical pixels, allowing zero on either axis.
+    ///
+    /// # Errors
+    ///
+    /// Rejects negative or non-finite dimensions.
+    pub fn from_px(width: f32, height: f32) -> Result<Self, GeometryError> {
+        let (width, height) = (LogicalPixels::new(width)?, LogicalPixels::new(height)?);
+        if width.get() < 0.0 || height.get() < 0.0 {
             return Err(GeometryError::InvalidGeometry);
         }
         Ok(Self { width, height })
-    }
-
-    #[must_use]
-    pub const fn width_unit(&self) -> Unit {
-        self.width
-    }
-
-    #[must_use]
-    pub const fn height_unit(&self) -> Unit {
-        self.height
-    }
-}
-
-impl<Unit> Default for GeometrySize<Unit>
-where
-    Unit: Default + GeometryUnit,
-{
-    fn default() -> Self {
-        Self::new(Unit::default(), Unit::default())
-            .expect("a geometry unit's default must be a valid extent")
-    }
-}
-
-
-impl GeometrySize<LogicalPixels> {
-    pub fn from_px(width: f32, height: f32) -> Result<Self, GeometryError> {
-        Self::new(LogicalPixels::new(width)?, LogicalPixels::new(height)?)
     }
 
     #[must_use]
@@ -202,67 +132,33 @@ impl GeometrySize<LogicalPixels> {
     }
 }
 
-impl<'de, Unit> serde::Deserialize<'de> for GeometrySize<Unit>
-where
-    Unit: GeometryUnit + serde::Deserialize<'de>,
-{
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(serde::Deserialize)]
-        struct Size<Unit> {
-            width: Unit,
-            height: Unit,
-        }
-
-        let size = Size::deserialize(deserializer)?;
-        Self::new(size.width, size.height).map_err(serde::de::Error::custom)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct GeometryRect<Space, Unit> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometryRect<Space, Unit = LogicalPixels> {
     origin: GeometryPoint<Space, Unit>,
     size: GeometrySize<Unit>,
 }
 
-impl<Space, Unit> GeometryRect<Space, Unit> {
-    #[must_use]
-    pub const fn from_origin_and_size(
-        origin: GeometryPoint<Space, Unit>,
-        size: GeometrySize<Unit>,
-    ) -> Self {
-        Self { origin, size }
+impl<Space> GeometryRect<Space, LogicalPixels> {
+    /// A rectangle at a signed origin with nonnegative dimensions.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite inputs and negative dimensions.
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Result<Self, GeometryError> {
+        Ok(Self {
+            origin: GeometryPoint::from_px(x, y)?,
+            size: GeometrySize::from_px(width, height)?,
+        })
     }
 
     #[must_use]
-    pub const fn origin(&self) -> &GeometryPoint<Space, Unit> {
+    pub const fn origin(&self) -> &GeometryPoint<Space, LogicalPixels> {
         &self.origin
     }
 
     #[must_use]
-    pub const fn size(&self) -> &GeometrySize<Unit> {
+    pub const fn size(&self) -> &GeometrySize<LogicalPixels> {
         &self.size
-    }
-}
-
-impl<Space, Unit> Default for GeometryRect<Space, Unit>
-where
-    Unit: Default + GeometryUnit,
-{
-    fn default() -> Self {
-        Self::from_origin_and_size(GeometryPoint::default(), GeometrySize::default())
-    }
-}
-
-
-impl<Space> GeometryRect<Space, LogicalPixels> {
-    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Result<Self, GeometryError> {
-        Ok(Self::from_origin_and_size(
-            GeometryPoint::<Space, LogicalPixels>::from_px(x, y)?,
-            GeometrySize::<LogicalPixels>::from_px(width, height)?,
-        ))
     }
 
     #[must_use]
@@ -285,20 +181,28 @@ impl<Space> GeometryRect<Space, LogicalPixels> {
         self.size.height()
     }
 
+    /// Compute the far edges before clipping so overflow on either
+    /// rectangle is reported even if the other rectangle hides it.
+    fn far_edges(self) -> Result<(f32, f32), GeometryError> {
+        let right = self.x() + self.width();
+        let bottom = self.y() + self.height();
+        if right.is_finite() && bottom.is_finite() {
+            Ok((right, bottom))
+        } else {
+            Err(GeometryError::InvalidGeometry)
+        }
+    }
+
+    /// The common area of two rectangles, or `None` if they only touch or miss.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an edge or the size of the intersection overflows.
     pub fn try_intersection(self, other: Self) -> Result<Option<Self>, GeometryError> {
         let left = self.x().max(other.x());
         let top = self.y().max(other.y());
-        let self_right = self.x() + self.width();
-        let other_right = other.x() + other.width();
-        let self_bottom = self.y() + self.height();
-        let other_bottom = other.y() + other.height();
-        if !self_right.is_finite()
-            || !other_right.is_finite()
-            || !self_bottom.is_finite()
-            || !other_bottom.is_finite()
-        {
-            return Err(GeometryError::InvalidGeometry);
-        }
+        let (self_right, self_bottom) = self.far_edges()?;
+        let (other_right, other_bottom) = other.far_edges()?;
         let right = self_right.min(other_right);
         let bottom = self_bottom.min(other_bottom);
         if right <= left || bottom <= top {
@@ -309,44 +213,35 @@ impl<Space> GeometryRect<Space, LogicalPixels> {
     }
 }
 
-impl<Space, Unit> serde::Serialize for GeometryRect<Space, Unit>
-where
-    Unit: Copy + serde::Serialize,
-{
+impl<Space> serde::Serialize for GeometryRect<Space, LogicalPixels> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
         let mut rect = serializer.serialize_struct("GeometryRect", 4)?;
-        rect.serialize_field("x", &self.origin.x)?;
-        rect.serialize_field("y", &self.origin.y)?;
-        rect.serialize_field("width", &self.size.width)?;
-        rect.serialize_field("height", &self.size.height)?;
+        rect.serialize_field("x", &self.x())?;
+        rect.serialize_field("y", &self.y())?;
+        rect.serialize_field("width", &self.width())?;
+        rect.serialize_field("height", &self.height())?;
         rect.end()
     }
 }
 
-impl<'de, Space, Unit> serde::Deserialize<'de> for GeometryRect<Space, Unit>
-where
-    Unit: GeometryUnit + serde::Deserialize<'de>,
-{
+impl<'de, Space> serde::Deserialize<'de> for GeometryRect<Space, LogicalPixels> {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
         #[derive(serde::Deserialize)]
-        struct Rect<Unit> {
-            x: Unit,
-            y: Unit,
-            width: Unit,
-            height: Unit,
+        struct Rect {
+            x: f32,
+            y: f32,
+            width: f32,
+            height: f32,
         }
 
         let rect = Rect::deserialize(deserializer)?;
-        let origin =
-            GeometryPoint::try_from_units(rect.x, rect.y).map_err(serde::de::Error::custom)?;
-        let size = GeometrySize::new(rect.width, rect.height).map_err(serde::de::Error::custom)?;
-        Ok(Self::from_origin_and_size(origin, size))
+        Self::new(rect.x, rect.y, rect.width, rect.height).map_err(serde::de::Error::custom)
     }
 }
 
@@ -364,7 +259,7 @@ impl fmt::Display for GeometryError {
 impl std::error::Error for GeometryError {}
 
 /// A translation that is only applicable from `From` coordinates to `To`.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpaceTranslation<From, To, Unit = LogicalPixels> {
     dx: Unit,
     dy: Unit,
@@ -372,6 +267,11 @@ pub struct SpaceTranslation<From, To, Unit = LogicalPixels> {
 }
 
 impl<From, To> SpaceTranslation<From, To, LogicalPixels> {
+    /// Translate from the source space by the given logical offsets.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite offsets.
     pub fn from_px(dx: f32, dy: f32) -> Result<Self, GeometryError> {
         Ok(Self {
             dx: LogicalPixels::new(dx)?,
@@ -380,34 +280,13 @@ impl<From, To> SpaceTranslation<From, To, LogicalPixels> {
         })
     }
 
-    pub fn map_point(
-        self,
-        point: &GeometryPoint<From, LogicalPixels>,
-    ) -> Result<GeometryPoint<To, LogicalPixels>, GeometryError> {
-        GeometryPoint::<To, LogicalPixels>::from_px(
-            point.x() + self.dx.get(),
-            point.y() + self.dy.get(),
-        )
-    }
-
+    /// RECT moved into `To`, its size unchanged.
     pub(crate) fn map_rect(
         self,
-        rect: GeometryRect<From, LogicalPixels>,
+        rect: &GeometryRect<From, LogicalPixels>,
     ) -> Result<GeometryRect<To, LogicalPixels>, GeometryError> {
-        Ok(GeometryRect::from_origin_and_size(
-            self.map_point(rect.origin())?,
-            *rect.size(),
-        ))
-    }
-
-    pub fn then<Next>(
-        self,
-        next: SpaceTranslation<To, Next, LogicalPixels>,
-    ) -> Result<SpaceTranslation<From, Next, LogicalPixels>, GeometryError> {
-        SpaceTranslation::<From, Next, LogicalPixels>::from_px(
-            self.dx.get() + next.dx.get(),
-            self.dy.get() + next.dy.get(),
-        )
+        let origin = GeometryPoint::from_px(rect.x() + self.dx.get(), rect.y() + self.dy.get())?;
+        Ok(GeometryRect { origin, size: rect.size })
     }
 }
 
@@ -421,6 +300,11 @@ pub struct DeviceScale(f32);
 impl DeviceScale {
     pub const ONE: Self = Self(1.0);
 
+    /// The number of device pixels in one logical pixel.
+    ///
+    /// # Errors
+    ///
+    /// Rejects zero, negative and non-finite scales.
     pub fn new(scale: f32) -> Result<Self, InvalidDeviceScale> {
         if scale.is_finite() && scale > 0.0 {
             Ok(Self(scale))

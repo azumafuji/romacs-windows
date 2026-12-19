@@ -18,6 +18,17 @@ per-user one, in a scratch directory removed afterwards."
 (defun romacs-loadup-bootstrap-tests--read (file)
   (with-temp-buffer (insert-file-contents-literally file) (buffer-string)))
 
+(ert-deftest romacs-loadup-finds-the-first-lisp-root ()
+  (romacs-loadup-bootstrap-tests--in-home
+    (let ((gnu (expand-file-name "gnu" home))
+          (runtime (expand-file-name "lisp" home)))
+      (romacs-loadup-bootstrap-tests--write (expand-file-name "loadup.el" gnu) "")
+      (romacs-loadup-bootstrap-tests--write (expand-file-name "bundled.json" runtime) "{}")
+      (should (equal (romacs-loadup--lisp-directory (list home gnu runtime))
+                     (file-name-as-directory gnu)))
+      (should (equal (romacs-loadup--lisp-directory (list runtime gnu))
+                     (file-name-as-directory runtime))))))
+
 (ert-deftest romacs-migrate-project-list-copies-the-old-list-and-keeps-it ()
   (romacs-loadup-bootstrap-tests--in-home
     (romacs-loadup-bootstrap-tests--write old ";;; -*- lisp-data -*-\n((\"~/src/a/\"))\n")

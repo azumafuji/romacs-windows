@@ -9,10 +9,10 @@ use crate::fringe::{self, RowMarks};
 use crate::line::{LineText, LineView, Lines};
 use crate::rows::{Cache, drawn};
 use crate::faces::Faces;
-use crate::wrap::{Ask, Clip, Context, Fill, Ink, Mode, Op, Pointed, Restart, Row as Wrapped, Started, Walk, Walked, settled_cursor};
-use crate::{CursorRect, Metrics, add_cursor, ink, px};
-use romacs_display_protocol::frame_glyphs::GlyphRowRole;
-use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
+use crate::wrap::{Ask, Clip, Context, Mode, Pointed, Restart, Row as Wrapped, Started, Walk, Walked, settled_cursor};
+use crate::{CursorRect, Metrics, add_cursor, frozen, ink, px};
+use romacs_display_protocol::frame_glyphs::{FrameGlyphBuilder, GlyphRowRole};
+use romacs_display_protocol::{Color, DisplayWindowId, FaceId, FrameGlyphBuffer, Rect};
 use std::ops::Not;
 use crate::faces::Fonts;
 use romacs_layout_input::{FaceHandle, Hscroll, LineNumbers, LineWrap, PointPlace, Row, TextSlice, WindowEnd, WindowSnapshot};
@@ -48,14 +48,30 @@ struct Pass<'a> {
     slots: Vec<u32>,
     /// What every face of the table shows in the window's whole text and
     /// its bands, once something asked.
-    shown: Option<Vec<Shows>>,
+    shown: Vec<Shows>,
+    /// Faces kept regardless of text usage (band faces, fringe bitmaps, extends).
+    keep: Vec<bool>,
     /// The first line's start.
     from: usize,
 }
 
+fn build_keep(snapshot: &WindowSnapshot) -> Vec<bool> {
+    let mut keep = vec![false; snapshot.faces.len()];
+    let mut mark = |index: usize| { if let Some(slot) = keep.get_mut(index) { *slot = true; } };
+    if snapshot.header_line.is_some() { mark(snapshot.header_line_face.0 as usize); }
+    if snapshot.mode_line.is_some() { mark(snapshot.mode_line_face.0 as usize); }
+    for face in fringe::bitmap_faces(&snapshot.chrome) { mark(face); }
+    for extend in &snapshot.text.extends { mark(extend.face.0 as usize); }
+    keep
+}
+
 impl<'a> Pass<'a> {
     fn new(snapshot: &'a WindowSnapshot, from: usize) -> Self {
-        Pass { snapshot, table: Table::new(&snapshot.faces), view: LineView::default(), lines: Lines::from(snapshot, from), seen: vec![], slots: vec![], shown: None, from }
+        Pass {
+            snapshot, table: Table::new(&snapshot.faces), view: LineView::default(),
+            lines: Lines::from(snapshot, from), seen: vec![], slots: vec![],
+            shown: vec![], keep: build_keep(snapshot), from,
+        }
     }
 
     /// Line N from the window start's line, read now if not yet.
@@ -75,17 +91,13 @@ impl<'a> Pass<'a> {
     /// of the fringes' bitmaps set their colours, and an extend face
     /// paints with no character.
     fn keeps(&self, index: usize) -> bool {
-        let snapshot = self.snapshot;
-        let bands = [(&snapshot.header_line, snapshot.header_line_face), (&snapshot.mode_line, snapshot.mode_line_face)];
-        bands.iter().any(|(band, face)| band.is_some() && face.0 as usize == index)
-            || fringe::bitmap_faces(&snapshot.chrome).any(|face| face == index)
-            || snapshot.text.extends.iter().any(|e| e.face.0 as usize == index)
+        self.keep.get(index).copied().unwrap_or(false)
     }
 
     /// What each face of the table shows in the window: `face_text`, from
     /// the lines' own sets.
     fn shown(&mut self, kept: &mut Kept) -> Result<&[Shows], String> {
-        if self.shown.is_none() {
+        if self.shown.is_empty() {
             let snapshot = self.snapshot;
             let mut shown = vec![Shows::default(); snapshot.faces.len()];
             // The continuation and truncation glyphs, in the default face.
@@ -112,9 +124,14 @@ impl<'a> Pass<'a> {
             // A display table's truncation and continuation glyphs show in
             // the default face, from whichever font has them.
             for glyph in snapshot.chrome.line_glyphs.into_iter().flatten() { shown[0].add_char(glyph); }
-            self.shown = Some(shown);
+            self.shown = shown;
         }
-        Ok(self.shown.as_deref().unwrap_or_default())
+        Ok(&self.shown)
+    }
+
+    fn publish(&mut self, frame: &mut FrameGlyphBuffer, base: u32, kept: &mut Kept) -> Result<faces::Published, String> {
+        self.shown(kept)?;
+        faces::publish(&mut self.table, &self.shown, &self.keep, (frame, base), self.snapshot.underline_rules, kept.faces, kept.fonts)
     }
 
     /// The metrics of the face at INDEX as the window realises it: zeros
@@ -230,14 +247,30 @@ pub(crate) fn validate(snapshot: &WindowSnapshot) -> Result<bool, String> {
     {
         return Err("invalid snapshot dimensions, positions, face table or presentation".into());
     }
+    // A body width of zero is legal, and refusing it would kill redisplay.
+    //
+    // `width` here is already the *body* width: the publisher subtracts the
+    // margins (romacs-vm/src/window.rs). GNU validates margins once against
+    // the window they are assigned to (src/window.c:8477), copies them to the
+    // new window on split without re-validating (:5610-5612), and clamps the
+    // resulting body width at zero under an explicit "Don't return a negative
+    // value" (:1136-1137) -- redisplay continues. Measured on a 640px root at
+    // an 8px cell: margins (30 . 30) leave a 160px body, and splitting into two
+    // 320px windows leaves both bodies at 0 with redisplay still returning.
+    //
+    // So an empty body paints nothing and displays nothing, which makes
+    // window-end equal window-start. Returning Err here instead propagated out
+    // of the GUI loop and terminated redisplay -- the failure mode s121 was
+    // repaired to prevent. A window whose *total* geometry does not fit its
+    // parent is still rejected, by layout_frame's placement check.
     if snapshot.width == 0 { return Ok(true); }
     crate::validate_runs(&snapshot.text, snapshot.faces.len())?;
     if snapshot.stretches.windows(2).any(|w| w[0].byte >= w[1].byte)
-        || snapshot.stretches.iter().any(|s| text.get(s.byte..s.byte + 1) != Some(" ")) {
+        || snapshot.stretches.iter().any(|s| text.as_bytes().get(s.byte) != Some(&b' ')) {
         return Err("stretches out of order or not on a placeholder space".into());
     }
     if snapshot.images.windows(2).any(|w| w[0].byte >= w[1].byte)
-        || snapshot.images.iter().any(|i| text.get(i.byte..i.byte + 1) != Some(" ")) {
+        || snapshot.images.iter().any(|i| text.as_bytes().get(i.byte) != Some(&b' ')) {
         return Err("images out of order or not on a placeholder space".into());
     }
     for (band, face) in [(&snapshot.header_line, snapshot.header_line_face), (&snapshot.mode_line, snapshot.mode_line_face)] {
@@ -271,59 +304,32 @@ pub(crate) fn gutter(line_numbers: Option<&LineNumbers>, cell: f32, byte: usize)
     }
 }
 
-/// What a layout of a window does beside reporting its rows: nothing, a
-/// paint of it, or only its cursor, into a frame that shows it already.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Paint { No, Whole, Cursor }
+/// What a layout does beside reporting rows. Only a whole paint allocates
+/// face ids, starting after the last face of the previous window.
+pub(crate) enum Paint<'a> {
+    No,
+    Whole(&'a mut FrameGlyphBuffer, &'a mut u32),
+    Cursor(&'a mut FrameGlyphBuffer),
+}
 
-/// Lay SNAPSHOT's window out and report its rows (`WindowEnd`); with a
-/// FRAME, paint it there at OX, OY, its ink reaching into PADDING beside
-/// its box, or as PAINT says only its cursor, with CURSOR where it owns one.
-// SMELL(long-function): the window's one pass, from its inputs to its paint, kept in its order.
-pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut FrameGlyphBuffer>, kept: &mut Kept, (ox, oy): (f32, f32), padding: ink::Room,
-                            cursor: Option<(bool, Color)>, paint: Paint) -> Result<WindowEnd, String> {
-    // A body width of zero is legal: an empty body paints nothing and
-    // displays nothing, which makes window-end equal window-start.
-    if validate(snapshot)? {
-        return Ok(WindowEnd { id: snapshot.id, end: snapshot.start_byte, visible_end: snapshot.start_byte, body_height: 0.0, rows: vec![], origin_y: 0.0, point: None });
-    }
-    let text = &snapshot.text.utf8;
-    let line_start = text[..snapshot.start_byte].rfind('\n').map_or(0, |at| at + 1);
-    let mut pass = Pass::new(snapshot, line_start);
-    // Above every face id an earlier window took, its band's copies included.
-    let face_base = frame.as_deref().map_or(0, |frame| frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0));
-    // A paint publishes the window's faces first: its glyphs name them.
-    let published = match frame.as_deref_mut().filter(|_| paint == Paint::Whole) {
-        Some(frame) => {
-            let shown = pass.shown(kept)?.to_vec();
-            let keep: Vec<bool> = (0..snapshot.faces.len()).map(|index| pass.keeps(index)).collect();
-            Some(faces::publish(&mut pass.table, &shown, |index| keep[index], frame, face_base, snapshot.underline_rules, kept.faces, kept.fonts)?)
-        }
-        None => None,
-    };
+/// The body below the header line, its wrapping rules and its default metrics.
+fn geometry(pass: &mut Pass, published: Option<&[Metrics]>, kept: &mut Kept) -> Result<(Frame, f32, Metrics), String> {
+    let snapshot = pass.snapshot;
     let default = pass.table.get(0, kept.faces, kept.fonts)?;
-    let metrics0 = default.metrics;
-    if face_base == 0 && paint == Paint::Whole && let Some(frame) = frame.as_deref_mut() { frame.char_height = metrics0.1; frame.char_width = metrics0.2; }
     // A band is as tall as its tallest face.
     let mut band_height = |band: &Option<TextSlice>, face: FaceHandle| -> Result<f32, String> {
         let Some(band) = band else { return Ok(0.0) };
         let mut height = 0.0f32;
         for index in std::iter::once(face.0 as usize).chain(band.face_runs.iter().map(|run| run.face.0 as usize)) {
-            height = height.max(window_metrics(&mut pass, index, published.as_ref().map(|p| &p.0[..]), kept)?.1);
+            height = height.max(window_metrics(pass, index, published, kept)?.1);
         }
         Ok(height)
     };
-    let header_height = band_height(&snapshot.header_line, snapshot.header_line_face)?;
-    let mode_height = band_height(&snapshot.mode_line, snapshot.mode_line_face)?;
-    let body_height = (px::of(snapshot.height) - header_height - mode_height).max(0.0);
-    // The text area starts below the header line: OY is its origin from here.
-    let (window_top, oy) = (oy, oy + header_height);
-    let window = DisplayWindowId::new(i64::try_from(snapshot.id).map_err(|e| e.to_string())?);
-    if let Some(frame) = frame.as_deref_mut().filter(|_| paint == Paint::Whole) {
-        frame.set_draw_context(window, GlyphRowRole::Text, Some(Rect::new(ox, oy, px::of(snapshot.width), body_height)));
-    }
+    let header = band_height(&snapshot.header_line, snapshot.header_line_face)?;
+    let mode = band_height(&snapshot.mode_line, snapshot.mode_line_face)?;
+    let body_height = (px::of(snapshot.height) - header - mode).max(0.0);
     let numbers_cell = match &snapshot.line_numbers {
-        Some(numbers) => window_metrics(&mut pass, numbers.face.0 as usize, published.as_ref().map(|p| &p.0[..]), kept)?.2,
+        Some(numbers) => window_metrics(pass, numbers.face.0 as usize, published, kept)?.2,
         None => 0.0,
     };
     let geom = WrapGeom::new(
@@ -331,71 +337,56 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
         [snapshot.chrome.left_fringe, snapshot.chrome.right_fringe], snapshot.chrome.line_glyphs,
         numbers_cell, &default, kept,
     );
-    let left_glyph = geom.left_glyph;
-    // Each line shows from its first visible x (GNU's first_visible_x):
-    // point's line from the hscroll of point's row.
-    let point_line = text[..snapshot.point_byte].rfind('\n').map_or(0, |at| at + 1);
-    let window_frame = Frame { body_height, geom, point_line };
-    let mut view = rows(snapshot, &window_frame, &mut pass, metrics0, paint == Paint::Whole, kept)?;
+    // Point's line uses the horizontal scroll of point's row.
+    let point_line = snapshot.text.utf8[..snapshot.point_byte].rfind('\n').map_or(0, |at| at + 1);
+    Ok((Frame { body_height, geom, point_line }, header, default.metrics))
+}
+
+/// Lay SNAPSHOT's window out and report its rows (`WindowEnd`), painting
+/// as PAINT says at OX, TOP with ink reaching into PADDING beside its box.
+pub(crate) fn append_window(snapshot: &WindowSnapshot, mut paint: Paint<'_>, kept: &mut Kept, (ox, top): (f32, f32), padding: ink::Room,
+                            cursor: Option<(bool, Color)>) -> Result<WindowEnd, String> {
+    if validate(snapshot)? {
+        return Ok(WindowEnd { id: snapshot.id, end: snapshot.start_byte, visible_end: snapshot.start_byte, body_height: 0.0, rows: vec![], origin_y: 0.0, point: None });
+    }
+    let line_start = snapshot.text.utf8[..snapshot.start_byte].rfind('\n').map_or(0, |at| at + 1);
+    let mut pass = Pass::new(snapshot, line_start);
+    let published = match &mut paint {
+        Paint::Whole(frame, next) => Some(pass.publish(frame, **next, kept)?),
+        Paint::No | Paint::Cursor(_) => None,
+    };
+    let (layout, header, default) = geometry(&mut pass, published.as_ref().map(|p| p.metrics.as_slice()), kept)?;
+    let (oy, body_height) = (top + header, layout.body_height);
+    let window = DisplayWindowId::new(i64::try_from(snapshot.id).map_err(|e| e.to_string())?);
+    let mut view = rows(snapshot, &layout, &mut pass, default, published.is_some(), kept)?;
     view.end.origin_y = oy;
-    let Some(frame) = frame else { return Ok(view.end) };
-    if paint == Paint::Cursor {
-        add_cursor(frame, snapshot, (ox, oy, body_height), cursor, view.cursor);
-        return Ok(view.end);
-    }
-    let (metrics, glyphless) = published.expect("a paint published its faces");
-    let ids = Ids { base: face_base, len: u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())? };
-    let (area, room) = (Rect::new(ox, oy, px::of(snapshot.width), body_height), ink::Room::of(&snapshot.chrome, padding));
+    let (frame, next_face) = match paint {
+        Paint::No => return Ok(view.end),
+        Paint::Cursor(frame) => {
+            add_cursor(frame, snapshot, (ox, oy, body_height), cursor, view.cursor);
+            return Ok(view.end);
+        }
+        Paint::Whole(frame, next) => (frame, next),
+    };
+    let faces::Published { metrics, glyphless, next } = published.expect("a paint published its faces");
+    let face_base = *next_face;
+    let frame = &mut FrameGlyphBuilder::new(frame);
+    if face_base == 0 { frame.char_height = default.1; frame.char_width = default.2; }
+    let ids = frozen::Ids { base: face_base, len: u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())? };
+    let area = Rect::new(ox, oy, px::of(snapshot.width), body_height);
+    frame.set_draw_context(window, GlyphRowRole::Text, Some(area));
+    let placing = frozen::Window { id: window, area, room: ink::Room::of(&snapshot.chrome, padding), ids };
     for placed in &view.placed {
-        let slots = pass.slots(&placed.seen);
         let origin = (ox - placed.shift, oy + placed.y);
-        let from = frame.glyphs.len();
-        if let Some(ops) = &placed.row.ops { emit(frame, ops, origin, slots, ids, &kept.cache.line(placed.seen.key), kept.fonts); }
-        ink::clip_row(frame, from, area, room, placed.shift > 0.0, !placed.row.continued && placed.row.truncated);
+        let cut = (placed.shift > 0.0, !placed.row.continued && placed.row.truncated);
+        if let Some(row) = &placed.row.ops { frozen::place(frame, (row, pass.slots(&placed.seen)), (origin, cut.0, cut.1), &placing, kept.fonts); }
         if placed.left_mark {
-            crate::glyph(frame, left_glyph, ox + placed.x0, oy + placed.y, metrics[0], FaceId::new(face_base))?;
+            crate::glyph(frame, layout.geom.left_glyph, ox + placed.x0, oy + placed.y, metrics[0], FaceId::new(face_base));
         }
     }
-    let rows = &view.end.rows;
-    fringe::paint(frame, snapshot, rows, &view.marks, fringe::Area { ox, oy, body_height, line: metrics[0].1, text_len: text.len(), reached_end: view.reached_end, face_base })?;
-    // A row starting a numbered line shows its label; any other, blanks,
-    // in the face of line numbers.
-    if let Some(numbers) = &snapshot.line_numbers {
-        frame.set_draw_context(window, GlyphRowRole::LineNumber, Some(area));
-        for row in rows.iter().filter(|r| r.y < body_height && r.y + r.height > 0.0) {
-            // A continuation row of point's line keeps its face, in blanks.
-            let (x0, label, current) = gutter(snapshot.line_numbers.as_ref(), numbers_cell, row.start);
-            let index = if current { numbers.current.0 } else { numbers.face.0 };
-            let id = FaceId::new(face_base + index);
-            let (ascent, height, cell, _) = metrics[index as usize];
-            let blanks = " ".repeat(px::cells(x0 / cell));
-            let mut at = 0.0;
-            for c in label.unwrap_or(blanks.as_str()).chars() {
-                let width = crate::advance(frame, id, c, cell);
-                if at < px::of(snapshot.width) { crate::glyph_of(frame, c, ox + at, oy + row.y, width, (ascent, height), id)?; }
-                at += width;
-            }
-        }
-    }
-    add_cursor(frame, snapshot, (ox, oy, body_height), cursor, view.cursor);
-    // Each band's faces are the next table after the window's, so the
-    // next window's faces start after them. The header and mode lines
-    // span the whole window, margins and fringes included.
-    let (left, right) = snapshot.chrome.insets();
-    let (band_x, band_width) = (ox - px::of(left), px::of(left + snapshot.width + right));
-    let mut copy = 0;
-    if let Some(band) = &snapshot.header_line {
-        copy += 1;
-        let bounds = Rect::new(band_x, window_top, band_width, header_height);
-        let stretches = (&snapshot.band_stretches.header_line[..], px::of(left));
-        crate::paint_band(frame, snapshot, band, snapshot.header_line_face, bounds, stretches, GlyphRowRole::HeaderLine, (face_base, copy), (&metrics, &glyphless))?;
-    }
-    if let Some(band) = &snapshot.mode_line {
-        copy += 1;
-        let bounds = Rect::new(band_x, oy + body_height, band_width, px::of(snapshot.height) - header_height - body_height);
-        let stretches = (&snapshot.band_stretches.mode_line[..], px::of(left));
-        crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (&metrics, &glyphless))?;
-    }
+    let chrome = crate::chrome::Chrome { snapshot, window, area, face_base, metrics: &metrics, glyphless: &glyphless };
+    let above = chrome.paint(frame, &view.end.rows, &view.marks, view.reached_end, (cursor, view.cursor), (top, header))?;
+    *next_face = next.max(above);
     Ok(view.end)
 }
 
@@ -406,84 +397,6 @@ fn window_metrics(pass: &mut Pass, index: usize, published: Option<&[Metrics]>, 
     // A character of the bands or the text shows in nearly every face a
     // window names; only one that none does answers zeros.
     if index == 0 || pass.keeps(index) || pass.shown(kept)?[index].used { pass.metrics(index, kept) } else { Ok((0.0, 0.0, 0.0, 0.0)) }
-}
-
-/// The face ids a window's table takes in its frame: BASE its first, LEN
-/// its length.
-#[derive(Clone, Copy)]
-struct Ids {
-    base: u32,
-    len: u32,
-}
-
-impl Ids {
-    /// The id INK names: the face at its slot's table index (SLOTS), or
-    /// that face's digit or box-line face, published above the table's
-    /// band copies.
-    fn of(self, ink: Ink, slots: &[u32]) -> FaceId {
-        let derived = self.base + 3 * self.len;
-        match ink {
-            Ink::Face(slot) => FaceId::new(self.base + slots[slot as usize]),
-            Ink::Digits(slot) => FaceId::new(derived + 2 * slots[slot as usize]),
-            Ink::Line(slot) => FaceId::new(derived + 2 * slots[slot as usize] + 1),
-        }
-    }
-}
-
-/// Paint OPS, a row's glyphs, in FRAME with the row's origin at ORIGIN,
-/// its line LINE's slots at the table indexes SLOTS.
-fn emit(frame: &mut FrameGlyphBuffer, ops: &[Op], (ex, ey): (f32, f32), slots: &[u32], ids: Ids, line: &LineText, fonts: &mut Fonts<'_>) {
-    let fill = |fill: Fill| match fill {
-        Fill::Background(slot) => line.faces[slot as usize].background,
-        Fill::Foreground(slot) => line.faces[slot as usize].foreground,
-        Fill::Pixel(pixel) => Color::from_pixel(pixel),
-    };
-    // The grid row of the row's top, where most of its glyphs are.
-    let top = frame.slot_row(ey);
-    for op in ops {
-        match op {
-            Op::Char { ch, x, y, dy, width, height, ascent, ink, edges, byte: shows } => {
-                let row = if *y == 0.0 { top } else { frame.slot_row(ey + y) };
-                frame.add_char_on_row(*ch, (ex + x, ey + y, row), (*width, *height, *ascent), ids.of(*ink, slots), *edges);
-                if let Some(FrameGlyph::Char { y, baseline, byte, .. }) = frame.glyphs.last_mut() { *byte = *shows; if *dy != 0.0 { *y += dy; *baseline += dy; } }
-            }
-            Op::Composed { text, ch, x, dy, width, height, ascent, slot, edges, byte: shows } => {
-                let id = ids.of(Ink::Face(*slot), slots);
-                if let Some(resolver) = fonts.resolver() { crate::publish_selected_glyph(frame, resolver, id, text); }
-                frame.add_composed_char(text, *ch, ex + x, ey, *width, *height, *ascent, false);
-                if let Some(FrameGlyph::Char { y, baseline, face_id, box_vertical_edges, byte, .. }) = frame.glyphs.last_mut() {
-                    (*face_id, *box_vertical_edges, *byte) = (id, *edges, *shows);
-                    if *dy != 0.0 { *y += dy; *baseline += dy; }
-                }
-            }
-            Op::Stretch { x, y, dy, width, height, fill: colour, ink, edges, tree: drawn, rule: ruled } => {
-                frame.add_stretch(ex + x, ey + y, *width, *height, fill(*colour), ids.of(*ink, slots), false);
-                if let Some(FrameGlyph::Stretch { y, box_vertical_edges, tree, rule, .. }) = frame.glyphs.last_mut() {
-                    (*box_vertical_edges, *tree, *rule) = (*edges, drawn.clone(), *ruled);
-                    if *dy != 0.0 { *y += dy; }
-                }
-            }
-            Op::Image { image, x, y, dy, width, height, source, slot, face } => {
-                frame.add_image(romacs_display_protocol::ImageId::new(*image), ex + x, ey + y, *width, *height);
-                // The face's background under the image is its body's; the
-                // slot's stretch paints the margins, where a relief goes.
-                if let Some(FrameGlyph::Image { y, source_rect, slot_rect, box_rect, face_id, .. }) = frame.glyphs.last_mut() {
-                    *source_rect = romacs_display_protocol::image::ImageSourceRect::new(source[0], source[1], source[2], source[3])
-                        .unwrap_or(romacs_display_protocol::image::ImageSourceRect::FULL);
-                    *slot_rect = Rect::new(ex + slot[0], ey + slot[1], slot[2], slot[3]);
-                    *face_id = ids.of(Ink::Face(*face), slots);
-                    if *dy != 0.0 { *y += dy; slot_rect.y += dy; box_rect.y += dy; }
-                }
-            }
-            Op::Surface { surface, x, y, dy, width, height, face } => {
-                frame.add_surface(romacs_display_protocol::SurfaceId::new(*surface), ex + x, ey + y, *width, *height);
-                if let Some(FrameGlyph::Surface { y, face_id, .. }) = frame.glyphs.last_mut() {
-                    *face_id = ids.of(Ink::Face(*face), slots);
-                    if *dy != 0.0 { *y += dy; }
-                }
-            }
-        }
-    }
 }
 
 /// The context SEEN's line is laid out in for this window.
@@ -577,7 +490,7 @@ impl Shown {
         let point = self.point;
         self.walk(kept, |walk| {
             let standing = walk.standing(restart, mixed);
-            let (row, next, pointed, _) = drawn(walk, &standing, restart, &Ask { clip, point, ..Ask::default() });
+            let (row, next, pointed, _) = drawn(walk, &standing, restart, &Ask { clip, point, ..Ask::default() }, false);
             (row, next, pointed)
         })
     }
@@ -666,12 +579,12 @@ fn start_inside(shown: &Shown, kept: &mut Kept, at: usize, top: f32) -> Start {
     let point = shown.point;
     let restart = Restart { at, ..held.restart };
     let (row, next, pointed, started) = shown.walk(kept, |walk| {
-        drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y: top, body: shown.body }), point, starting: true, ..Ask::default() })
+        drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y: top, body: shown.body }), point, starting: true, ..Ask::default() }, false)
     });
     let y = if started == Started::Never && shown.seen.newline.not() { top + raw_above } else { top };
     let (row, pointed) = if y == top { (row, pointed) } else {
         // The pen's y differs from where it was walked: walk it there.
-        let (row, _, pointed, _) = shown.walk(kept, |walk| drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y, body: shown.body }), point, starting: true, ..Ask::default() }));
+        let (row, _, pointed, _) = shown.walk(kept, |walk| drawn(walk, &standing, &restart, &Ask { clip: Some(Clip { y, body: shown.body }), point, starting: true, ..Ask::default() }, false));
         (row, pointed)
     };
     let next = shown.after(kept, next);
@@ -757,8 +670,8 @@ fn rows(snapshot: &WindowSnapshot, frame: &Frame, pass: &mut Pass, default: Metr
                 let shift = shown.context.shift;
                 let scrolled = shift > 0.0 && (seen.newline || row_start < text_len);
                 rows.push(Row { start: row_start, y, height: row.height });
-                marks.push(RowMarks { continued: !last, continuation: starts || row.restart.continuation, truncated: last && row.truncated,
-                    truncated_left: last && scrolled });
+                let continuation = starts || row.restart.continuation;
+                marks.push(if last { RowMarks::last(continuation, scrolled, row.truncated) } else { RowMarks::wrapped(continuation) });
                 let marked = last && scrolled && left_mark(frame, shift) > 0.0 && y + default.1 > 0.0;
                 if let Some(pointed) = pointed {
                     let (dy, height) = row.settled.map_or((0.0, pointed.rect.2), |ascent| settled_cursor(pointed.rect, ascent, row.height));
@@ -793,4 +706,12 @@ fn left_mark(frame: &Frame, shift: f32) -> f32 { if shift > 0.0 { frame.geom.dol
 fn count(kept: &mut Kept, before: u64) {
     let counts = &mut kept.cache.counts;
     if counts.rows_wrapped > before { counts.lines_laid += 1; } else { counts.lines_served += 1; }
+}
+
+#[test]
+fn invalid_placeholder_offset_is_rejected_without_overflow() {
+    use romacs_layout_input::{Stretch, StretchWidth};
+    let mut snapshot = crate::metrics_snapshot(&crate::test_fonts::face("monospace", 16.0));
+    snapshot.stretches.push(Stretch { byte: usize::MAX, width: StretchWidth::AlignTo(1), tree: None, rule: None });
+    assert!(crate::window::validate(&snapshot).is_err());
 }

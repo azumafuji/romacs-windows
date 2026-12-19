@@ -6,9 +6,12 @@
 //! `Locale` is the only unsafe code here. glibc's locale objects
 //! (newlocale, `nl_langinfo_l`, `towlower_l`, `wcscoll_l`) have no safe crate:
 //! icu's collation is not glibc's, and `string-collate-lessp` answers in
-//! glibc's order. Windows has its own (`locale_info_windows.rs`).
+//! glibc's order. macOS's libc has the same calls (xlocale.h), and answers
+//! in its own order there, as GNU's build on macOS does. Windows has its own
+//! (`locale_info_windows.rs`).
 
-/// What `locale-info' asks for.
+/// What `locale-info` asks for.
+#[derive(Clone, Copy)]
 pub(crate) enum Item { Codeset, Days, Months, Paper }
 
 /// What it answers: bytes in the locale's encoding, or the paper's width
@@ -40,10 +43,10 @@ pub(crate) fn query(item: Item) -> Option<Info> {
     }
 }
 
-/// sysdep.c str_collate: wcscoll of character codes A and B, each read up to
+/// sysdep.c `str_collate`: wcscoll of character codes A and B, each read up to
 /// its first NUL as a wide string is, in LOCALE's collation (a locale name),
-/// else the environment's, as GNU's startup setlocale (LC_ALL, "") selects;
-/// IGNORE_CASE lowers both first (towlower). The error is GNU's message.
+/// else the environment's, as GNU's startup setlocale (`LC_ALL`, "") selects;
+/// `IGNORE_CASE` lowers both first (towlower). The error is GNU's message.
 #[cfg(unix)]
 pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&std::ffi::CStr>, ignore_case: bool) -> Result<std::cmp::Ordering, String> {
     let mask = libc::LC_COLLATE_MASK | libc::LC_CTYPE_MASK;
@@ -53,24 +56,39 @@ pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&std::ffi::CStr>, ign
         found => found,
     };
     let loc = loc.map_err(|err| {
-        format!("Invalid locale {}: {}", name.to_string_lossy(), crate::prim::strerror(err.raw_os_error().unwrap_or(0)))
+        format!("Invalid locale {}: {}", name.to_string_lossy(), crate::host::error_text(err.raw_os_error().unwrap_or(0)))
     })?;
     let wide = |s: &[u32]| -> Vec<libc::wchar_t> {
-        s.iter().map(|&c| if ignore_case { loc.lower(c) } else { c }.cast_signed()).chain([0]).collect()
+        s.iter().map(|&c| to_wchar(if ignore_case { loc.lower(c) } else { c })).chain([0]).collect()
     };
     loc.collate(&wide(a), &wide(b))
         .map(|res| res.cmp(&0))
-        .map_err(|err| format!("Invalid string for collation: {}", crate::prim::strerror(err)))
+        .map_err(|err| format!("Invalid string for collation: {}", crate::host::error_text(err)))
 }
 
-// UNSAFE(the libc crate does not declare glibc's wcscoll_l or towlower_l)
-// SAFETY: these are glibc's own prototypes (wchar.h, wctype.h): wcscoll_l
-// takes two NUL-terminated wide strings and a locale, towlower_l a wide
-// character and a locale.
+/// Convert a Unicode/Emacs code point (`u32`) to the platform's `libc::wchar_t`.
+#[cfg(unix)]
+fn to_wchar(c: u32) -> libc::wchar_t {
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    { c }
+    #[cfg(not(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm"))))]
+    { c.cast_signed() }
+}
+
+#[cfg(target_os = "linux")]
+use libc::nl_langinfo_l;
+
+// UNSAFE(the libc crate declares neither glibc's wcscoll_l and towlower_l nor macOS's nl_langinfo_l)
+// SAFETY: these are the C libraries' own prototypes (wchar.h, wctype.h,
+// xlocale/_langinfo.h): wcscoll_l takes two NUL-terminated wide strings and
+// a locale, towlower_l a wide character and a locale, nl_langinfo_l an item
+// and a locale.
 #[cfg(unix)]
 unsafe extern "C" {
     fn wcscoll_l(a: *const libc::wchar_t, b: *const libc::wchar_t, locale: libc::locale_t) -> libc::c_int;
     fn towlower_l(c: u32, locale: libc::locale_t) -> u32;
+    #[cfg(target_os = "macos")]
+    fn nl_langinfo_l(item: libc::nl_item, locale: libc::locale_t) -> *const libc::c_char;
 }
 
 /// A glibc locale object, never null, freed when dropped.
@@ -99,16 +117,15 @@ impl Locale {
 
     /// `nl_langinfo_l`'s integer for ITEM: glibc keeps some items' values
     /// in the low bits of the pointer it returns.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "glibc keeps an int in the pointer's low 32 bits")]
     fn number(&self, item: libc::nl_item) -> i64 {
-        i64::from(self.langinfo(item).addr() as i32)
+        i64::from(crate::repr::low_word(self.langinfo(item).addr() as u64).cast_signed())
     }
 
     fn langinfo(&self, item: libc::nl_item) -> *const libc::c_char {
         // UNSAFE(no crate exposes glibc's nl_langinfo_l: a C call)
         // SAFETY: the call takes a number and reads only the live locale
         // object; what it returns is read only by `text`, for text items.
-        unsafe { libc::nl_langinfo_l(item, self.0) }
+        unsafe { nl_langinfo_l(item, self.0) }
     }
 
     /// `towlower_l` of C.

@@ -13,6 +13,16 @@ use crate::px;
 use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, Rect};
 use romacs_layout_input::WindowChrome;
 
+impl crate::Shown {
+    /// Whether this gives way to the truncation glyph past a truncated
+    /// row's last column. A cluster's inside never does, nor a surface
+    /// (Romacs's own; GNU has none): a picture shows at its place, clipped
+    /// to the text area like any glyph, never as a `$`.
+    pub(crate) fn truncates(&self) -> bool {
+        !matches!(self, crate::Shown::Inside) && !matches!(self, crate::Shown::Image(image) if image.surface != 0)
+    }
+}
+
 /// Pixels beside a window's text area, left and right.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Room {
@@ -31,25 +41,31 @@ impl Room {
     }
 }
 
-/// Let the characters of the row whose glyphs start at FROM in FRAME, laid
-/// out in AREA, ink under AREA widened by ROOM on each side the row is not
-/// cut on, SCROLLED on the left or TRUNCATED on the right, and their cells
-/// keep within.
-pub(crate) fn clip_row(frame: &mut FrameGlyphBuffer, from: usize, area: Rect, room: Room, scrolled: bool, truncated: bool) {
+/// The clip the characters of a row laid out in AREA ink under: AREA
+/// widened by ROOM on each side the row is not cut on, SCROLLED on the
+/// left or TRUNCATED on the right, and their cells (each's X and WIDTH,
+/// frame-absolute) keep within; none when it is AREA.
+pub(crate) fn widened(area: Rect, room: Room, (scrolled, truncated): (bool, bool), chars: impl Iterator<Item = (f32, f32)>) -> Option<Rect> {
     let (mut left, mut right) = (!scrolled && room.left > 0.0, !truncated && room.right > 0.0);
-    let end = frame.glyphs.len();
-    for glyph in frame.glyphs.range(from..end) {
-        let FrameGlyph::Char { x, width, clip_rect: Some(clip), .. } = glyph else { continue };
-        if *clip != area { continue; }
-        left &= *x >= area.x;
+    for (x, width) in chars {
+        if !left && !right { return None; }
+        left &= x >= area.x;
         right &= x + width <= area.x + area.width;
     }
-    if !left && !right { return; }
+    if !left && !right { return None; }
     let (dl, dr) = (if left { room.left } else { 0.0 }, if right { room.right } else { 0.0 });
-    let widened = Rect::new(area.x - dl, area.y, area.width + dl + dr, area.height);
-    for at in from..end {
-        if let FrameGlyph::Char { clip_rect: Some(clip), ink_clip, .. } = &mut frame.glyphs[at] && *clip == area { *ink_clip = Some(widened); }
-    }
+    Some(Rect::new(area.x - dl, area.y, area.width + dl + dr, area.height))
+}
+
+/// Let the characters of the row whose glyphs start at FROM in FRAME, laid
+/// out in AREA, ink under AREA `widened` as they let it.
+pub(crate) fn clip_row(frame: &mut FrameGlyphBuffer, from: usize, area: Rect, room: Room, scrolled: bool, truncated: bool) {
+    let chars = frame.rows.glyphs_from(from).filter_map(|glyph| match glyph {
+        FrameGlyph::Char { x, width, clip_rect: Some(clip), .. } if clip == area => Some((x, width)),
+        _ => None,
+    });
+    let Some(widened) = widened(area, room, (scrolled, truncated), chars) else { return };
+    frame.rows.update(from..usize::MAX, |_, glyph| if let FrameGlyph::Char { clip_rect: Some(clip), ink_clip, .. } = glyph && *clip == area { *ink_clip = Some(widened); });
 }
 
 /// The padding beside each of WINDOWS a frame PADDING wide on every side

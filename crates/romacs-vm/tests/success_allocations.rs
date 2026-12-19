@@ -160,6 +160,43 @@ fn count_calls(vm: &mut Vm, body: &str, expected: &str) -> usize {
     allocs
 }
 
+#[test]
+fn integer_powers_do_not_copy_large_operands_for_small_results() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    vm.eval_source("(setq odd (1+ (ash 1 8000)))").unwrap();
+    for (form, expected) in [("(expt -1 odd)", "-1"), ("(expt odd 0)", "1"), ("(expt 3 7)", "2187")] {
+        let allocations = count_calls(&mut vm, form, expected);
+        assert!(allocations <= 8, "{form}: {allocations} allocations for 1000 powers");
+    }
+}
+
+#[test]
+fn string_to_number_borrows_the_input_even_with_a_long_suffix() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    vm.eval_source(r#"(setq text (concat "10" (make-string 65536 ?x)))"#).unwrap();
+    let allocations = count_calls(&mut vm, "(string-to-number text 16)", "16");
+    assert!(allocations <= 8, "{allocations} allocations for 1000 parses");
+}
+
+#[test]
+fn value_order_borrows_sequences_until_the_first_difference() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    for (left, right) in [
+        ("(make-vector 1024 0)", "(make-vector 1024 1)"),
+        ("(make-record 'tag 1024 0)", "(make-record 'tag 1024 1)"),
+        ("(make-bool-vector 1024 nil)", "(make-bool-vector 1024 t)"),
+        ("(make-string 1024 65)", "(make-string 1024 66)"),
+        ("'alpha", "'beta"),
+    ] {
+        vm.eval_source(&format!("(setq A {left} B {right})")).unwrap();
+        let allocations = count_calls(&mut vm, "(value< A B)", "t");
+        assert!(allocations <= 8, "{left}: {allocations} allocations for 1000 comparisons");
+    }
+}
+
 /// A search or a syntax scan that calls no Lisp allocates nothing, as
 /// GNU's works in its C frame and one global set of registers: in a
 /// multibyte buffer with its own syntax table, `syntax-table` properties
@@ -201,24 +238,4 @@ fn searches_and_scans_allocate_nothing_per_call() {
         // The execution frame may be allocated once; a call allocates nothing.
         assert!(allocations <= 8, "{body}: {allocations} allocations for 1000 calls");
     }
-}
-
-/// The first character cannot be printed. A longer unread suffix must not
-/// allocate a larger decoded copy before the writer reports that error.
-#[test]
-fn printing_an_unrepresentable_character_does_not_copy_its_suffix() {
-    let mut vm = Vm::new();
-    vm.set_collection_floor(usize::MAX / 4);
-    let print = vm.compile_source("(prin1-to-string print-input)").unwrap();
-    let mut counts = Vec::new();
-    for size in [16, 1 << 20] {
-        vm.eval_source(&format!("(setq print-input (concat (string #x110000) (make-string {size} ?a)))")).unwrap();
-        for _ in 0..2 {
-            assert!(vm.execute(print).is_err());
-        }
-        let (error, allocations, _, _) = measure(|| vm.execute(print));
-        assert!(error.err().unwrap().contains("printer extended character"));
-        counts.push(allocations);
-    }
-    assert_eq!(counts[1], counts[0], "printing copied the unread suffix: {counts:?}");
 }

@@ -53,38 +53,25 @@ pub(crate) fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM
 }
 
-/// How an element's markup is found when it closes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What remains to do when an element closes. Only delimited elements
+/// need the first and last byte offsets of their children.
 enum Frame {
-    /// Its markup is what its children leave of its range at either end:
-    /// `#`s, `*`s, `[`, `](url)`. A link's or image's trailing part is
-    /// its destination.
-    Around(Kind),
-    /// A link element, recording whether its syntax uses brackets (`[...]`)
-    /// rather than an autolink (`<...>` / bare URL).
-    Link { bracketed: bool },
-    /// A fenced code block: fence lines around its text.
-    Fenced,
-    /// An indented code block: its text alone.
-    Indented,
-    /// A table: pipes outside its cells, and its delimiter row.
-    Table,
-    /// A block quote, its markers found as it opens.
+    Around { range: Range<usize>, children: Option<(usize, usize)>, suffix: Suffix },
+    Fenced { range: Range<usize>, children: Option<(usize, usize)> },
+    Indented(Range<usize>),
+    Table { range: Range<usize>, cells: Vec<Range<usize>>, delimiter: Range<usize> },
     Quote,
-    /// Nothing more at its close.
     Plain,
 }
 
-/// An element open while its events arrive.
-struct Open {
-    frame: Frame,
-    range: Range<usize>,
-    /// The first child's start and the last child's end, once there is one.
-    children: Option<(usize, usize)>,
-    /// A table's cells, and where its header row ends.
-    cells: Vec<Range<usize>>,
-    head_end: Option<usize>,
-    first_row: Option<usize>,
+/// The text after the last child of a heading or inline element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Suffix {
+    Markup,
+    /// A destination whose syntax stays visible (image or autolink).
+    Url,
+    /// A destination that descriptive link display may hide.
+    BracketedLink,
 }
 
 /// TEXT's spans and top-level block starts.
@@ -108,7 +95,7 @@ pub(crate) fn spans_with(text: &str, document_start: bool, known: &dyn Fn(&str) 
         FrontMatter::Unclosed => out.body_start = None,
         FrontMatter::Absent => {}
     }
-    let mut open: Vec<Open> = Vec::new();
+    let mut open = Vec::new();
     let resolve = |link: BrokenLink<'_>| known(&label_key(&link.reference)).then_some((CowStr::Borrowed(""), CowStr::Borrowed("")));
     let mut parser = Parser::new_with_broken_link_callback(&text[offset..], options(), Some(resolve)).into_offset_iter();
     for (event, range) in parser.by_ref() {
@@ -126,135 +113,92 @@ pub(crate) fn spans_with(text: &str, document_start: bool, known: &dyn Fn(&str) 
     out
 }
 
-fn record_event(text: &str, event: Event<'_>, range: Range<usize>, open: &mut Vec<Open>, out: &mut Parsed) {
+fn record_event(text: &str, event: Event<'_>, range: Range<usize>, open: &mut Vec<Frame>, out: &mut Parsed) {
+    if let Event::End(_) = event {
+        if let Some(frame) = open.pop() {
+            close(text, frame, out);
+        }
+        return;
+    }
     let depth = u32::try_from(open.len()).unwrap_or(u32::MAX - 1);
+    if depth == 0 && matches!(event, Event::Start(_) | Event::Rule) {
+        out.tops.push(line_start(text, range.start));
+    }
+    if !matches!(event, Event::Rule) {
+        note_child(open, &range);
+    }
+    let Event::Start(tag) = event else {
+        return record_leaf(text, &event, &range, depth, &mut out.spans);
+    };
+    let (span, frame) = opening(text, &tag, &range, depth);
+    out.spans.extend(span);
+    match tag {
+        Tag::Link { dest_url, .. } => out.links.push((range, dest_url.into_string())),
+        Tag::BlockQuote(_) => {
+            let nesting = 1 + open.iter().filter(|f| matches!(f, Frame::Quote)).count();
+            quote_markers(text, &range, nesting, &mut out.spans);
+        }
+        Tag::TableHead | Tag::TableRow | Tag::TableCell => note_table_part(open, &tag, range),
+        _ => {}
+    }
+    open.push(frame);
+}
+
+fn record_leaf(text: &str, event: &Event<'_>, range: &Range<usize>, depth: u32, spans: &mut Vec<Span>) {
+    let element = |kind| Span { start: range.start, end: range.end, kind, depth };
     match event {
-        Event::Start(tag) => {
-            note_child(open, &range);
-            if let Tag::Link { dest_url, .. } = &tag {
-                out.links.push((range.clone(), dest_url.to_string()));
-            }
-            if depth == 0 {
-                out.tops.push(line_start(text, range.start));
-            }
-            let frame = start(text, &tag, &range, depth, open, &mut out.spans);
-            open.push(Open { frame, range, children: None, cells: Vec::new(), head_end: None, first_row: None });
-        }
-        Event::End(_) => {
-            if let Some(element) = open.pop() {
-                close(text, &element, out);
-            }
-        }
         Event::Code(_) => {
-            note_child(open, &range);
-            out.spans.push(Span { start: range.start, end: range.end, kind: Kind::Code, depth });
+            spans.push(element(Kind::Code));
             let ticks = text[range.clone()].bytes().take_while(|&b| b == b'`').count();
             if range.len() >= 2 * ticks {
-                markup(&mut out.spans, range.start, range.start + ticks);
-                markup(&mut out.spans, range.end - ticks, range.end);
+                markup(spans, range.start, range.start + ticks);
+                markup(spans, range.end - ticks, range.end);
             }
         }
-        Event::InlineHtml(_) => {
-            note_child(open, &range);
-            out.spans.push(Span { start: range.start, end: range.end, kind: Kind::Html, depth });
-        }
-        Event::TaskListMarker(_) => {
-            note_child(open, &range);
-            out.spans.push(Span { start: range.start, end: range.end, kind: Kind::Task, depth });
-        }
-        Event::Rule => {
-            if depth == 0 {
-                out.tops.push(line_start(text, range.start));
-            }
-            out.spans.push(Span { start: range.start, end: range.end, kind: Kind::Rule, depth });
-        }
-        _ => note_child(open, &range),
+        Event::InlineHtml(_) => spans.push(element(Kind::Html)),
+        Event::TaskListMarker(_) => spans.push(element(Kind::Task)),
+        Event::Rule => spans.push(element(Kind::Rule)),
+        _ => {}
     }
 }
 
-/// The spans an element opening at RANGE adds at once, and how its markup
-/// is found when it closes.
-fn start(text: &str, tag: &Tag<'_>, range: &Range<usize>, depth: u32, open: &mut [Open], spans: &mut Vec<Span>) -> Frame {
-    let element = |kind| Span { start: range.start, end: range.end, kind, depth };
+/// An opening tag's face span and the work deferred to its closing tag.
+fn opening(text: &str, tag: &Tag<'_>, range: &Range<usize>, depth: u32) -> (Option<Span>, Frame) {
+    let span = |kind| Some(Span { start: range.start, end: range.end, kind, depth });
+    let around = |kind, suffix| (span(kind), Frame::Around { range: range.clone(), children: None, suffix });
     match tag {
-        Tag::Heading { level, .. } => {
-            let kind = Kind::Heading(heading_level(*level));
-            spans.push(element(kind));
-            Frame::Around(kind)
+        Tag::Heading { level, .. } => around(Kind::Heading(heading_level(*level)), Suffix::Markup),
+        Tag::Emphasis => around(Kind::Emphasis, Suffix::Markup),
+        Tag::Strong => around(Kind::Strong, Suffix::Markup),
+        Tag::Strikethrough => around(Kind::Strike, Suffix::Markup),
+        Tag::Image { .. } => around(Kind::Image, Suffix::Url),
+        Tag::Link { link_type: LinkType::Autolink | LinkType::Email, .. } => around(Kind::Link, Suffix::Url),
+        Tag::Link { .. } => around(Kind::Link, Suffix::BracketedLink),
+        Tag::CodeBlock(CodeBlockKind::Fenced(_)) => {
+            (Some(fenced_span(text, range, depth)), Frame::Fenced { range: range.clone(), children: None })
         }
-        Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. } => {
-            let (kind, frame) = inline_frame(tag);
-            spans.push(element(kind));
-            frame
-        }
-        Tag::CodeBlock(kind) => {
-            spans.push(code_block(text, kind, range, depth));
-            if matches!(kind, CodeBlockKind::Fenced(_)) { Frame::Fenced } else { Frame::Indented }
-        }
-        Tag::BlockQuote(_) => {
-            spans.push(element(Kind::Quote));
-            let nesting = 1 + open.iter().filter(|o| o.frame == Frame::Quote).count();
-            quote_markers(text, range, nesting, spans);
-            Frame::Quote
-        }
+        Tag::CodeBlock(CodeBlockKind::Indented) => (span(Kind::CodeBlock), Frame::Indented(range.clone())),
+        Tag::BlockQuote(_) => (span(Kind::Quote), Frame::Quote),
         Tag::Item => {
             let marker = list_marker(&text[range.clone()]);
-            if marker > 0 {
-                spans.push(Span { start: range.start, end: range.start + marker, kind: Kind::ListMarker, depth });
-            }
-            Frame::Plain
+            let span = (marker > 0).then_some(Span { start: range.start, end: range.start + marker, kind: Kind::ListMarker, depth });
+            (span, Frame::Plain)
         }
         Tag::Table(_) => {
-            spans.push(element(Kind::Table));
-            Frame::Table
+            let delimiter = range.end..range.end;
+            (span(Kind::Table), Frame::Table { range: range.clone(), cells: Vec::new(), delimiter })
         }
-        Tag::TableHead => {
-            spans.push(element(Kind::TableHeader));
-            if let Some(table) = open_table(open) {
-                table.head_end = Some(range.end);
-            }
-            Frame::Plain
-        }
-        Tag::TableRow => {
-            if let Some(table) = open_table(open) {
-                table.first_row.get_or_insert(range.start);
-            }
-            Frame::Plain
-        }
-        Tag::TableCell => {
-            if let Some(table) = open_table(open) {
-                table.cells.push(range.clone());
-            }
-            Frame::Plain
-        }
-        Tag::HtmlBlock => {
-            spans.push(element(Kind::Html));
-            Frame::Plain
-        }
-        _ => Frame::Plain,
+        Tag::TableHead => (span(Kind::TableHeader), Frame::Plain),
+        Tag::HtmlBlock => (span(Kind::Html), Frame::Plain),
+        _ => (None, Frame::Plain),
     }
 }
 
-/// Kind and frame for an inline wrapping tag (`Emphasis`, `Strong`,
-/// `Strikethrough`, `Link`, or `Image`).
-fn inline_frame(tag: &Tag<'_>) -> (Kind, Frame) {
-    match tag {
-        Tag::Emphasis => (Kind::Emphasis, Frame::Around(Kind::Emphasis)),
-        Tag::Strong => (Kind::Strong, Frame::Around(Kind::Strong)),
-        Tag::Strikethrough => (Kind::Strike, Frame::Around(Kind::Strike)),
-        Tag::Link { link_type, .. } => {
-            (Kind::Link, Frame::Link { bracketed: !matches!(link_type, LinkType::Autolink | LinkType::Email) })
-        }
-        _ => (Kind::Image, Frame::Around(Kind::Image)),
-    }
-}
-
-/// A code block's span: a fenced one's through its closing fence's line
-/// break, so a band that extends to the window's edge (`:extend') reaches
-/// it on that line too.
-fn code_block(text: &str, kind: &CodeBlockKind<'_>, range: &Range<usize>, depth: u32) -> Span {
+/// Extend a fenced block through its closing line break so its band
+/// reaches the window's edge (`:extend`) on that line too.
+fn fenced_span(text: &str, range: &Range<usize>, depth: u32) -> Span {
     let rest = &text[range.end..];
-    let line_break = if !matches!(kind, CodeBlockKind::Fenced(_)) || text[range.clone()].ends_with('\n') {
+    let line_break = if text[range.clone()].ends_with('\n') {
         0
     } else if rest.starts_with("\r\n") {
         2
@@ -264,58 +208,78 @@ fn code_block(text: &str, kind: &CodeBlockKind<'_>, range: &Range<usize>, depth:
     Span { start: range.start, end: range.end + line_break, kind: Kind::CodeBlock, depth }
 }
 
-/// The innermost table open.
-fn open_table(open: &mut [Open]) -> Option<&mut Open> {
-    open.iter_mut().rev().find(|o| o.frame == Frame::Table)
+/// The delimiter runs from the header's end to the first body row,
+/// or the end of the table when there are no body rows.
+fn note_table_part(open: &mut [Frame], tag: &Tag<'_>, range: Range<usize>) {
+    for frame in open.iter_mut().rev() {
+        let Frame::Table { cells, delimiter, .. } = frame else { continue };
+        match tag {
+            Tag::TableHead => delimiter.start = range.end,
+            Tag::TableRow => delimiter.end = delimiter.end.min(range.start),
+            Tag::TableCell => cells.push(range),
+            _ => {}
+        }
+        break;
+    }
 }
 
 /// The markup an element adds as it closes, and a code block's record.
-fn close(text: &str, element: &Open, out: &mut Parsed) {
-    let Range { start, end } = element.range.clone();
-    let spans = &mut out.spans;
-    match element.frame {
-        Frame::Around(kind) => close_around(text, kind, false, start, end, element.children, out),
-        Frame::Link { bracketed } => close_around(text, Kind::Link, bracketed, start, end, element.children, out),
-        Frame::Fenced => {
-            let first_line = line_end(text, start).min(end);
-            let (body_start, body_end) = element.children.unwrap_or((first_line, first_line));
-            // The opening fence is markup but for its language.
-            let fence_end = body_start.max(first_line);
-            match fence_info(&text[start..first_line]) {
-                Some(info) => {
-                    markup(spans, start, start + info.start);
-                    spans.push(Span { start: start + info.start, end: start + info.end, kind: Kind::Language, depth: MARKUP });
-                    markup(spans, start + info.end, fence_end);
-                }
-                None => markup(spans, start, fence_end),
-            }
-            markup(spans, body_end.max(body_start), end);
-            let language = fence_info(&text[start..first_line])
-                .and_then(|info| text[start..first_line][info].split_whitespace().next().map(str::to_owned));
-            out.codes.push(Code { language, body: body_start..body_end.max(body_start), fenced: true });
+fn close(text: &str, frame: Frame, out: &mut Parsed) {
+    match frame {
+        Frame::Around { range, children, suffix } => close_around(text, range, children, suffix, out),
+        Frame::Fenced { range, children } => close_fence(text, range, children, out),
+        Frame::Indented(body) => out.codes.push(Code { language: None, body, fenced: false }),
+        Frame::Table { range, mut cells, delimiter } => {
+            table_pipe_markup(text, range, &mut cells, &mut out.spans);
+            markup(&mut out.spans, delimiter.start, delimiter.end);
         }
-        Frame::Table => {
-            let inside = |at: usize| element.cells.iter().any(|cell| cell.contains(&at));
-            for (at, _) in text[start..end].match_indices('|') {
-                if !inside(start + at) {
-                    markup(spans, start + at, start + at + 1);
-                }
-            }
-            if let Some(head_end) = element.head_end {
-                let rows = element.first_row.unwrap_or(end);
-                markup(spans, head_end, rows);
-            }
-        }
-        Frame::Indented => out.codes.push(Code { language: None, body: start..end, fenced: false }),
         Frame::Quote | Frame::Plain => {}
     }
 }
 
+fn close_fence(text: &str, range: Range<usize>, children: Option<(usize, usize)>, out: &mut Parsed) {
+    let Range { start, end } = range;
+    let first_line = line_end(text, start).min(end);
+    let (body_start, body_end) = children.unwrap_or((first_line, first_line));
+    let body = body_start..body_end.max(body_start);
+    let fence_end = body.start.max(first_line);
+    let line = &text[start..first_line];
+    let spans = &mut out.spans;
+    let language = if let Some(info) = fence_info(line) {
+        markup(spans, start, start + info.start);
+        spans.push(Span { start: start + info.start, end: start + info.end, kind: Kind::Language, depth: MARKUP });
+        markup(spans, start + info.end, fence_end);
+        line[info].split_whitespace().next().map(str::to_owned)
+    } else {
+        markup(spans, start, fence_end);
+        None
+    };
+    markup(spans, body.end, end);
+    out.codes.push(Code { language, body, fenced: true });
+}
+
+/// Mark every pipe byte in RANGE of TEXT that lies outside all CELLS as markup.
+fn table_pipe_markup(text: &str, range: Range<usize>, cells: &mut [Range<usize>], spans: &mut Vec<Span>) {
+    if !cells.is_sorted_by_key(|c| c.start) {
+        cells.sort_unstable_by_key(|c| c.start);
+    }
+    let mut cell = 0;
+    for rel in memchr::memchr_iter(b'|', text[range.clone()].as_bytes()) {
+        let at = range.start + rel;
+        while cell < cells.len() && cells[cell].end <= at {
+            cell += 1;
+        }
+        if cells.get(cell).is_none_or(|c| c.start > at) {
+            markup(spans, at, at + 1);
+        }
+    }
+}
+
 /// A child element or text at RANGE: its parent's markup ends there.
-fn note_child(open: &mut [Open], range: &Range<usize>) {
-    if let Some(parent) = open.last_mut() {
-        let (first, last) = parent.children.unwrap_or((range.start, range.end));
-        parent.children = Some((first.min(range.start), last.max(range.end)));
+fn note_child(open: &mut [Frame], range: &Range<usize>) {
+    if let Some(Frame::Around { children, .. } | Frame::Fenced { children, .. }) = open.last_mut() {
+        let (first, last) = children.unwrap_or((range.start, range.end));
+        *children = Some((first.min(range.start), last.max(range.end)));
     }
 }
 
@@ -325,22 +289,23 @@ fn markup(spans: &mut Vec<Span>, start: usize, end: usize) {
     }
 }
 
-/// Markup and link-hide spans for an `Around` or `Link` element closing over START..END.
-fn close_around(text: &str, kind: Kind, bracketed: bool, start: usize, end: usize, children: Option<(usize, usize)>, out: &mut Parsed) {
-    let trailing = if matches!(kind, Kind::Link | Kind::Image) { Kind::Url } else { Kind::Markup };
+/// Markup at either end of a heading or inline element.
+fn close_around(text: &str, range: Range<usize>, children: Option<(usize, usize)>, suffix: Suffix, out: &mut Parsed) {
+    let Range { start, end } = range;
+    let destination = suffix != Suffix::Markup;
     match children {
         Some((first, last)) => {
             markup(&mut out.spans, start, first);
-            if trailing == Kind::Url && end - last > 1 {
+            if destination && end - last > 1 {
                 out.spans.push(Span { start: last, end, kind: Kind::Url, depth: MARKUP });
             } else {
                 markup(&mut out.spans, last, end);
             }
-            if kind == Kind::Link && bracketed {
+            if suffix == Suffix::BracketedLink {
                 record_link_hide(text, start, first, last, end, &mut out.link_hide);
             }
         }
-        None if trailing == Kind::Url => out.spans.push(Span { start, end, kind: Kind::Url, depth: MARKUP }),
+        None if destination => out.spans.push(Span { start, end, kind: Kind::Url, depth: MARKUP }),
         None => markup(&mut out.spans, start, end),
     }
 }
@@ -415,16 +380,10 @@ fn list_marker(item: &str) -> usize {
 
 /// The info string of an opening fence LINE, as a range in it.
 fn fence_info(line: &str) -> Option<Range<usize>> {
-    let indent = line.len() - line.trim_start().len();
-    let rest = &line[indent..];
-    let fence = rest.bytes().take_while(|&b| b == b'`' || b == b'~').count();
-    let after = &rest[fence..];
-    let lead = after.len() - after.trim_start().len();
-    let info = after.trim();
-    (!info.is_empty()).then(|| {
-        let start = indent + fence + lead;
-        start..start + info.len()
-    })
+    let info = line.trim_start().trim_start_matches(['`', '~']).trim_start();
+    let start = line.len() - info.len();
+    let end = start + info.trim_end().len();
+    (start < end).then_some(start..end)
 }
 
 /// A link label as references match it: case folded, its runs of white

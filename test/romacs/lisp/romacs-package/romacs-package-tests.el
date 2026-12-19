@@ -72,6 +72,52 @@ A worker needs a world to adopt: harness/packages_live.py runs the session."
       (should-error (isolate-await future 120))
       (should-not (package-installed-p 'no-such-package)))))
 
+(ert-deftest romacs-package-cold-callers-share-a-worker ()
+  "Two requests made before delivery get the same fetch of the local archive."
+  (let ((isolate-boot 'source)
+        (isolate-zygotes nil))
+    (romacs-package-tests--with-archive
+      (let* ((package-archive-contents nil)
+             (future (romacs-package--refresh)))
+        (should (eq future (romacs-package--refresh)))
+        (romacs-package--settled (isolate-await future 30))
+        (should (assq 'simple-single package-archive-contents))
+        (should-not romacs-package--refreshes)))))
+
+(ert-deftest romacs-package-cold-refresh-outlives-a-waiter ()
+  "Two callers share a refresh.  A failed refresh allows a new attempt."
+  (romacs-package-tests--with-archive
+    (let ((package-archive-contents nil)
+          (package--initialized t)
+          (await (symbol-function 'isolate-await))
+          jobs)
+      (cl-letf (((symbol-function 'romacs-package--session-p) (lambda () t))
+                ((symbol-function 'romacs-package--spawn)
+                 (lambda (command args)
+                   (should (eq command 'package-refresh-contents))
+                   (should-not args)
+                   (car (push (romacs--isolate-future nil 0 nil) jobs)))))
+        ;; The first caller quits while the worker is still fetching.
+        (cl-letf (((symbol-function 'isolate-await)
+                   (lambda (_) (signal 'quit nil))))
+          (should (eq (condition-case nil (package--archives-initialize)
+                        (quit 'interrupted))
+                      'interrupted)))
+        (cl-letf (((symbol-function 'isolate-await)
+                   (lambda (future)
+                     (romacs--isolate-resolve future 'error '(file-error ("offline")))
+                     (funcall await future))))
+          (should-error (package--archives-initialize) :type 'file-error))
+        (should (= (length jobs) 1))
+        ;; The next attempt succeeds, reading the fixture's local archive.
+        (cl-letf (((symbol-function 'isolate-await)
+                   (lambda (future)
+                     (romacs--isolate-resolve future 'done nil)
+                     (funcall await future))))
+          (package--archives-initialize))
+        (should (= (length jobs) 2))
+        (should (assq 'simple-single package-archive-contents))))))
+
 (ert-deftest romacs-package-settling-twice-leaves-one-descriptor ()
   (romacs-package-tests--with-archive
     (package-install 'simple-single)

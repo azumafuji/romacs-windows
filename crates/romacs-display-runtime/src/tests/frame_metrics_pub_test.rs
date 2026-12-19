@@ -11,7 +11,5 @@ fn frame_metrics_snapshot_is_publicly_callable() {
     let _ = snap.scene_commits;
     let _ = snap.last_commit_to_present_us;
     let _ = snap.max_commit_to_present_us;
-    let _ = snap.composite_only_frames;
-    let _ = snap.retained_static_builds;
     let _ = snap.wakeups;
 }

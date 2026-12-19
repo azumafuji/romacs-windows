@@ -12,7 +12,7 @@ into a texture Romacs owns. The one home of these Vulkan calls.
 - No GPU state of its own: callers pass their device and queue, and wait
   on the submission `copy_into` returns.
 - No windows, no sockets, no records: the import thread in
-  `crates/romacs-display-runtime/src/browser_frames.rs` owns the frame socket.
+  `crates/romacs-display-runtime/src/external_frames.rs` owns the frame sockets.
 
 ## Contracts
 - `open_interop_device` adds `VK_EXT_queue_family_foreign` to what wgpu
@@ -28,7 +28,7 @@ into a texture Romacs owns. The one home of these Vulkan calls.
 - `cargo test --offline -p romacs-dmabuf`: on the real GPU, export a buffer
   from a second device (linear and the driver's own modifier), import, copy,
   read back. Without the extensions each test prints `skipped:`.
-- `cargo test --offline -p romacs-display-runtime --lib browser_frames`:
+- `cargo test --offline -p romacs-display-runtime --lib external_frames`:
   the import thread over a socketpair, and against the real helper (build
   `romacs-browser` into the same target first; CEF at `/usr/lib/cef`; X11
   with `ROMACS_TEST_XVFB`), a page's colour read back from its surface,

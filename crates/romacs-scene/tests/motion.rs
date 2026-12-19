@@ -1,9 +1,11 @@
 //! Property motion on the scene's document clock.
 
+mod common;
+
 use std::time::Duration;
 
-use romacs_scene::diff::{Diff, Op};
-use romacs_scene::fixtures::linear;
+use common::linear;
+use romacs_scene::diff::{Diff, Op, Rev};
 use romacs_scene::motion::{Animate, MediaClock, Policy, Repeat};
 use romacs_scene::node::{Camera, Color, Kind, ModelNode, NodeId, NodeSpec, RectNode, SceneId};
 use romacs_scene::prop::{Prop, Value};
@@ -34,7 +36,7 @@ fn scene(policy: Policy) -> Scene {
     let s = Scene::new(SceneId(1), 1)
         .apply(
             &Diff {
-                base: Default::default(),
+                base: Rev::default(),
                 ops,
             },
             policy,
@@ -67,11 +69,11 @@ fn set(
     .unwrap()
 }
 
-fn tween(ms: u64, repeat: Repeat) -> Option<Animate> {
-    Some(Animate::Motion {
+fn tween(ms: u64, repeat: Repeat) -> Animate {
+    Animate::Motion {
         spec: linear(ms),
         repeat,
-    })
+    }
 }
 
 fn num(s: &Scene, id: u32, prop: Prop) -> f32 {
@@ -105,7 +107,7 @@ fn the_target_is_visible_at_once_and_the_drawn_value_glides() {
         1,
         Prop::X,
         Some(Value::Num(100.0)),
-        tween(400, Repeat::Once),
+        Some(tween(400, Repeat::Once)),
         Policy::On,
     );
     assert_eq!(
@@ -129,7 +131,7 @@ fn colours_interpolate_without_quantising() {
         1,
         Prop::Fill,
         Some(Value::Color(red)),
-        tween(100, Repeat::Once),
+        Some(tween(100, Repeat::Once)),
         Policy::On,
     );
     let s = s.tick(50 * MS, true);
@@ -146,7 +148,7 @@ fn a_set_takes_over_from_the_presented_value() {
         1,
         Prop::X,
         Some(Value::Num(100.0)),
-        tween(400, Repeat::Once),
+        Some(tween(400, Repeat::Once)),
         Policy::On,
     );
     let s = s.tick(200 * MS, true);
@@ -155,7 +157,7 @@ fn a_set_takes_over_from_the_presented_value() {
         1,
         Prop::X,
         Some(Value::Num(0.0)),
-        tween(100, Repeat::Once),
+        Some(tween(100, Repeat::Once)),
         Policy::On,
     );
     assert!(
@@ -176,13 +178,13 @@ fn an_alternating_repeat_goes_back_between_legs_and_ends_on_the_target() {
         1,
         Prop::X,
         Some(Value::Num(10.0)),
-        tween(
+        Some(tween(
             100,
             Repeat::Times {
                 count: 2,
                 alternate: true,
             },
-        ),
+        )),
         Policy::On,
     );
     let at = |ms: u32| num(&s.tick(ms * MS, true), 1, Prop::X);
@@ -208,7 +210,7 @@ fn repeat_forever_never_settles() {
         1,
         Prop::Opacity,
         Some(Value::Num(0.0)),
-        tween(100, Repeat::Forever { alternate: false }),
+        Some(tween(100, Repeat::Forever { alternate: false })),
         Policy::On,
     );
     let s = s.tick(1025 * MS, true);
@@ -273,7 +275,7 @@ fn reduced_fades_opacity_and_snaps_geometry_and_drives() {
         1,
         Prop::X,
         Some(Value::Num(100.0)),
-        tween(400, Repeat::Once),
+        Some(tween(400, Repeat::Once)),
         Policy::Reduced,
     );
     assert!(close(num(&s, 1, Prop::X), 100.0) && !s.animating());
@@ -282,7 +284,7 @@ fn reduced_fades_opacity_and_snaps_geometry_and_drives() {
         1,
         Prop::Opacity,
         Some(Value::Num(0.0)),
-        tween(400, Repeat::Once),
+        Some(tween(400, Repeat::Once)),
         Policy::Reduced,
     );
     let mid = s.tick(45 * MS, true);
@@ -309,7 +311,7 @@ fn off_snaps_everything_and_a_policy_change_settles_running_motion() {
         1,
         Prop::Opacity,
         Some(Value::Num(0.0)),
-        tween(400, Repeat::Once),
+        Some(tween(400, Repeat::Once)),
         Policy::Off,
     );
     assert!(close(num(&s, 1, Prop::Opacity), 0.0) && !s.animating());
@@ -318,7 +320,7 @@ fn off_snaps_everything_and_a_policy_change_settles_running_motion() {
         1,
         Prop::X,
         Some(Value::Num(100.0)),
-        tween(400, Repeat::Once),
+        Some(tween(400, Repeat::Once)),
         Policy::On,
     );
     let s = s.tick(100 * MS, true).retime(Policy::Off);

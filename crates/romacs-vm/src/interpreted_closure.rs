@@ -286,7 +286,10 @@ mod tests {
     }
 }
 
-use super::*;
+use super::{
+    Arc, Binding, Closure, Form, Function, LazyBody, LocalSpecials, Name, NameMap, NameSet,
+    Op, Primitive, Result, Value, Vm, data, hash, lambda_arity, prim,
+};
 
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 pub(super) struct CaptureSlot {
@@ -316,6 +319,21 @@ pub(super) struct CaptureLayout {
 /// value or cell it reads, and its local special declarations.
 type ClosureBindings = (Vec<(Name, Value)>, Vec<String>);
 
+/// An interpreted closure and its interactive thunk see the same lexical
+/// cells. A binding's register indexes the cells in environment order.
+#[derive(Default)]
+struct InterpretedEnvironment {
+    bindings: NameMap<Name, Binding>,
+    cells: Vec<Value>,
+    specials: LocalSpecials,
+}
+
+impl InterpretedEnvironment {
+    fn captures(&self, names: &[Name]) -> Vec<Value> {
+        names.iter().map(|name| self.cells[self.bindings[name].reg]).collect()
+    }
+}
+
 fn ordinary_slot_count(document: Value, interactive: bool) -> usize {
     if interactive { 6 } else if document != Value::NIL { 5 } else { 3 }
 }
@@ -324,7 +342,7 @@ impl Vm {
     /// Cell INDEX's value when it has no lexical pair: no call and no map,
     /// for the engine's hot reads; None leaves a paired one to
     /// `read_capture_cell`.
-    #[inline(always)]
+    #[inline]
     pub(super) fn unpaired_cell(&self, index: usize) -> Option<Value> {
         (!self.cell_pairs.is_paired(index)).then(|| self.cells[index])
     }
@@ -365,11 +383,16 @@ impl Vm {
         &mut self, names: &[Name], outer: &NameMap<Name, Binding>, specials: &LocalSpecials,
         code: Option<&[Op]>,
     ) -> CaptureLayout {
+        // A forced body can have renamed binders in its fixed register order.
+        let sorted = names.is_sorted();
         let slots = names.iter().map(|name| {
-            let exposed = !matches!(name, Name::Generated(id) if !self.generated_symbols.contains_key(id));
+            let exposed = !matches!(name, Name::Generated(id) if self.slots.generated_slot(*id).is_none());
             let binding = outer[name];
             let binding = if binding.late {
-                let shadow = binding.shadow.and_then(|id| names.binary_search(&Name::Generated(id)).ok());
+                let shadow = binding.shadow.and_then(|id| {
+                    let key = Name::Generated(id);
+                    if sorted { names.binary_search(&key).ok() } else { outer.get(&key).map(|b| b.reg) }
+                });
                 CaptureBinding::Late { shadow }
             } else {
                 CaptureBinding::Lexical
@@ -381,7 +404,7 @@ impl Vm {
         CaptureLayout { slots, specials, bare_context }
     }
 
-    /// IN_SCOPE's declarations a closure keeps (`Vm::kept_specials`): with
+    /// `IN_SCOPE`'s declarations a closure keeps (`Vm::kept_specials`): with
     /// CODE, only those it binds or a closure it makes keeps.
     fn closure_specials(&mut self, in_scope: &LocalSpecials, code: Option<&[Op]>) -> std::sync::Arc<[usize]> {
         let kept = self.kept_specials(in_scope);
@@ -495,7 +518,7 @@ impl Vm {
 
     fn lexical_pair(&mut self, name: Value, capture: Value) -> Value {
         if capture.tag() == 5 {
-            let index = capture.payload() as usize;
+            let index = capture.payload();
             if let Some(pair) = self.cell_pairs.get(index) {
                 return pair;
             }
@@ -506,24 +529,6 @@ impl Vm {
             self.keymap_cons(name, capture)
         }
     }
-    pub(super) fn closure_native_call(
-        &mut self,
-        b: &mut Builder,
-        primitive: Primitive,
-        args: &[usize],
-    ) -> usize {
-        let fun = b.reg();
-        b.emit(Op::Const(fun, Value::reference(primitive as usize, 6)));
-        let start = b.next;
-        for &arg in args {
-            let dst = b.reg();
-            b.emit(Op::Move(dst, arg));
-        }
-        let result = b.reg();
-        b.emit(Op::Call(result, fun, start, args.len()));
-        result
-    }
-
     /// `make-interpreted-closure`'s function in a regime that holds bodies
     /// unexpanded (R215): BODY as a lazy body over OUTER's captures, with
     /// SPECIALS, compiled at its first call.
@@ -534,6 +539,7 @@ impl Vm {
         let mut names: Vec<_> = outer.keys().cloned().collect();
         names.sort();
         let lazy = LazyBody {
+            binders: self.names.binder_slots(&args, &names),
             body,
             args,
             names: names.clone(),
@@ -543,14 +549,13 @@ impl Vm {
             local_specials: specials.clone(),
             pending_specials: self.mutator.pending_specials.clone(),
             dynamic_scope: dynamic,
-            deferred: false,
-            file_level: false,
+            origin: crate::ir::LazyOrigin::Lambda,
             // GNU's interpreted closure evaluates the structure it holds.
             evaluated: true,
             interpreting: false,
         };
         let environment = self.capture_layout(&names, outer, specials, None);
-        let function = self.install_code(Function {
+        let function = self.request_code.install_compiled(&mut self.functions, Function {
             capture_mutations: vec![true; names.len()],
             code: vec![],
             regs: names.len() + arity + usize::from(rest),
@@ -562,10 +567,11 @@ impl Vm {
             params: Some(lazy.args.clone()),
             key: None,
             macros: Box::default(),
-            lazy: Some(Arc::new(lazy)),
+            source: None, late: Box::default(), current: None, lazy: Some(Arc::new(lazy)),
             pending: None,
             dynamic: Some(dynamic),
             environment: Some(environment),
+            artifact: false,
         });
         Ok((function, names))
     }
@@ -575,182 +581,164 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        let a = self.mutator.stack[start..start + n].to_vec();
-        self.interpreted_closure_values(p, a)
+        let args = self.mutator.stack[start..start + n].to_vec();
+        self.interpreted_closure_values(p, &args)
     }
-    /// The closure primitives on their arguments A, already out of the file.
-    pub(super) fn interpreted_closure_values(&mut self, p: Primitive, mut a: Vec<Value>) -> Result<Value> {
-        let n = a.len();
-        match p {
-            Primitive::ClosureMetadata => {
-                if n != 6 {
-                    return Err("wrong primitive arity".into());
+    /// The closure primitives on arguments already out of the register file.
+    pub(super) fn interpreted_closure_values(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
+        match (p, args) {
+            (Primitive::ClosureMetadata, &[closure, params, body, descriptors, document, lexical]) => {
+                let index = closure.index(4)?;
+                let env = self.exposed_environment(index, descriptors, lexical)?;
+                let mut metadata = vec![params, body, env];
+                if document != Value::NIL {
+                    metadata.extend([Value::NIL, document]);
                 }
-                let index = a[0].index(4)?;
-                let captures = self.closures[index].captures.clone();
-                let mut pairs = Vec::new();
-                for entry in self.list_values(a[3])? {
-                    let (name, at) = self.cons_pair(entry)?;
-                    let capture = *captures
-                        .get(at.as_integer()? as usize)
-                        .ok_or("invalid capture descriptor")?;
-                    pairs.push(self.lexical_pair(name, capture));
-                }
-                let mut env = if a[5] == Value::NIL {
-                    Value::NIL
-                } else {
-                    self.list_value(&[Value::TRUE])
-                };
-                for pair in pairs.into_iter().rev() {
-                    env = self.keymap_cons(pair, env);
-                }
-                let mut metadata = vec![a[1], a[2], env];
-                if a[4] != Value::NIL {
-                    metadata.extend([Value::NIL, a[4]]);
-                }
-                let closure = self.closures.entry_mut(index);
-                closure.metadata = metadata;
-                closure.document = a[4];
-                Ok(a[0])
+                let entry = self.closures.entry_mut(index);
+                entry.metadata = metadata;
+                entry.document = document;
+                Ok(closure)
             }
-            Primitive::ClosureDocument => {
-                if !(2..=3).contains(&n) {
-                    return Err("wrong primitive arity".into());
-                }
-                let closure = self.closures.entry_mut(a[0].index(4)?);
-                closure.document = a[1];
-                if closure.metadata.is_empty() {
-                    return Ok(a[0]);
-                }
-                if a[1] != Value::NIL {
-                    if closure.metadata.len() < 5 {
-                        closure.metadata.resize(5, Value::NIL);
-                    }
-                    closure.metadata[4] = a[1];
-                }
-                if n == 3 {
-                    closure.metadata.resize(6, Value::NIL);
-                    closure.metadata[5] = a[2];
-                }
-                Ok(a[0])
-            }
-            Primitive::MakeInterpretedClosure => {
-                // eval.c:525: ARGS BODY ENV &optional DOCSTRING IFORM.
-                if !(3..=5).contains(&n) {
-                    return Err("wrong primitive arity".into());
-                }
-                a.resize(5, Value::NIL);
-                let args = self
-                    .list_values(a[0])?
-                    .into_iter()
-                    .map(|v| self.expansion_form(v, 0))
-                    .collect::<Result<Vec<_>>>()?;
-                self.list_values(a[1])?;
-                let mut outer = NameMap::default();
-                let mut values = NameMap::default();
-                let mut specials = LocalSpecials::default();
-                for pair in self.list_values(a[2])? {
-                    if pair.tag() != 3 {
-                        if pair != Value::TRUE {
-                            if let Ok(name) = self.expansion_form(pair, 0).and_then(|f| f.name()) {
-                                if let Some(s) = name.source() {
-                                    specials.insert(s.to_owned());
-                                }
-                            }
+            (Primitive::ClosureDocument, [closure, document, spec @ ..]) if spec.len() <= 1 => {
+                let entry = self.closures.entry_mut(closure.index(4)?);
+                entry.document = *document;
+                if !entry.metadata.is_empty() {
+                    if *document != Value::NIL {
+                        if entry.metadata.len() < 5 {
+                            entry.metadata.resize(5, Value::NIL);
                         }
-                        continue;
+                        entry.metadata[4] = *document;
                     }
-                    let (symbol, value) = self.cons_pair(pair)?;
-                    let name = self.expansion_form(symbol, 0)?.name()?;
-                    if outer.contains_key(&name) {
-                        continue;
+                    if let Some(&spec) = spec.first() {
+                        entry.metadata.resize(6, Value::NIL);
+                        entry.metadata[5] = spec;
                     }
-                    let cell = if let Some(index) = self.cell_pairs.cell_of(pair) {
-                        index
-                    } else {
-                        let index = self.alloc_cell(value);
-                        self.cell_pairs.insert(index, pair);
-                        index
-                    };
-                    outer.insert(
-                        name.clone(),
-                        Binding {
-                            reg: outer.len(),
-                            cell: true,
-                            late: false,
-                            shadow: None,
-                        },
-                    );
-                    values.insert(name, Value::reference(cell, 5));
                 }
-                let key_args = args.clone();
-                let (function, names) = if self.mutator.lazy_regime || self.source_load_active() {
-                    self.install_interpreted_lazy(a[1], args, &outer, &specials, a[2] == Value::NIL)?
-                } else {
-                    let body = self.list_values(a[1])?.into_iter()
-                        .map(|v| self.expansion_form(v, 0)).collect::<Result<Vec<_>>>()?;
-                    let saved_scope = std::mem::replace(&mut self.mutator.dynamic_scope, a[2] == Value::NIL);
-                    let saved_captures = std::mem::replace(&mut self.mutator.keep_captures, true);
-                    let result = self.function(&args, &crate::node::form_nodes(&body), &outer, &specials);
-                    self.mutator.dynamic_scope = saved_scope;
-                    self.mutator.keep_captures = saved_captures;
-                    result?
-                };
-                // fns.c internal_equal compares the closure's interactive
-                // spec too, a slot of its own here: the key takes it beside
-                // the body, whichever way it compiled (`equal' compares the
-                // docstring, its other slot, apart).
-                let kept = self.kept_specials(&specials);
-                let key = crate::closure_key::of_lazy(self, &crate::closure_key::Context { dynamic: a[2] == Value::NIL, names: &names, specials: &kept }, &key_args, a[1], a[4]);
-                Arc::make_mut(self.functions.change(function)).key = key;
-                let captures = names.iter().map(|name| values[name]).collect();
-                let mut metadata = vec![a[0], a[1], a[2]];
-                if a[3] != Value::NIL || a[4] != Value::NIL {
-                    metadata.extend([Value::NIL, a[3]]);
-                }
-                if a[4] != Value::NIL {
-                    // eval.c:539-544: SPEC, or [SPEC MODES] when MODES is non-nil.
-                    let (_, tail) = self.cons_pair(a[4])?;
-                    let (spec, modes) = if tail == Value::NIL {
-                        (Value::NIL, Value::NIL)
-                    } else {
-                        self.cons_pair(tail)?
-                    };
-                    metadata.push(if modes == Value::NIL { spec } else { self.allocate_object(data::Object::Vector(vec![spec, modes])) });
-                }
-                let result = self.alloc_closure(Closure {
-                    function,
-                    captures,
-                    metadata,
-                    document: a[3],
-                });
-                if a[4] != Value::NIL {
-                    let slot_value = self.closures[result.index(4)?].metadata[5];
-                    let spec = match self.object_if(slot_value) {
-                        Some(data::Object::Vector(v)) => v.first().copied().unwrap_or(slot_value),
-                        _ => slot_value,
-                    };
-                    let thunk = if spec == Value::NIL || self.str_view(spec).is_some() {
-                        Value::NIL
-                    } else {
-                        let form = self.expansion_form(spec, 0)?;
-                        self.mutator.keep_captures = true;
-                        let (function, names) = self.function(&[], &[crate::node::Node::F(&form)], &outer, &specials)?;
-                        let captures = names.iter().map(|name| values[name]).collect();
-                        let body = self.list_value(&[spec]);
-                        let thunk = self.alloc_closure(Closure {
-                            function,
-                            captures,
-                            metadata: vec![Value::NIL, body, a[2]],
-                            document: Value::NIL,
-                        });
-                        thunk
-                    };
-                    self.register_interactive_spec(result, slot_value, thunk)?;
-                }
-                Ok(result)
+                Ok(*closure)
             }
-            _ => unreachable!(),
+            (Primitive::MakeInterpretedClosure, [params, body, env, optional @ ..]) if optional.len() <= 2 => {
+                let document = optional.first().copied().unwrap_or(Value::NIL);
+                let interactive = optional.get(1).copied().unwrap_or(Value::NIL);
+                self.make_interpreted_closure(*params, *body, *env, document, interactive)
+            }
+            _ => Err("wrong primitive arity".into()),
         }
+    }
+
+    fn exposed_environment(&mut self, index: usize, descriptors: Value, lexical: Value) -> Result<Value> {
+        let mut pairs = Vec::new();
+        for entry in self.list_values(descriptors)? {
+            let (name, at) = self.cons_pair(entry)?;
+            let capture = usize::try_from(at.as_integer()?).ok()
+                .and_then(|i| self.closures[index].captures.get(i))
+                .ok_or("invalid capture descriptor")?;
+            pairs.push(self.lexical_pair(name, *capture));
+        }
+        let mut env = if lexical == Value::NIL { Value::NIL } else { self.list_value(&[Value::TRUE]) };
+        for pair in pairs.into_iter().rev() {
+            env = self.keymap_cons(pair, env);
+        }
+        Ok(env)
+    }
+
+    fn interpreted_environment(&mut self, env: Value) -> Result<InterpretedEnvironment> {
+        let mut outer = InterpretedEnvironment::default();
+        for pair in self.list_values(env)? {
+            if pair.tag() != 3 {
+                if pair != Value::TRUE
+                    && let Ok(name) = self.expansion_form(pair, 0).and_then(|f| f.name())
+                    && let Some(s) = name.source()
+                {
+                    outer.specials.insert(s.to_owned());
+                }
+                continue;
+            }
+            let (symbol, value) = self.cons_pair(pair)?;
+            let name = self.expansion_form(symbol, 0)?.name()?;
+            if outer.bindings.contains_key(&name) {
+                continue;
+            }
+            let cell = self.cell_pairs.cell_of(pair).unwrap_or_else(|| {
+                let index = self.alloc_cell(value);
+                self.cell_pairs.insert(index, pair);
+                index
+            });
+            let reg = outer.cells.len();
+            outer.bindings.insert(name, Binding { reg, cell: true, late: false, shadow: None });
+            outer.cells.push(Value::reference(cell, 5));
+        }
+        Ok(outer)
+    }
+
+    fn make_interpreted_closure(
+        &mut self, params: Value, body: Value, env: Value, document: Value, interactive: Value,
+    ) -> Result<Value> {
+        let args = self.list_values(params)?.into_iter()
+            .map(|v| self.expansion_form(v, 0)).collect::<Result<Vec<_>>>()?;
+        let forms = self.list_values(body)?;
+        let outer = self.interpreted_environment(env)?;
+        let dynamic = env == Value::NIL;
+        let (function, names) = if self.mutator.lazy_regime || self.source_load_active() {
+            self.install_interpreted_lazy(body, args.clone(), &outer.bindings, &outer.specials, dynamic)?
+        } else {
+            let forms = forms.into_iter().map(|v| self.expansion_form(v, 0)).collect::<Result<Vec<_>>>()?;
+            let saved_scope = std::mem::replace(&mut self.mutator.dynamic_scope, dynamic);
+            let saved_captures = std::mem::replace(&mut self.mutator.keep_captures, true);
+            let result = self.function(&args, &crate::node::form_nodes(&forms), &outer.bindings, &outer.specials);
+            self.mutator.dynamic_scope = saved_scope;
+            self.mutator.keep_captures = saved_captures;
+            result?
+        };
+        // fns.c internal_equal compares the interactive spec with the body
+        // whichever way it compiled. The docstring is a separate slot.
+        let kept = self.kept_specials(&outer.specials);
+        let context = crate::closure_key::Context { dynamic, names: &names, specials: &kept };
+        let key = crate::closure_key::of_lazy(self, &context, &args, body, interactive);
+        Arc::make_mut(self.functions.change(function)).key = key;
+        let captures = outer.captures(&names);
+        let mut metadata = vec![params, body, env];
+        if document != Value::NIL || interactive != Value::NIL {
+            metadata.extend([Value::NIL, document]);
+        }
+        if interactive != Value::NIL {
+            metadata.push(self.interactive_slot(interactive)?);
+        }
+        let result = self.alloc_closure(Closure { function, captures, metadata, document });
+        if interactive != Value::NIL {
+            let slot = self.closures[result.index(4)?].metadata[5];
+            let thunk = self.interactive_thunk(slot, env, &outer)?;
+            self.register_interactive_spec(result, slot, thunk)?;
+        }
+        Ok(result)
+    }
+
+    /// eval.c make-interpreted-closure: SPEC, or [SPEC MODES] for non-nil MODES.
+    fn interactive_slot(&mut self, interactive: Value) -> Result<Value> {
+        let (_, tail) = self.cons_pair(interactive)?;
+        if tail == Value::NIL {
+            return Ok(Value::NIL);
+        }
+        let (spec, modes) = self.cons_pair(tail)?;
+        Ok(if modes == Value::NIL { spec } else { self.allocate_object(data::Object::Vector(vec![spec, modes])) })
+    }
+
+    fn interactive_thunk(&mut self, slot: Value, env: Value, outer: &InterpretedEnvironment) -> Result<Value> {
+        let spec = match self.object_if(slot) {
+            Some(data::Object::Vector(v)) => v.first().copied().unwrap_or(slot),
+            _ => slot,
+        };
+        if spec == Value::NIL || self.str_view(spec).is_some() {
+            return Ok(Value::NIL);
+        }
+        let form = self.expansion_form(spec, 0)?;
+        self.mutator.keep_captures = true;
+        let (function, names) = self.function(&[], &[crate::node::Node::F(&form)], &outer.bindings, &outer.specials)?;
+        let body = self.list_value(&[spec]);
+        Ok(self.alloc_closure(Closure {
+            function,
+            captures: outer.captures(&names),
+            metadata: vec![Value::NIL, body, env],
+            document: Value::NIL,
+        }))
     }
 }

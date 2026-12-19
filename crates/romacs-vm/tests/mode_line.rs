@@ -153,14 +153,15 @@ fn propertized_strings_expand_as_their_text() {
 }
 
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 
 /// Lisp files a session with Romacs's pane headers loads, in order.
-const PANE_HEADER_LISP: [&str; 5] = ["lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/romacs-icons.el",
-                                     "lisp/ui/romacs-theme.el", "lisp/ui/romacs-pane-header.el"];
+const PANE_HEADER_LISP: [&str; 5] = ["lisp/ui/romacs-layer.el", "lisp/ui/romacs-chrome.el", "lisp/ui/icons/romacs-icons.el",
+                                     "lisp/ui/themes/romacs-theme.el", "lisp/ui/romacs-pane-header.el"];
 
-/// Romacs's pane header runs zero `:eval' forms per redisplay over a file
-/// buffer, with `vc-mode', with an active region, and in `flymake-mode'
+/// Romacs's pane header runs zero `:eval` forms per redisplay over a file
+/// buffer, with `vc-mode`, with an active region, and in `flymake-mode`
 /// with three diagnostics.
 #[test]
 fn romacs_pane_header_enters_the_evaluator_only_where_due() {
@@ -216,13 +217,15 @@ fn romacs_pane_header_enters_the_evaluator_only_where_due() {
 
 /// lisp/ui/romacs-pane-header.el's own tests (tests/romacs-pane-header-test.el):
 /// segments refreshed by their hooks, the installed format's components,
-/// and the ownership of `mode-line-format', in a session with GNU's Lisp.
+/// and the ownership of `mode-line-format`, in a session with GNU's Lisp.
 #[test]
 fn romacs_pane_header_lisp_tests_pass() {
     let mut vm = gui_probe::gnu_session();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    vm.eval_source(&format!("(setq load-path (cons {:?} load-path))", root.join("lisp/ui").to_str().unwrap())).unwrap();
-    for file in ["lisp/emacs-lisp/romacs-test.el"].into_iter().chain(PANE_HEADER_LISP).chain(["crates/romacs-vm/tests/romacs-pane-header-test.el"]) {
+    for dir in ["lisp/ui", "lisp/ui/icons", "lisp/ui/themes"] {
+        vm.eval_source(&format!("(setq load-path (cons {:?} load-path))", root.join(dir).to_str().unwrap())).unwrap();
+    }
+    for file in ["lisp/elisp/test/romacs-test.el"].into_iter().chain(PANE_HEADER_LISP).chain(["crates/romacs-vm/tests/romacs-pane-header-test.el"]) {
         vm.load_file(&root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     }
     let summary = vm.eval_source("(let ((s (romacs-test-run t))) (format \"%S\" s))").unwrap().display().unwrap();

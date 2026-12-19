@@ -66,9 +66,7 @@ ROMACS_CHROME_OFF = ("(dolist (mode '(romacs-popup-hints-mode romacs-eval-chip-m
 def init_source(engine, root):
     """The init both engines load: the same but for GNU's chrome and Romacs's
     defaults, which GNU takes as eshell_parity_live.py's GNU does."""
-    gnu_setup = ('(menu-bar-mode -1) (tool-bar-mode -1) (scroll-bar-mode -1)\n'
-                 '(setq scroll-conservatively 101)\n'
-                 f'(load {lisp_string(str(ROOT / "lisp/completion/romacs-completion-defaults.el"))} nil t)\n') if engine == 'gnu' else ''
+    gnu_setup = parity_live.gnu_setup() if engine == 'gnu' else ''
     return f''';; -*- lexical-binding: t -*-
 {gnu_setup}{parity_live.GNU_COMPLETION}{ROMACS_CHROME_OFF}(setq inhibit-startup-screen t initial-scratch-message nil)
 (setq initial-buffer-choice {lisp_string(str(root / 'work' / 'rect.txt'))})

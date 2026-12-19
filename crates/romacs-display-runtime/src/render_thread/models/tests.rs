@@ -3,8 +3,8 @@
 //! a native window delivers, observed on the ordered input channel; and
 //! renderer loss published there at once (review MUST 9).
 
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use romacs_display_protocol::px;
 
 use romacs_display_protocol::model::{ModelChange, ModelEvent, ModelMeshSpec, ModelView};
 use romacs_renderer_wgpu::model::store::{GlyphHit, ModelGpuHost, ModelStatus};
@@ -23,15 +23,12 @@ pub(super) struct FakeHost {
 impl ModelGpuHost for FakeHost {
     fn model_upload(
         &mut self,
-        _id: u32,
+        id: u32,
         _scene: &ModelScene,
         logical: (u32, u32),
         scale: f32,
     ) -> Result<(u32, u32), String> {
-        Ok((
-            (logical.0 as f32 * scale) as u32,
-            (logical.1 as f32 * scale) as u32,
-        ))
+        self.model_resize(id, logical, scale)
     }
     fn model_resize(
         &mut self,
@@ -39,10 +36,8 @@ impl ModelGpuHost for FakeHost {
         logical: (u32, u32),
         scale: f32,
     ) -> Result<(u32, u32), String> {
-        Ok((
-            (logical.0 as f32 * scale) as u32,
-            (logical.1 as f32 * scale) as u32,
-        ))
+        let scaled = |v| px::extent(px::of(v) * scale);
+        Ok((scaled(logical.0), scaled(logical.1)))
     }
     fn model_render(&mut self, _id: u32, draw: &ModelDraw) -> Result<(), String> {
         self.draws.push(draw.clone());
@@ -70,10 +65,7 @@ pub(super) fn app_with_channel() -> (RenderApp, EmacsComms) {
         render,
         800,
         600,
-        "test".to_string(),
-        Arc::new(crate::render_thread::ImageRenderState::default()),
-        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
-        true,
+        "test".to_string()
     );
     (app, emacs)
 }
@@ -232,98 +224,8 @@ fn occluding_a_lagging_second_window_releases_the_fence() {
 }
 
 // ----------------------------------------------------------------------
-// Review MUST 5/6: the presented picture, root and child, full and
-// retained, decides membership and pick provenance.
-
-/// A compositor-only frame of `window` through the retained-static
-/// strategy, with the bookkeeping `retained_static::draw` does: rebuild
-/// the retained raster when stale (the build composites `scene`, root and
-/// child), blit it, run a filled-box cursor mini-pass compositing
-/// `overlay`, and present. Answers whether the raster was rebuilt.
-fn present_retained(
-    app: &mut RenderApp,
-    window: u64,
-    retained: &mut Option<crate::render_thread::render_pass::retained_static::RetainedModels>,
-    scene: &[u32],
-) -> bool {
-    use crate::render_thread::render_pass::retained_static::{
-        RetainedModels, retained_frame_picture, retained_scene_is_current,
-    };
-    let current = app.model_picture();
-    let size = romacs_renderer_wgpu::SnapshotSize::new(800, 600).unwrap();
-    // No editor scene change between these frames: one generation.
-    let rebuild = !retained
-        .as_ref()
-        .is_some_and(|built| retained_scene_is_current((1, size, built), (1, size, &current)));
-    if rebuild {
-        // The scene's model glyphs are referenced; the composite draws
-        // those whose texture exists (the renderer's surface cache holds
-        // exactly the drawable models).
-        let referenced: std::collections::HashSet<u32> = scene.iter().copied().collect();
-        let drawn = referenced
-            .iter()
-            .copied()
-            .filter(|id| current.contains_key(id))
-            .collect();
-        *retained = Some(RetainedModels::record(Some(drawn), referenced, &current));
-    }
-    let picture = retained_frame_picture(retained.as_ref());
-    app.note_models_presented(window, &picture);
-    rebuild
-}
-
-/// A retained scene holding a child frame's model keeps showing it across
-/// a cursor-only frame.
-#[test]
-fn a_cursor_overlay_keeps_an_unchanged_retained_child_model() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    with_ready_model(&mut app, &mut host);
-    let mut retained = None;
-    // The child frame's model is composited into the retained raster.
-    assert!(present_retained(&mut app, A, &mut retained, &[MODEL]));
-    assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-    assert!(!present_retained(&mut app, A, &mut retained, &[MODEL]));
-    assert!(
-        delivered(&emacs).is_empty(),
-        "the retained child model is still on screen"
-    );
-}
-
-/// Two windows: A shows the model in a retained child frame, B in its
-/// root. After a Lisp change only B fully renders; A's next frame is
-/// cursor-only. A's raster pictures the old camera, so it is rebuilt and
-/// A presents the new revision; A then still counts, so a later revision
-/// B presents alone does not raise the fence.
-#[test]
-fn two_windows_a_retained_child_member_still_counts_for_readiness() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    with_ready_model(&mut app, &mut host);
-    let mut retained = None;
-    present_retained(&mut app, A, &mut retained, &[MODEL]);
-    present(&mut app, B);
-    assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
-    update(&mut app, &mut host, 1, yaw(30.0));
-    app.models.render_dirty(&mut host);
-    present(&mut app, B);
-    assert_eq!(
-        delivered(&emacs),
-        ["R{false,2,1}"],
-        "A still pictures rev 1"
-    );
-    assert!(
-        present_retained(&mut app, A, &mut retained, &[MODEL]),
-        "A's raster pictures the old camera"
-    );
-    assert_eq!(delivered(&emacs), ["R{true,2,1}"]);
-    update(&mut app, &mut host, 2, yaw(60.0));
-    app.models.render_dirty(&mut host);
-    present(&mut app, B);
-    assert_eq!(delivered(&emacs), ["R{false,3,2}"], "A still counts");
-    present_retained(&mut app, A, &mut retained, &[MODEL]);
-    assert_eq!(delivered(&emacs), ["R{true,3,2}"]);
-}
+// Review MUST 5/6: the presented picture, root and child, decides
+// membership and pick provenance.
 
 /// A full frame whose model glyph is fully clipped composites nothing of
 /// it: the window leaves even though the frame still carries the glyph.
@@ -343,15 +245,14 @@ fn a_full_frame_with_the_model_fully_clipped_leaves() {
 
 /// Review MUST 5: a Lisp change, a full presentation, then a cursor-only
 /// frame in the same native window with no redisplay in between. The
-/// retained raster built before the change must not come back, and a
-/// click picks the camera on screen.
+/// picture from before the change must not come back, and a click picks
+/// the camera on screen.
 #[test]
 fn a_cursor_frame_after_a_model_change_shows_and_picks_the_new_camera() {
     let (mut app, emacs) = app_with_channel();
     let mut host = FakeHost::default();
     with_ready_model(&mut app, &mut host);
-    let mut retained = None;
-    assert!(present_retained(&mut app, A, &mut retained, &[MODEL]));
+    present(&mut app, A);
     assert_eq!(delivered(&emacs), ["ready", "R{true,1,0}"]);
     let before = app.models.rendered(MODEL).unwrap();
 
@@ -360,19 +261,15 @@ fn a_cursor_frame_after_a_model_change_shows_and_picks_the_new_camera() {
     present(&mut app, A);
     assert_eq!(delivered(&emacs), ["R{false,2,1}", "R{true,2,1}"]);
 
-    // A cursor blink: compositor-only, same generation and size.
-    assert!(
-        present_retained(&mut app, A, &mut retained, &[MODEL]),
-        "the raster from before the change was blitted again"
-    );
+    // A cursor blink draws the scene again.
+    present(&mut app, A);
     assert!(delivered(&emacs).is_empty(), "A still shows rev 2");
-    assert_eq!(retained.as_ref().unwrap().picture[&MODEL].view.yaw, 30.0);
 
     assert!(app.models.press(A, hit(), (10.0, 10.0)));
     app.models
         .release(A, Some(hit()), Instant::now(), &mut host);
     let pick = host.picks.last().expect("a click picks");
-    assert_eq!(pick.view.yaw, 30.0);
+    assert_eq!(pick.view.yaw.to_bits(), 30.0_f64.to_bits());
     assert_ne!(pick.view, before.view);
 }
 
@@ -405,14 +302,14 @@ fn sub_notch_touchpad_events_add_up_to_a_zoom_that_settles_after_the_quiet_perio
     // 20 px is 0.4 notch: alone it rounds to nothing.
     app.wheel_over_model(pad, MODEL, pixels(20.0), TouchPhase::Started, ms(0));
     app.wheel_over_model(pad, MODEL, pixels(20.0), TouchPhase::Moved, ms(10));
-    assert_eq!(zoom(&app), 1.0, "0.8 notch is not yet a notch");
+    assert_eq!(zoom(&app).to_bits(), 1.0_f64.to_bits(), "0.8 notch is not yet a notch");
     app.wheel_over_model(pad, MODEL, pixels(20.0), TouchPhase::Moved, ms(20));
     assert!((zoom(&app) - 1.1).abs() < 1e-9, "1.2 notches zoom once");
     let events = delivered(&emacs);
     assert!(!events.iter().any(|e| e.starts_with("View")), "{events:?}");
 
     app.models
-        .tick(ms(20) + WHEEL_QUIET - Duration::from_millis(1), None);
+        .tick(ms(19) + WHEEL_QUIET, None);
     app.flush_model_events();
     assert!(delivered(&emacs).is_empty(), "the burst is not quiet yet");
     app.models.tick(ms(20) + WHEEL_QUIET, None);
@@ -584,37 +481,6 @@ fn sub_notch_input_keeps_the_wheel_burst_active() {
 // ----------------------------------------------------------------------
 // Round 3.
 
-/// SOL-REVIEW-2 MUST 3 / OPUS-REVIEW MUST 1: a retained raster built while
-/// a model it references is still loading pictures nothing of it. Once the
-/// model uploads and a full frame shows it, the next cursor-only frame at
-/// the same editor generation and size must rebuild the raster rather than
-/// blit the one without the model; the window stays a member.
-#[test]
-fn a_raster_built_while_the_model_loads_is_rebuilt_once_the_model_is_drawable() {
-    let (mut app, emacs) = app_with_channel();
-    let mut host = FakeHost::default();
-    create_model(&mut app);
-    let mut retained = None;
-    // Inserted while loading: the full frame and the first cursor blink
-    // composite nothing of it, and the raster is built that way.
-    present(&mut app, A);
-    assert!(present_retained(&mut app, A, &mut retained, &[MODEL]));
-    finish_loading(&mut app, &mut host);
-    assert_eq!(delivered(&emacs), ["ready"]);
-    // The upload's full frame shows it.
-    present(&mut app, A);
-    assert_eq!(delivered(&emacs), ["R{true,1,0}"]);
-    // The next blink: same generation, same size, no redisplay.
-    assert!(
-        present_retained(&mut app, A, &mut retained, &[MODEL]),
-        "the raster from before the upload was blitted again"
-    );
-    assert!(
-        delivered(&emacs).is_empty(),
-        "A still shows the model at rev 1"
-    );
-}
-
 /// SOL-REVIEW-2 SHOULD 3: a fraction left over a model does not join a
 /// later wheel event after the pointer left the window or the window lost
 /// focus, even within the quiet period and with no wheel event between.
@@ -739,4 +605,46 @@ fn renderer_liveness_reaches_the_evaluator() {
     assert_eq!(liveness(&emacs), vec![true]);
     app.note_models_renderer_lost();
     assert_eq!(liveness(&emacs), vec![false]);
+}
+
+/// An orbit begun before a pointer capture ends at that button's captured
+/// release: its settling `View` waits in order behind the surface's
+/// release on a full queue, never holding the render thread.
+#[test]
+fn an_orbit_ended_while_captured_waits_in_order_on_a_full_queue() {
+    use crate::render_thread::surface_pointer::tests::WINDOW;
+    use romacs_display_protocol::surface_pointer::{SurfacePointerEvent, SurfacePointerKind};
+    let (mut app, emacs) = crate::render_thread::pointer_capture::tests::captured();
+    let mut host = FakeHost::default();
+    with_ready_model(&mut app, &mut host);
+    present(&mut app, 0x42);
+    assert!(app.models.press(0x42, hit(), (10.0, 10.0)));
+    assert!(app.models.motion(0x42, (30.0, 10.0)), "orbiting");
+    app.flush_model_events();
+    let _ = delivered(&emacs);
+    let filler = SurfacePointerEvent { surface_id: 0, kind: SurfacePointerKind::Leave, modifiers: 0, generation: 0 };
+    while app.comms.input_tx.try_send(InputEvent::SurfacePointer(filler)).is_ok() {}
+    let input = emacs.input_rx.clone();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        std::iter::from_fn(|| input.recv_timeout(Duration::from_millis(500)).ok()).collect::<Vec<_>>()
+    });
+    let start = Instant::now();
+    app.handle_mouse_input(WINDOW, winit::event::ElementState::Released, winit::event::MouseButton::Left);
+    let held = start.elapsed();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.flush_surface_pointer(romacs_display_protocol::frame_time::observe_platform_now());
+        if app.surface_pointers.deadline().is_none() || Instant::now() > deadline { break }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let heard: Vec<String> = reader.join().expect("the reader").into_iter()
+        .filter_map(|event| match event {
+            InputEvent::SurfacePointer(e) if e.surface_id == 9 => Some(format!("surface {}", e.kind.name())),
+            InputEvent::Model { event, .. } => Some(format!("model {}", event.kind())),
+            _ => None,
+        })
+        .collect();
+    assert!(held < Duration::from_millis(150), "the render thread waited {held:?}");
+    assert_eq!(heard, ["surface up", "model view"]);
 }

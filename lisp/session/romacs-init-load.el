@@ -110,5 +110,34 @@ screen's `init' stage ends `failed'."
           (replace-match "")
           (insert (propertize trace 'face 'shadow)))))))
 
+(declare-function romacs--activate-packages "romacs-loadup-bootstrap" ())
+(declare-function romacs--after-init "romacs-loadup-bootstrap" ())
+(defvar romacs-loadup-delayed-init-variables)
+
+(defun romacs-init-load-for-batch (report)
+  "Load the user's settings, packages and init.el in a batch session.
+Use `romacs-init-directory' for the delayed settings and `romacs-init-load'
+for the init file if present.  Batch already ran `after-init-hook', so
+run only the functions added during these steps.
+On each failure call REPORT with the step name and error message as
+strings before going on to the next step."
+  (let* ((directory (romacs-init-directory))
+         (file (expand-file-name "init.el" directory))
+         (after-init-hook nil))
+    (setq user-emacs-directory directory user-init-file file)
+    (condition-case err
+        (let ((user-emacs-directory-warning nil))
+          (mapc #'custom-reevaluate-setting romacs-loadup-delayed-init-variables))
+      (error (funcall report "per-user settings" (error-message-string err))))
+    (condition-case err
+        (when (fboundp 'romacs--activate-packages) (romacs--activate-packages))
+      (error (funcall report "packages" (error-message-string err))))
+    (when (file-exists-p file)
+      (when-let* ((said (romacs-init-load file)))
+        (funcall report "init" said)))
+    (condition-case err
+        (romacs--after-init)
+      (error (funcall report "after-init-hook" (error-message-string err))))))
+
 (provide 'romacs-init-load)
 ;;; romacs-init-load.el ends here

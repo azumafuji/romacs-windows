@@ -7,5 +7,5 @@ error[E0603]: struct `Value` is private
 note: the struct `Value` is defined here
  --> src/lib.rs
   |
-  |     NameState, RECENT_KEYS, RecentKey, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
-  |                                                                       ^^^^^
+  | pub(crate) use repr::Value;
+  |                ^^^^^^^^^^^

@@ -1,16 +1,17 @@
 //! The file compiler open-codes a call of a defsubst its own file defined
-//! (lisp/emacs-lisp/romacs-compile.el, `romacs-compile--open-code'): a
+//! (lisp/elisp/compiler/romacs-compile.el, `romacs-compile--open-code`): a
 //! file compiled so answers as its source does, through optional and rest
 //! arguments, argument order, a closure, a docstring and a redefinition;
 //! an argument named by a special variable is lexical, as GNU compiles
 //! it.  A body reading a free variable the caller binds lexically is not
 //! open-coded: the call still sees the global value, as GNU's inlined
-//! bytecode does.  The file compiler also keeps a `save-match-data' form
+//! bytecode does.  The file compiler also keeps a `save-match-data` form
 //! for the compiler's native lowering, as source loading does: neither
-//! calls `match-data'.
+//! calls `match-data`.
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
 const CASES: &str = r#";;; -*- lexical-binding: t -*-
 (defvar t-open-special 10)
 (defsubst t-open-plain (x) (aref x 0))
@@ -64,6 +65,8 @@ fn session(root: &Path, compiled: bool, expression: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn an_open_coded_defsubst_answers_as_its_source() {
     let root = std::env::temp_dir().join(format!("romacs-compiled-open-code-{}", std::process::id()));

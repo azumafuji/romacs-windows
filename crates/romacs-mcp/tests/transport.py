@@ -107,11 +107,13 @@ class Transport(unittest.TestCase):
             for f in [p.stdin, p.stdout, p.stderr]:
                 if f and not f.closed:
                     f.close()
+        # The relay has exited. Let its peers finish reading EOF before closing them.
+        for t in self.threads:
+            t.join(3)
         for s in self.sockets:
             s.close()
         self.listener.close()
         for t in self.threads:
-            t.join(3)
             self.assertFalse(t.is_alive(), "fixture worker leaked")
         self.tmp.cleanup()
         if self.errors:
@@ -648,7 +650,21 @@ class Transport(unittest.TestCase):
         self.listener.close()
         os.unlink(self.path)
         peer.close()
+        again = self.successor()
+        # The calls it took are asked after (`outcome`): they ran, it says.
+        deadline = time.monotonic() + 10
+        while not any(m.get("id") == 25 for m in again.seen):
+            message = again.next(deadline - time.monotonic())
+            self.assertIsNotNone(message, "call 25 never came")
+            if self.is_question(message):
+                self.answer_question(again, message, {"outcome": "unknown", "reason": "it was running"})
         self.assertIn("outcome unknown", self.hear(child, 10, 10)["result"]["content"][0]["text"])
+        ids = [m["id"] for m in again.seen if m.get("method") == "tools/call" and not self.is_question(m)]
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(ids[-5:], [21, 22, 23, 24, 25])
+
+    def successor(self):
+        """A server listening again at the relay's path: its end of the relay's connection."""
         successor = socket.socket(socket.AF_UNIX)
         successor.bind(self.path)
         successor.listen(4)
@@ -656,11 +672,142 @@ class Transport(unittest.TestCase):
         self.listener = successor
         back, _ = successor.accept()
         self.sockets.append(back)
-        again = editor_end(back)
-        again.wait("tools/call", 25, seconds=10)
-        ids = [m["id"] for m in again.seen if m.get("method") == "tools/call"]
-        self.assertEqual(ids, sorted(ids))
-        self.assertEqual(ids[-5:], [21, 22, 23, 24, 25])
+        return editor_end(back)
+
+    @staticmethod
+    def is_question(message):
+        return message.get("method") == "tools/call" and message["params"].get("name") == "romacs_call_outcome"
+
+    def question(self, editor, seconds=10):
+        """The relay's romacs_call_outcome question, as EDITOR receives it."""
+        deadline = time.monotonic() + seconds
+        while (message := editor.next(deadline - time.monotonic())) is not None:
+            if self.is_question(message):
+                return message
+        self.fail("no question came")
+
+    @staticmethod
+    def answer_question(editor, question, outcome, failed=False):
+        editor.send({"jsonrpc": "2.0", "id": question["id"],
+                     "result": {"content": [{"type": "text", "text": json.dumps(outcome)}], "isError": failed}})
+
+    def lost_call(self, timeout="30", id=1):
+        """A relay whose server took the tool call ID and went away."""
+        child, peer = self.relay(timeout)
+        harness, editor = harness_end(child), editor_end(peer)
+        harness.send({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                      "params": {"name": "romacs_eval", "arguments": {"code": "(x)"}, "_meta": {"m": 1}}})
+        editor.wait("tools/call", id)
+        self.listener.close()
+        os.unlink(self.path)
+        peer.close()
+        return harness
+
+    def test_reconnect_a_lost_call_that_never_ran_is_sent_again(self):
+        # romacs#235: the next server says it never ran: sent once more,
+        # its real answer the harness's.
+        harness = self.lost_call()
+        editor = self.successor()
+        asked = self.question(editor)
+        self.assertEqual(asked["params"], {"name": "romacs_call_outcome", "arguments": {"id": 1}, "_meta": {"m": 1}})
+        self.answer_question(editor, asked, {"outcome": "not executed"})
+        again = editor.wait("tools/call", 1)
+        self.assertEqual(again["params"]["arguments"], {"code": "(x)"})
+        editor.send({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ran"}], "isError": False}})
+        self.assertEqual(harness.wait(id=1)["result"]["content"][0]["text"], "ran")
+        editor.quiet("tools/call")
+
+    def outcome_given(self, outcome, failed=False):
+        """A lost call, the next server's answer to the question about it
+        OUTCOME: the harness's answer, the call never sent again."""
+        harness = self.lost_call()
+        editor = self.successor()
+        self.answer_question(editor, self.question(editor), outcome, failed)
+        reply = harness.wait(id=1)
+        editor.quiet("tools/call")
+        return reply["result"]
+
+    def test_reconnect_a_lost_call_that_ran_is_answered_its_outcome(self):
+        done = self.outcome_given({"outcome": "done", "failed": False, "result": "42"})
+        self.assertIs(done["isError"], False)
+        self.assertIn("do not repeat it", done["content"][0]["text"])
+        self.assertTrue(done["content"][0]["text"].endswith("42"))
+        self.assertNotIn("resultType", done)
+        failed = self.outcome_given({"outcome": "done", "failed": True, "result": "boom"})
+        self.assertIs(failed["isError"], True)
+
+    def test_reconnect_a_lost_modern_call_is_answered_in_the_modern_envelope(self):
+        # The question carries the call's own protocol metadata, and its
+        # answer's envelope is the call's.
+        child, peer = self.relay()
+        harness, editor = harness_end(child), editor_end(peer)
+        harness.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "romacs_eval", **MODERN}})
+        editor.wait("tools/call", 1)
+        self.listener.close()
+        os.unlink(self.path)
+        peer.close()
+        editor = self.successor()
+        asked = self.question(editor)
+        self.assertEqual(asked["params"]["_meta"], MODERN["_meta"])
+        editor.send({"jsonrpc": "2.0", "id": asked["id"],
+                     "result": {"content": [{"type": "text", "text": json.dumps({"outcome": "done", "result": "7"})}],
+                                "isError": False, "resultType": "complete"}})
+        reply = harness.wait(id=1)["result"]
+        self.assertEqual(reply["resultType"], "complete")
+        self.assertIn("do not repeat it", reply["content"][0]["text"])
+
+    def test_reconnect_a_lost_call_of_unknown_outcome_is_said_so(self):
+        unknown = self.outcome_given({"outcome": "unknown", "reason": "it was running when Romacs stopped"})
+        self.assertIs(unknown["isError"], True)
+        self.assertIn("outcome unknown", unknown["content"][0]["text"])
+        self.assertIn("it was running", unknown["content"][0]["text"])
+
+    def test_reconnect_a_lost_call_is_never_sent_again_on_a_guess(self):
+        # An error, or an answer the relay cannot read, is no `not executed'.
+        for outcome, failed in [({"outcome": "not executed"}, True), ("not executed", False)]:
+            text = self.outcome_given(outcome, failed)["content"][0]["text"]
+            self.assertIn("outcome unknown: Romacs stopped while this call ran", text)
+
+    def test_reconnect_a_lost_call_is_asked_again_of_the_server_after(self):
+        harness = self.lost_call()
+        editor = self.successor()
+        self.question(editor)
+        self.listener.close()
+        os.unlink(self.path)
+        self.sockets[-1].close()
+        editor = self.successor()
+        self.answer_question(editor, self.question(editor), {"outcome": "not executed"})
+        editor.wait("tools/call", 1)
+        editor.send({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ran"}], "isError": False}})
+        self.assertEqual(harness.wait(id=1)["result"]["content"][0]["text"], "ran")
+
+    def test_reconnect_a_lost_call_cancelled_is_never_asked_about(self):
+        harness = self.lost_call()
+        # Long enough for the relay to know its server is gone: the call it
+        # cancels is a lost one, no longer a written one.
+        time.sleep(3)
+        harness.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        time.sleep(.5)
+        editor = self.successor()
+        editor.quiet("tools/call", 1.5)
+        self.assertIsNone(harness.next(.5))
+
+    def test_reconnect_a_lost_call_with_no_server_after_is_unknown_in_its_time(self):
+        harness = self.lost_call("3")
+        start = time.monotonic()
+        reply = harness.wait(id=1, seconds=10)
+        self.assertIn("outcome unknown: Romacs stopped while this call ran", reply["result"]["content"][0]["text"])
+        self.assertLess(time.monotonic() - start, 6)
+
+    def test_reconnect_a_question_unanswered_leaves_the_outcome_unknown(self):
+        harness = self.lost_call()
+        editor = self.successor()
+        self.question(editor)
+        start = time.monotonic()
+        reply = harness.wait(id=1, seconds=15)
+        self.assertIn("outcome unknown: Romacs stopped while this call ran", reply["result"]["content"][0]["text"])
+        self.assertGreater(time.monotonic() - start, 8)
+        editor.quiet("tools/call")
 
     def test_reconnect_a_held_call_cancelled_is_never_sent(self):
         later = str(self.root / "later")

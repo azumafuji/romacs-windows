@@ -46,11 +46,18 @@ const SIDES: &[(&str, Side)] = &[
     // fonts.rs: the launch screen's report, a lock in the host's own process.
     ("display.startup_progress", Own),
     // main.rs: hooks that call the paint sender.
-    ("display.set_frame_alpha", Through), ("display.set_visual_config", Through), ("display.lose_device", Through),
+    ("display.set_frame_alpha", Through), ("display.set_frame_fullscreen", Through), ("display.set_visual_config", Through),
+    ("display.lose_device", Through),
     // fonts.rs: native models and document views go to the renderer through the paint sender.
     ("display.model_available", Through), ("display.create_model", Through), ("display.update_model", Through),
     ("display.create_document", Through), ("display.update_document", Through),
-    ("display.bind_browser_surface", Through), ("display.unbind_browser_surface", Through),
+    ("display.bind_browser_surface", Through),
+    #[cfg(unix)]
+    ("display.attach_surface_stream", Through),
+    ("display.detach_surface_stream", Through), ("display.surface_stream_attached", Through),
+    ("display.bind_external_surface", Through), ("display.unbind_external_surface", Through),
+    ("display.set_key_edges", Through), ("display.set_surface_pointers", Through),
+    ("display.capture_pointer", Through), ("display.release_pointer", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
     // goes later, as `sender.free_surface`.
     ("display.free_surface", Own),
@@ -68,8 +75,9 @@ const SIDES: &[(&str, Side)] = &[
     ("input.input_pending", Through), ("input.key_pending", Through), ("input.redisplay", Through), ("input.next_event", Through),
     ("input.peek_input", Through), ("input.wait_turn_input", Through), ("input.wait_turn_arrival", Through),
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
-    ("input.native_window", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
+    ("input.native_window", Through), ("input.monitors", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),
+    ("input.peer_scene", Own), ("input.redisplay_peer", Through), ("input.keep_reading", Own),
     ("input.discard_input", Through),
     // prompt.rs: a list kept for the next wait, and the images' own flag;
     // the keys' latency records, a diagnostic written only under
@@ -93,10 +101,12 @@ const SIDES: &[(&str, Side)] = &[
     ("browser.pending_flag", Own),
     // paint_host.rs, one-way commands queued for the render thread:
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
-    ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_title", Cross),
-    ("sender.hide", Cross), ("sender.set_visual_config", Cross), ("sender.raise", Cross),
+    ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_fullscreen", Cross), ("sender.set_title", Cross),
+    ("sender.hide", Cross), ("sender.set_visual_config", Cross), ("sender.set_key_edges", Cross), ("sender.raise", Cross),
+    ("sender.set_surface_pointers", Cross), ("sender.capture_pointer", Cross), ("sender.release_pointer", Cross),
     ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross),
     ("sender.create_document", Cross), ("sender.update_document", Cross), ("sender.free_surface", Cross),
+    ("sender.set_minimized", Cross), ("sender.monitors", Cross),
     // requests that block for the render thread's answer (a rendered
     // presentation, the clipboard, a window made):
     ("sender.wait_for_render", Cross), ("sender.clipboard_text", Cross), ("sender.set_clipboard_text", Cross),
@@ -109,11 +119,12 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.images_reset_pending", Own), ("sender.software_adapter", Own), ("sender.pointer", Own),
     ("sender.take_key_repeats", Own),
     ("sender.model_renderer_live", Own),
-    // The browser's frames: the render node and formats the input bridge
-    // keeps from the render thread are read here; the frame socket and the
-    // page bindings are handed to the render thread.
+    // Other processes' frames: the render node and formats the input
+    // bridge keeps from the render thread are read here; frame sockets
+    // and the (stream, producer) bindings are handed to the render thread.
     ("sender.browser_display", Own),
-    ("sender.attach_browser_frames", Cross), ("sender.bind_browser_surface", Cross), ("sender.unbind_browser_surface", Cross),
+    ("sender.reattach_external_frames", Cross), ("sender.attach_external_frames", Cross), ("sender.detach_external_frames", Cross),
+    ("sender.bind_external_surface", Cross), ("sender.unbind_external_surface", Cross),
 ];
 
 /// The host.rs results that are the process's own: its clocks, counters,
@@ -189,6 +200,11 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
     fn window_system(&self) -> &str { count("display.window_system"); self.0.window_system() }
     fn display_name(&self) -> String { count("display.display_name"); self.0.display_name() }
     fn model_available(&self) -> bool { count("display.model_available"); self.0.model_available() }
+    #[cfg(unix)]
+    fn attach_surface_stream(&mut self, stream: std::os::unix::net::UnixStream) -> Result<u64, String> {
+        count("display.attach_surface_stream");
+        self.0.attach_surface_stream(stream)
+    }
     counted! { "display";
         fn list_fonts(&mut self, query: &FontQuery) -> Vec<FontEntity>;
         fn family_fonts(&mut self, family: Option<&str>) -> std::rc::Rc<Vec<FontEntity>>;
@@ -200,6 +216,7 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn set_fontsets(&mut self, state: std::sync::Arc<FontsetState>);
         fn opened_def_font(&mut self, font: &OpenedDefFont) -> Option<OpenedFont>;
         fn set_frame_alpha(&mut self, frame: u64, alpha: [f32; 2], limit: f32);
+        fn set_frame_fullscreen(&mut self, frame: u64, state: romacs_display_protocol::FrameFullscreen);
         fn set_visual_config(&mut self, config: &romacs_display_protocol::VisualConfig);
         fn lose_device(&mut self) -> bool;
         fn startup_progress(&mut self, stage: &str, label: &str, count: Option<(u64, u64)>, failed: bool) -> bool;
@@ -215,7 +232,14 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn create_document(&mut self, id: u32, document: crate::DocumentCreate) -> Result<(), String>;
         fn update_document(&mut self, id: u32, change: romacs_display_protocol::document::DocumentChange) -> Result<(), String>;
         fn bind_browser_surface(&mut self, page: u64, id: u32) -> Result<(), String>;
-        fn unbind_browser_surface(&mut self, page: u64);
+        fn detach_surface_stream(&mut self, stream: u64) -> Result<bool, String>;
+        fn surface_stream_attached(&mut self, stream: u64) -> bool;
+        fn bind_external_surface(&mut self, stream: u64, producer: u64, id: u32) -> Result<(), String>;
+        fn unbind_external_surface(&mut self, stream: u64, producer: u64);
+        fn set_key_edges(&mut self, on: bool);
+        fn set_surface_pointers(&mut self, on: bool);
+        fn capture_pointer(&mut self, surface: u32, generation: u64) -> Result<Option<u64>, String>;
+        fn release_pointer(&mut self, reason: romacs_display_protocol::surface_pointer::PointerResetReason);
     }
 }
 
@@ -224,6 +248,8 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn input_pending(&mut self) -> bool;
         fn key_pending(&mut self) -> bool;
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
+        fn peer_scene(&mut self, id: u64) -> crate::PeerScene;
+        fn redisplay_peer(&mut self, frame: romacs_layout_input::FrameSnapshot, title: Option<String>, accepted: crate::DisplayAcceptance) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(crate::subprocess::endpoint::WaitSource, i16)]);
@@ -231,13 +257,15 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn clipboard_text(&mut self) -> Result<Option<String>, String>;
         fn set_clipboard_text(&mut self, text: &str) -> Result<(), String>;
         fn display_animates(&mut self) -> Option<bool>;
-        fn native_window(&mut self, action: NativeWindow) -> Option<bool>;
+        fn native_window(&mut self, root: u64, action: NativeWindow) -> Option<bool>;
+        fn monitors(&mut self) -> Vec<romacs_display_protocol::Monitor>;
         fn pointer(&mut self) -> Option<(i32, i32)>;
         fn take_key_repeats(&mut self) -> Option<romacs_display_protocol::key_repeat_log::KeyRepeatCounts>;
         fn top_level_frames(&mut self) -> bool;
         fn event_frame(&mut self) -> Option<u64>;
         fn focus_frame(&mut self, frame: u64);
-        fn discard_input(&mut self);
+        fn keep_reading(&mut self);
+        fn discard_input(&mut self, readers: &[u64]);
     }
 }
 
@@ -333,6 +361,6 @@ mod tests {
         assert_eq!((host.changed_sessions(), host.changed_sessions()), (vec![7], vec![7]));
         assert_eq!(counted("terminal.changed_sessions"), was + 2);
         assert_eq!((side("layout.query"), side("clock"), side("read-file"), side("input.redisplay"), side("sender.wait_for_render")), (Own, Own, Cross, Through, Cross));
-        assert_eq!((side("sender.browser_display"), side("sender.bind_browser_surface")), (Own, Cross));
+        assert_eq!((side("sender.browser_display"), side("sender.bind_external_surface")), (Own, Cross));
     }
 }

@@ -36,6 +36,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 import perkey_live
 
 KEYSYMS = {'-': 'minus', '/': 'slash', ' ': 'space'}
@@ -142,21 +143,21 @@ def main():
             (home / 'config' / 'romacs' / 'init.el').write_text(
                 init + PROBE % {'path': json.dumps(str(styles))})
             env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1',
-                   'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+                   **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
                    'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                    'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root),
                    'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',
                    'WLR_LIBINPUT_NO_DEVICES': '1', 'LIBSEAT_BACKEND': 'noop',
                    'ROMACS_GUI_FONT': 'Iosevka', 'ROMACS_GUI_FONT_SIZE': args.font_size, 'SHELL': '/bin/bash'}
             for k in ('CARGO_HOME', 'ROMACS_RUNTIME_ROOT', 'ROMACS_LISP_DIR', 'ROMACS_WORLD',
-                      'ROMACS_PRESENT_TRACE', 'ROMACS_DISABLE_RETAINED_ROOT'):
+                      'ROMACS_PRESENT_TRACE'):
                 if k in os.environ:
                     env[k] = os.environ[k]
             log_path = out / 'binary.stderr'
             with (out / 'compositor.log').open('w') as clog, log_path.open('w') as log:
-                comp = subprocess.Popen([args.labwc, '-C', str(config)], env=env, stdout=clog, stderr=clog)
+                comp = subprocess.Popen([args.labwc, '-C', str(config)], env=private_runtime.compositor_env(env, root), stdout=clog, stderr=clog)
                 wait(lambda: any(p.is_socket() for p in root.glob('wayland-*')), 15, 'compositor', comp)
-                env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+                env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
                 subprocess.run([args.wlr_randr, '--output', 'HEADLESS-1', '--custom-mode', args.mode],
                                env=env, check=True, timeout=15)
                 kb = subprocess.Popen(['/usr/bin/wtype', '-s', '600000', '-k', 'Shift_L'], env=env,

@@ -1,33 +1,21 @@
 //! Ordinary data calls. No allocation here is a collector safepoint: transient
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
-use super::*;
-#[path = "print_options.rs"]
+use super::{HashMap, Known, Result, Value, Vm, char_table, coordinates, data, hash, lstring, prim};
+mod print_body;
 mod print_options;
-use print_options::PrintOption;
+mod print_shorthand;
+use print_options::{PrintFlag, PrintOption};
+use std::fmt::Write as _;
 
 impl Vm {
-    pub(super) fn eval_data_primitive(
-        &mut self,
-        p: Primitive,
-        start: usize,
-        n: usize,
-    ) -> Result<Value> {
-        use Primitive::*;
-        match p {
-            DeepEqual => {
-                if n != 2 {
-                    return Err("wrong primitive arity".into());
-                }
-                // Polled only inside its own call target's scope.
-                let (a, b) = (self.mutator.stack[start], self.mutator.stack[start + 1]);
-                let equal = if self.mutator.native_quit { self.equal_primitive(a, b)? } else { self.equal_text(a, b)? };
-                Ok(if equal { Value::TRUE } else { Value::NIL })
-            }
-            Min => self.min_max::<false>(start, n, std::cmp::Ordering::Less),
-            Append => self.append_values::<false>(start, n),
-            _ => unreachable!("eval data dispatch"),
+    pub(super) fn equal_call(&mut self, start: usize, n: usize) -> Result<Value> {
+        if n != 2 {
+            return Err("wrong primitive arity".into());
         }
+        let (a, b) = (self.mutator.stack[start], self.mutator.stack[start + 1]);
+        let equal = if self.mutator.native_quit { self.equal_primitive(a, b)? } else { self.equal_text(a, b)? };
+        Ok(Value::from_bool(equal))
     }
 
     /// `append` of the N arguments at START. Past a chunk, polled per chunk
@@ -83,7 +71,7 @@ impl Vm {
             let mut stopped = false;
             for (n, part) in text.char_parts(KERNEL_CHUNK).enumerate() {
                 if n > 0 && self.kernel_stop_due::<SCOPED>() { stopped = true; break; }
-                for c in part { prefix.push(Value::integer(i64::from(c))?); }
+                for c in part { prefix.push(Value::integer(c)?); }
             }
             stopped
         };
@@ -91,41 +79,41 @@ impl Vm {
             self.kernel_poll::<SCOPED>()?;
             prefix.truncate(before);
             let text = self.str_view(string).ok_or("string required")?;
-            for c in text.chars() { prefix.push(Value::integer(i64::from(c))?); }
+            for c in text.chars() { prefix.push(Value::integer(c)?); }
         }
         Ok(())
     }
 
     /// VALUE printed for a caller that cannot call Lisp: an unreadable
-    /// object met while `print-unreadable-function' is set is an error.
+    /// object met while `print-unreadable-function` is set is an error.
     pub(super) fn print_render(&mut self, value: Value, quoted: bool, overrides: Value, buffer_output: bool) -> Result<String> {
         let unreadable = if self.print_unreadable_function()? == Value::NIL { Unreadable::Ignored } else { Unreadable::Refused };
         let target = if buffer_output { PrintTarget::Buffer } else { PrintTarget::Stream };
         self.print_render_as(value, quoted, overrides, target, unreadable).map(|(text, _)| text)
     }
 
-    /// `print-unreadable-function', nil when unbound.
+    /// `print-unreadable-function`, nil when unbound.
     pub(crate) fn print_unreadable_function(&mut self) -> Result<Value> {
         let slot = self.known_slot(Known::PrintUnreadableFunction);
         Ok(Some(self.variable_value(slot)?).filter(|&v| v != Value::UNBOUND).unwrap_or(Value::NIL))
     }
 
     /// The unreadable objects VALUE's print meets, in order: the calls of
-    /// `print-unreadable-function' print.c's print_vectorlike_unreadable
+    /// `print-unreadable-function` print.c's `print_vectorlike_unreadable`
     /// would make. The print's number-table state is left as it was.
     pub(crate) fn print_unreadables(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget) -> Result<Vec<Value>> {
         let index = self.print_number_index;
-        let met = self.print_render_as(value, quoted, overrides, target, Unreadable::Met(Default::default()));
+        let met = self.print_render_as(value, quoted, overrides, target, Unreadable::Met(std::cell::RefCell::default()));
         self.print_number_index = index;
         match met?.1 { Unreadable::Met(objects) => Ok(objects.into_inner()), _ => unreachable!("the print keeps its mode") }
     }
 
     /// VALUE printed, each unreadable object it meets taking the next of
-    /// ANSWERS, the values of `print-unreadable-function' for the objects
-    /// [`Self::print_unreadables'] listed: nil prints the object as usual,
-    /// a string prints as `princ' would, and anything else prints nothing.
+    /// ANSWERS, the values of `print-unreadable-function` for the objects
+    /// [`Self::print_unreadables`] listed: nil prints the object as usual,
+    /// a string prints as `princ` would, and anything else prints nothing.
     pub(crate) fn print_render_answered(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget, answers: Vec<Value>) -> Result<String> {
-        let unreadable = Unreadable::Answered(answers, Default::default());
+        let unreadable = Unreadable::Answered(answers, std::cell::Cell::new(0));
         self.print_render_as(value, quoted, overrides, target, unreadable).map(|(text, _)| text)
     }
 
@@ -161,18 +149,18 @@ impl Vm {
                 continue;
             }
             let (key, v) = self.cons_pair(setting)?;
-            let key = key.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)).ok_or("symbol required")?.clone();
+            let key = key.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)).ok_or("symbol required")?;
             match key.as_str() {
                 "continuous-numbering" => continuous = v != Value::NIL,
                 "number-table" => bound_table = Some(v),
                 // Its calls are made before the print (prims/printing.rs).
                 "unreadable-function" | "unreadeable-function" => {}
-                _ if let Some(option) = PrintOption::named(&key) => options.set(option, v),
+                _ if let Some(option) = PrintOption::named(key) => options.set(option, v),
                 _ => return Err("unsupported printing override".into()),
             }
         }
         // print_prepare: a multibyte buffer escapes raw bytes.
-        if target == PrintTarget::Buffer { options.nonascii = true; }
+        if target == PrintTarget::Buffer { options.set_flag(PrintFlag::Nonascii, true); }
         options.target = target;
         // print.c print: the number table and its index survive between
         // calls only while print-continuous-numbering and the table are set.
@@ -183,7 +171,7 @@ impl Vm {
             table = Value::NIL;
             if bound_table.is_none() { self.set_print_number_table(table_slot, table)?; }
         }
-        if !options.circle { return Ok((self.print_object(value, quoted, &options, 0)?, options.unreadable)); }
+        if !options.enabled(PrintFlag::Circle) { return Ok((self.print_object(value, quoted, &options, 0)?, options.unreadable)); }
         let index = self.print_number_index;
         self.print_preprocess(value, quoted, &mut options, continuous, table)?;
         let printed = self.print_object(value, quoted, &options, 0);
@@ -202,17 +190,18 @@ impl Vm {
         Ok((printed?, options.unreadable))
     }
 
-    /// Fprint_preprocess: under print-circle, fill print-number-table with
+    /// `Fprint_preprocess`: under print-circle, fill print-number-table with
     /// OBJECT's circle candidates, keeping those seen once as t, for
     /// cl-print's own printing.
     pub(super) fn print_preprocess_only(&mut self, object: Value) -> Result<()> {
         let mut options = PrintOptions::default();
-        for (option, known) in [(PrintOption::Circle, Known::PrintCircle), (PrintOption::Gensym, Known::PrintGensym)] {
+        for (option, known) in PrintOption::VARIABLES {
+            if !matches!(known, Known::PrintCircle | Known::PrintGensym) { continue; }
             let slot = self.known_slot(known);
             let v = self.variable_value(slot)?;
             if v != Value::UNBOUND { options.set(option, v); }
         }
-        if !options.circle { return Ok(()); }
+        if !options.enabled(PrintFlag::Circle) { return Ok(()); }
         self.print_number_index = 0;
         let slot = self.known_slot(Known::PrintNumberTable);
         let table = self.variable_value(slot)?;
@@ -222,30 +211,34 @@ impl Vm {
         self.publish_print_number_table(Some(slot), table, options.graph.get_mut(), true)
     }
 
-    /// print_string for princ of a plain string to TARGET, a multibyte
+    /// `print_string` for princ of a plain string to TARGET, a multibyte
     /// buffer or the stream: the printer's own escaping (octal under
     /// NONASCII), without print's numbering state.
     pub(super) fn print_plain_string(&self, value: Value, target: PrintTarget, nonascii: bool) -> Result<String> {
-        let options = PrintOptions { nonascii: nonascii || target == PrintTarget::Buffer, target, ..PrintOptions::default() };
+        let mut options = PrintOptions { target, ..PrintOptions::default() };
+        options.set_flag(PrintFlag::Nonascii, nonascii || target == PrintTarget::Buffer);
         self.print_body(value, false, &options, 0)
     }
 
-    /// GNU print_preprocess: mark each circle candidate in OBJECT's
+    /// Reuse numbering from an existing table only for circle candidates.
+    fn seed_print_marks(&self, table: Value, gensym: bool, graph: &mut PrintGraph) {
+        let Some(data::Object::HashTable(table)) = self.object_if(table) else { return };
+        for (_, key, mark) in table.entries() {
+            if mark == Value::NIL || !self.circle_candidate(key, gensym) { continue; }
+            let mark = if mark == Value::TRUE { CircleMark::Once }
+                else if let Some(n) = mark.integer_value() { if n < 0 { CircleMark::Pending(-n) } else { CircleMark::Printed(n) } }
+                else { CircleMark::Other(mark) };
+            graph.marks.insert((0, key.0), mark);
+        }
+    }
+
+    /// GNU `print_preprocess`: mark each circle candidate in OBJECT's
     /// traversal order, numbering one when it is reached a second time.
     fn print_preprocess(&mut self, value: Value, quoted: bool, options: &mut PrintOptions, continuous: bool, table: Value) -> Result<()> {
         use char_table::CharTableSlot;
-        let gensym = options.gensym;
+        let gensym = options.enabled(PrintFlag::Gensym);
         let graph = options.graph.get_mut();
-        if let Some(data::Object::HashTable(t)) = self.object_if(table) {
-            for (_, key, mark) in t.entries() {
-                let mark = if mark == Value::TRUE { CircleMark::Once }
-                    else if let Some(n) = mark.integer_value() { if n < 0 { CircleMark::Pending(-n) } else { CircleMark::Printed(n) } }
-                    else if mark == Value::NIL { continue }
-                    else { CircleMark::Other(mark) };
-                // print_object consults the table only for candidates.
-                if self.circle_candidate(key, gensym) { graph.marks.insert((0, key.0), mark); }
-            }
-        }
+        self.seed_print_marks(table, gensym, graph);
         let mut pending = vec![CharTableSlot::value(value)];
         // Polled as the print is (`PRINT_STOPPED`, its caller polling and
         // printing again), the numbering it advanced given back.
@@ -265,8 +258,7 @@ impl Vm {
                             pending.extend(node.slots().iter().rev().cloned());
                         }
                         Some(CircleMark::Once) => {
-                            self.print_number_index += 1;
-                            graph.marks.insert(key, CircleMark::Pending(self.print_number_index as i64));
+                            graph.number(key, &mut self.print_number_index)?;
                         }
                         Some(_) => {}
                     }
@@ -286,8 +278,7 @@ impl Vm {
             if mark.is_some() || (continuous && v.tag() == 7) {
                 if matches!(mark, None | Some(CircleMark::Once)) || matches!(mark, Some(CircleMark::Other(m)) if m.tag() == 7) {
                     if mark.is_none() { graph.inserted.push(v); }
-                    self.print_number_index += 1;
-                    graph.marks.insert(key, CircleMark::Pending(self.print_number_index as i64));
+                    graph.number(key, &mut self.print_number_index)?;
                 }
                 continue;
             }
@@ -320,11 +311,11 @@ impl Vm {
         Ok(())
     }
 
-    /// print_circle_candidate_p: conses, nonempty strings and arrays, and
+    /// `print_circle_candidate_p`: conses, nonempty strings and arrays, and
     /// under print-gensym uninterned symbols.
     fn circle_candidate(&self, v: Value, gensym: bool) -> bool {
         v.tag() == 3
-            || (gensym && self.printed_as_gensym(v) && self.in_no_obarray(v.payload() as usize - 1))
+            || (gensym && self.printed_as_gensym(v) && self.in_no_obarray(v.payload() - 1))
             || matches!(self.object_if(v), Some(data::Object::Record(_) | data::Object::CharTable(_) | data::Object::HashTable(_)))
             || matches!(self.object_if(v), Some(data::Object::Vector(v)) if !v.is_empty())
             || self.str_view(v).is_some_and(|s| !s.bytes().is_empty())
@@ -332,7 +323,7 @@ impl Vm {
 
     /// Store the marks in print-number-table as print.c does: entries keep
     /// the insertion order of the traversal, and objects seen once are
-    /// removed, unless KEEP_ONCE. Sub-char-tables have no Lisp key and stay
+    /// removed, unless `KEEP_ONCE`. Sub-char-tables have no Lisp key and stay
     /// private. A new table goes to the variable's SLOT; without one (an
     /// overriding binding) nothing outlives the call to see it.
     fn publish_print_number_table(&mut self, slot: Option<usize>, mut table: Value, graph: &PrintGraph, keep_once: bool) -> Result<()> {
@@ -355,11 +346,11 @@ impl Vm {
         Ok(())
     }
 
-    /// print.c assigns Vprint_number_table directly, without watchers.
+    /// print.c assigns `Vprint_number_table` directly, without watchers.
     fn set_print_number_table(&mut self, slot: usize, value: Value) -> Result<()> {
         let base = self.indirect_variable(slot);
         match self.binding(base, true)? {
-            crate::variable_runtime::Binding::Local(local) => if self.local_value(local) != value { self.store_local(local.buffer, base, Ok(local.at), crate::variable_runtime::LocalStore::Set(value)) },
+            crate::variable_runtime::Binding::Local(local) => if self.objects.local_value(local) != value { self.set_local(local, base, value) },
             crate::variable_runtime::Binding::Default => if self.var(base) != value { self.set_var(base, value) },
         }
         Ok(())
@@ -392,8 +383,8 @@ impl Vm {
 
     fn print_sub_char_table_body(&self, node: &char_table::CharTableNodeHandle, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
         let slots = {
-            let mut slots = vec![char_table::CharTableSlot::value(Value::integer(node.depth() as i64)?),
-                char_table::CharTableSlot::value(Value::integer(node.min_char() as i64)?)];
+            let mut slots = vec![char_table::CharTableSlot::value(Value::integer(node.depth())?),
+                char_table::CharTableSlot::value(Value::integer(node.min_char())?)];
             slots.extend(node.slots().iter().cloned());
             slots
         };
@@ -402,7 +393,7 @@ impl Vm {
 
     // Properties use byte coordinates; printed intervals use Lisp characters.
     // This snapshot copies keys and Values without allocating Lisp data.
-    fn print_string_properties(&self, value: Value) -> Vec<(usize, usize, Vec<(crate::properties::Key, Value)>)> {
+    fn print_string_properties(&self, value: Value) -> Vec<crate::properties::Interval> {
         let Some(data::Object::String(s) | data::Object::RawString(s)) = self.object_if(value) else { return Vec::new(); };
         if s.properties.is_empty() { return Vec::new(); }
         let offsets: Vec<_> = (0..=s.len()).map(|i| s.byte_offset(coordinates::CharOffset(i)).unwrap()).collect();
@@ -417,7 +408,7 @@ impl Vm {
         runs
     }
 
-    /// A symbol print-gensym marks with `#:': one not interned in the
+    /// A symbol print-gensym marks with `#:`: one not interned in the
     /// initial obarray.
     fn printed_as_gensym(&self, value: Value) -> bool {
         value.index_if(7).and_then(|n| n.checked_sub(1))
@@ -437,7 +428,7 @@ impl Vm {
         let prefix = {
             let mut graph = options.graph.borrow_mut();
             if graph.nesting + graph.quotes >= 100 { return Err("print nesting limit exceeded".into()); }
-            if !options.circle && container && let Some(depth) = graph.path.iter().position(|&p| p == value.0) {
+            if !options.enabled(PrintFlag::Circle) && container && let Some(depth) = graph.path.iter().position(|&p| p == value.0) {
                 return Ok(format!("#{depth}"));
             }
             match graph.label(key) {
@@ -466,7 +457,6 @@ impl Vm {
     }
 
     fn print_string_text(&self, view: lstring::StrView<'_>, quoted: bool, options: &PrintOptions) -> Result<String> {
-        use std::fmt::Write;
         let mut out = if quoted { String::from("\"") } else { String::new() };
         let mut codes = view.chars().peekable();
         let mut hex = false;
@@ -479,23 +469,23 @@ impl Vm {
                 // under print-escape-nonascii, else its raw-byte character;
                 // princ to a function passes the byte itself (print_string_1).
                 let raw = !view.is_multibyte() && code >= 128 && (quoted || options.target != PrintTarget::Callback);
-                if code > lstring::MAX_5_BYTE_CHAR || (raw && options.nonascii) {
+                if code > lstring::MAX_5_BYTE_CHAR || (raw && options.enabled(PrintFlag::Nonascii)) {
                     let byte = if code > lstring::MAX_5_BYTE_CHAR { code - lstring::BYTE8_OFFSET } else { code };
                     write!(out, "\\{byte:03o}").unwrap();
                     hex = false;
                 } else if raw {
                     crate::symkey::push_char(&mut out, lstring::BYTE8_OFFSET + code);
                     hex = false;
-                } else if quoted && options.multibyte && code >= 128 {
+                } else if quoted && options.enabled(PrintFlag::Multibyte) && code >= 128 {
                     write!(out, "\\x{code:04x}").unwrap(); hex = true;
                 } else if let Some(c) = char::from_u32(code) {
                     if hex && c.is_ascii_hexdigit() { out.push_str("\\ "); }
                     hex = false;
                     match c {
                         '\"' | '\\' if quoted => { out.push('\\'); out.push(c); }
-                        '\n' if quoted && options.newlines => out.push_str("\\n"),
-                        '\u{c}' if quoted && options.newlines => out.push_str("\\f"),
-                        _ if quoted && options.controls && (code < 32 || code == 127) => {
+                        '\n' if quoted && options.enabled(PrintFlag::Newlines) => out.push_str("\\n"),
+                        '\u{c}' if quoted && options.enabled(PrintFlag::Newlines) => out.push_str("\\f"),
+                        _ if quoted && options.enabled(PrintFlag::Controls) && (code < 32 || code == 127) => {
                             let width = if code > 63 || codes.peek().is_some_and(|c| (48..=55).contains(c)) { 3 } else if code > 7 { 2 } else { 1 };
                             write!(out, "\\{code:0width$o}").unwrap();
                         }
@@ -503,167 +493,19 @@ impl Vm {
                         crate::symkey::ESC => { out.push(c); out.push(c); }
                         _ => out.push(c),
                     }
-                } else { return Err("not-unicode-string: printer extended character".into()); }
+                } else { crate::symkey::push_char(&mut out, code); hex = false; }
             }
         }
         if quoted { out.push('\"'); }
         Ok(out)
     }
 
-    /// print.c PVEC_PROCESS: VALUE's name if it is a process, inside
+    /// print.c `PVEC_PROCESS`: VALUE's name if it is a process, inside
     /// #<process ...> when QUOTED.
     fn printed_process(&self, value: Value, quoted: bool) -> Option<String> {
         let Some(data::Object::Process(process)) = self.object_if(value) else { return None };
         let name = crate::symkey::escape_text(&self.process_name_text(process)).into_owned();
         Some(if quoted { format!("#<process {name}>") } else { name })
-    }
-    fn print_body(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
-        use std::fmt::Write;
-        if depth > 100 { return Err("print nesting limit exceeded".into()); }
-        if let Some(view) = self.str_view(value) {
-            let properties = if quoted { self.print_string_properties(value) } else { Vec::new() };
-            let mut out = self.print_string_text(view, quoted, options)?;
-            if !properties.is_empty() {
-                out.insert_str(0, "#(");
-                for (start, end, plist) in properties {
-                    let printed = if options.level.is_some_and(|n| depth as i64 + 2 > n) {
-                        "...".to_owned()
-                    } else {
-                        let count = plist.len() * 2;
-                        let limit = options.length.unwrap_or(count).min(count);
-                        let mut parts = Vec::with_capacity(limit);
-                        for (key, v) in plist {
-                            if parts.len() >= limit { break; }
-                            parts.push(self.print_object(key.symbol(), true, options, depth + 2)?);
-                            if parts.len() >= limit { break; }
-                            parts.push(self.print_object(v, true, options, depth + 2)?);
-                        }
-                        if limit < count { parts.push("...".into()); }
-                        format!("({})", parts.join(" "))
-                    };
-                    write!(out, " {start} {end} {printed}").unwrap();
-                }
-                out.push(')');
-            }
-            return Ok(out);
-        }
-        if value.tag() == 3 {
-            if options.level.is_some_and(|n| depth as i64 + 1 > n) { return Ok("...".into()); }
-            let (car, cdr) = self.cons_pair(value)?;
-            if options.quoted {
-                if let Ok((arg, end)) = self.cons_pair(cdr) {
-                    if end == Value::NIL {
-                        // Only the interned `quote' and `function', not namesakes.
-                        let interned = |name: &str| self.names.get(name).is_some_and(|&slot| car == Value::reference(slot + 1, 7));
-                        let prefix = if interned("quote") { Some("'") } else if interned("function") { Some("#'") } else { None };
-                        if let Some(prefix) = prefix {
-                            // print.c's shorthand is tail recursion: the quoted
-                            // object takes this list's depth, so it is not on
-                            // the path, and a quote cycle is bounded by depth.
-                            let own = {
-                                let mut graph = options.graph.borrow_mut();
-                                graph.nesting -= 1;
-                                graph.quotes += 1;
-                                graph.path.pop()
-                            };
-                            let printed = self.print_object(arg, quoted, options, depth);
-                            let mut graph = options.graph.borrow_mut();
-                            graph.nesting += 1;
-                            graph.quotes -= 1;
-                            graph.path.extend(own);
-                            return Ok(format!("{prefix}{}", printed?));
-                        }
-                    }
-                }
-            }
-            let mut parts = Vec::new();
-            let mut tail = value;
-            let mut seen = HashSet::default();
-            while tail.tag() == 3 {
-                if options.length.is_some_and(|n| parts.len() >= n) { parts.push("...".into()); return Ok(format!("({})", parts.join(" "))); }
-                if !seen.insert(tail.0) { return Err("circular list printing requires print-circle".into()); }
-                let (car, cdr) = self.cons_pair(tail)?;
-                parts.push(self.print_object(car, quoted, options, depth + 1)?);
-                tail = cdr;
-                if tail.tag() == 3 && options.graph.borrow().shared((0, tail.0)) {
-                    parts.push(format!(". {}", self.print_object(tail, quoted, options, depth + 1)?));
-                    tail = Value::NIL;
-                }
-            }
-            if tail != Value::NIL { parts.push(format!(". {}", self.print_object(tail, quoted, options, depth + 1)?)); }
-            return Ok(format!("({})", parts.join(" ")));
-        }
-        if let Some(object @ (data::Object::Vector(values) | data::Object::Record(values))) = self.object_if(value) {
-            let n = options.length.unwrap_or(values.len()).min(values.len());
-            let mut parts = values[..n].iter().map(|&v| self.print_object(v, quoted, options, depth + 1)).collect::<Result<Vec<_>>>()?;
-            if n < values.len() { parts.push("...".into()); }
-            return Ok(if matches!(object, data::Object::Record(_)) {
-                format!("#s({})", parts.join(" "))
-            } else {
-                format!("[{}]", parts.join(" "))
-            });
-        }
-        if let Some(data::Object::HashTable(t)) = self.object_if(value) {
-            let bytes = self.print_table(t, options.length, |vm, v| vm.print_object(v, quoted, options, depth + 1).map(String::into_bytes))?;
-            return String::from_utf8(bytes).map_err(|e| e.to_string());
-        }
-        if let Some(data::Object::Float(n)) = self.object_if(value) {
-            if n.is_nan() {
-                return Ok(format!("{}{}.0e+NaN", if n.is_sign_negative() { "-" } else { "" }, n.to_bits() & 0x0007_ffff_ffff_ffff));
-            }
-        }
-        if self.print_unreadable(value) {
-            match &options.unreadable {
-                Unreadable::Ignored => {}
-                Unreadable::Met(objects) => objects.borrow_mut().push(value),
-                Unreadable::Answered(answers, next) => {
-                    let answer = answers.get(next.get()).copied().unwrap_or(Value::NIL);
-                    next.set(next.get() + 1);
-                    if self.str_view(answer).is_some() { return self.print_body(answer, false, options, depth); }
-                    if answer != Value::NIL { return Ok(String::new()); }
-                }
-                Unreadable::Refused => return Err("VM2 print-unreadable-function from this printer is unsupported".into()),
-            }
-        }
-        // Text from Lisp data joins output decoded as symbol keys (symkey.rs).
-        if let Ok(state) = self.buffer_state(value) {
-            return Ok(match &state.name {
-                Some(name) if quoted => format!("#<buffer {}>", crate::symkey::escape_text(&crate::buffer::buffer_name_shown(name))),
-                Some(name) => crate::symkey::escape_text(&crate::buffer::buffer_name_shown(name)).into_owned(),
-                None => "#<killed buffer>".into(),
-            });
-        }
-        if let Some(text) = self.marker_text(value, true) { return Ok(text); }
-        if let Some(name) = value.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)) {
-            let prefix = if options.gensym && self.printed_as_gensym(value) { "#:" } else { "" };
-            if name.is_empty() { return Ok(if prefix.is_empty() { "##" } else { prefix }.into()); }
-            if !quoted { return Ok(format!("{prefix}{name}")); }
-            let unsigned = name.strip_prefix(['+', '-']).unwrap_or(name);
-            let numeric = unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.') && name.parse::<f64>().is_ok();
-            let confusing = numeric || name.starts_with('?') || (name.starts_with('.') && !name.chars().nth(1).is_some_and(char::is_alphabetic));
-            let mut text = String::from(prefix);
-            for (i, c) in name.chars().enumerate() {
-                if (i == 0 && confusing) || c <= ' ' || c == '\u{a0}' || "\"\\';#(),`[]".contains(c) { text.push('\\'); }
-                text.push(c);
-            }
-            return Ok(text);
-        }
-        if let Some(data::Object::Obarray(table)) = self.object_if(value) {
-            return Ok(format!("#<obarray n={}>", self.obarray_count(table)));
-        }
-        if let Some(text) = self.print_positioned(value, quoted, options, depth)? { return Ok(text); }
-        if let Some(text) = self.printed_process(value, quoted) { return Ok(text); }
-        if let Some(data::Object::CharTable(table)) = self.object_if(value) {
-            return self.print_char_table_slots("#^", &table.print_slots(), quoted, options, depth);
-        }
-        if let Some(data::Object::SubCharTable(node)) = self.object_if(value) {
-            return self.print_sub_char_table_body(node, quoted, options, depth);
-        }
-        if let Some(text) = self.print_display_object(value, options, depth)? { return Ok(text); }
-        if matches!(self.object_if(value), Some(data::Object::SyntaxTable(_))) {
-            return Err("printing this object representation is not supported".into());
-        }
-        self.display(value).map(|text| crate::symkey::escape_text(&text).into_owned())
     }
 
     /// print.c's `PVEC_SYMBOL_WITH_POS`, whatever `symbols-with-pos-enabled`
@@ -672,17 +514,17 @@ impl Vm {
     fn print_positioned(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<Option<String>> {
         let Some((symbol, pos)) = self.symbol_with_pos(value) else { return Ok(None) };
         let symbol = self.print_body(symbol, quoted, options, depth)?;
-        Ok(Some(if options.symbols_bare { symbol } else { format!("#<symbol {symbol} at {}>", pos.integer_value().unwrap_or_default()) }))
+        Ok(Some(if options.enabled(PrintFlag::SymbolsBare) { symbol } else { format!("#<symbol {symbol} at {}>", pos.integer_value().unwrap_or_default()) }))
     }
 
-    /// print.c's PVEC_WINDOW, PVEC_FRAME, PVEC_TERMINAL and PVEC_OVERLAY,
-    /// whose names print as `princ' prints them; None for another object.
+    /// print.c's `PVEC_WINDOW`, `PVEC_FRAME`, `PVEC_TERMINAL` and `PVEC_OVERLAY`,
+    /// whose names print as `princ` prints them; None for another object.
     /// A frame's pointer is its record's address, as GNU's is.
     fn print_display_object(&self, value: Value, options: &PrintOptions, depth: usize) -> Result<Option<String>> {
         let buffer_name = |buffer: Value| self.buffer_state(buffer).ok()
             .and_then(|state| state.name.as_deref()).map(|name| crate::symkey::escape_text(name).into_owned());
         Ok(Some(match self.object_if(value) {
-            Some(data::Object::Window(window)) => match buffer_name(window.buffer).filter(|_| !window.dead) {
+            Some(data::Object::Window(window)) => match buffer_name(window.buffer).filter(|_| !window.dead()) {
                 Some(name) => format!("#<window {} on {name}>", window.id),
                 None => format!("#<window {}>", window.id),
             },
@@ -693,7 +535,7 @@ impl Vm {
                 let name = if self.str_view(name).is_some() || name.tag() == 7 || name == Value::NIL {
                     self.print_body(name, false, options, depth)?
                 } else { "*INVALID*FRAME*NAME*".into() };
-                let address = &**frame as *const crate::frame::Frame as usize;
+                let address = std::ptr::from_ref(&**frame).addr();
                 format!("#<{}frame {name} {address:#x}>", if frame.live { "" } else { "dead " })
             }
             // The VM's one terminal is GNU's initial terminal; a deleted
@@ -711,18 +553,18 @@ impl Vm {
         }))
     }
 
-    /// Whether print.c prints VALUE through print_vectorlike_unreadable:
+    /// Whether print.c prints VALUE through `print_vectorlike_unreadable`:
     /// a pseudovector other than a vector, record, closure, char-table,
     /// hash table, bignum or bool-vector, so a buffer, marker, window,
     /// frame, process, overlay, obarray, symbol with position or primitive.
     fn print_unreadable(&self, value: Value) -> bool {
-        use data::Object::*;
-        prim::name(value).is_some() || matches!(self.object_if(value), Some(Buffer(_) | ByteBuffer(_) | Marker(_) | Window(_) | Frame(_)
-            | Terminal(_) | WindowConfiguration(_) | Process(_) | Overlay(_) | Obarray(_) | Sqlite(_) | Treesit(_) | SymbolWithPos(..)))
+        use data::Object;
+        prim::name(value).is_some() || matches!(self.object_if(value), Some(Object::Buffer(_) | Object::ByteBuffer(_) | Object::Marker(_) | Object::Window(_) | Object::Frame(_)
+            | Object::Terminal(_) | Object::WindowConfiguration(_) | Object::Process(_) | Object::Overlay(_) | Object::Obarray(_) | Object::Sqlite(_) | Object::Treesit(_) | Object::SymbolWithPos(..)))
     }
 
-    /// print.c PVEC_MARKER: `#<marker [(moves after insertion) ]at N in
-    /// BUFFER>' or `in no buffer'; ESCAPED for printer output (symkey.rs).
+    /// print.c `PVEC_MARKER`: `#<marker [(moves after insertion) ]at N in
+    /// BUFFER>` or `in no buffer`; ESCAPED for printer output (symkey.rs).
     pub(crate) fn marker_text(&self, value: Value, escaped: bool) -> Option<String> {
         let Some(data::Object::Marker(marker)) = self.object_if(value) else { return None };
         let mut text = String::from("#<marker ");
@@ -731,7 +573,7 @@ impl Vm {
         match (name, self.marker_position_value(value).ok().and_then(|p| p.as_integer().ok())) {
             (Some(name), Some(position)) => {
                 let name = if escaped { crate::symkey::escape_text(&name).into_owned() } else { name };
-                text.push_str(&format!("at {position} in {name}"));
+                let _ = write!(text, "at {position} in {name}");
             }
             _ => text.push_str("in no buffer"),
         }
@@ -742,19 +584,28 @@ impl Vm {
 
 #[derive(Default)]
 /// NESTING is the print depth; PATH the objects being printed at each depth
-/// (print.c being_printed), which a container met again prints as #DEPTH
+/// (print.c `being_printed`), which a container met again prints as #DEPTH
 /// without print-circle; QUOTES counts the quote shorthands in progress,
-/// which take no depth of their own but still bound the recursion.
+/// which take no depth of their own but still bound the recursion;
+/// BACKQUOTES the backquotes being printed (print.c `new_backquote_output`).
 /// MARKS is print.c's number table for print-circle; INSERTED lists the
 /// Lisp keys preprocessing added to it, in order.
-struct PrintGraph { marks: HashMap<(u8, u64), CircleMark>, inserted: Vec<Value>, nesting: usize, path: Vec<u64>, quotes: usize }
-/// A Vprint_number_table value: `t' seen once, -N shared and unprinted,
+struct PrintGraph { marks: HashMap<(u8, u64), CircleMark>, inserted: Vec<Value>, nesting: usize, path: Vec<u64>, quotes: usize, backquotes: usize }
+/// A `Vprint_number_table` value: `t` seen once, -N shared and unprinted,
 /// N printed, or any other value a caller stored.
 #[derive(Clone, Copy, PartialEq)]
 enum CircleMark { Once, Pending(i64), Printed(i64), Other(Value) }
 enum Label { Plain, Define(i64), Refer(i64), Text(Value) }
 impl PrintGraph {
-    /// print_object's table step: `#N=` the first time a shared object
+    fn number(&mut self, key: (u8, u64), index: &mut usize) -> Result<()> {
+        let next = index.checked_add(1).ok_or("print number overflow")?;
+        let label = i64::try_from(next).map_err(|_| "print number overflow")?;
+        *index = next;
+        self.marks.insert(key, CircleMark::Pending(label));
+        Ok(())
+    }
+
+    /// `print_object`'s table step: `#N=` the first time a shared object
     /// prints, `#N#` after.
     fn label(&mut self, key: (u8, u64)) -> Label {
         match self.marks.get(&key).copied() {
@@ -770,7 +621,7 @@ impl PrintGraph {
     }
 }
 /// What a print does with an unreadable object (print.c
-/// print_vectorlike_unreadable) for `print-unreadable-function'.
+/// `print_vectorlike_unreadable`) for `print-unreadable-function`.
 // CELL(Held): The printer's state for one print, which can call Lisp.
 enum Unreadable {
     /// The variable is nil: print it as usual.
@@ -785,7 +636,7 @@ enum Unreadable {
 /// Where a print's text goes, as print.c's PRINTCHARFUN tells it apart.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrintTarget {
-    /// A multibyte buffer (or the print buffer of `prin1-to-string').
+    /// A multibyte buffer (or the print buffer of `prin1-to-string`).
     Buffer,
     /// stdout or the echo area (t), or a unibyte buffer.
     Stream,
@@ -796,16 +647,14 @@ struct PrintOptions {
     // CELL(Held)
     graph: std::cell::RefCell<PrintGraph>,
     unreadable: Unreadable,
-    length: Option<usize>, level: Option<i64>, quoted: bool, newlines: bool,
-    nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool, symbols_bare: bool,
-    /// Where the output goes (print_string_1's cases).
+    length: Option<usize>,
+    level: Option<usize>,
+    flags: u8,
+    /// Where the output goes (`print_string_1`'s cases).
     target: PrintTarget,
     /// Objects printed, for the quit probe (`print_object`).
     // CELL(Plain)
     objects: std::cell::Cell<u32>,
-}
-impl Default for PrintOptions {
-    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, symbols_bare: false, target: PrintTarget::Stream, objects: std::cell::Cell::new(0) } }
 }
 
 use crate::quit::KERNEL_CHUNK;
@@ -824,7 +673,7 @@ impl Vm {
             .map(|view| String::from_utf8_lossy(view.bytes).into_owned())
             .unwrap_or_default()
     }
-    /// data.c minmax_driver: markers become their positions, a later
+    /// data.c `minmax_driver`: markers become their positions, a later
     /// argument wins only when strictly better (ties keep the first, with
     /// its own type), and a NaN that does not win is returned at once.
     /// Past a chunk of arguments, polled between chunks (`Vm::kernel_poll`,

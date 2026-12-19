@@ -9,7 +9,7 @@
 //! that records nothing does not compile. The collector's own rewrite
 //! (`collector_iter_mut`) changes where values are, not which, and records
 //! nothing.
-use crate::Function;
+use crate::{Function, HashSet, Op};
 use std::sync::Arc;
 
 /// Ids recorded before the record is given up as lost: a minor that finds
@@ -45,7 +45,7 @@ pub(crate) struct Functions {
 
 impl std::ops::Deref for Functions {
     type Target = [Arc<Function>];
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &[Arc<Function>] {
         &self.list
     }
@@ -87,19 +87,39 @@ impl Functions {
     }
     /// FUNCTION in place of function ID.
     pub(crate) fn set(&mut self, id: usize, function: Arc<Function>) {
-        self.record(id);
-        self.list[id] = function;
+        *self.change(id) = function;
     }
     /// Function ID, to change in place.
     pub(crate) fn change(&mut self, id: usize) -> &mut Arc<Function> {
         self.record(id);
         &mut self.list[id]
     }
-    /// As `change`, for code retirement (`drop_request_function`), past the
-    /// barrier's hooks: the table's `Arc` stays its own.
-    pub(crate) fn collector_change(&mut self, id: usize) -> &mut Arc<Function> {
-        self.record(id);
-        &mut self.list[id]
+    /// Retirement records a write but never copies a shared body.
+    pub(super) fn collector_change(&mut self, id: usize) -> &mut Function {
+        Arc::get_mut(self.change(id)).expect("request code is private at a wait point")
+    }
+    /// FUNCTION and the functions its code makes closures of, transitively:
+    /// a definition's code, live while its closure is.
+    pub(super) fn code_tree(&self, function: usize) -> Vec<usize> {
+        let mut tree = vec![function];
+        let mut seen = HashSet::default();
+        seen.insert(function);
+        let mut next = 0;
+        while let Some(&id) = tree.get(next) {
+            next += 1;
+            let f = &self[id];
+            let children = f.code.iter().filter_map(|op| match *op {
+                Op::Closure(_, child, _) => Some(child),
+                _ => None,
+            });
+            let pending = f.pending.iter().flat_map(|body| body.children.iter().copied());
+            for child in children.chain(pending) {
+                if child < self.len() && seen.insert(child) {
+                    tree.push(child);
+                }
+            }
+        }
+        tree
     }
     /// No function at all: a test's.
     #[cfg(test)]

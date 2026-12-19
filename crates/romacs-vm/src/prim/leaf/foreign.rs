@@ -1,15 +1,20 @@
 //! Foreign functions' Lisp side: types and values read from Lisp, results
 //! made into Lisp (`crate::foreign`).
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Out, Value};
 use crate::foreign::native::{self, Signature};
 use crate::foreign::{Datum, Type, encode};
 use num_bigint::BigInt;
 
-type Out = super::super::Out;
 type Result<T> = std::result::Result<T, Fault>;
 
 fn error(message: impl Into<String>) -> Fault {
     Fault::Error(message.into())
+}
+
+/// F, a foreign effect WHAT, unless a world is being built.
+fn foreign_effect<T>(what: &[u8], f: impl FnOnce() -> std::result::Result<T, String>) -> Result<T> {
+    crate::host::foreign(|| String::from_utf8_lossy(what).into_owned()).map_err(|e| error(e.to_string()))?;
+    f().map_err(error)
 }
 
 impl Leaf<'_> {
@@ -25,7 +30,7 @@ impl Leaf<'_> {
             (list, false) => self.foreign_items(list)?.into_iter().map(|name| self.string_bytes(name)).collect::<Result<_>>()?,
         };
         let name = self.string_bytes(name)?;
-        self.foreign_effect(&name, || native::symbol(&libraries, &name))
+        foreign_effect(&name, || native::symbol(&libraries, &name))
     }
 
     pub(crate) fn foreign_integer(&mut self, n: usize) -> Value {
@@ -38,13 +43,13 @@ impl Leaf<'_> {
         let signature = self.foreign_signature(result, types)?;
         let arguments = arguments.iter().map(|&v| self.foreign_datum(v)).collect::<Result<Vec<_>>>()?;
         let address = self.foreign_address(function)?;
-        let (value, errno) = self.foreign_effect(b"call", || native::call(address, &signature, &arguments))?;
-        Ok((self.foreign_value(value), Value::integer(i64::from(errno)).unwrap_or(Value::NIL)))
+        let (value, errno) = foreign_effect(b"call", || native::call(address, &signature, &arguments))?;
+        Ok((self.foreign_value(value), Value::integer(errno).unwrap_or(Value::NIL)))
     }
 
     pub(crate) fn foreign_read(&mut self, address: Value, ty: Value, offset: Value) -> Out {
         let (ty, at) = (self.foreign_type(ty)?, self.foreign_place(address, offset)?);
-        let value = self.foreign_effect(b"read", || Ok(native::read(at, &ty)))?;
+        let value = foreign_effect(b"read", || Ok(native::read(at, &ty)))?;
         Ok(self.foreign_value(value))
     }
 
@@ -52,32 +57,26 @@ impl Leaf<'_> {
         let (ty, at) = (self.foreign_type(ty)?, self.foreign_place(address, offset)?);
         if matches!(ty, Type::Text | Type::Bytes) { return Err(error("A string lives only for a call: write its address as :pointer")); }
         let bytes = encode(&ty, &self.foreign_datum(value)?, &mut vec![]).map_err(error)?;
-        self.foreign_effect(b"write", || { native::write_bytes(at, &bytes); Ok(()) })?;
+        foreign_effect(b"write", || { native::write_bytes(at, &bytes); Ok(()) })?;
         Ok(value)
     }
 
     pub(crate) fn foreign_read_bytes(&mut self, address: Value, length: Value) -> Out {
         let at = self.foreign_pointer(address)?;
-        let length = length.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", length))?;
-        let bytes = self.foreign_effect(b"read", || Ok(native::read_bytes(at, length)))?;
+        let length = length.index_value().ok_or_else(|| Fault::Wrong("natnump", length))?;
+        let bytes = foreign_effect(b"read", || Ok(native::read_bytes(at, length)))?;
         Ok(self.make_string(bytes, false))
     }
 
     pub(crate) fn foreign_write_bytes(&mut self, address: Value, string: Value) -> Out {
         let (at, bytes) = (self.foreign_pointer(address)?, self.string_bytes(string)?);
-        self.foreign_effect(b"write", || { native::write_bytes(at, &bytes); Ok(()) })?;
+        foreign_effect(b"write", || { native::write_bytes(at, &bytes); Ok(()) })?;
         Ok(Value::NIL)
     }
 
     pub(crate) fn foreign_size(&mut self, ty: Value) -> Out {
         let size = self.foreign_type(ty)?.size();
         Ok(self.foreign_integer(size))
-    }
-
-    /// F, a foreign effect WHAT, unless a world is being built.
-    fn foreign_effect<T>(&mut self, what: &[u8], f: impl FnOnce() -> std::result::Result<T, String>) -> Result<T> {
-        crate::host::foreign(|| String::from_utf8_lossy(what).into_owned()).map_err(|e| error(e.to_string()))?;
-        f().map_err(error)
     }
 
     fn foreign_pointer(&mut self, value: Value) -> Result<usize> {

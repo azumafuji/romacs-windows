@@ -1,20 +1,18 @@
 //! The lines a face draws and the face a row paints past its text, as the
-//! display receives them: GNU's `:underline' (t, a colour, a plist of
-//! `:color' and `:style'), `:overline', `:strike-through' and
-//! `:inverse-video' realised per face (xfaces.c realize_gui_face); xdisp.c
-//! extend_face_to_end_of_line's end-of-line face (the merge of only the
-//! faces there whose `:extend' is non-nil, none for a newline in the
+//! display receives them: GNU's `:underline` (t, a colour, a plist of
+//! `:color` and `:style`), `:overline`, `:strike-through` and
+//! `:inverse-video` realised per face (xfaces.c `realize_gui_face`); xdisp.c
+//! `extend_face_to_end_of_line`'s end-of-line face (the merge of only the
+//! faces there whose `:extend` is non-nil, none for a newline in the
 //! default face or a row ending at point-max); the region merged over the
 //! text's own face, so what it leaves unspecified shows through.
 use romacs_layout_input::{Face, Line, WindowSnapshot};
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 use gui_probe::gnu_session;
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
-}
 
 fn window(vm: &mut Vm) -> WindowSnapshot {
     vm.frame_snapshot(1216, 876).unwrap().windows[0].snapshot.clone()
@@ -28,7 +26,7 @@ fn face_at(snapshot: &WindowSnapshot, byte: usize) -> &Face {
 
 /// The end-of-line face of the row the newline at BYTE ends, if any.
 fn extend_at(snapshot: &WindowSnapshot, byte: usize) -> Option<&Face> {
-    snapshot.text.extends.iter().find(|e| e.byte as usize == byte).map(|e| &snapshot.faces[e.face.0 as usize])
+    snapshot.text.extends.iter().find(|e| e.byte == byte).map(|e| &snapshot.faces[e.face.0 as usize])
 }
 
 #[test]
@@ -52,7 +50,7 @@ fn a_face_s_lines_and_inverse_video_reach_the_display() {
     assert_eq!((inverse.foreground, inverse.background), ([0xee; 3], [0x11; 3]));
     assert_eq!(face_at(&w, 6).decor.underline, Some(Line { position: None, style: 1, color: None }));
     assert_eq!(face_at(&w, 8).decor.underline, Some(Line { position: None, style: 2, color: None }));
-    assert_eq!(face_at(&w, 10).decor, Default::default());
+    assert_eq!(face_at(&w, 10).decor, romacs_layout_input::Decor::default());
 }
 
 #[test]
@@ -125,8 +123,8 @@ fn the_default_face_s_lines_extend_and_strings_extend_their_own_face() {
     assert!(w.text.extends.iter().all(|e| e.face.0 != 0));
     eval(&mut vm, "(set-face-attribute 'default nil :underline t)");
     let w = window(&mut vm);
-    let defaults: Vec<u32> = w.text.extends.iter().filter(|e| e.face.0 == 0).map(|e| e.byte).collect();
-    assert_eq!(defaults, [1, w.text.utf8.len() as u32], "{:?}", w.text.extends);
+    let defaults: Vec<_> = w.text.extends.iter().filter(|e| e.face.0 == 0).map(|e| e.byte).collect();
+    assert_eq!(defaults, [1, w.text.utf8.len()], "{:?}", w.text.extends);
 }
 
 #[test]
@@ -166,7 +164,7 @@ fn an_overlay_of_higher_priority_outranks_the_region() {
     assert_eq!((face_at(&w, 5).foreground, face_at(&w, 5).background), ([0, 255, 0], [0x10, 0x20, 0x30]));
 }
 
-/// The region's background, as `rect_session' sets it.
+/// The region's background, as `rect_session` sets it.
 const REGION: [u8; 3] = [0x10, 0x20, 0x30];
 
 /// A session showing two lines, the mark at column 1 of the first and
@@ -219,10 +217,10 @@ fn a_rectangle_turned_off_leaves_the_plain_region_and_no_overlay() {
 #[test]
 fn an_underline_s_position_and_the_buffer_s_rules_reach_the_display() {
     let mut vm = gnu_session();
-    eval(&mut vm, r##"(progn
+    eval(&mut vm, r#"(progn
       (erase-buffer)
       (insert (propertize "aa" 'face '(:underline (:position 3))) (propertize "bb" 'face '(:underline (:position t))))
-      (setq-local underline-minimum-offset 4 x-underline-at-descent-line t x-use-underline-position-properties nil))"##);
+      (setq-local underline-minimum-offset 4 x-underline-at-descent-line t x-use-underline-position-properties nil))"#);
     let w = window(&mut vm);
     assert_eq!((face_at(&w, 0).decor.underline.unwrap().position, face_at(&w, 2).decor.underline.unwrap().position), (Some(3), Some(0)));
     assert_eq!(w.underline_rules, romacs_layout_input::UnderlineRules { minimum_offset: 4, at_descent_line: true, use_position: false });
@@ -256,11 +254,11 @@ fn a_face_s_box_reaches_the_display_as_gnu_reads_it() {
     // A scalar width is |N| at the sides (realize_gui_face).
     assert_eq!(boxed(4), Some(BoxLine { vertical: 2, horizontal: -2, color: None, style: 3 }));
     assert_eq!(boxed(5), Some(BoxLine { vertical: 1, horizontal: 1, color: Some([0x10, 0x20, 0x30]), style: 1 }));
-    eval(&mut vm, r##"(progn
+    eval(&mut vm, r#"(progn
       (erase-buffer)
       (insert (propertize "a" 'face '(:box (3 . 0))) (propertize "b" 'face '(:box (:color "red" :style flat-button)))
               (propertize "c" 'face '(:box -2)))
-      (goto-char (point-min)))"##);
+      (goto-char (point-min)))"#);
     let w = window(&mut vm);
     let boxed = |byte| face_at(&w, byte).decor.boxed;
     // A direct pair, a zero axis kept; a flat button's own colour kept.

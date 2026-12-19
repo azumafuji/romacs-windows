@@ -6,10 +6,39 @@
 //! reservation and no published arena (`place`); anywhere else it is
 //! mapped only where nothing is (`MAP_FIXED_NOREPLACE`), which replaces
 //! nothing.
-use super::{FIRST_ARENA, IMAGE_ARENA, RESERVE};
+use super::{FIRST_ARENA, IMAGE_ARENA, PAGE, RESERVE};
 use rustix::mm::{MapFlags, ProtFlags};
 use std::os::fd::BorrowedFd;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+/// The kernel's page size, at least `PAGE` (4 KiB): 4 KiB on x86-64, 16 KiB
+/// on Raspberry Pi 5 / Asahi Linux, up to 64 KiB on some ARM64 kernels.
+/// Cached on first query so calls inside the global allocator never allocate.
+pub(super) fn os_page() -> usize {
+    static OS_PAGE: AtomicUsize = AtomicUsize::new(0);
+    let cached = OS_PAGE.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    // HOST(rustix::query, pure): the kernel's page size is a process constant queried inside the global allocator before host.rs can run
+    let size = rustix::param::page_size().max(PAGE);
+    OS_PAGE.store(size, Ordering::Relaxed);
+    size
+}
+
+/// The largest range of whole OS pages wholly contained in `[at, at + len)`.
+/// On kernels whose page size exceeds `PAGE`, `madvise(MADV_DONTNEED)` rounds
+/// its length up to an OS page boundary; restricting releases to this inner
+/// range ensures live allocations in neighbouring `PAGE` slots are untouched.
+pub(super) fn whole_os_pages(at: usize, len: usize) -> Option<(usize, usize)> {
+    whole_pages_for(at, len, os_page())
+}
+
+fn whole_pages_for(at: usize, len: usize, page: usize) -> Option<(usize, usize)> {
+    let start = at.checked_next_multiple_of(page)?;
+    let end = at.checked_add(len)? / page * page;
+    (end > start).then(|| (start, end - start))
+}
 
 /// Where an arena may start: a GiB-aligned address in this window, far from
 /// the executable, its heap, the libraries and the stack. Builders' arenas,
@@ -17,8 +46,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// window's top eighth. Both are above the window's lower part, where a
 /// process with an unlimited stack maps its libraries (bottom-up from
 /// `0x1554_0000_0000` or so, a sixth of the address space, plus up to a TiB
-/// of randomization; see the module documentation). The window is
-/// reserved a CHUNK at a time.
+/// of randomization; see the module documentation). Requires at least a
+/// 47-bit user virtual address space (x86-64 and standard 47/48-bit ARM64
+/// kernels); narrower ARM64 VA kernels (39/42-bit) cannot reserve the window
+/// and fall back cleanly to the system allocator and source boot. The window
+/// is reserved a CHUNK at a time.
 pub(super) const WINDOW: (usize, usize) = (0x1000_0000_0000, 0x5000_0000_0000);
 pub(super) const BUILD: (usize, usize) = (0x2800_0000_0000, 0x4800_0000_0000);
 pub(super) const FIRST: (usize, usize) = (0x4800_0000_0000, WINDOW.1);
@@ -155,7 +187,7 @@ pub(super) fn map(place: &Place, at: usize, len: usize, of: &Of<'_>) -> Result<M
         std::process::abort();
     }
     let over = place.over;
-    let fixed = if over { MapFlags::FIXED } else { MapFlags::FIXED_NOREPLACE };
+    let fixed = if over { MapFlags::FIXED } else { super::sys::NO_REPLACE };
     let rw = ProtFlags::READ | ProtFlags::WRITE;
     // UNSAFE(no crate maps at a fixed address safely: rustix's mmap is unsafe, memmap2 has no MAP_FIXED)
     // SAFETY: with FIXED_NOREPLACE the kernel replaces nothing; FIXED is
@@ -223,5 +255,17 @@ mod tests {
         assert!(!within_reservation(WINDOW.1 + CHUNK, PAGE) && !within_reservation(WINDOW.0 - PAGE, PAGE));
         // The parts a range is chosen from fit whole chunks, and FIRST is above BUILD.
         assert!(BUILD.0.is_multiple_of(CHUNK) && BUILD.1 == FIRST.0 && FIRST.0.is_multiple_of(CHUNK) && FIRST.1 == WINDOW.1 && RESERVE < CHUNK);
+    }
+
+    #[test]
+    fn whole_pages_for_never_crosses_caller_bounds_on_large_pages() {
+        let p = 16384;
+        assert_eq!(whole_pages_for(0x10000, 4096, p), None);
+        assert_eq!(whole_pages_for(0x11000, 4096, p), None); // end (0x10000) < start (0x14000)
+        assert_eq!(whole_pages_for(0x10000, 16384, p), Some((0x10000, 16384)));
+        assert_eq!(whole_pages_for(0x10000, 28672, p), Some((0x10000, 16384)));
+        assert_eq!(whole_pages_for(0x11000, 32768, p), Some((0x14000, 16384)));
+        assert_eq!(whole_pages_for(0x11000, 16384, p), None);
+        assert_eq!(whole_pages_for(0x1010, 0x100, 4096), None); // end < start on 4 KiB
     }
 }

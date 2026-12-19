@@ -2,10 +2,8 @@
 mod tree_lisp;
 use romacs_vm::Vm;
 use std::time::{Duration, Instant};
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as printed;
 
 #[test]
 fn jobs_cross_the_lisp_boundary_without_blocking_or_repeating_callbacks() {

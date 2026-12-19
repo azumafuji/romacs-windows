@@ -18,10 +18,17 @@ impl Vm {
         self.set_var(slot, value);
     }
 
-    /// Whether the echo area shows a message for `current-message'.
+    /// Whether the echo area shows a message for `current-message`.
     pub fn echo_area_message_shown(&mut self) -> bool {
         let slot = self.slot(prim::ECHO_AREA_MESSAGE);
         self.var(slot) != Value::NIL
+    }
+
+    /// Whether the echo area may hold a message the display has not shown,
+    /// as Lisp run outside a command leaves one: `romacs--echo-sync` would
+    /// show it (`Vm::echo_current`).
+    pub fn echo_area_message_unshown(&mut self) -> bool {
+        !self.echo_current()
     }
 
     pub(crate) fn display(&self, v: Value) -> Result<String> {
@@ -63,7 +70,7 @@ impl Vm {
                 data::Object::SyntaxTable(_) => Ok("#<syntax-table>".into()),
                 data::Object::CharTable(_) => Ok("#<char-table>".into()),
                 data::Object::SubCharTable(_) => Ok("#<sub-char-table>".into()),
-                data::Object::HashTable(t) => self.display_table(t, depth),
+                data::Object::HashTable(t) => t.printed(None, |v| self.display_depth(v, depth + 1)),
                 data::Object::Obarray(t) => Ok(format!("#<obarray n={}>", self.obarray_count(t))),
                 data::Object::Free => Err("invalid object reference".into()),
                 data::Object::Bytes(v) => Ok(format!(
@@ -114,8 +121,9 @@ impl Vm {
         } else if v.tag() == 1 {
             Ok(v.as_integer()?.to_string())
         } else if v.tag() == 4 {
-            self.closures.get(v.index(4)?).ok_or("invalid closure reference")?;
-            Ok("#<interpreted-function>".into())
+            let closure = self.closures.get(v.index(4)?).ok_or("invalid closure reference")?;
+            let artifact = self.functions.get(closure.function).is_some_and(|f| f.artifact);
+            Ok(if artifact { "#<compiled-closure>" } else { "#<interpreted-function>" }.into())
         } else if v.tag() == 6 {
             let name = prim::name(v).ok_or("invalid primitive")?;
             Ok(format!("#<subr {name}>"))

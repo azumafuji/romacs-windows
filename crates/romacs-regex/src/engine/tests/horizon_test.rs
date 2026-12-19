@@ -6,15 +6,17 @@ use crate::engine::compile::regex_compile;
 use crate::engine::dfa::filter::{DfaMode, prime, with_dfa_mode};
 use crate::engine::matcher::route::{RegexEngineOverride, with_regex_engine_override};
 use crate::engine::matcher::{HorizonMatch, re_match, re_match_horizon};
-use crate::engine::pattern::{CompiledPattern, MatchRegisters};
+use crate::engine::pattern::{CompiledPattern, MatchRegisters, register_position};
 use crate::engine::search::{HorizonSearch, re_search, re_search_horizon, with_fastmap_disabled};
 use crate::engine::syntax::DefaultSyntaxLookup;
 
 const MARGIN: usize = 16;
 
 fn rebase(mut r: MatchRegisters, base: usize) -> MatchRegisters {
-    for s in &mut r.start { if *s >= 0 { *s += base as i64; } }
-    for e in &mut r.end { if *e >= 0 { *e += base as i64; } }
+    let base = register_position(base);
+    for position in r.start.iter_mut().chain(&mut r.end) {
+        if *position >= 0 { *position += base; }
+    }
     r
 }
 fn floor_b(t: &[u8], at: usize) -> usize {
@@ -52,9 +54,9 @@ fn chunked_fwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
         } else {
             (floor_b(t, cur.saturating_sub(MARGIN)), if horizon { reach } else { ceil_b(t, limit + MARGIN) })
         };
-        match re_search_horizon(pat, &t[ws..we], cur - ws, (reach - cur) as isize, &syn, rel_pt(point, ws, we), horizon) {
+        match re_search_horizon(pat, &t[ws..we], cur - ws, (reach - cur).cast_signed(), &syn, rel_pt(point, ws, we), horizon) {
             HorizonSearch::Found(p, r) => return Some((ws + p, rebase(r, ws))),
-            HorizonSearch::NotFound => if !horizon { return None; } else { cur = reach; }
+            HorizonSearch::NotFound => if horizon { cur = reach; } else { return None; }
             HorizonSearch::HitHorizon(rel) => {
                 let (cand, mut span) = (ws + rel, (reach - (ws + rel)).max(16) * 2);
                 let ws2 = floor_b(t, cand.saturating_sub(MARGIN));
@@ -62,9 +64,9 @@ fn chunked_fwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
                     let target = (cand + span).min(limit);
                     let h = target < limit;
                     let we2 = ceil_b(t, if h { target } else { limit + MARGIN });
-                    match re_search_horizon(pat, &t[ws2..we2], cand - ws2, (target - cand) as isize, &syn, rel_pt(point, ws2, we2), h) {
+                    match re_search_horizon(pat, &t[ws2..we2], cand - ws2, (target - cand).cast_signed(), &syn, rel_pt(point, ws2, we2), h) {
                         HorizonSearch::Found(p, r) => return Some((ws2 + p, rebase(r, ws2))),
-                        HorizonSearch::NotFound => if !h { return None; } else { cur = target; break; }
+                        HorizonSearch::NotFound => if h { cur = target; break; } else { return None; }
                         HorizonSearch::HitHorizon(r2) if ws2 + r2 > cand => { cur = ws2 + r2; break; }
                         HorizonSearch::HitHorizon(_) => { assert!(h); span = span.saturating_mul(2); }
                     }
@@ -88,7 +90,7 @@ fn chunked_bwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
         } else {
             (floor_b(t, lo.saturating_sub(MARGIN)), if at_orig { ceil_b(t, origin + MARGIN) } else { ce }, !at_orig)
         };
-        match re_search_horizon(pat, &t[ws..we], cur - ws, -((cur - lo) as isize), &syn, rel_pt(point, ws, we), h) {
+        match re_search_horizon(pat, &t[ws..we], cur - ws, -(cur - lo).cast_signed(), &syn, rel_pt(point, ws, we), h) {
             HorizonSearch::Found(p, r) => return Some((ws + p, rebase(r, ws))),
             HorizonSearch::NotFound => { if lo <= limit { return None; } cur = floor_b(t, lo - 1).max(limit); }
             HorizonSearch::HitHorizon(rel) => {
@@ -144,17 +146,17 @@ fn lcg(seed: &mut u64) -> usize {
     (*seed >> 33) as usize
 }
 
-fn assert_all_tiers(src: &str, posix: bool, fold: bool, t: &[u8], bounds: &[usize], origin: usize, lim_f: usize, lim_b: usize, point: usize) {
+fn assert_all_tiers((src, posix, fold): (&str, bool, bool), t: &[u8], bounds: &[usize], origin: usize, lim_f: usize, lim_b: usize, point: usize) {
     let Ok(pat) = regex_compile(src, posix, fold) else { return; };
     let syn = DefaultSyntaxLookup;
     let (ref_f, ref_b, ref_l) = with_dfa_mode(DfaMode::Off, || {
         with_regex_engine_override(RegexEngineOverride::Backtracker, || (
-            re_search(&pat, t, origin, (lim_f - origin) as isize, &syn, point),
-            re_search(&pat, t, origin, -((origin - lim_b) as isize), &syn, point),
+            re_search(&pat, t, origin, (lim_f - origin).cast_signed(), &syn, point),
+            re_search(&pat, t, origin, -(origin - lim_b).cast_signed(), &syn, point),
             re_match(&pat, t, origin, t.len(), &syn, point),
         ))
     });
-    let _ = prime(&pat, &syn);
+    let _ = prime(&pat);
     let tiers = [
         ("dfa-on", DfaMode::On, RegexEngineOverride::Production, false),
         ("dfa-verify", DfaMode::Verify, RegexEngineOverride::Production, false),
@@ -189,8 +191,8 @@ fn fixed_splits_1b_7b_32k_agree_across_all_tiers() {
                 for fold in [false, true] {
                     for &o in &[0, 4, 15, b.len() / 2, b.len()] {
                         let o = floor_b(b, o);
-                        assert_all_tiers(pat, posix, fold, b, &bounds, o, b.len(), 0, o);
-                        assert_all_tiers(pat, posix, fold, b, &bounds, o, ceil_b(b, o + 31), floor_b(b, o.saturating_sub(31)), 4);
+                        assert_all_tiers((pat, posix, fold), b, &bounds, o, b.len(), 0, o);
+                        assert_all_tiers((pat, posix, fold), b, &bounds, o, ceil_b(b, o + 31), floor_b(b, o.saturating_sub(31)), 4);
                     }
                 }
             }
@@ -200,9 +202,9 @@ fn fixed_splits_1b_7b_32k_agree_across_all_tiers() {
     let (bb, b32) = (big.as_bytes(), split_bounds(big.as_bytes(), || 32 * 1024));
     assert!(b32.len() >= 3);
     for &pat in &["foobar", "a+b\\|a", "foo\\b", "foo\\B", "foo\\'", "^foo", "a+b", "\\(a+\\)\\1"] {
-        assert_all_tiers(pat, false, false, bb, &b32, 0, bb.len(), 0, 32_765);
-        assert_all_tiers(pat, false, false, bb, &b32, bb.len(), bb.len(), 0, 32_765);
-        assert_all_tiers(pat, true, false, bb, &b32, 32_760, bb.len(), 0, 32_765);
+        assert_all_tiers((pat, false, false), bb, &b32, 0, bb.len(), 0, 32_765);
+        assert_all_tiers((pat, false, false), bb, &b32, bb.len(), bb.len(), 0, 32_765);
+        assert_all_tiers((pat, true, false), bb, &b32, 32_760, bb.len(), 0, 32_765);
     }
     // REGEX-01: earlier longer alternative straddling the seam vs later shorter prefix hit
     // inside the chunk, ending exactly at the horizon, or surviving a longer near-miss.
@@ -211,8 +213,8 @@ fn fixed_splits_1b_7b_32k_agree_across_all_tiers() {
         let s = format!("{}{mid}{}", "z".repeat(pad), "z".repeat(32_768));
         let (sb, s32) = (s.as_bytes(), split_bounds(s.as_bytes(), || 32 * 1024));
         for fold in [false, true] {
-            assert_all_tiers(pat, false, fold, sb, &s32, 0, sb.len(), 0, 0);
-            assert_all_tiers(pat, true, fold, sb, &s32, 0, sb.len(), 0, 0);
+            assert_all_tiers((pat, false, fold), sb, &s32, 0, sb.len(), 0, 0);
+            assert_all_tiers((pat, true, fold), sb, &s32, 0, sb.len(), 0, 0);
         }
     }
 }
@@ -253,7 +255,7 @@ fn load_corpus_patterns() -> Vec<String> {
             if let Some(q) = first_lisp_string(line) && !q.is_empty() && q.len() <= 64 { pats.push(q); }
         }
     }
-    for rel in ["lisp/emacs-lisp/lisp-mode.el", "lisp/org/org.el", "lisp/progmodes/python.el", "lisp/simple.el"] {
+    for rel in ["lisp/languages/lisp-mode.el", "lisp/org/org.el", "lisp/languages/python.el", "lisp/editing/simple.el"] {
         if let Ok(src) = std::fs::read_to_string(root.join(rel)) {
             pats.extend(src.lines().map(str::trim)
                 .filter(|t| t.starts_with("(\"") || t.contains("re-search-forward \"") || t.contains("looking-at \""))
@@ -279,7 +281,7 @@ fn randomized_split_points_over_gnu_corpus_and_font_lock_agree_across_all_tiers(
         let bounds = split_bounds(t, || 1 + (lcg(&mut seed) % 19));
         let origin = floor_b(t, lcg(&mut seed) % (t.len() + 1));
         let point = floor_b(t, lcg(&mut seed) % (t.len() + 1));
-        assert_all_tiers(pat, idx % 7 == 0, idx % 3 == 1, t, &bounds, origin, t.len(), 0, point);
-        assert_all_tiers(pat, idx % 7 == 0, idx % 3 == 1, t, &bounds, origin, ceil_b(t, origin + 29), floor_b(t, origin.saturating_sub(29)), origin);
+        assert_all_tiers((pat, idx % 7 == 0, idx % 3 == 1), t, &bounds, origin, t.len(), 0, point);
+        assert_all_tiers((pat, idx % 7 == 0, idx % 3 == 1), t, &bounds, origin, ceil_b(t, origin + 29), floor_b(t, origin.saturating_sub(29)), origin);
     }
 }

@@ -1,9 +1,10 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn check(source: &str, expected: &str) {
     let mut vm = Vm::new();
     vm.set_collection_floor(1);
-    let actual = vm.eval_source(source).and_then(|v| v.display()).unwrap();
+    let actual = eval_display(&mut vm, source).unwrap();
     assert_eq!(actual, expected, "{source}");
 }
 
@@ -54,7 +55,7 @@ fn empty_set_and_complement() {
 
 #[test]
 fn bytebuffer_raw_high_octets_and_narrowing() {
-    check(r#"(progn (set-buffer-multibyte nil) (insert 255 254 97 255) (narrow-to-region 2 5) (goto-char 2) (list (skip-chars-forward (unibyte-string 254 97 255)) (point) (skip-chars-backward (unibyte-string 254 97 255) 1) (point)))"#, "(3 5 -3 2)");
+    check(r"(progn (set-buffer-multibyte nil) (insert 255 254 97 255) (narrow-to-region 2 5) (goto-char 2) (list (skip-chars-forward (unibyte-string 254 97 255)) (point) (skip-chars-backward (unibyte-string 254 97 255) 1) (point)))", "(3 5 -3 2)");
 }
 
 #[test]
@@ -82,7 +83,7 @@ fn match_data_is_not_overwritten() {
     check(r#"(progn (insert "aaa") (goto-char 1) (string-match "x" "xx") (setq skip-match (match-data)) (list (skip-chars-forward "a") (equal skip-match (match-data))))"#, "(3 t)");
 }
 
-/// Pinned GNU 32.0.50 answers (3 4); skip_chars_classes.rs compares more.
+/// Pinned GNU 32.0.50 answers (3 4); `skip_chars_classes.rs` compares more.
 #[test]
 fn named_character_classes_combine_with_characters() {
     check(r#"(progn (insert "aaa") (goto-char 1) (list (condition-case e (skip-chars-forward "a[:alpha:]") (error (car (cdr e)))) (point)))"#, "(3 4)");

@@ -265,6 +265,22 @@ If DATE is malformed, return a time value of zero."
     (error 0)))
 
 
+(defconst format-seconds--units
+  '(("y" "year"   31536000)
+    ("d" "day"       86400)
+    ("h" "hour"       3600)
+    ("m" "minute"       60)
+    ("s" "second"        1))
+  "The units `format-seconds' fills, largest first: (SPEC NAME SECONDS).")
+
+(defconst format-seconds--specs
+  (mapcar (lambda (spec)
+            (cons spec (concat "%\\(\\.?[0-9]+\\)?\\(,[0-9]+\\)?\\("
+                               spec "\\)")))
+          (append (mapcar #'car format-seconds--units) '("z" "x")))
+  "The `format-seconds' specifiers, each with a regexp matching it.
+The regexp also matches the width and decimals of the specifier.")
+
 ;;;###autoload
 (defun format-seconds (string seconds)
   "Use format control STRING to format the time value SECONDS.
@@ -295,110 +311,109 @@ is output until the first non-zero unit is encountered.
 The \"%x\" specifier does not print anything.  When it is used,
 specifiers must be given in order of decreasing size.  To the
 right of \"%x\", trailing zero units are not output."
-  (let ((start 0)
-        (units '(("y" "year"   31536000)
-                 ("d" "day"       86400)
-                 ("h" "hour"       3600)
-                 ("m" "minute"       60)
-                 ("s" "second"        1)
-                 ("z")
-                 ("x")))
-        (case-fold-search t)
-        spec match usedunits zeroflag larger prev name unit num
-	leading-zeropos trailing-zeropos fraction minus
-        chop-leading chop-trailing)
+  (format-seconds--check string)
+  (pcase-let* ((`(,minus ,whole ,fraction)
+                (format-seconds--split (or seconds (current-time))))
+               (state (list string whole nil nil)))
+    (dolist (unit format-seconds--units)
+      (setq state (format-seconds--fill-unit state unit fraction)))
+    (pcase-let ((`(,text ,_ ,leading ,trailing) state))
+      (concat minus (format-seconds--finish text leading trailing)))))
+
+(defun format-seconds--spec-regexp (spec)
+  "Return a regexp matching specifier SPEC with its width and decimals."
+  (cdr (assoc spec format-seconds--specs)))
+
+(defun format-seconds--check (string)
+  "Signal an error unless STRING is a valid `format-seconds' control string."
+  (let ((start 0) keys)
     (while (string-match "%\\.?[0-9]*\\(,[0-9]\\)?\\(.\\)" string start)
-      (setq start (match-end 0)
-            spec (match-string 2 string))
-      (unless (string-equal spec "%")
-        (or (setq match (assoc (downcase spec) units))
-            (error "Bad format specifier: `%s'" spec))
-        (if (assoc (downcase spec) usedunits)
-            (error "Multiple instances of specifier: `%s'" spec))
-        (if (or (string-equal (car match) "z")
-                (string-equal (car match) "x"))
-            (setq zeroflag t)
-          (unless larger
-            (setq unit (nth 2 match)
-                  larger (and prev (> unit prev))
-                  prev unit)))
-        (push match usedunits)))
-    (when (and zeroflag larger)
-      (error "Units are not in decreasing order of size"))
-    (unless seconds
-      (setq seconds (current-time)))
-    (let ((negative (time-less-p seconds 0)))
-      (setq minus (when negative "-") ; Treat -0.0 like 0.0.
-	    seconds (if negative (time-subtract 0 seconds) seconds)
-	    seconds (let ((s (time-convert seconds 'integer)))
-		      (setq fraction (time-subtract seconds s))
-		      s)))
-    (dolist (u units)
-      (setq spec (car u)
-            name (cadr u)
-            unit (nth 2 u))
-      (when (string-match
-             (format "%%\\(\\.?[0-9]+\\)?\\(,[0-9]+\\)?\\(%s\\)" spec)
-             string)
-        (cond
-         ((string-equal spec "z")
-          (setq chop-leading
-                (if leading-zeropos
-                    (min leading-zeropos (match-beginning 0))
-                  ;; The entire spec is zero, get past "%z" to last 0.
-                  (+ 2 (match-beginning 0)))))
-         ((string-equal spec "x")
-          (setq chop-trailing t))
-         (t
-          ;; Cf article-make-date-line in gnus-art.
-          (setq num (floor seconds unit)
-                seconds (- seconds (* num unit)))
-	  (let ((is-zero (and (zerop num)
-			      (or (/= unit 1) (time-equal-p 0 fraction)))))
-            ;; Start position of the first non-zero unit.
-            (when (and (not leading-zeropos)
-                       (not is-zero))
-              (setq leading-zeropos (match-beginning 0)))
-            (unless is-zero
-              (setq trailing-zeropos nil))
-            (when (and (not trailing-zeropos)
-                       is-zero)
-              (setq trailing-zeropos (match-beginning 0))))
-          (setq string
-                (replace-match
-                 (format (if (match-string 2 string)
-                             (concat
-                              "%"
-                              (and (match-string 1 string)
-                                   (if (= (elt (match-string 1 string) 0) ?.)
-                                       (concat "0" (substring
-                                                    (match-string 1 string) 1))
-                                     (match-string 1 string)))
-                              (concat "." (substring
-                                           (match-string 2 string) 1))
-                              "f%s")
-                           (concat "%" (match-string 1 string) "d%s"))
-                         (if (= unit 1)
-			     ;; 'float-time' rounds, then 'format' rounds.
-			     ;; Oh well.
-			     (float-time (time-add num fraction))
-                           num)
-                         (if (string-equal (match-string 3 string) spec)
-                             ""         ; lower-case, no unit-name
-                           (format " %s%s" name
-                                   (if (= num 1) "" "s"))))
-                 t t string))))))
-    (let ((pre string))
-      (when (and chop-trailing trailing-zeropos)
-        (setq string (substring string 0 trailing-zeropos)))
-      (when chop-leading
-        (setq string (substring string chop-leading)))
-      ;; If we ended up removing everything, return the formatted
-      ;; string in full.
-      (when (equal string "")
-        (setq string pre)))
-    (setq string (replace-regexp-in-string "%[zx]" "" string))
-    (concat minus (string-trim (string-replace "%%" "%" string)))))
+      (setq start (match-end 0))
+      (let* ((spec (match-string 2 string))
+             (key (downcase spec)))
+        (cond ((equal spec "%"))
+              ((not (assoc key format-seconds--specs))
+               (error "Bad format specifier: `%s'" spec))
+              ((member key keys)
+               (error "Multiple instances of specifier: `%s'" spec))
+              (t (push key keys)))))
+    (let ((sizes (delq nil (mapcar (lambda (key)
+                                     (nth 2 (assoc key format-seconds--units)))
+                                   (reverse keys)))))
+      (when (and (or (member "z" keys) (member "x" keys))
+                 sizes (not (apply #'> sizes)))
+        (error "Units are not in decreasing order of size")))))
+
+(defun format-seconds--split (seconds)
+  "Split time value SECONDS into (SIGN WHOLE FRACTION).
+SIGN is \"-\" or nil, WHOLE the integer part of the magnitude of
+SECONDS, and FRACTION the rest of that magnitude, as a time value."
+  ;; Compare with 0 rather than test the sign, so -0.0 shows as 0.0.
+  (let* ((negative (time-less-p seconds 0))
+         (magnitude (if negative (time-subtract 0 seconds) seconds))
+         (whole (time-convert magnitude 'integer)))
+    (list (and negative "-") whole (time-subtract magnitude whole))))
+
+(defun format-seconds--number (width decimals value)
+  "Format VALUE for a specifier with WIDTH and DECIMALS, each maybe nil.
+WIDTH is the digits after `%', a leading `.' asking for zero padding;
+DECIMALS is `,' followed by the number of decimals to show."
+  (format (if decimals
+              (concat "%"
+                      (if (and width (string-prefix-p "." width))
+                          (concat "0" (substring width 1))
+                        width)
+                      "." (substring decimals 1) "f")
+            (concat "%" width "d"))
+          value))
+
+(defun format-seconds--fill-unit (state unit fraction)
+  "Return STATE with the specifier of UNIT filled in.
+STATE is (TEXT WHOLE LEADING TRAILING): the text so far, the whole
+seconds left for smaller units, where the first nonzero unit starts,
+and where the trailing run of zero units starts.  UNIT is an element
+of `format-seconds--units'; the seconds unit also shows FRACTION."
+  (pcase-let ((`(,text ,whole ,leading ,trailing) state)
+              (`(,spec ,name ,size) unit))
+    (if (not (let ((case-fold-search t))
+               (string-match (format-seconds--spec-regexp spec) text)))
+        state
+      (let* ((count (floor whole size))
+             (zero (and (zerop count)
+                        (or (/= size 1) (time-equal-p 0 fraction))))
+             (start (match-beginning 0))
+             ;; `float-time' rounds, then `format' rounds again.
+             (value (if (= size 1)
+                        (float-time (time-add count fraction))
+                      count))
+             (label (if (string-equal (match-string 3 text) spec)
+                        ""
+                      (format " %s%s" name (if (= count 1) "" "s")))))
+        (list (replace-match (concat (format-seconds--number
+                                      (match-string 1 text)
+                                      (match-string 2 text)
+                                      value)
+                                     label)
+                             t t text)
+              (- whole (* count size))
+              (or leading (and (not zero) start))
+              (and zero (or trailing start)))))))
+
+(defun format-seconds--finish (text leading trailing)
+  "Apply the %z and %x specifiers of filled TEXT, then tidy it.
+LEADING and TRAILING are as `format-seconds--fill-unit' leaves them."
+  (let* ((case-fold-search t)
+         (z (string-match (format-seconds--spec-regexp "z") text))
+         (x (string-match (format-seconds--spec-regexp "x") text))
+         (head (if (and x trailing) (substring text 0 trailing) text))
+         ;; When every unit is zero, keep what follows the %z.
+         (kept (if z
+                   (substring head (if leading (min leading z) (+ z 2)))
+                 head)))
+    (string-trim
+     (string-replace "%%" "%"
+                     (replace-regexp-in-string
+                      "%[zx]" "" (if (equal kept "") text kept))))))
 
 (defvar seconds-to-string
   (list (list 1 "ms" 0.001)
@@ -440,58 +455,81 @@ whole number, round the value associated with the smallest displayed
 unit to that many digits after the decimal.  If it is a non-negative
 float less than 1.0, round to that value."
   (cond ((< delay 0)
-	 (concat "-" (seconds-to-string (- delay) readable precision)))
+         ;; GNU passes PRECISION in ABBREV's place here; kept as in GNU.
+         (concat "-" (seconds-to-string (- delay) readable precision)))
         (readable
-         (let* ((stsa seconds-to-string-readable)
-		(expanded (eq readable 'expanded))
-		digits
-		(round-to (cond ((wholenump precision)
-				 (setq digits precision)
-				 (expt 10 (- precision)))
-				((and (floatp precision) (< precision 1.))
-				 (setq digits (- (floor (log precision 10))))
-				 precision)
-				(t (setq digits 0) 1)))
-		(dformat (if (> digits 0) (format "%%0.%df" digits)))
-		(padding (if abbrev "" " "))
-		here cnt cnt-pre here-pre cnt-val isfloatp)
-	   (if (= (round delay round-to) 0)
-	       (format "0%s" (if abbrev "s" " seconds"))
-	     (while (and (setq here (pop stsa)) stsa
-			 (< (/ delay (nth 3 here)) 1)))
-	     (or (and
-		  expanded stsa 	; smaller unit remains
-		  (progn
-		    (setq
-		     here-pre here here (car stsa)
-		     cnt-pre (floor (/ (float delay) (nth 3 here-pre)))
-		     cnt (round
-			  (/ (- (float delay) (* cnt-pre (nth 3 here-pre)))
-			     (nth 3 here))
-			  round-to))
-		    (if (> cnt 0) t (setq cnt cnt-pre here here-pre here-pre nil))))
-		 (setq cnt (round (/ (float delay) (nth 3 here)) round-to)))
-	     (setq cnt-val (* cnt round-to)
-                   isfloatp (and (> digits 0)
-			            (> (- cnt-val (floor cnt-val)) 0.)))
-	     (cl-labels
-		 ((unit (val here &optional plural)
-		    (cond (abbrev (car here))
-			  ((and (not plural) (<= (floor val) 1)) (nth 1 here))
-			  (t (nth 2 here)))))
-	       (concat
-		(when here-pre
-		  (concat (number-to-string cnt-pre) padding
-			  (unit cnt-pre here-pre) " "))
-		(if isfloatp (format dformat cnt-val)
-                  (number-to-string (floor cnt-val)))
-                padding
-                (unit cnt-val here isfloatp)))))) ; float formats are always plural
+         (seconds-to-string--readable
+          delay (eq readable 'expanded) abbrev precision))
         ((= 0 delay) "0s")
-        (t (let ((sts seconds-to-string) here)
-             (while (and (car (setq here (pop sts)))
-                         (<= (car here) delay)))
-             (concat (format "%.2f" (/ delay (car (cddr here)))) (cadr here))))))
+        (t (seconds-to-string--compact delay))))
+
+(defun seconds-to-string--compact (delay)
+  "Show DELAY in the first unit of `seconds-to-string' longer than it."
+  (let ((units seconds-to-string))
+    (while (and (caar units) (<= (caar units) delay))
+      (setq units (cdr units)))
+    (let ((unit (car units)))
+      (concat (format "%.2f" (/ delay (nth 2 unit))) (nth 1 unit)))))
+
+(defun seconds-to-string--rounding (precision)
+  "Return (DIGITS . STEP) for PRECISION, as `seconds-to-string' takes it.
+The smallest unit shown is rounded to a multiple of STEP and shows up
+to DIGITS decimals."
+  (cond ((wholenump precision) (cons precision (expt 10 (- precision))))
+        ((and (floatp precision) (< precision 1.))
+         (cons (- (floor (log precision 10))) precision))
+        (t '(0 . 1))))
+
+(defun seconds-to-string--units (delay)
+  "Return the tail of `seconds-to-string-readable' at DELAY's unit.
+That unit is the first one DELAY reaches, or else the last one."
+  (let ((units seconds-to-string-readable))
+    (while (and (car units) (cdr units) (< (/ delay (nth 3 (car units))) 1))
+      (setq units (cdr units)))
+    units))
+
+(defun seconds-to-string--parts (delay expanded step)
+  "Split DELAY into (LEAD . LAST), the parts to show, each (COUNT . UNIT).
+LAST's COUNT is rounded to a multiple of STEP.  LEAD is nil unless
+EXPANDED and LAST, in the next smaller unit, has a count above zero."
+  (let* ((units (seconds-to-string--units delay))
+         (unit (car units))
+         (secs (nth 3 unit)))
+    (or (and expanded (cdr units)
+             (let* ((count (floor (/ (float delay) secs)))
+                    (rest (round (/ (- (float delay) (* count secs))
+                                    (nth 3 (cadr units)))
+                                 step)))
+               (and (> rest 0)
+                    (cons (cons count unit)
+                          (cons (* rest step) (cadr units))))))
+        (cons nil (cons (* (round (/ (float delay) secs) step) step) unit)))))
+
+(defun seconds-to-string--part (part digits abbrev)
+  "Show PART, a (COUNT . UNIT), with up to DIGITS decimals.
+With ABBREV, use the abbreviated unit."
+  (pcase-let* ((`(,count . ,unit) part)
+               (fractional (and (> digits 0) (> (- count (floor count)) 0.))))
+    (concat (if fractional
+                (format (format "%%0.%df" digits) count)
+              (number-to-string (floor count)))
+            (if abbrev "" " ")
+            (cond (abbrev (car unit))
+                  ;; A fractional count always takes the plural.
+                  ((and (not fractional) (<= (floor count) 1)) (nth 1 unit))
+                  (t (nth 2 unit))))))
+
+(defun seconds-to-string--readable (delay expanded abbrev precision)
+  "Show DELAY in the units of `seconds-to-string-readable'.
+EXPANDED, ABBREV and PRECISION are as in `seconds-to-string'."
+  (pcase-let ((`(,digits . ,step) (seconds-to-string--rounding precision)))
+    (if (= (round delay step) 0)
+        (if abbrev "0s" "0 seconds")
+      (pcase-let ((`(,lead . ,last)
+                   (seconds-to-string--parts delay expanded step)))
+        (concat (when lead
+                  (concat (seconds-to-string--part lead digits abbrev) " "))
+                (seconds-to-string--part last digits abbrev))))))
 
 (defun date-days-in-month (year month)
   "The number of days in MONTH in YEAR."

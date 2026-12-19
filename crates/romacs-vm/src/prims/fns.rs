@@ -1,6 +1,7 @@
 //! List primitives from GNU `fns.c` / `data.c`, declared with `defsubr!`.
 //! Adding a primitive here touches NO shared file: build.rs discovers it.
-use super::*;
+use super::{Fault, Leaf, Value};
+use crate::tails::TailWalk;
 
 /// GNU `FOR_EACH_TAIL_SAFE` (lisp.h:5845-5905), reproduced exactly, because
 /// Lisp observes its counts (`safe-length` on a cycle): the conses of LIST
@@ -8,15 +9,13 @@ use super::*;
 fn walk_tails(cx: &Leaf<'_>, list: Value) -> (i64, Option<Value>) {
     // `Leaf::pair` reads a cons of the VM's own table in place, so the walk
     // costs a load and a compare a cons where it once read each cons twice.
-    let (mut tail, mut tortoise, mut count) = (list, list, 0i64);
+    let mut walk = TailWalk::new(list);
+    let (mut tail, mut count) = (list, 0);
     while let Some((_, cdr)) = cx.pair(tail) {
         tail = cdr;
         count += 1;
-        if tail == tortoise {
+        if walk.cycle(tail) {
             return (count, None);
-        }
-        if count & 4095 == 0 && count.count_ones() == 1 {
-            tortoise = tail;
         }
     }
     (count, Some(tail))
@@ -42,8 +41,8 @@ fn nthcdr(cx, n: Value, list: Value) {
     let mut remaining = n;
     let mut seen = 0usize;
     let mut tortoise = tail;
-    let mut power = 1usize;
-    let mut period = 0usize;
+    let mut power = 1i64;
+    let mut period = 0i64;
     while remaining > 0 {
         let Some((_, cdr)) = cx.pair(tail) else {
             return if tail == Value::NIL { Ok(Value::NIL) } else { Err(Fault::Wrong("listp", list)) };
@@ -53,7 +52,7 @@ fn nthcdr(cx, n: Value, list: Value) {
         seen += 1;
         period += 1;
         if tail == tortoise && remaining > 0 {
-            remaining %= period as i64;
+            remaining %= period;
         } else if period == power {
             tortoise = tail;
             power *= 2;
@@ -67,26 +66,26 @@ fn nthcdr(cx, n: Value, list: Value) {
 }}
 
 defsubr! { name = "proper-list-p", gnu = "fns.c:244", effect = Pure,
-fn proper_list_p(cx, object: Value) {
+fn proper_list_p(cx, object: Value) -> Value {
     // A cycle, or a tail that is not nil, is no proper list; its length
     // is the conses walked.
     let (len, end) = walk_tails(cx, object);
-    Ok(match end {
-        Some(end) if end == Value::NIL => Value::integer(len).unwrap(),
+    match end {
+        Some(end) if end == Value::NIL => Value::expect_fixnum(len),
         _ => Value::NIL,
-    })
+    }
 }}
 
 defsubr! { name = "safe-length", gnu = "fns.c:162", effect = Pure,
-fn safe_length(cx, list: Value) {
+fn safe_length(cx, list: Value) -> Value {
     // A circular list counts the conses walked before the cycle showed.
     let (len, _end) = walk_tails(cx, list);
-    Ok(Value::integer(len).unwrap())
+    Value::expect_fixnum(len)
 }}
 
 defsubr! { name = "cdr-safe", gnu = "data.c:688", effect = Pure,
-fn cdr_safe(cx, object: Value) {
-    Ok(cx.pair(object).map_or(Value::NIL, |(_, cdr)| cdr))
+fn cdr_safe(cx, object: Value) -> Value {
+    cx.pair(object).map_or(Value::NIL, |(_, cdr)| cdr)
 }}
 
 defsubr! { name = "take", gnu = "fns.c:1671", effect = Pure,
@@ -126,7 +125,7 @@ fn nth_count(cx: &Leaf<'_>, n: Value, list: Value) -> std::result::Result<i64, F
         return Ok(n);
     }
     let big = cx.bigint_value(n).ok_or_else(|| Fault::Wrong("integerp", n))?;
-    Ok(big_nth_count(&big, list, |tail| cx.pair(tail).map(|(_, cdr)| cdr)) as i64)
+    Ok(big_nth_count(&big, list, |tail| cx.pair(tail).map(|(_, cdr)| cdr)).cast_signed())
 }
 
 /// The steps from LIST, along NEXT, that land where BIG steps would.

@@ -1,22 +1,22 @@
-//! The common case of `eieio-oref' and `eieio-oset' (eieio-core.el), read
+//! The common case of `eieio-oref` and `eieio-oset` (eieio-core.el), read
 //! and written natively: a record whose class is an EIEIO class or a
 //! struct class, a slot its index table names, and for a write a slot of
-//! type `t' that is not read-only. Anything else is a miss, which the Lisp
+//! type `t` that is not read-only. Anything else is a miss, which the Lisp
 //! callers answer with GNU's own code: class-allocated and missing slots,
 //! unbound values, initarg names, oclosures, type checks and signals.
 //! Nothing is cached: each call reads the live class.
-use super::*;
+use super::{Kind, Leaf, Value, Vm, data};
 
 /// The layout `eieio-core.el' passes with every call (`eieio--slot-layout'),
 /// read from the struct definitions at load, so no offset is a Rust constant.
 pub(crate) struct SlotLayout {
-    /// `cl--class''s index-table and slots offsets.
+    /// `cl--class`'s index-table and slots offsets.
     index_table: usize,
     slots: usize,
-    /// `cl-slot-descriptor''s type and props offsets.
+    /// `cl-slot-descriptor`'s type and props offsets.
     slot_type: usize,
     slot_props: usize,
-    /// `eieio--unbound'.
+    /// `eieio--unbound`.
     unbound: Value,
     /// The symbols `cl--class', `eieio--class', `cl-structure-class' and
     /// `:read-only'.
@@ -30,7 +30,7 @@ impl SlotLayout {
     /// The layout the vector LAYOUT holds, or None when it is not one.
     pub(crate) fn read(cx: &Leaf<'_>, layout: Value) -> Option<SlotLayout> {
         let Some(data::Object::Vector(v)) = cx.vm.object_if(layout) else { return None };
-        let offset = |i: usize| v.get(i)?.integer_value().and_then(|n| usize::try_from(n).ok());
+        let offset = |i: usize| v.get(i)?.index_value();
         Some(SlotLayout {
             index_table: offset(0)?,
             slots: offset(1)?,
@@ -69,7 +69,7 @@ impl Leaf<'_> {
         (index >= 1 && index < fields.len()).then_some((index, class))
     }
 
-    /// `eieio-oref''s value for OBJ's SLOT, or None for a miss.
+    /// `eieio-oref`'s value for OBJ's SLOT, or None for a miss.
     pub(crate) fn eieio_slot_ref(&self, obj: Value, slot: Value, layout: &SlotLayout) -> Option<Value> {
         let (index, _) = self.eieio_slot_index(obj, slot, layout)?;
         let Some(data::Object::Record(fields)) = self.vm.object_if(obj) else { return None };
@@ -85,11 +85,11 @@ impl Leaf<'_> {
             return false;
         }
         let Some(i) = obj.index_if(0).and_then(|i| i.checked_sub(1)) else { return false };
-        self.vm.update_element(i, index, value).is_ok()
+        self.vm.objects.update_element(i, index, value).is_ok()
     }
 
-    /// Whether CLASS's slot descriptor AT has type `t' and no non-nil
-    /// `:read-only' property: `eieio--validate-slot-value' passes any value.
+    /// Whether CLASS's slot descriptor AT has type `t` and no non-nil
+    /// `:read-only` property: `eieio--validate-slot-value` passes any value.
     fn eieio_slot_plain(&self, class: Value, at: usize, layout: &SlotLayout) -> bool {
         let Some(data::Object::Record(class_fields)) = self.vm.object_if(class) else { return false };
         let Some(&slots) = class_fields.get(layout.slots) else { return false };
@@ -103,7 +103,7 @@ impl Leaf<'_> {
         self.alist_value(props, layout.read_only) == Some(Value::NIL)
     }
 
-    /// `alist-get''s value for KEY in the alist ALIST, nil when absent; None
+    /// `alist-get`'s value for KEY in the alist ALIST, nil when absent; None
     /// when ALIST is not a proper list.
     fn alist_value(&self, alist: Value, key: Value) -> Option<Value> {
         let mut tail = alist;

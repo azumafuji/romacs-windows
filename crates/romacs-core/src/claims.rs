@@ -1,14 +1,37 @@
-//! Buffer write claims: one writer turn per buffer, the others queued in
+//! Buffer, feature and file claims: one holder per key, the others queued in
 //! the order they asked (`CORE-SEAM.md` §3, step 4).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::btree_map::{Entry, OccupiedEntry};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::turn::{BufferId, Busy, TurnId};
+use crate::turn::{BufferId, Busy, ClaimKey, TurnId};
 
-/// The holder of each claimed buffer and the turns queued behind it.
+const MIN_KEY: ClaimKey = ClaimKey::Buffer(BufferId(0));
+
+fn next_for_turn(index: &BTreeSet<(TurnId, ClaimKey)>, turn: TurnId) -> Option<(TurnId, ClaimKey)> {
+    // MIN_KEY must sort first in `ClaimKey`'s derived `Ord`.
+    const _: fn(ClaimKey) = |key| match key {
+        ClaimKey::Buffer(_)
+        | ClaimKey::Feature(_)
+        | ClaimKey::File(_)
+        | ClaimKey::Output { .. } => {}
+    };
+    if index.is_empty() {
+        return None;
+    }
+    index
+        .range((turn, MIN_KEY)..)
+        .next()
+        .copied()
+        .filter(|&(t, _)| t == turn)
+}
+
+/// The holder of each claim and the turns queued behind it.
 #[derive(Debug, Default)]
 pub struct Claims {
-    held: BTreeMap<BufferId, Claim>,
+    held: BTreeMap<ClaimKey, Claim>,
+    held_by: BTreeSet<(TurnId, ClaimKey)>,
+    waiting_on: BTreeSet<(TurnId, ClaimKey)>,
 }
 
 #[derive(Debug)]
@@ -17,88 +40,137 @@ struct Claim {
     queued: VecDeque<TurnId>,
 }
 
+fn hand_on_entry(
+    waiting_on: &mut BTreeSet<(TurnId, ClaimKey)>,
+    held_by: &mut BTreeSet<(TurnId, ClaimKey)>,
+    mut slot: OccupiedEntry<'_, ClaimKey, Claim>,
+) -> Option<TurnId> {
+    let key = *slot.key();
+    let Some(next) = slot.get_mut().hand_on() else {
+        slot.remove();
+        return None;
+    };
+    waiting_on.remove(&(next, key));
+    held_by.insert((next, key));
+    Some(next)
+}
+
 impl Claims {
-    /// Claim BUFFER for TURN: granted when free or already TURN's.
+    /// Claim KEY for TURN: granted when free or already TURN's.
     ///
     /// # Errors
     /// [`Busy`] with the holder, TURN queued once behind it.
-    pub fn claim(&mut self, buffer: BufferId, turn: TurnId) -> Result<(), Busy> {
-        let claim = self.held.entry(buffer).or_insert_with(|| Claim {
-            holder: turn,
-            queued: VecDeque::new(),
-        });
-        if claim.holder == turn {
-            return Ok(());
+    pub fn claim(&mut self, key: ClaimKey, turn: TurnId) -> Result<(), Busy> {
+        match self.held.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(Claim {
+                    holder: turn,
+                    queued: VecDeque::new(),
+                });
+                self.held_by.insert((turn, key));
+                Ok(())
+            }
+            Entry::Occupied(mut slot) => {
+                let claim = slot.get_mut();
+                if claim.holder == turn {
+                    return Ok(());
+                }
+                if self.waiting_on.insert((turn, key)) {
+                    claim.queued.push_back(turn);
+                }
+                Err(Busy {
+                    holder: claim.holder,
+                })
+            }
         }
-        if !claim.queued.contains(&turn) {
-            claim.queued.push_back(turn);
+    }
+
+    /// Claim KEY for TURN only when it is free or already TURN's: a
+    /// refusal queues nothing, for a write that goes on regardless or a
+    /// claim a turn need not wait for.
+    pub fn grant(&mut self, key: ClaimKey, turn: TurnId) -> bool {
+        match self.held.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(Claim {
+                    holder: turn,
+                    queued: VecDeque::new(),
+                });
+                self.held_by.insert((turn, key));
+                true
+            }
+            Entry::Occupied(slot) => slot.get().holder == turn,
         }
-        Err(Busy {
-            holder: claim.holder,
+    }
+
+    /// Only files being loaded, independent of the number of buffers
+    /// claimed or libraries loaded previously.
+    pub fn loading_files(&self) -> impl Iterator<Item = (usize, TurnId)> + '_ {
+        self.held.range(ClaimKey::File(0)..=ClaimKey::File(usize::MAX)).filter_map(|(key, claim)| {
+            if let ClaimKey::File(id) = key { Some((*id, claim.holder)) } else { None }
         })
     }
 
-    /// Claim BUFFER for TURN only when it is free or already TURN's: a
-    /// refusal queues nothing, for a write that goes on regardless or a
-    /// claim a turn need not wait for.
-    pub fn grant(&mut self, buffer: BufferId, turn: TurnId) -> bool {
-        let claim = self.held.entry(buffer).or_insert_with(|| Claim {
-            holder: turn,
-            queued: VecDeque::new(),
-        });
-        claim.holder == turn
+    /// Output keys sort last. No path lookup is needed on ordinary saves
+    /// until a writer actually parks on a pipe.
+    #[must_use]
+    pub fn has_outputs(&self) -> bool {
+        matches!(self.held.last_key_value(), Some((ClaimKey::Output { .. }, _)))
     }
 
-    /// Whether no buffer is claimed.
+    /// Whether no key is claimed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
     }
 
-    /// The turn writing BUFFER, if any.
+    /// The turn writing KEY, if any.
     #[must_use]
-    pub fn holder(&self, buffer: BufferId) -> Option<TurnId> {
-        self.held.get(&buffer).map(|claim| claim.holder)
+    pub fn holder(&self, key: ClaimKey) -> Option<TurnId> {
+        self.held.get(&key).map(|claim| claim.holder)
     }
 
-    /// Release what TURN holds, each buffer handed to its first queued turn.
-    /// Gives the (buffer, turn) pairs handed on, to resume in that order.
-    pub fn release(&mut self, turn: TurnId) -> Vec<(BufferId, TurnId)> {
+    /// Release what TURN holds, each key handed to its first queued turn.
+    /// Gives the (key, turn) pairs handed on, to resume in that order.
+    pub fn release(&mut self, turn: TurnId) -> Vec<(ClaimKey, TurnId)> {
+        self.withdraw(turn);
         let mut handed = Vec::new();
-        self.held.retain(|&buffer, claim| {
-            claim.queued.retain(|&queued| queued != turn);
-            if claim.holder != turn {
-                return true;
+        while let Some(entry @ (_, key)) = next_for_turn(&self.held_by, turn) {
+            self.held_by.remove(&entry);
+            if let Entry::Occupied(slot) = self.held.entry(key)
+                && let Some(next) = hand_on_entry(&mut self.waiting_on, &mut self.held_by, slot)
+            {
+                handed.push((key, next));
             }
-            let Some(next) = claim.hand_on() else {
-                return false;
-            };
-            handed.push((buffer, next));
-            true
-        });
+        }
         handed
     }
 
-    /// The buffer TURN is queued for and the turn holding it, if TURN waits.
-    fn waits_for(&self, turn: TurnId) -> Option<(BufferId, TurnId)> {
-        self.held
-            .iter()
-            .find(|(_, claim)| claim.queued.contains(&turn))
-            .map(|(&buffer, claim)| (buffer, claim.holder))
+    /// The smallest key TURN is queued for and the turn holding it, if TURN waits.
+    fn waits_for(&self, turn: TurnId) -> Option<(ClaimKey, TurnId)> {
+        let (_, key) = next_for_turn(&self.waiting_on, turn)?;
+        self.held.get(&key).map(|claim| (key, claim.holder))
     }
 
     /// The turns that wait on each other through TURN's wait, if it closes
     /// a cycle: TURN first, then each holder it waits for in turn, each
-    /// with the buffer it is queued for.
+    /// with the key it is queued for.
     #[must_use]
-    pub fn cycle(&self, turn: TurnId) -> Option<Vec<(TurnId, BufferId)>> {
+    pub fn cycle(&self, turn: TurnId) -> Option<Vec<(TurnId, ClaimKey)>> {
+        let (first_key, first_holder) = self.waits_for(turn)?;
+        if first_holder == turn {
+            return Some(vec![(turn, first_key)]);
+        }
+        let mut at = first_holder;
         let mut chain = Vec::new();
-        let mut at = turn;
-        // A turn waits for one buffer, so a chain longer than the claims
-        // repeats a turn: one not through TURN, which is not its cycle.
-        for _ in 0..=self.held.len() {
-            let (buffer, holder) = self.waits_for(at)?;
-            chain.push((at, buffer));
+        let mut seen = BTreeSet::new();
+        while let Some((key, holder)) = self.waits_for(at) {
+            if !seen.insert(at) {
+                return None;
+            }
+            if chain.is_empty() {
+                chain.push((turn, first_key));
+            }
+            chain.push((at, key));
             if holder == turn {
                 return Some(chain);
             }
@@ -107,22 +179,27 @@ impl Claims {
         None
     }
 
-    /// Take TURN out of the queue it waits in.
+    /// Take TURN out of the queues it waits in.
     pub fn withdraw(&mut self, turn: TurnId) {
-        for claim in self.held.values_mut() {
-            claim.queued.retain(|&queued| queued != turn);
+        while let Some(entry @ (_, key)) = next_for_turn(&self.waiting_on, turn) {
+            self.waiting_on.remove(&entry);
+            if let Some(claim) = self.held.get_mut(&key) {
+                claim.queued.retain(|&queued| queued != turn);
+            }
         }
     }
 
-    /// Release BUFFER alone when TURN holds it, before the turn ends: the
+    /// Release KEY alone when TURN holds it, before the turn ends: the
     /// turn it is handed to, if one was queued.
-    pub fn release_buffer(&mut self, buffer: BufferId, turn: TurnId) -> Option<TurnId> {
-        let claim = self.held.get_mut(&buffer).filter(|claim| claim.holder == turn)?;
-        let next = claim.hand_on();
-        if next.is_none() {
-            self.held.remove(&buffer);
+    pub fn release_key(&mut self, key: ClaimKey, turn: TurnId) -> Option<TurnId> {
+        let Entry::Occupied(slot) = self.held.entry(key) else {
+            return None;
+        };
+        if slot.get().holder != turn {
+            return None;
         }
-        next
+        self.held_by.remove(&(turn, key));
+        hand_on_entry(&mut self.waiting_on, &mut self.held_by, slot)
     }
 }
 
@@ -141,7 +218,7 @@ mod tests {
 
     #[test]
     fn a_wait_closing_a_cycle_names_its_turns_and_one_that_does_not_none() {
-        const C: BufferId = BufferId(3);
+        const C: ClaimKey = ClaimKey::Buffer(crate::BufferId(3));
         let mut claims = Claims::default();
         for (buffer, turn) in [(A, 1), (B, 2), (C, 3)] {
             assert_eq!(claims.claim(buffer, TurnId(turn)), Ok(()));
@@ -157,8 +234,8 @@ mod tests {
         assert_eq!(claims.release(TurnId(3)), [(C, TurnId(2))]);
     }
 
-    const A: BufferId = BufferId(1);
-    const B: BufferId = BufferId(2);
+    const A: ClaimKey = ClaimKey::Buffer(crate::BufferId(1));
+    const B: ClaimKey = ClaimKey::Buffer(crate::BufferId(2));
 
     #[test]
     fn a_buffer_goes_to_its_queued_turns_in_order() {
@@ -182,9 +259,9 @@ mod tests {
         assert_eq!(claims.claim(A, TurnId(1)), Ok(()));
         assert_eq!(claims.claim(B, TurnId(1)), Ok(()));
         assert!(claims.claim(A, TurnId(2)).is_err());
-        assert_eq!(claims.release_buffer(A, TurnId(2)), None, "only the holder releases");
-        assert_eq!(claims.release_buffer(A, TurnId(1)), Some(TurnId(2)));
-        assert_eq!(claims.release_buffer(B, TurnId(1)), None);
+        assert_eq!(claims.release_key(A, TurnId(2)), None, "only the holder releases");
+        assert_eq!(claims.release_key(A, TurnId(1)), Some(TurnId(2)));
+        assert_eq!(claims.release_key(B, TurnId(1)), None);
         assert_eq!((claims.holder(A), claims.holder(B)), (Some(TurnId(2)), None));
     }
 
@@ -207,5 +284,135 @@ mod tests {
         assert_eq!(claims.release(TurnId(2)), []);
         assert_eq!(claims.release(TurnId(1)), []);
         assert_eq!(claims.holder(A), None);
+    }
+
+    fn assert_invariants(claims: &Claims) {
+        let mut expected_held = BTreeSet::new();
+        let mut expected_wait = BTreeSet::new();
+        for (&key, claim) in &claims.held {
+            expected_held.insert((claim.holder, key));
+            let mut seen = BTreeSet::new();
+            for &queued in &claim.queued {
+                assert_ne!(queued, claim.holder);
+                assert!(seen.insert(queued));
+                expected_wait.insert((queued, key));
+            }
+        }
+        assert_eq!(claims.held_by, expected_held);
+        assert_eq!(claims.waiting_on, expected_wait);
+    }
+
+    #[test]
+    fn release_hands_off_multiple_keys_in_sorted_order() {
+        let min_buf = ClaimKey::Buffer(BufferId(0));
+        let max_out = ClaimKey::Output {
+            device: u64::MAX,
+            inode: u64::MAX,
+        };
+        let keys = [max_out, ClaimKey::File(7), ClaimKey::Feature(3), min_buf];
+        let max_turn = TurnId(u64::MAX);
+        let mut claims = Claims::default();
+        for key in keys {
+            assert_eq!(claims.claim(key, max_turn), Ok(()));
+        }
+        assert!(claims.claim(keys[0], TurnId(2)).is_err());
+        assert!(claims.claim(keys[1], TurnId(3)).is_err());
+        assert!(claims.claim(keys[2], TurnId(2)).is_err());
+        assert!(claims.claim(keys[3], TurnId(4)).is_err());
+        assert_invariants(&claims);
+
+        assert_eq!(
+            claims.release(max_turn),
+            vec![
+                (min_buf, TurnId(4)),
+                (ClaimKey::Feature(3), TurnId(2)),
+                (ClaimKey::File(7), TurnId(3)),
+                (max_out, TurnId(2)),
+            ]
+        );
+        for turn in [2, 3, 4] {
+            assert_eq!(claims.release(TurnId(turn)), []);
+        }
+        assert_invariants(&claims);
+        assert!(claims.is_empty());
+    }
+
+    #[test]
+    fn duplicate_claims_and_withdraw_preserve_fifo_and_holds() {
+        let mut claims = Claims::default();
+        assert_eq!(claims.claim(A, TurnId(1)), Ok(()));
+        assert_eq!(claims.claim(B, TurnId(2)), Ok(()));
+        assert!(claims.claim(A, TurnId(2)).is_err());
+        assert!(claims.claim(A, TurnId(3)).is_err());
+        assert!(claims.claim(A, TurnId(2)).is_err());
+        assert!(!claims.grant(A, TurnId(4)));
+        claims.withdraw(TurnId(2));
+        assert_eq!(claims.holder(B), Some(TurnId(2)));
+        assert!(claims.claim(A, TurnId(2)).is_err());
+        assert_invariants(&claims);
+
+        assert_eq!(claims.release(TurnId(1)), [(A, TurnId(3))]);
+        assert_eq!(claims.release(TurnId(3)), [(A, TurnId(2))]);
+        assert_eq!(claims.release(TurnId(2)), []);
+        assert_invariants(&claims);
+        assert!(claims.is_empty());
+    }
+
+    #[test]
+    fn multikey_wait_preserves_smallest_key_cycle_rho_and_withdraw() {
+        const C: ClaimKey = ClaimKey::Buffer(crate::BufferId(3));
+        const D: ClaimKey = ClaimKey::Buffer(crate::BufferId(4));
+        let mut claims = Claims::default();
+        for (key, turn) in [(A, 1), (B, 2), (C, 3), (D, 4)] {
+            assert_eq!(claims.claim(key, TurnId(turn)), Ok(()));
+        }
+        assert!(claims.claim(C, TurnId(1)).is_err());
+        assert!(claims.claim(B, TurnId(1)).is_err());
+        assert!(claims.claim(A, TurnId(3)).is_err());
+        assert_eq!(claims.cycle(TurnId(1)), None);
+        assert_eq!(claims.release_key(B, TurnId(2)), Some(TurnId(1)));
+        assert_eq!(claims.cycle(TurnId(1)), Some(vec![(TurnId(1), C), (TurnId(3), A)]));
+        assert!(claims.claim(A, TurnId(4)).is_err());
+        assert_eq!(claims.cycle(TurnId(4)), None);
+        assert!(claims.claim(D, TurnId(3)).is_err());
+        claims.withdraw(TurnId(3));
+        assert_eq!(claims.cycle(TurnId(1)), None);
+        for turn in [4, 1, 3] {
+            assert_eq!(claims.release(TurnId(turn)), []);
+        }
+        assert_invariants(&claims);
+        assert!(claims.is_empty());
+    }
+
+    #[test]
+    fn large_unrelated_keys_stay_indexed_for_release_withdraw_and_cycle() {
+        const K: u64 = 4_096;
+        let mut claims = Claims::default();
+        for i in 0..K {
+            assert!(claims.grant(ClaimKey::Buffer(BufferId(i)), TurnId(i + 1)));
+        }
+        let (ka, kb) = (ClaimKey::Buffer(BufferId(K)), ClaimKey::Buffer(BufferId(K + 1)));
+        let (ta, tb, tail) = (TurnId(K + 1), TurnId(K + 2), TurnId(K + 3));
+        assert!(claims.grant(ka, ta) && claims.grant(kb, tb));
+        assert!(claims.claim(kb, ta).is_err() && claims.claim(ka, tb).is_err());
+        assert!(claims.claim(ka, tail).is_err());
+        for _ in 0..200 {
+            assert_eq!(claims.cycle(tail), None);
+            assert_eq!(claims.cycle(ta), Some(vec![(ta, kb), (tb, ka)]));
+            let peer = TurnId(K + 10);
+            assert!(claims.claim(ClaimKey::Buffer(BufferId(0)), peer).is_err());
+            assert!(claims.claim(ClaimKey::Buffer(BufferId(0)), peer).is_err());
+            claims.withdraw(peer);
+            assert!(claims.grant(ClaimKey::Buffer(BufferId(K + 2)), peer));
+            assert_eq!(claims.release(peer), []);
+        }
+        for i in 0..K {
+            assert_eq!(claims.release(TurnId(i + 1)), []);
+        }
+        for turn in [tail, ta, tb] {
+            let _ = claims.release(turn);
+        }
+        assert_invariants(&claims);
+        assert!(claims.is_empty());
     }
 }

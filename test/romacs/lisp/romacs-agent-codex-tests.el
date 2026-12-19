@@ -9,7 +9,8 @@
 ;; registrations are left as they were.
 (let ((romacs-mcp-call-function romacs-mcp-call-function)
       (romacs-mcp-tools (copy-alist romacs-mcp-tools)))
-  (require 'romacs-agent))
+  (require 'romacs-agent)
+  (require 'romacs-agent-log))
 
 (defvar romacs-agent-codex-tests--written nil
   "What the session wrote, newest first: (OBJECT . JOURNAL).")
@@ -32,8 +33,38 @@
         (should (equal (plist-get row :state) "running"))
         (should (equal (plist-get row :activity) "sleep 30"))
         (should (equal (plist-get row :title) "Audit changes")))
+      (item "{\"method\":\"item/started\",\"params\":{\"threadId\":\"child\",\"item\":{\"type\":\"commandExecution\",\"id\":\"read\",\"command\":\"cat tools/check\",\"commandActions\":[{\"type\":\"read\",\"path\":\"tools/check\"}]}}}")
+      (let ((worker (romacs-agent-ui-worker session "child")))
+        (should (equal (plist-get worker :activity) "Read tools/check"))
+        (should (equal (plist-get worker :activity-row)
+                       (romacs-agent-log--call-row "Read" (romacs-mcp--object "file_path" "tools/check")))))
       (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"finished\",\"kind\":\"completed\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/audit\"}}}")
       (should (equal (plist-get (gethash "child" (romacs-agent-subagents session)) :state) "completed")))))
+
+(ert-deftest romacs-agent-codex-interacted-revives-completed-worker-and-child-status-ends-it ()
+  (let ((session (romacs-agent--make :harness 'codex :harness-session "parent"))
+        (romacs-agent-ui--children-timer 'coalesced))
+    (cl-flet ((item (json)
+                (let* ((notification (json-parse-string json))
+                       (events (romacs-agent--decode-driver-record session 'out notification)))
+                  (dolist (event events) (romacs-agent-ui-track-workers session event))
+                  events)))
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"s1\",\"kind\":\"started\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/workspace_review\"}}}")
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"c1\",\"kind\":\"completed\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/workspace_review\"}}}")
+      (should (equal (plist-get (romacs-agent-ui-worker session "child") :state) "completed"))
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"i1\",\"kind\":\"interacted\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/workspace_review\"}}}")
+      (let ((worker (romacs-agent-ui-worker session "child")))
+        (should (equal (plist-get worker :state) "running"))
+        (should (equal (plist-get worker :title) "workspace_review"))
+        (should (equal (plist-get worker :activity) "Message sent")))
+      (item "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"child\",\"status\":{\"type\":\"idle\"}}}")
+      (should (equal (plist-get (romacs-agent-ui-worker session "child") :state) "completed"))
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"s2\",\"kind\":\"started\",\"agentThreadId\":\"err\",\"agentPath\":\"/root/err_review\"}}}")
+      (item "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"err\",\"status\":{\"type\":\"systemError\"}}}")
+      (should (equal (plist-get (romacs-agent-ui-worker session "err") :state) "failed"))
+      (item "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"subAgentActivity\",\"id\":\"s3\",\"kind\":\"started\",\"agentThreadId\":\"closed\",\"agentPath\":\"/root/closed_review\"}}}")
+      (item "{\"method\":\"thread/status/changed\",\"params\":{\"threadId\":\"closed\",\"status\":{\"type\":\"notLoaded\"}}}")
+      (should (equal (plist-get (romacs-agent-ui-worker session "closed") :state) "cancelled")))))
 
 (defun romacs-agent-codex-tests--json (object)
   "OBJECT as the journal gives it back: parsed from its JSON."
@@ -88,7 +119,7 @@ journals what its harness writes."
   (romacs-agent-codex-tests--with (:options '(:model "m"))
     (let ((start (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
       (should (equal (gethash "method" start) "thread/start"))
-      (should (equal (gethash "developerInstructions" (gethash "params" start)) (romacs-agent--instructions session)))
+      (should (equal (gethash "developerInstructions" (gethash "params" start)) (romacs-agent--codex-instructions session)))
       (should (equal (gethash "cwd" (gethash "params" start)) dir))
       (should (equal (gethash "model" (gethash "params" start)) "m"))
       (echo)
@@ -125,7 +156,7 @@ journals what its harness writes."
     (let ((resume (romacs-agent-codex-tests--handshake session #'last-written #'echo #'out)))
       (should (equal (gethash "method" resume) "thread/resume"))
       (should (equal (gethash "threadId" (gethash "params" resume)) "01bb-exec"))
-      (should (equal (gethash "developerInstructions" (gethash "params" resume)) (romacs-agent--instructions session)))
+      (should (equal (gethash "developerInstructions" (gethash "params" resume)) (romacs-agent--codex-instructions session)))
       (should-not (gethash "model" (gethash "params" resume)))
       (echo)
       (out "id" (gethash "id" resume) "error" (romacs-mcp--object "code" -32600 "message" "no rollout"))
@@ -306,6 +337,42 @@ journals what its harness writes."
         ;; Paid once.
         (out "method" "thread/status/changed" "params" (romacs-mcp--object))
         (should (eq (last-written) retry))))))
+
+(ert-deftest romacs-agent-codex-another-thread-s-turn-is-not-the-reply ()
+  ;; romacs#163, as a journal of 2026-11-14 has it: once the delegated
+  ;; turn ended with its verdict, Codex ran its memory consolidation on a
+  ;; thread of its own, over the same connection.  That turn's reply and
+  ;; end belong to no turn of the session's.
+  (let ((events nil))
+    (romacs-agent-codex-tests--with ()
+      (romacs-agent-codex-tests--ready session)
+      (let ((romacs-agent-event-functions (list (lambda (_ event) (push event events)))))
+        (romacs-agent-send session "review it")
+        (echo)
+        (notify "turn/started" "threadId" "th" "turn" (romacs-mcp--object "id" "t1"))
+        (notify "item/completed" "threadId" "th" "turnId" "t1"
+                "item" (romacs-mcp--object "type" "agentMessage" "id" "m1" "phase" "final_answer"
+                                           "text" "Verdict: PASS"))
+        (notify "turn/completed" "threadId" "th" "turn" (romacs-mcp--object "id" "t1" "status" "completed"))
+        (let ((turns (romacs-agent-turns session)))
+          (notify "thread/status/changed" "threadId" "mem" "status" (romacs-mcp--object "type" "active"))
+          (notify "turn/started" "threadId" "mem" "turn" (romacs-mcp--object "id" "t9"))
+          (notify "item/started" "threadId" "mem" "turnId" "t9"
+                  "item" (romacs-mcp--object "type" "agentMessage" "id" "m9" "text" ""))
+          (notify "item/agentMessage/delta" "threadId" "mem" "turnId" "t9" "itemId" "m9" "delta" "Memory")
+          (notify "item/completed" "threadId" "mem" "turnId" "t9"
+                  "item" (romacs-mcp--object "type" "agentMessage" "id" "m9" "phase" "final_answer"
+                                             "text" "Memory groups consolidated"))
+          (notify "turn/completed" "threadId" "mem" "turn" (romacs-mcp--object "id" "t9" "status" "completed"))
+          (should (= (romacs-agent-turns session) turns))))
+      (let ((ends (seq-filter (lambda (event) (eq (plist-get event :type) 'done)) events)))
+        (should (= (length ends) 1))
+        (should (equal (plist-get (car ends) :text) "Verdict: PASS")))
+      (should-not (seq-some (lambda (event) (member (plist-get event :text) '("Memory" "Memory groups consolidated")))
+                            events))
+      (should (equal (romacs-agent-reply session) "Verdict: PASS"))
+      (should (eq (romacs-agent-state session) 'idle))
+      (should-not (plist-get (romacs-agent-driver-state session) :turn)))))
 
 (defun romacs-agent-codex-tests--asked (events)
   "The request id of the last approval among EVENTS."
@@ -520,6 +587,86 @@ journals what its harness writes."
     (should (gethash "m" (romacs-agent-streamed session)))
     (should (equal (romacs-agent-reply session) "new"))))
 
+(ert-deftest romacs-agent-codex-public-summary-stream ()
+  (let ((session (romacs-agent--make :id "c" :harness 'codex :reply "Earlier")))
+    (cl-flet* ((events (method &rest params)
+                 (romacs-agent-codex-tests--events
+                  session (romacs-mcp--object "method" method "params" (apply #'romacs-mcp--object params))))
+               (delta (index text)
+                 (events "item/reasoning/summaryTextDelta" "itemId" "r" "summaryIndex" index "delta" text))
+               (complete (id parts)
+                 (events "item/completed" "item" (romacs-mcp--object "type" "reasoning" "id" id
+                                                                     "summary" parts "content" ["private"]))))
+      (should-not (delta 0 ""))
+      (should-not (events "item/reasoning/summaryPartAdded" "itemId" "r" "summaryIndex" 1))
+      (should (equal (complete "r" ["a" "" "b"])
+                     '((:type thinking :text "a\n\nb") (:type message-end :message "r"))))
+      (should (equal (delta 0 "hm") '((:type thinking :text "hm"))))
+      (should (equal (complete "r" ["hm"]) '((:type message-end :message "r"))))
+      (should (equal (delta 0 "Check") '((:type thinking :text "Check"))))
+      (should (equal (delta 0 " β") '((:type thinking :text " β"))))
+      (should-not (events "item/reasoning/summaryPartAdded" "itemId" "r" "summaryIndex" 1))
+      (should (equal (delta 1 "Read") '((:type thinking :text "\n\nRead"))))
+      (should (equal (complete "r" ["Check β" "Read code" "Test"])
+                     '((:type thinking :text " code\n\nTest") (:type message-end :message "r"))))
+      (should-not (romacs-agent-message session))
+      (should (equal (complete "next" ["Done"])
+                     '((:type thinking :text "Done") (:type message-end :message "next"))))
+      (should (equal (romacs-agent-reply session) "Earlier")))))
+
+(ert-deftest romacs-agent-codex-thinking-activity-without-public-text ()
+  (let ((session (romacs-agent--make :id "c" :harness 'codex :driver-state (list :turn "t")))
+        (item (romacs-mcp--object "type" "reasoning" "id" "r" "content" ["hidden"] "text" "raw")))
+    (cl-flet ((events (method &rest params)
+                (romacs-agent-codex-tests--events
+                 session (romacs-mcp--object "method" method "params" (apply #'romacs-mcp--object params)))))
+      (should (equal (events "item/started" "item" item) '((:type handshake :state (:thinking "r")))))
+      (should (equal (plist-get (romacs-agent-driver-state session) :thinking) "r"))
+      (should-not (events "item/reasoning/textDelta" "itemId" "r" "delta" "private"))
+      (should (equal (events "item/completed" "item" item) '((:type handshake :state (:thinking nil)))))
+      (should-not (plist-get (romacs-agent-driver-state session) :thinking))
+      (events "item/started" "item" item)
+      (events "item/reasoning/summaryTextDelta" "itemId" "r" "summaryIndex" 0 "delta" "Read")
+      (events "turn/completed" "turn" (romacs-mcp--object "id" "t" "status" "interrupted"))
+      (should-not (romacs-agent-message session))
+      (should-not (plist-get (romacs-agent-driver-state session) :thinking))
+      (events "item/started" "item" item)
+      (events "item/reasoning/summaryTextDelta" "itemId" "r" "delta" "Partial")
+      (should-not (events "turn/completed" "turn" (romacs-mcp--object "id" "t" "status" "interrupted")))
+      (should (equal (plist-get (romacs-agent-driver-state session) :thinking) "r"))
+      (events "turn/completed" "turn" (romacs-mcp--object "id" "late" "status" "interrupted"))
+      (should-not (romacs-agent-message session))
+      (should-not (plist-get (romacs-agent-driver-state session) :thinking)))))
+
+(ert-deftest romacs-agent-codex-consecutive-summary-previews ()
+  (let ((session (romacs-agent--make :id "c" :harness 'codex :state 'running))
+        (romacs-agent-log-thinking-display 'summary)
+        (romacs-agent-log-thinking-lines 1))
+    (with-temp-buffer
+      (romacs-agent-log-mode)
+      (setq romacs-agent-log--session session
+            romacs-agent-log--end (copy-marker (point-min) t)
+            romacs-agent-log--input (point-min-marker))
+      (dolist (item '(("r1" ["Checking" "Details"]) ("r2" ["Testing"])))
+        (let ((message (romacs-mcp--object "id" (car item) "type" "reasoning" "summary" (cadr item))))
+          (dolist (event (romacs-agent-codex-tests--events
+                          session (romacs-mcp--object "method" "item/completed"
+                                                     "params" (romacs-mcp--object "item" message))))
+            (romacs-agent-log-draw session event))))
+      (let ((log (buffer-substring-no-properties (point-min) romacs-agent-log--end)))
+        (should-not (invisible-p (1+ (string-search "Checking" log))))
+        (should (invisible-p (1+ (string-search "Details" log))))
+        (should-not (invisible-p (1+ (string-search "Testing" log))))))))
+
+(ert-deftest romacs-agent-codex-public-summary-is-an-increment ()
+  (let* ((session (romacs-agent--make :id "c" :harness 'codex))
+         (delta (romacs-mcp--object "method" "item/reasoning/summaryTextDelta"
+                                    "params" (romacs-mcp--object "itemId" "r" "summaryIndex" 0 "delta" "Checking")))
+         (events (romacs-agent--decode-driver-record session 'out delta)))
+    (should-not (romacs-agent-message session))
+    (should (equal (cadr events) '(:type thinking :text "Checking")))
+    (should (romacs-agent--increments-only-p (romacs-mcp--object "out" delta) nil events))))
+
 (ert-deftest romacs-agent-codex-notifications ()
   (let ((session (romacs-agent--make :id "c" :harness 'codex :driver-state (list :turn "t1"))))
     (cl-flet ((events (method &rest params)
@@ -532,13 +679,6 @@ journals what its harness writes."
       (let ((end (events "item/completed" "item" (romacs-mcp--object "type" "agentMessage" "id" "m1" "text" "ok"))))
         (should (equal end '((:type delta :text "\n" :message "m1") (:type message-end :message "m1"))))
         (should (equal (romacs-agent-reply session) "ok")))
-      (should (equal (events "item/reasoning/summaryTextDelta" "itemId" "r1" "delta" "hm" "summaryIndex" 0)
-                     '((:type thinking :text "hm"))))
-      (should-not (events "item/completed" "item" (romacs-mcp--object "type" "reasoning" "id" "r1"
-                                                                      "summary" ["hm"] "content" [])))
-      (should (equal (events "item/completed" "item" (romacs-mcp--object "type" "reasoning" "id" "r2"
-                                                                         "summary" ["a" "b"] "content" []))
-                     '((:type thinking :text "a\n\nb"))))
       (let ((command (romacs-mcp--object "type" "commandExecution" "id" "x" "command" "ls" "status" "inProgress"
                                          "aggregatedOutput" :null "exitCode" :null)))
         (let ((started (events "item/started" "item" command)))
@@ -568,7 +708,7 @@ journals what its harness writes."
       (setf (romacs-agent-driver-state session) (list :turn "t1" :window 258000))
       (let ((end (events "turn/completed" "turn" (romacs-mcp--object "id" "t1" "status" "failed" "durationMs" 1500
                                                                      "error" (romacs-mcp--object "message" "boom")))))
-        (should (equal (car end) '(:type handshake :state (:turn nil :ended ("t1")))))
+        (should (equal (car end) '(:type handshake :state (:turn nil :ended ("t1") :thinking nil))))
         (should (equal (plist-get (cadr end) :reason) "boom"))
         (should (plist-get (cadr end) :error))
         (should (= (plist-get (cadr end) :duration) 1.5))
@@ -681,6 +821,22 @@ journals what its harness writes."
                                                "result" (romacs-mcp--object "thread" (romacs-mcp--object "id" "t1" "name" "Resumed Name")
                                                                             "model" "gpt-5")))))
       (should (member '(:type title :title "Resumed Name") events)))))
+
+(ert-deftest romacs-agent-codex-thread-speed-follows-reported-settings ()
+  (let ((session (romacs-agent--make :id "c" :harness 'codex)))
+    (romacs-agent-codex-tests--events
+     session (romacs-mcp--object "id" "thread/resume:1" "result"
+                                 (romacs-mcp--object "thread" (romacs-mcp--object "id" "parent")
+                                                     "serviceTier" "priority")))
+    (should (equal (plist-get (romacs-agent-driver-state session) :speed) "fast"))
+    (pcase-dolist (`(,thread ,tier ,expected)
+                   '(("child" "default" "fast") ("parent" "ultrafast" "ultrafast")
+                     ("parent" "default" "standard") ("parent" :null nil)))
+      (romacs-agent-codex-tests--events
+       session (romacs-mcp--object "method" "thread/settings/updated" "params"
+                                   (romacs-mcp--object "threadId" thread "threadSettings"
+                                                       (romacs-mcp--object "serviceTier" tier))))
+      (should (equal (plist-get (romacs-agent-driver-state session) :speed) expected)))))
 
 (provide 'romacs-agent-codex-tests)
 ;;; romacs-agent-codex-tests.el ends here

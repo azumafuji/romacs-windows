@@ -33,11 +33,11 @@ fn waiter() -> &'static Waiter {
 }
 
 fn run(waiter: &'static Waiter) {
-    let mut armed = waiter.armed.lock().unwrap_or_else(|e| e.into_inner());
+    let mut armed = waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
         armed = match armed.as_ref().map(|a| a.at.saturating_duration_since(Instant::now())) {
-            None => waiter.changed.wait(armed).unwrap_or_else(|e| e.into_inner()),
-            Some(left) if left > Duration::ZERO => waiter.changed.wait_timeout(armed, left).unwrap_or_else(|e| e.into_inner()).0,
+            None => waiter.changed.wait(armed).unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some(left) if left > Duration::ZERO => waiter.changed.wait_timeout(armed, left).unwrap_or_else(std::sync::PoisonError::into_inner).0,
             Some(_) => {
                 let Armed { generation, signal, .. } = armed.take().expect("armed");
                 EXPIRED.store(generation, Ordering::Release);
@@ -54,7 +54,7 @@ fn run(waiter: &'static Waiter) {
 pub fn arm(signal: Arc<QuitSignal>, generation: u64, budget: Duration) {
     CURRENT.store(generation, Ordering::Release);
     let waiter = waiter();
-    *waiter.armed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Armed { generation, at: Instant::now() + budget, signal });
+    *waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Armed { generation, at: Instant::now() + budget, signal });
     waiter.changed.notify_one();
 }
 
@@ -64,10 +64,60 @@ pub fn arm(signal: Arc<QuitSignal>, generation: u64, budget: Duration) {
 pub fn disarm(signal: &QuitSignal) {
     CURRENT.store(0, Ordering::Release);
     if let Some(waiter) = WAITER.get() {
-        *waiter.armed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         waiter.changed.notify_one();
     }
     signal.set_deadline(false);
+}
+
+/// A call's deadline its parked turn took away (`suspend`), until it
+/// resumes (`resume`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Suspended {
+    generation: u64,
+    at: Instant,
+}
+
+impl Suspended {
+    /// When it passes.
+    // HOST(pure): reads the suspended deadline, no host access
+    pub(crate) fn at(&self) -> Instant {
+        self.at
+    }
+}
+
+/// The current call's deadline, if one is armed, taken away with its
+/// turn as it parks: no call is current meanwhile, so what the host runs
+/// beside the parked turn neither takes it nor quits for it.
+// HOST(logged-inverse): the agent call's deadline: taken away as its turn parks, put back
+// by `resume' as it resumes (L1 §2.3)
+pub(crate) fn suspend(signal: &QuitSignal) -> Option<Suspended> {
+    let generation = CURRENT.load(Ordering::Acquire);
+    if generation == 0 { return None; }
+    let armed = WAITER.get().and_then(|waiter| {
+        let armed = waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        waiter.changed.notify_one();
+        armed
+    });
+    // Taking the alarm under the current generation distinguishes a
+    // pending expiry from one already delivered as Lisp's quit-flag.
+    let pending = signal.take_deadline();
+    CURRENT.store(0, Ordering::Release);
+    let at = if pending { Instant::now() } else { armed?.at };
+    Some(Suspended { generation, at })
+}
+
+/// SUSPENDED's call current again as its turn resumes: armed for what is
+/// left of it, or passed now if it passed meanwhile.
+// HOST(logged-inverse): the agent call's deadline: put back as its turn resumes, taken away
+// again by `suspend' or `disarm' (L1 §2.3)
+pub(crate) fn resume(signal: Arc<QuitSignal>, suspended: Suspended) {
+    let Suspended { generation, at } = suspended;
+    let left = at.saturating_duration_since(Instant::now());
+    if !left.is_zero() { return arm(signal, generation, left); }
+    CURRENT.store(generation, Ordering::Release);
+    EXPIRED.store(generation, Ordering::Release);
+    signal.set_deadline(true);
 }
 
 // HOST(pure): looks at the deadline flags

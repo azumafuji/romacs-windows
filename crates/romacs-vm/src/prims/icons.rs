@@ -1,8 +1,7 @@
 //! Romacs Icons' glyph names (crates/romacs-icon-font): Nerd Fonts' name
-//! for each of the font's glyphs, which lisp/ui/romacs-icons.el and the
-//! nerd-icons layer (lisp/ui/nerd-icons.el) ask for one at a time.  The
+//! for each of the font's glyphs, which lisp/ui/icons/romacs-icons.el and the
+//! nerd-icons layer (lisp/ui/icons/nerd-icons.el) ask for one at a time.  The
 //! table, about 10,700 names, stays in Rust.
-use super::orderless::list;
 use super::{Fault, Leaf, Value};
 
 /// NAME's text, a name being ASCII.
@@ -27,5 +26,5 @@ fn romacs_icons_glyph_names(cx; optional prefix: Value) {
     let prefix = if prefix == Value::NIL { String::new() } else { name_text(cx, prefix)? };
     let prefix = prefix.strip_prefix("nf-").unwrap_or(&prefix).to_owned();
     let names: Vec<Value> = romacs_icon_font::names(&prefix).map(|name| cx.make_string(format!("nf-{name}").into_bytes(), false)).collect();
-    Ok(list(cx, &names))
+    Ok(cx.list(&names))
 }}

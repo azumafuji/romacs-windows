@@ -1,16 +1,17 @@
-//! The help primitives (lisp/romacs-help.el, keymap.c and syntax.c in
+//! The help primitives (lisp/help/romacs-help.el, keymap.c and syntax.c in
 //! GNU) against pinned GNU 32.0.50 on the loadup chain, each case's value
-//! with the text it inserted and that text's `font-lock-face' runs:
-//! `text-char-description', `internal-describe-syntax-value',
-//! `describe-vector' over vectors, char-tables and syntax tables,
-//! `help--describe-vector' with prefixes, suppression, shadowing and
-//! ranges split by shadowing, `current-minor-mode-maps' and
-//! `describe-buffer-bindings' under a prefix and with an overriding map.
+//! with the text it inserted and that text's `font-lock-face` runs:
+//! `text-char-description`, `internal-describe-syntax-value`,
+//! `describe-vector` over vectors, char-tables and syntax tables,
+//! `help--describe-vector` with prefixes, suppression, shadowing and
+//! ranges split by shadowing, `current-minor-mode-maps` and
+//! `describe-buffer-bindings` under a prefix and with an overriding map.
 //! A character above #x10FFFF, which a Romacs buffer cannot hold, is
 //! U+FFFD in GNU's text too (ledger/divergences VM2-HELP-EXTENDED).
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// Definitions both sides evaluate first: HP-OUT runs BODY in a temporary
 /// buffer and gives its value, text and face runs.
@@ -81,8 +82,7 @@ fn help_primitives_match_pinned_gnu() {
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
         vm.eval_source(SETUP).unwrap();
-        CASES.iter().map(|form| vm.eval_source(&format!("(prin1-to-string {form})")).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect::<Vec<_>>()
+        CASES.iter().map(|form| eval_printed(&mut vm, &format!("(prin1-to-string {form})"))).collect::<Vec<_>>()
     }).unwrap().join().unwrap();
     for ((form, gnu), mine) in CASES.iter().zip(&expected).zip(&actual) {
         assert_eq!(mine.as_deref(), Ok(gnu.as_str()), "{form}");

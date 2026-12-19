@@ -37,6 +37,30 @@
                    (nth 2 (gnosis-test-safety-snapshot
                            (expand-file-name "gnosis.db" gnosis-dir))))))))
 
+(ert-deftest gnosis-startup-routine-open-skips-whole-file-scans ()
+  "Only migrations and `gnosis-db-verify' run `quick_check' and the foreign-key scan."
+  (gnosis-test-safety
+    (gnosis-test-startup--v9)
+    (let ((select (symbol-function 'sqlite-select))
+          scans)
+      (cl-letf (((symbol-function 'sqlite-select)
+                 (lambda (db sql &rest args)
+                   (when (string-match "PRAGMA \\(quick_check\\|foreign_key_check\\)" sql)
+                     (push (match-string 1 sql) scans))
+                   (apply select db sql args))))
+        ;; Migrating from 9 scans before and after the upgrade.
+        (gnosis--ensure-db)
+        (should (= gnosis-db-version (gnosis--db-version)))
+        (should (equal '("foreign_key_check" "quick_check" "foreign_key_check" "quick_check")
+                       scans))
+        (sqlite-close gnosis-db)
+        (setq gnosis-db nil scans nil)
+        ;; A routine open of the current schema reads its catalogue only.
+        (gnosis--ensure-db)
+        (should-not scans)
+        (should (gnosis-db-verify gnosis-db))
+        (should (equal '("foreign_key_check" "quick_check") scans))))))
+
 (ert-deftest gnosis-startup-migration-without-git ()
   "Publish a valid upgrade on its first attempt even with retained Git metadata."
   (gnosis-test-safety

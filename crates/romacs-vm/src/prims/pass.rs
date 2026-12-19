@@ -1,9 +1,8 @@
 //! The password store's primitives (`crate::pass`), for
-//! lisp/romacs-pass.el.  TEXT is an entry's decrypted text: each
+//! lisp/passwords/romacs-pass.el.  TEXT is an entry's decrypted text: each
 //! primitive reads it once and returns only what it was asked for, and
 //! its own copies of it are wiped when it returns.
 use super::{Fault, Value};
-use super::orderless::list;
 use zeroize::Zeroizing;
 
 // The names of the entries under DIRECTORY, sorted: each `NAME.gpg'
@@ -14,7 +13,7 @@ fn romacs_pass_entries(cx, directory: Value) {
     let names = crate::pass::store::entries(std::path::Path::new(&root))
         .map_err(|e| Fault::Error(format!("Password store is not readable: {root}: {e}")))?;
     let names: Vec<Value> = names.iter().map(|name| cx.string(name)).collect();
-    Ok(list(cx, &names))
+    Ok(cx.list(&names))
 }}
 
 // TEXT as `auth-source-pass-parse-entry' gives it: ((secret . SECRET)
@@ -29,7 +28,7 @@ fn romacs_pass_parse(cx, text: Value) {
     }).collect();
     let symbol = cx.intern("secret");
     let first = cx.cons(symbol, secret);
-    let rest = list(cx, &fields);
+    let rest = cx.list(&fields);
     Ok(cx.cons(first, rest))
 }}
 
@@ -52,7 +51,7 @@ fn romacs_pass_otp(cx, text: Value, unix_seconds: Value) {
 // characters of ALPHABET with the kernel's entropy.
 defsubr! { name = "romacs-pass--generate", gnu = "romacs:pass", effect = Global,
 fn romacs_pass_generate(cx, length: Value, alphabet: Value) {
-    let count = length.integer_value().and_then(|n| usize::try_from(n).ok()).filter(|&n| n <= 4096)
+    let count = length.index_value().filter(|&n| n <= 4096)
         .ok_or_else(|| Fault::Wrong("natnump", length))?;
     let characters: Vec<char> = cx.string_text(alphabet)?.chars().collect();
     let password = crate::pass::generate::password(count, &characters)

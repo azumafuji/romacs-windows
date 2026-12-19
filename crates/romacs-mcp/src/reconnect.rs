@@ -5,23 +5,28 @@
 //! reaches:
 //!
 //! - it says which session it serves, and its own incarnation, first
-//!   (`romacs/hello`), and keeps the harness's `initialize' and
-//!   `notifications/initialized';
+//!   (`romacs/hello`), and keeps the harness's `initialize` and
+//!   `notifications/initialized`;
 //! - when the server goes away, each call it had sent and not seen answered
-//!   is answered `outcome unknown' (it may have run: the harness asks
-//!   `romacs_call_outcome'); a call made while no server listens, or queued
-//!   to one that went away before taking it, is held and sent once a server
-//!   does listen, and answered `not executed' (safe to repeat) if none has
-//!   within `HOLD` (a harness started a moment ahead of its server, a
-//!   resumed session's route relinked), or, while a restart of the server
-//!   is under way (FILE, its pending record, exists), within the reply
-//!   timeout: a restart however slow, never an hour's wait for a server
-//!   that crashed or never started;
+//!   is answered `outcome unknown` (it may have run: the harness asks
+//!   `romacs_call_outcome`), but a tool call is first asked of the next
+//!   server, within `HOLD` or the reply timeout as a held call waits
+//!   (`outcome`): one that never ran is sent again, one that did is
+//!   answered its recorded outcome; a call made while no server listens,
+//!   or queued to one that went away before taking it, is held and sent
+//!   once a server does listen, and answered `not executed` (safe to
+//!   repeat) if none has within `HOLD` (a harness started a moment ahead
+//!   of its server, a resumed session's route relinked), or, while a
+//!   restart of the server is under way (FILE, its pending record,
+//!   exists), within the reply timeout: a restart however slow, never an
+//!   hour's wait for a server that crashed or never started;
+//! - a replayed call joins the held calls: calls in flight together are in
+//!   no order the harness can rely on;
 //! - held calls go in the order they came; one the harness cancels before a
 //!   server takes it is dropped, never sent and never answered;
 //! - a call unanswered past the reply timeout (the editor busy) is
-//!   withdrawn with `romacs/cancel': answered `not executed' when the
-//!   server says it was still queued, else `outcome unknown'; a reply that
+//!   withdrawn with `romacs/cancel`: answered `not executed` when the
+//!   server says it was still queued, else `outcome unknown`; a reply that
 //!   comes after is dropped, as the call's outcome is the server's record;
 //! - it reconnects, says hello and replays the handshake, and copies lines
 //!   again; a reply is forwarded only to a call still waiting for it;
@@ -32,9 +37,9 @@
 //!   an orphaned harness costs the editor nothing while it waits;
 //! - a writer thread owns the server's socket behind a bounded queue, so a
 //!   busy server that stops reading never stops the relay reading the
-//!   harness: past the queue a call is refused `not executed';
-//! - it answers `romacs_debug_inspect' itself, from the session's inspect
-//!   endpoint, and answers `initialize' and `tools/list' itself when the
+//!   harness: past the queue a call is refused `not executed`;
+//! - it answers `romacs_debug_inspect` itself, from the session's inspect
+//!   endpoint, and answers `initialize` and `tools/list` itself when the
 //!   server is silent, so a harness that starts against a frozen session
 //!   can still ask where it is stuck, and says the list changed once the
 //!   server answers. The tool's answer is diagnostics: a timed-out call
@@ -61,11 +66,13 @@
 mod calls;
 mod handshake;
 mod id;
+mod outcome;
 mod raw;
 
 use calls::{Call, Calls, Place};
 use handshake::{Handshake, Tag};
 use id::Id;
+use outcome::{Looked, STOPPED, unknown};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -140,9 +147,9 @@ struct State {
     handshake: Handshake,
     /// The harness holds the relay's own tool list, not the server's.
     provisional: bool,
-    /// The relay's `tools/list' probe, which ends that.
+    /// The relay's `tools/list` probe, which ends that.
     probe: Option<Id>,
-    /// The harness's own `tools/list' params, which the probe carries: a
+    /// The harness's own `tools/list` params, which the probe carries: a
     /// stateless client's protocol metadata travels in each request, and
     /// the server refuses a list asked without it. As written.
     list_params: Option<String>,
@@ -237,7 +244,7 @@ fn tool_answer(id: &Id, text: &str, failed: bool) -> String {
     response(id, "result", &json!({"content": [{"type": "text", "text": text}], "isError": failed}))
 }
 
-/// The tool's description, as `tools/list' gives it.
+/// The tool's description, as `tools/list` gives it.
 fn inspect_tool() -> Json {
     json!({"name": INSPECT_TOOL,
            "description": "Read the session's Lisp call stack, even while its evaluator is too busy to answer \
@@ -247,7 +254,7 @@ fn inspect_tool() -> Json {
 }
 
 /// The server's reply LINE to CALL as the harness asked it: under its own
-/// id, and a `tools/list' with the relay's own tool.
+/// id, and a `tools/list` with the relay's own tool.
 fn reply_for(call: &Call, line: &str) -> String {
     if call.wire == call.id && call.method != "tools/list" { return line.to_owned(); }
     let listed = if call.method == "tools/list" { with_inspect(line) } else { None }.unwrap_or_else(|| line.to_owned());
@@ -267,10 +274,10 @@ fn with_inspect(line: &str) -> Option<String> {
 /// The harness's request ID refused here, for WHY.
 fn invalid(id: &Id, why: &str) -> String { response(id, "error", &json!({"code": -32600, "message": why})) }
 
-/// `tools/list' answered with the server silent: the relay's tool alone.
+/// `tools/list` answered with the server silent: the relay's tool alone.
 fn local_list(id: &Id) -> String { response(id, "result", &json!({"tools": [inspect_tool()]})) }
 
-/// `initialize' answered with the server silent.
+/// `initialize` answered with the server silent.
 fn local_initialize(id: &Id, version: Option<&Json>) -> String {
     let version = version.cloned().unwrap_or(json!("2025-06-18"));
     response(id, "result", &json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": true}},
@@ -279,11 +286,6 @@ fn local_initialize(id: &Id, version: Option<&Json>) -> String {
 
 fn list_changed() -> String {
     json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}).to_string()
-}
-
-fn unknown(id: &Id, why: &str) -> String {
-    format!("outcome unknown: {why} (request id {id}). Call romacs_identity, then romacs_call_outcome with this id, \
-             and read the state again before repeating it.")
 }
 
 const OVERSIZED: &str = "not executed: the request is longer than Romacs reads (131072 bytes); nothing was done.";
@@ -300,10 +302,10 @@ struct Relay {
 }
 
 impl Relay {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> { self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
     fn to_harness(&self, line: &str) {
-        let mut out = self.stdout.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = self.stdout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     }
@@ -429,7 +431,7 @@ impl Relay {
         }
     }
 
-    /// The harness's `notifications/cancelled' LINE. The call it names is
+    /// The harness's `notifications/cancelled` LINE. The call it names is
     /// answered: one not yet sent never is, and one sent is cancelled under
     /// its wire id, its reply, if one comes, dropped.
     fn cancelled(state: &mut State, line: &str) {
@@ -481,10 +483,15 @@ impl Relay {
     }
 
     /// Send the held calls to the server now listening, in the order they
-    /// came; those its queue has no room for stay held for the next tick.
+    /// came, and ask it about the lost ones (`outcome`); what its queue has
+    /// no room for waits for the next tick.
     fn send_held(state: &mut State) {
-        for wire in state.calls.select(Call::held) {
+        for wire in state.calls.select(|call| call.held() || call.lost()) {
             let Some(call) = state.calls.get(&wire) else { continue };
+            if call.lost() {
+                if !Self::ask(state, &wire) { return; }
+                continue;
+            }
             let (text, token) = (call.text.clone(), call.token);
             if !Self::send(state, text, Some((wire.clone(), token))) { return; }
             if let Some(call) = state.calls.get_mut(&wire) { call.place = Place::Queued; }
@@ -492,7 +499,7 @@ impl Relay {
     }
 
     /// One line from the server.
-    fn from_server(&self, line: &str) {
+    fn server_line(&self, line: &str) {
         let message = raw::read(line);
         let id = message.as_ref().and_then(|_| Id::of(line)).filter(|id| !id.is_null());
         // Notifications, and the server's own requests, are the harness's.
@@ -524,6 +531,11 @@ impl Relay {
         let taken = message.is_some_and(|m| m.get("result").is_some());
         let replay = state.upstream.as_ref().map(|upstream| internal_id("initialize", upstream.number));
         if replay.as_ref() == Some(id) { return state.handshake.answered(Tag::Replay, taken); }
+        if let Some(looked) = self.looked_up(&mut state, id, message) {
+            drop(state);
+            if let Looked::Answer(answer) = looked { self.to_harness(&answer); }
+            return;
+        }
         if state.probe.as_ref() == Some(id) {
             state.probe = None;
             if taken && std::mem::take(&mut state.provisional) {
@@ -557,6 +569,7 @@ impl Relay {
         let restarting = self.config.restart_pending.as_ref().is_some_and(|file| file.exists());
         if restarting { state.restart_seen = Some(now); }
         self.withdraw_late(&mut state, now, restarting, &mut answers);
+        self.settle_lost(&mut state, now, restarting, &mut answers);
         Self::expire(&mut state, now, &mut answers);
         drop(state);
         for answer in answers { self.to_harness(&answer); }
@@ -595,7 +608,7 @@ impl Relay {
         let restart_seen = state.restart_seen;
         let late = state.calls.select(|call| {
             let held_since = restart_seen.map_or(call.sent, |seen| seen.max(call.sent));
-            !call.discovery() && call.cancel.is_none()
+            !call.discovery() && !call.lost() && call.cancel.is_none()
                 && (now.duration_since(call.sent) >= self.config.reply_timeout
                     || (call.held() && !restarting && now.duration_since(held_since) >= HOLD))
         });
@@ -645,13 +658,16 @@ impl Relay {
             state.cancels.clear();
             (state.probe, state.rewire_next) = (None, false);
             state.handshake.lost();
+            let now = Instant::now();
             for mut call in state.calls.take_all() {
                 if call.answered { continue; }
                 listed |= call.method == "tools/list";
                 if call.discovery() {
                     answers.push(Self::settled(&call));
+                } else if Self::ask_later(&mut state, &mut call, now) {
+                    state.calls.insert(call);
                 } else if call.written() {
-                    answers.push(refusal(&call.id, &call.method, &unknown(&call.wire, "Romacs stopped while this call ran")));
+                    answers.push(refusal(&call.id, &call.method, &unknown(&call.wire, STOPPED)));
                 } else {
                     // Never taken: held for the next server, under a new
                     // token, so the old connection's writer skips it.
@@ -676,7 +692,8 @@ impl Relay {
                     // Answered here: sent, it leaves, its reply dropped.
                     state.calls.remove(wire);
                     state.rewire_next = true;
-                } else {
+                } else if !call.lost() {
+                    // A lost call's line is its question (`outcome`).
                     call.place = Place::Written;
                 }
             }
@@ -712,7 +729,7 @@ impl Relay {
         std::thread::spawn(move || relay.write_lines(waiting, stream));
         let relay = self.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(reading).lines().map_while(Result::ok) { relay.from_server(&line); }
+            for line in BufReader::new(reading).lines().map_while(Result::ok) { relay.server_line(&line); }
             relay.lost(number);
         });
         true

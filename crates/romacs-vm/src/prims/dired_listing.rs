@@ -1,10 +1,13 @@
 //! Decode the byte-offset footer of a captured GNU ls listing.
-use super::*;
+use super::{Fault, Leaf, Value};
 use std::ops::Range;
 
 const FILES: &[u8] = b"//DIRED// ";
 const SUBDIRS: &[u8] = b"//SUBDIRED// ";
 const OPTIONS: &[u8] = b"//DIRED-OPTIONS// --quoting-style=";
+
+/// A listing's body, its file offsets line and its subdirectory offsets line.
+type Listing<'a> = (&'a str, &'a [u8], Option<&'a [u8]>);
 
 // Decode RAW, a GNU ls listing in CODING, as text with `dired-filename' properties.
 // Return nil when its coding or footer needs the inherited Lisp path.
@@ -27,7 +30,7 @@ fn last_line(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&bytes[..start], &line_end[start..]))
 }
 
-fn listing(bytes: &[u8]) -> Option<(&str, &[u8], Option<&[u8]>)> {
+fn listing(bytes: &[u8]) -> Option<Listing<'_>> {
     let (body, options) = last_line(bytes)?;
     let quoting = options.strip_prefix(OPTIONS)?;
     if quoting.is_empty() || !quoting.iter().all(|c| c.is_ascii_lowercase() || *c == b'-') {
@@ -72,7 +75,7 @@ fn ranges(
     let mut offsets = footer.split_ascii_whitespace();
     let mut ranges: Vec<Range<usize>> = Vec::new();
     while let Some(word) = offsets.next() {
-        if ranges.len() % 256 == 0 {
+        if ranges.len().is_multiple_of(256) {
             cx.native_poll()?;
         }
         let Some((start, end)) = decimal(word).zip(offsets.next().and_then(decimal)) else {

@@ -25,7 +25,7 @@
 (require 'romacs-rows)
 (require 'romacs-list-rows)
 
-(declare-function romacs-mail-show "romacs-mail-show" (thread-id &optional query))
+(declare-function romacs-mail-show "romacs-mail-show" (thread-id &optional query single terms))
 (declare-function romacs-mail-tree "romacs-mail-tree" (thread-id &optional query))
 (declare-function romacs-option-save "romacs-option" (symbol value))
 (declare-function romacs-mail-compose "romacs-mail-send" (&optional to subject other-headers continue switch-function yank-action send-actions return-action))
@@ -103,17 +103,14 @@ once it is answered.")
   "Return tags hidden from search chips for QUERY."
   (append romacs-mail-search--state-tags (romacs-mail-search--query-tags query)))
 
-(defun romacs-mail-search--state-glyph (unread-p tags attach)
-  "Return fixed-column state glyphs for UNREAD-P, TAGS and ATTACH.
-Slot 1 (col 1): unread; slot 2 (col 3): spam, flag, attachment, or replied.
-Matches `romacs-mail-tree' slot coordinates so glyphs never shift across views."
-  (romacs-ui-state-slots
-   (list (and unread-p (romacs-mail-glyph 'unread 'romacs-mail-unread-mark))
-         (cond ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
-               ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
-               ((or (and (integerp attach) (> attach 0)) (member "attachment" tags))
-                (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark))
-               ((member "replied" tags) (romacs-mail-glyph 'replied 'romacs-mail-replied-mark))))))
+(defun romacs-mail-search--author (authors hit unread narrow column)
+  "Fit the sender of HIT or AUTHORS before COLUMN in a NARROW or wide row.
+Use the first name in narrow lists, and the heavier face when UNREAD."
+  (let* ((sender (and hit (gethash "author" hit)))
+         (who (if (stringp sender) (romacs-mail-find-sender-name sender) authors))
+         (name (if narrow (romacs-mail-find-first-name who) who)))
+    (propertize (romacs-mail-truncate-width name (- column romacs-mail-search--lead 2))
+                'face (if unread 'romacs-mail-author 'romacs-mail-author-read))))
 
 (defun romacs-mail-search--fit-subject (subject count-str budget char-px)
   "Fit SUBJECT and COUNT-STR within BUDGET columns (using CHAR-PX when graphic)."
@@ -131,17 +128,16 @@ Matches `romacs-mail-tree' slot coordinates so glyphs never shift across views."
 dates and first names, the hit line before tags and counts."
   (< (or width 100) romacs-mail-search--narrow-width))
 
-(defun romacs-mail-search--subject-col (narrow)
-  "The column every row's subject starts at, NARROW or not."
-  (if narrow romacs-mail-search--narrow-subject-col romacs-mail-search--subject-col))
-
-(defun romacs-mail-search--subject-and-hit (subject count hit budget narrow char-px)
-  "SUBJECT and COUNT, then HIT's excerpt, in BUDGET columns.
+(defun romacs-mail-search--subject-and-hit (subject total hit budget narrow char-px)
+  "Fit SUBJECT, message TOTAL and the excerpt of HIT in BUDGET columns.
 The subject takes what it needs up to half the room (a third when NARROW),
 never under 14 columns, and the hit the rest; the hit has none when that
 is too short to read, the subject then all of it.  CHAR-PX is the font
 cell width."
-  (let* ((room (min budget (max 14 (/ budget (if narrow 3 2)))
+  (let* ((count (if (and (integerp total) (> total 1) (not (and narrow hit)))
+                    (propertize (format " (%d)" total) 'face 'romacs-mail-count)
+                  ""))
+         (room (min budget (max 14 (/ budget (if narrow 3 2)))
                     (+ (string-width subject) (string-width count))))
          (hit (and hit (>= (- budget room) (if narrow 14 20)) hit))
          (room (if hit room budget)))
@@ -149,13 +145,9 @@ cell width."
             (if hit (concat "  " (romacs-mail-find-excerpt hit (- budget room 2))) ""))))
 
 (defun romacs-mail-search--format-row (raw sql-key &optional hidden width char-px hit)
-  "Convert RAW SQL thread row and SQL-KEY into a formatted display row vector.
-HIDDEN lists omitted tags, WIDTH is the target row width in columns, and
-CHAR-PX is the font cell width.  HIT, a `hits' hash table, is why the
-thread matched: its line follows the subject, an excerpt around its first
-word, and its author names the row.  It takes at most half the room, and
-only where it can be read; narrow, the tags and the count go before it
-does."
+  "Format RAW and SQL-KEY as a thread row WIDTH columns wide, omitting HIDDEN tags.
+CHAR-PX is the font cell width.  A search HIT supplies its own author and
+highlighted excerpt.  Narrow rows give up tags and count for that excerpt."
   (let* ((id (nth 0 raw))
          (newest (nth 1 raw))
          (subject (or (nth 2 raw) "(no subject)"))
@@ -166,45 +158,26 @@ does."
          (attach (or (nth 7 raw) 0))
          (unread-p (or (and (integerp unread) (> unread 0)) (member "unread" tags)))
          (narrow (romacs-mail-search--narrow-p width))
-         (column (romacs-mail-search--subject-col narrow))
+         (column (if narrow romacs-mail-search--narrow-subject-col romacs-mail-search--subject-col))
          (avail (max 20 (- (or width 100) column)))
-         (hit-text (romacs-mail-find-hit-text hit 'romacs-mail-snippet))
-         (tags-str (if (and narrow hit-text) ""
-                     (romacs-mail-format-tags-bounded
-                      tags (or hidden romacs-mail-search--state-tags)
-                      (min 40 (max 12 (/ avail 2))))))
-         (tags-w (string-width tags-str))
-         (subj-budget (max 10 (- avail (if (> tags-w 0) (+ tags-w 3) 1))))
-         (count-str (if (and (integerp total) (> total 1) (not (and narrow hit-text)))
-                        (propertize (format " (%d)" total) 'face 'romacs-mail-count)
-                      ""))
-         ;; A hit line's own author, not the thread's first.
-         (who (if (and hit-text (stringp (gethash "author" hit)))
-                  (romacs-mail-find-sender-name (gethash "author" hit))
-                authors))
-         (author-fit (propertize (romacs-mail-truncate-width
-                                  (if narrow (romacs-mail-find-first-name who) who)
-                                  (- column romacs-mail-search--lead 2))
-                                 'face (if unread-p 'romacs-mail-author 'romacs-mail-author-read)))
-         (subj-styled (propertize subject 'face (if unread-p 'romacs-mail-subject-unread 'romacs-mail-subject)))
-         (subj-fit (romacs-mail-search--subject-and-hit
-                    subj-styled count-str hit-text subj-budget narrow char-px))
-         (subj-anchor (propertize " " 'display `(space :align-to ,column)))
-         (body-cell (concat author-fit subj-anchor subj-fit
-                            (if (> tags-w 0)
-                                (concat (propertize " " 'display `(space :align-to (- right ,(+ tags-w 1))))
-                                        tags-str)
-                              "")))
+         (text (romacs-mail-find-hit-text hit 'romacs-mail-snippet))
+         (chips (if (and narrow text) ""
+                  (romacs-mail-format-tags-bounded tags (or hidden romacs-mail-search--state-tags)
+                                                   (min 40 (max 12 (/ avail 2))))))
+         (chips-w (string-width chips))
+         (budget (max 10 (- avail (if (> chips-w 0) (+ chips-w 3) 1))))
+         (author (romacs-mail-search--author authors (and text hit) unread-p narrow column))
+         (title (romacs-mail-search--subject-and-hit
+                 (romacs-mail-find-subject subject unread-p) total text budget narrow char-px))
+         (body (concat author (propertize " " 'display `(space :align-to ,column)) title
+                       (when (> chips-w 0) (romacs-mail-find-chips-pad chips-w)) chips))
+         (state (romacs-ui-state-slots
+                 (list (and unread-p (romacs-mail-glyph 'unread 'romacs-mail-unread-mark))
+                       (romacs-mail-find-secondary-mark tags attach))))
          (meta (list :id id :newest newest :subject subject :authors authors
                      :total total :unread unread :tags tags :attach attach)))
-    (vector id
-            (romacs-mail-search--state-glyph unread-p tags attach)
-            (propertize (romacs-mail-compact-date newest) 'face 'romacs-mail-date)
-            author-fit
-            body-cell
-            tags-str
-            meta
-            sql-key)))
+    (vector id state (propertize (romacs-mail-compact-date newest) 'face 'romacs-mail-date)
+            author body chips meta sql-key)))
 
 (defun romacs-mail-search--buffer-metrics (buf)
   "Return (WIDTH . CHAR-PX) for search buffer BUF."
@@ -490,9 +463,12 @@ the list; while a search is asked, once it is answered."
                        :tags (plist-get meta :tags) :query romacs-mail-search--query))))
 
 (defun romacs-mail-search-show-thread ()
-  "Open the thread at point as `romacs-mail-thread-view' says."
+  "Open the thread at point as `romacs-mail-thread-view' says.
+A single-message thread opens directly in `romacs-mail-show-mode'."
   (interactive nil romacs-mail-search-mode)
-  (romacs-mail-show (plist-get (romacs-mail-search--current-meta) :id) romacs-mail-search--query))
+  (let ((meta (romacs-mail-search--current-meta)))
+    (romacs-mail-show (plist-get meta :id) romacs-mail-search--query
+                      (eql (plist-get meta :total) 1) romacs-mail-search--terms)))
 
 (defun romacs-mail-search-tree ()
   "Open the thread at point as a tree."
@@ -701,14 +677,10 @@ It persists in the image, as `romacs-option-save' does."
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh)))
   (add-hook 'window-size-change-functions #'romacs-mail-search--resized nil t)
-  (add-hook 'post-command-hook #'romacs-mail-find-mark-row nil t)
-  (add-hook 'window-selection-change-functions #'romacs-mail-find-mark-row nil t)
-  (add-hook 'romacs-list-highlight-hook #'romacs-mail-find-mark-row nil t))
+  (romacs-mail-find-track-row))
 
-(defun romacs-mail-search--one-band ()
-  "Leave the row's mark to `romacs-mail-find-mark-row'."
-  (hl-line-mode -1))
-(add-hook 'romacs-mail-search-mode-hook #'romacs-mail-search--one-band)
+(put 'romacs-mail-search-mode 'romacs-mail-keep-index-open t)
+(add-hook 'romacs-mail-search-mode-hook #'romacs-mail-find-disable-hl-line)
 (defvar-local romacs-mail-search--narrow nil "Whether the list was last laid out narrow.")
 (defun romacs-mail-search--fit-columns ()
   "Note whether the list is narrow for its width; non-nil when that changed."

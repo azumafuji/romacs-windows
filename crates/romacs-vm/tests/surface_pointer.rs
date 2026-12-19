@@ -66,7 +66,7 @@ fn session() -> (Vm, i64) {
     printed(&mut vm, &format!("(with-current-buffer (window-buffer (selected-window))
                                 (erase-buffer) (insert \"a\" (propertize \"M\" 'display '{SURFACE}) \"b\"))"));
     let snapshot = vm.frame_snapshot(800, 600).unwrap();
-    let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+    let (_, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     vm.display_apply_layout(&ends).unwrap();
     let left = printed(&mut vm, "(+ (car (window-inside-pixel-edges)) (car (posn-x-y (posn-at-point 2))))").parse().expect("the glyph's x");
     (vm, left)

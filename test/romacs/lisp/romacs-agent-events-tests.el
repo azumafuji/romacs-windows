@@ -332,6 +332,46 @@ turns, and its journal's file; a state root of its own."
            (should (gethash loaded romacs-agent--turns-partial))
            (should (= (romacs-agent-events-turns loaded) 200))))))))
 
+(defun romacs-agent-events-tests--sent-turn (n seq message)
+  "Turn N's lines from SEQ, as `romacs-agent-events-tests--turn's, its
+prompt MESSAGE (a journal's romacsMessages entry), or none when nil, and
+its answer long, so a few turns fill a tail."
+  (let ((in (romacs-mcp--object "message" (romacs-mcp--object "content" (format "question %d" n) "role" "user")
+                                "romacsRequest" n "type" "user")))
+    (when message (puthash "romacsMessages" (vector message) in))
+    (concat (romacs-agent-events-tests--line seq "in" in)
+            (romacs-agent-events-tests--line (+ seq 1) "out" (romacs-mcp--object "result" (make-string 6000 ?x)
+                                                                                 "type" "result")))))
+
+(ert-deftest romacs-agent-events-tail-replay-stamps-a-message-s-whole-turn ()
+  ;; A long journal loaded from its tail (romacs#408): the message its last
+  ;; turn took says that turn's number in full once its turns are counted,
+  ;; as `turns' does, not its place in the tail.
+  (require 'romacs-agent-tools)
+  (let ((romacs-agent-store--db nil)
+        (caller "pppppppp-0000-4000-8000-000000000000"))
+    (romacs-agent-events-tests--with-session
+     0
+     (lambda (session journal)
+       (dolist (n (number-sequence 1 60))
+         (write-region (romacs-agent-events-tests--sent-turn
+                        n (+ 2 (* 2 (1- n)))
+                        (and (= n 60) (romacs-mcp--object "id" "m-sent" "kind" "message" "inReplyTo" :null
+                                                          "from" (romacs-mcp--object "session" caller "name" "lead")
+                                                          "text" "question 60" "t" :null)))
+                       nil journal t 'silent))
+       (let ((dir (romacs-agent-dir session)) (id (romacs-agent-id session)))
+         (clrhash romacs-agent--sessions)
+         (romacs-agent--load dir)
+         (should (gethash (romacs-agent-get id) romacs-agent--turns-partial))
+         (should (< (romacs-agent-turns (romacs-agent-get id)) 60))
+         (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () caller)))
+           (let ((task (romacs-agent-tools--status-of (romacs-mcp--object "taskId" id))))
+             (should (= (gethash "turns" task) 60))
+             (should (equal (mapcar (lambda (row) (list (gethash "messageId" row) (gethash "turn" row)))
+                                    (gethash "sentMessages" task))
+                            '(("m-sent" 60)))))))))))
+
 (ert-deftest romacs-agent-events-pager-reads-one-snapshot ()
   ;; A pager reads its pages from one snapshot: a record added meanwhile
   ;; is not read.

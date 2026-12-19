@@ -21,6 +21,8 @@
 //! Composition is deterministic so the Lisp thread can validate with naga and
 //! the render thread can compile the identical source.
 
+use std::fmt::Write;
+
 /// Source language of a user surface shader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SurfaceShaderLanguage {
@@ -75,30 +77,6 @@ impl MemberType {
             Self::F32 => 4,
             Self::Vec4 => 16,
             Self::Vec4Array(slots) => 16 * slots,
-        }
-    }
-
-    fn wgsl(self) -> String {
-        match self {
-            Self::Vec4 => "vec4<f32>".to_owned(),
-            Self::F32 => "f32".to_owned(),
-            Self::Vec4Array(slots) => format!("array<vec4<f32>, {slots}>"),
-        }
-    }
-
-    const fn glsl(self) -> &'static str {
-        match self {
-            Self::Vec4 | Self::Vec4Array(_) => "vec4",
-            Self::F32 => "float",
-        }
-    }
-
-    /// GLSL spells an array as `type name[n]`, so the count rides after the
-    /// member name instead of inside the type.
-    fn glsl_array_suffix(self) -> String {
-        match self {
-            Self::Vec4Array(slots) => format!("[{slots}]"),
-            Self::Vec4 | Self::F32 => String::new(),
         }
     }
 }
@@ -166,7 +144,7 @@ macro_rules! surface_uniform_block {
                 index += 1;
             )+
             assert!(index == SURFACE_UNIFORM_BLOCK.len());
-            assert!(SURFACE_UNIFORM_BYTES as usize == surface_uniform_block_span());
+            assert!(SURFACE_UNIFORM_BYTES == surface_uniform_block_span() as u64);
         };
     };
 }
@@ -193,12 +171,12 @@ surface_uniform_block! {
     pub i_frame: f32 => "iFrame" / "iFrameF", MemberType::F32;
 
     /// Explicit padding to the 16-byte alignment std140 gives the array below.
-    pad0: f32 => "_neo_pad0" / "_neo_pad0", MemberType::F32;
+    pad0: f32 => "_romacs_pad0" / "_romacs_pad0", MemberType::F32;
 
     /// User uniform slots, in the order the shader declared them; reached
     /// through the generated `u_<name>()` accessors, never by index.
     pub custom: [[f32; 4]; SURFACE_USER_UNIFORM_SLOTS]
-        => "custom" / "neo_custom", MemberType::Vec4Array(SURFACE_USER_UNIFORM_SLOTS);
+        => "custom" / "romacs_custom", MemberType::Vec4Array(SURFACE_USER_UNIFORM_SLOTS);
 }
 
 /// Members the prelude bodies name outside the block declaration itself.
@@ -289,6 +267,7 @@ pub struct SurfaceUniformInit {
 
 /// WGSL identifier for a user uniform name: non-alphanumerics become `_`,
 /// prefixed `u_` (`speed` -> `u_speed`, `my-color` -> `u_my_color`).
+#[must_use]
 pub fn uniform_accessor_name(name: &str) -> String {
     let mut ident = String::with_capacity(name.len() + 2);
     ident.push_str("u_");
@@ -302,59 +281,68 @@ pub fn uniform_accessor_name(name: &str) -> String {
     ident
 }
 
-fn accessor_return(components: u8) -> (&'static str, &'static str) {
-    match components {
-        1 => ("f32", ".x"),
-        2 => ("vec2<f32>", ".xy"),
-        3 => ("vec3<f32>", ".xyz"),
-        _ => ("vec4<f32>", ""),
-    }
-}
-
-fn member_doc(member: &UniformMember, out: &mut String) {
-    for line in member.doc {
-        // Rust doc comments keep the space after `///`; shader comments do not
-        // want it doubled.
-        out.push_str("    // ");
-        out.push_str(line.trim_start());
-        out.push('\n');
-    }
-}
-
-fn wgsl_uniform_struct() -> String {
-    let mut out = String::from("struct NeoUniforms {\n");
+fn uniform_block(out: &mut String, language: SurfaceShaderLanguage) {
+    use SurfaceShaderLanguage::{Glsl, Wgsl};
+    let (begin, end) = match language {
+        Wgsl => ("struct RomacsUniforms {\n", "}\n"),
+        Glsl => ("layout(set = 0, binding = 0, std140) uniform RomacsUniforms {\n", "};\n"),
+    };
+    out.push_str(begin);
     for member in SURFACE_UNIFORM_BLOCK {
-        member_doc(member, &mut out);
-        out.push_str(&format!(
-            "    {}: {},\n",
-            member.wgsl_name,
-            member.ty.wgsl()
-        ));
+        for line in member.doc {
+            let _ = writeln!(out, "    // {}", line.trim_start());
+        }
+        let name = match language {
+            Wgsl => member.wgsl_name,
+            Glsl => member.glsl_name,
+        };
+        let _ = match (language, member.ty) {
+            (Wgsl, MemberType::Vec4) => writeln!(out, "    {name}: vec4<f32>,"),
+            (Wgsl, MemberType::F32) => writeln!(out, "    {name}: f32,"),
+            (Wgsl, MemberType::Vec4Array(n)) => writeln!(out, "    {name}: array<vec4<f32>, {n}>,"),
+            (Glsl, MemberType::Vec4) => writeln!(out, "    vec4 {name};"),
+            (Glsl, MemberType::F32) => writeln!(out, "    float {name};"),
+            (Glsl, MemberType::Vec4Array(n)) => writeln!(out, "    vec4 {name}[{n}];"),
+        };
     }
-    out.push_str("}\n");
-    out
+    out.push_str(end);
 }
 
-fn glsl_uniform_block() -> String {
-    let mut out = String::from("layout(set = 0, binding = 0, std140) uniform NeoUniforms {\n");
-    for member in SURFACE_UNIFORM_BLOCK {
-        member_doc(member, &mut out);
-        out.push_str(&format!(
-            "    {} {}{};\n",
-            member.ty.glsl(),
-            member.glsl_name,
-            member.ty.glsl_array_suffix()
-        ));
+fn accessors(out: &mut String, language: SurfaceShaderLanguage, uniforms: &[(String, u8)]) {
+    let custom = &SURFACE_UNIFORM_BLOCK[CUSTOM_MEMBER];
+    for (slot, (name, components)) in uniforms.iter().enumerate().take(SURFACE_USER_UNIFORM_SLOTS) {
+        let ident = uniform_accessor_name(name);
+        let (wgsl, glsl, swizzle) = match components {
+            1 => ("f32", "float", ".x"),
+            2 => ("vec2<f32>", "vec2", ".xy"),
+            3 => ("vec3<f32>", "vec3", ".xyz"),
+            _ => ("vec4<f32>", "vec4", ""),
+        };
+        let _ = match language {
+            SurfaceShaderLanguage::Wgsl => writeln!(
+                out, "fn {ident}() -> {wgsl} {{ return u.{}[{slot}]{swizzle}; }}", custom.wgsl_name
+            ),
+            SurfaceShaderLanguage::Glsl => writeln!(
+                out, "{glsl} {ident}() {{ return {}[{slot}]{swizzle}; }}", custom.glsl_name
+            ),
+        };
     }
-    out.push_str("};\n");
-    out
 }
+
+/// The same full-screen triangle drives WGSL surfaces and GLSL fragments.
+pub(crate) const SURFACE_VERTEX: &str = "@vertex\n\
+         fn romacs_vs_main(@builtin(vertex_index) romacs_vi: u32) -> @builtin(position) vec4<f32> {\n\
+         \x20   var romacs_pos = array<vec2<f32>, 3>(\n\
+         \x20       vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));\n\
+         \x20   return vec4<f32>(romacs_pos[romacs_vi], 0.0, 1.0);\n\
+         }\n";
 
 /// Compose the full WGSL module: generated prelude + the user source.
 ///
 /// `uniforms` lists `(name, components)` in slot order. WGSL module-scope
 /// declarations are order-independent, so the prelude's fragment entry may
 /// call `mainImage` before the user source defines it.
+#[must_use]
 pub fn compose_surface_wgsl(
     user_source: &str,
     uniforms: &[(String, u8)],
@@ -368,37 +356,25 @@ pub fn compose_surface_wgsl(
 fn compose_surface_wgsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> String {
     let mut src = String::with_capacity(user_source.len() + 1024);
     src.push_str("// ---- romacs shader-surface prelude v1 (generated) ----\n");
-    src.push_str(&wgsl_uniform_struct());
+    uniform_block(&mut src, SurfaceShaderLanguage::Wgsl);
     src.push_str(
-        "@group(0) @binding(0) var<uniform> u: NeoUniforms;\n\
+        "@group(0) @binding(0) var<uniform> u: RomacsUniforms;\n\
          // Channel input (Shadertoy-style): another surface's texture bound\n\
          // via `:channel0 ID`; unbound channels sample transparent black.\n\
          @group(0) @binding(1) var iChannel0: texture_2d<f32>;\n\
          @group(0) @binding(2) var iChannel0Sampler: sampler;\n",
     );
-    let custom = SURFACE_UNIFORM_BLOCK[CUSTOM_MEMBER].wgsl_name;
-    for (slot, (name, components)) in uniforms.iter().enumerate().take(SURFACE_USER_UNIFORM_SLOTS) {
-        let (ret, swizzle) = accessor_return(*components);
-        let ident = uniform_accessor_name(name);
-        src.push_str(&format!(
-            "fn {ident}() -> {ret} {{ return u.{custom}[{slot}]{swizzle}; }}\n"
-        ));
-    }
+    accessors(&mut src, SurfaceShaderLanguage::Wgsl, uniforms);
     let resolution = SURFACE_UNIFORM_BLOCK[RESOLUTION_MEMBER].wgsl_name;
-    src.push_str(&format!(
-        "@vertex\n\
-         fn neo_vs_main(@builtin(vertex_index) neo_vi: u32) -> @builtin(position) vec4<f32> {{\n\
-         \x20   var neo_pos = array<vec2<f32>, 3>(\n\
-         \x20       vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));\n\
-         \x20   return vec4<f32>(neo_pos[neo_vi], 0.0, 1.0);\n\
-         }}\n\
-         @fragment\n\
-         fn neo_fs_main(@builtin(position) neo_pos: vec4<f32>) -> @location(0) vec4<f32> {{\n\
+    src.push_str(SURFACE_VERTEX);
+    let _ = writeln!(src,
+        "@fragment\n\
+         fn romacs_fs_main(@builtin(position) romacs_pos: vec4<f32>) -> @location(0) vec4<f32> {{\n\
          \x20   // Shadertoy fragCoord convention: origin bottom-left, y up.\n\
-         \x20   return mainImage(vec2<f32>(neo_pos.x, u.{resolution}.y - neo_pos.y));\n\
+         \x20   return mainImage(vec2<f32>(romacs_pos.x, u.{resolution}.y - romacs_pos.y));\n\
          }}\n\
-         // ---- user source ----\n"
-    ));
+         // ---- user source ----"
+    );
     src.push_str(user_source);
     src.push('\n');
     src
@@ -407,37 +383,22 @@ fn compose_surface_wgsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
 /// Compose and validate a user shader with naga (parse + full validation, no
 /// GPU device needed). Returns the composed module source on success — the
 /// Lisp thread turns the error into a signal from `romacs-surface-create`.
+///
+/// # Errors
+///
+/// Returns [`ShaderValidationError::TooManyUniforms`] when the slot count
+/// is exceeded, or [`ShaderValidationError::Rejected`] with naga's diagnostic.
 pub fn validate_surface_wgsl(
     user_source: &str,
     uniforms: &[(String, u8)],
     contract: SurfaceContract,
 ) -> Result<String, ShaderValidationError> {
-    if uniforms.len() > SURFACE_USER_UNIFORM_SLOTS {
-        return Err(ShaderValidationError::TooManyUniforms {
-            given: uniforms.len(),
-        });
-    }
+    check_uniform_count(uniforms)?;
     let source = compose_surface_wgsl(user_source, uniforms, contract);
     let module = naga::front::wgsl::parse_str(&source).map_err(|err| {
         ShaderValidationError::Rejected(err.emit_to_string_with_path(&source, "surface.wgsl"))
     })?;
-    let mut validator = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::default(),
-    );
-    validator.validate(&module).map_err(|err| {
-        ShaderValidationError::Rejected(err.emit_to_string_with_path(&source, "surface.wgsl"))
-    })?;
-    Ok(source)
-}
-
-fn glsl_accessor_return(components: u8) -> (&'static str, &'static str) {
-    match components {
-        1 => ("float", ".x"),
-        2 => ("vec2", ".xy"),
-        3 => ("vec3", ".xyz"),
-        _ => ("vec4", ""),
-    }
+    validate_module(&module, source, "surface.wgsl")
 }
 
 /// Compose the full GLSL (Vulkan, `#version 450`) fragment shader: generated
@@ -459,6 +420,7 @@ fn glsl_accessor_return(components: u8) -> (&'static str, &'static str) {
 /// validates it, which would turn a missing or mistyped `mainImage` into a
 /// silently blank surface; without the prototype it is a parse error naming
 /// `mainImage` at the footer call site.
+#[must_use]
 pub fn compose_surface_glsl(
     user_source: &str,
     uniforms: &[(String, u8)],
@@ -479,7 +441,7 @@ fn compose_surface_glsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
          // differs: both blocks are generated from one declaration, so the two\n\
          // dialects address the same buffer byte for byte.\n",
     );
-    src.push_str(&glsl_uniform_block());
+    uniform_block(&mut src, SurfaceShaderLanguage::Glsl);
     src.push_str(
         "// Channel input (Shadertoy-style): another surface's texture bound\n\
          // via `:channel0 ID`; unbound channels sample transparent black.\n\
@@ -488,32 +450,25 @@ fn compose_surface_glsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
     );
     let resolution = SURFACE_UNIFORM_BLOCK[RESOLUTION_MEMBER].glsl_name;
     let frame = SURFACE_UNIFORM_BLOCK[FRAME_MEMBER].glsl_name;
-    src.push_str(&format!(
+    let _ = writeln!(src,
         "#define iResolution ({resolution}.xyz)\n\
          #define iFrame int({frame})\n\
-         #define iChannel0 sampler2D(iChannel0Tex, iChannel0Sampler)\n"
-    ));
-    let custom = SURFACE_UNIFORM_BLOCK[CUSTOM_MEMBER].glsl_name;
-    for (slot, (name, components)) in uniforms.iter().enumerate().take(SURFACE_USER_UNIFORM_SLOTS) {
-        let (ret, swizzle) = glsl_accessor_return(*components);
-        let ident = uniform_accessor_name(name);
-        src.push_str(&format!(
-            "{ret} {ident}() {{ return {custom}[{slot}]{swizzle}; }}\n"
-        ));
-    }
+         #define iChannel0 sampler2D(iChannel0Tex, iChannel0Sampler)"
+    );
+    accessors(&mut src, SurfaceShaderLanguage::Glsl, uniforms);
     src.push_str(
-        "layout(location = 0) out vec4 neo_frag_color;\n\
+        "layout(location = 0) out vec4 romacs_frag_color;\n\
          // ---- user source ----\n",
     );
     src.push_str(user_source);
-    src.push_str(&format!(
+    let _ = writeln!(src,
         "\n\
          // ---- footer (generated) ----\n\
          void main() {{\n\
          \x20   // Shadertoy fragCoord convention: origin bottom-left, y up.\n\
-         \x20   mainImage(neo_frag_color, vec2(gl_FragCoord.x, {resolution}.y - gl_FragCoord.y));\n\
-         }}\n"
-    ));
+         \x20   mainImage(romacs_frag_color, vec2(gl_FragCoord.x, {resolution}.y - gl_FragCoord.y));\n\
+         }}"
+    );
     src
 }
 
@@ -521,28 +476,42 @@ fn compose_surface_glsl_v1(user_source: &str, uniforms: &[(String, u8)]) -> Stri
 /// (glsl-in parse as a fragment stage + full validation, no GPU device
 /// needed). Returns the composed `#version 450` source on success — the mirror
 /// of [`validate_surface_wgsl`] for [`SurfaceShaderLanguage::Glsl`].
+///
+/// # Errors
+///
+/// Returns [`ShaderValidationError::TooManyUniforms`] when the slot count
+/// is exceeded, or [`ShaderValidationError::Rejected`] with naga's diagnostic.
 pub fn validate_surface_glsl(
     user_source: &str,
     uniforms: &[(String, u8)],
     contract: SurfaceContract,
 ) -> Result<String, ShaderValidationError> {
-    if uniforms.len() > SURFACE_USER_UNIFORM_SLOTS {
-        return Err(ShaderValidationError::TooManyUniforms {
-            given: uniforms.len(),
-        });
-    }
+    check_uniform_count(uniforms)?;
     let source = compose_surface_glsl(user_source, uniforms, contract);
     let mut frontend = naga::front::glsl::Frontend::default();
     let options = naga::front::glsl::Options::from(naga::ShaderStage::Fragment);
     let module = frontend.parse(&options, &source).map_err(|err| {
         ShaderValidationError::Rejected(err.emit_to_string_with_path(&source, "surface.frag"))
     })?;
+    validate_module(&module, source, "surface.frag")
+}
+
+fn check_uniform_count(uniforms: &[(String, u8)]) -> Result<(), ShaderValidationError> {
+    if uniforms.len() > SURFACE_USER_UNIFORM_SLOTS {
+        return Err(ShaderValidationError::TooManyUniforms {
+            given: uniforms.len(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_module(module: &naga::Module, source: String, path: &str) -> Result<String, ShaderValidationError> {
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::default(),
     );
-    validator.validate(&module).map_err(|err| {
-        ShaderValidationError::Rejected(err.emit_to_string_with_path(&source, "surface.frag"))
+    validator.validate(module).map_err(|err| {
+        ShaderValidationError::Rejected(err.emit_to_string_with_path(&source, path))
     })?;
     Ok(source)
 }

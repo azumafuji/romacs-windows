@@ -1,75 +1,34 @@
-//! One ceiling for every full-frame GPU texture the render thread owns.
+//! One ceiling for the GPU textures the render thread owns per frame window.
 //!
-//! Five kinds of full-frame texture used to be created in four files and
-//! freed only on device loss or resize, so "how much VRAM does a frame window
-//! cost" had no answer to give. A limit on its own would not have produced
-//! one either: the pooled textures are a minority of the bytes. Five
-//! full-frame textures at 2560x1440 are about 59 MB, while a single window's
-//! glyph atlas can reach 288 MB (8 pages of 2048² across three materials), so
-//! a ceiling that saw only the pool would constrain the wrong thing.
-//!
-//! The budget therefore has two sides, and they differ in how much they can
-//! be trusted:
+//! A ceiling that saw only the snapshot pool would constrain the wrong thing:
+//! a pooled RGBA8 texture at 2560x1440 is about 15 MB, while a
+//! single window's glyph atlas can reach 288 MB (8 pages of 2048² across three
+//! materials). The budget therefore has two sides:
 //!
 //! * `pooled_bytes` is exact by construction. Only [`SnapshotPool`] moves it,
 //!   and a pooled texture cannot be allocated or released anywhere else.
-//! * `unpooled_bytes` is a census. It covers full-frame GPU objects whose
-//!   owning structs cannot hold a lease, so they report their size instead.
-//!   The render pass re-reports each frame window's entries from live state
-//!   once per frame, which is what keeps a census from drifting: a texture
+//!   Every window-sized texture goes through the pool.
+//! * `unpooled_bytes` is a census: each frame window's glyph-atlas pages,
+//!   which the renderer re-reports once per frame from live state, so a page
 //!   that was freed reports zero on the next frame rather than staying charged
 //!   forever.
-//!
-//! The renderer's own stencil clip target is the one census entry that is not
-//! re-reported per frame, because it does not need to be: it has a single
-//! allocation site, `WgpuRenderer::install_stencil_targets`, which charges it
-//! in the same statement that replaces it. Set semantics do the rest — there
-//! is nothing for a re-report to correct.
 //!
 //! [`SnapshotPool`]: super::snapshot_pool::SnapshotPool
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
-use super::full_frame_texture::FullFrameTexture;
-
-/// Who holds an unpooled full-frame texture.
-///
-/// Not every one of them belongs to a frame window. The stencil clip target is
-/// a single texture the renderer resizes to whichever window it is drawing, so
-/// charging it to a window would make it disappear from the census the moment
-/// that window closed — while the texture is still allocated, still
-/// full-frame sized, and about to be resized for the next window. Naming the
-/// two kinds of owner separately is what makes that mistake unrepresentable
-/// rather than a convention about which `u64` to pass.
+/// Who holds an unpooled GPU allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GpuBudgetOwner {
     /// One GUI frame window, keyed by its Emacs frame id.
     FrameWindow(u64),
-    /// The renderer itself, for textures shared by every window it draws.
-    Renderer,
 }
 
-/// A full-frame GPU allocation the pool does not hand out, and therefore
-/// cannot count by construction.
-///
-/// The variants are exhaustive on purpose: adding a full-frame texture to the
-/// render thread should force a decision about which side of the budget it
-/// lands on, rather than quietly landing on neither. Being exhaustive was not
-/// enough on its own — an enum only prompts a decision from someone who
-/// happens to look at it — so
-/// [`FullFrameTexture::allocate`](super::full_frame_texture::FullFrameTexture::allocate)
-/// takes one of these by value and there is no other way to allocate a
-/// full-frame texture.
+/// A GPU allocation the pool does not hand out, and therefore cannot count
+/// by construction: the census key, beside the entry's owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnpooledTexture {
-    /// The cursorless retained scene one frame window blits on compositor-only
-    /// frames. Its owning struct still holds a raw texture, so its size is
-    /// reported rather than leased.
-    RetainedStaticScene,
-    /// The root glyph pass's retained picture one frame window blits when a
-    /// scene commit repeats its root (a key typed into a layer).
-    RetainedRootScene,
     /// Every resident glyph-atlas page of one frame window.
     ///
     /// This is also how filled-box cursor cells reach the budget. A retained
@@ -77,17 +36,6 @@ pub enum UnpooledTexture {
     /// bytes of its own; what it actually does is pin atlas glyphs, so the
     /// pages it holds resident are counted here and not twice.
     GlyphAtlas,
-    /// The renderer's `Stencil8` clip target, used to clip child frames to
-    /// rounded corners.
-    ///
-    /// One texture for the whole renderer, recreated at the size of whichever
-    /// window is being drawn — so at a large single window it is full-frame
-    /// sized and permanently resident, which is exactly the shape of thing
-    /// this budget exists to count. It is a byte per texel rather than four,
-    /// which is why it was easy to leave out and why leaving it out was still
-    /// a hole: the ceiling is a ceiling, and a megabyte nobody counts is a
-    /// megabyte the pool believes it can lease twice.
-    StencilClip,
 }
 
 /// Why a request for GPU memory was refused.
@@ -199,10 +147,8 @@ impl GpuBudget {
     /// the census, and `0` retires the entry.
     ///
     /// Private to the budget, and deliberately: it is the one signature that
-    /// can pair any category with any number, which is exactly the mistake
-    /// [`record_full_frame_texture`](Self::record_full_frame_texture) exists to
-    /// make unrepresentable. Reporters reach it through the narrow methods
-    /// below.
+    /// can pair any category with any number. Reporters reach it through the
+    /// narrow method below.
     fn record_unpooled(&mut self, owner: GpuBudgetOwner, kind: UnpooledTexture, bytes: u64) {
         let previous = if bytes == 0 {
             self.unpooled.remove(&(owner, kind))
@@ -213,46 +159,17 @@ impl GpuBudget {
         self.unpooled_bytes = self.unpooled_bytes.saturating_sub(previous) + bytes;
     }
 
-    /// Report what one full-frame texture currently costs `owner`.
-    ///
-    /// Both halves of the census entry come from the texture itself, so a
-    /// reporter cannot charge a category to the wrong number of bytes, nor
-    /// keep charging a size the allocation no longer has.
-    pub(crate) fn record_full_frame_texture(
-        &mut self,
-        owner: GpuBudgetOwner,
-        texture: &FullFrameTexture,
-    ) {
-        self.record_unpooled(owner, texture.kind(), texture.budget_bytes());
-    }
-
-    /// Retire `owner`'s census entry for `kind`, which it no longer holds.
-    ///
-    /// Separate from the report above because an absent texture has no kind to
-    /// ask for; naming the category is all this can do, and there is no byte
-    /// count to get wrong.
-    pub(crate) fn retire_full_frame_texture(
-        &mut self,
-        owner: GpuBudgetOwner,
-        kind: UnpooledTexture,
-    ) {
-        self.record_unpooled(owner, kind, 0);
-    }
-
     /// Report what every resident glyph-atlas page of one frame window costs.
     ///
-    /// The atlas is the one census entry that is not a single texture — it is
-    /// a page count that grows and shrinks — so it reports bytes directly
-    /// instead of a [`FullFrameTexture`], and gets its own method rather than
-    /// a category argument nobody else may pass.
+    /// The atlas is a page count that grows and shrinks, so it reports bytes
+    /// directly, through its own method rather than a category argument.
     pub(crate) fn record_glyph_atlas_bytes(&mut self, owner: GpuBudgetOwner, bytes: u64) {
         self.record_unpooled(owner, UnpooledTexture::GlyphAtlas, bytes);
     }
 
     /// Retire every census entry belonging to a frame window that is gone.
     ///
-    /// Without this a destroyed window's atlas and retained scene stay charged
-    /// forever, and the budget refuses leases for memory nothing holds.
+    /// Without this a destroyed window's atlas stays charged forever, and the budget refuses leases for memory nothing holds.
     ///
     /// Takes a frame id rather than a [`GpuBudgetOwner`] because the
     /// renderer's own entries have no such moment: its textures outlive every

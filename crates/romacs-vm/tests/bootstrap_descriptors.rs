@@ -1,4 +1,7 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 #[test]
 fn indirect_function_keeps_macro_descriptors() {
@@ -99,8 +102,8 @@ fn byte_run_loads_with_existing_t3_prelude() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
-    vm.load_file(&root.join("lisp/emacs-lisp/byte-run.el")).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
+    vm.load_file(&library(&root, "byte-run.el")).unwrap();
 }
 
 #[test]
@@ -108,7 +111,7 @@ fn eval_and_compile_runs_source_body_once() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.load_file(&root.join("lisp/emacs-lisp/byte-run.el")).unwrap();
+    vm.load_file(&library(&root, "byte-run.el")).unwrap();
     let value = vm.eval_source("(defvar bootstrap-count 0) (eval-and-compile (setq bootstrap-count (1+ bootstrap-count))) bootstrap-count").unwrap();
     assert_eq!(value.display().unwrap(), "1");
 }
@@ -116,17 +119,17 @@ fn eval_and_compile_runs_source_body_once() {
 #[test]
 // GNU's own byte-run.el (restored to the pin in Phase 0): `eval-and-compile`
 // evaluates BODY while it is EXPANDED and returns the value quoted
-// (lisp/emacs-lisp/byte-run.el, `(list 'quote (eval (cons 'progn body) ...))`).
+// (lisp/elisp/byte-run.el, `(list 'quote (eval (cons 'progn body) ...))`).
 // GNU 32.0.50: `(macroexpand-all '(eval-and-compile (setq bt (1+ bt))))` with bt
 // 0 gives `'1`, bt is 1 after expansion, evaluating the expansion gives 1 and bt
 // stays 1 (VM2-BOOT1 withdrawn).
 // This used to assert the opposite (deferral to execution), which held only
-// because lisp/emacs-lisp/byte-run.el had been edited in place.
+// because lisp/elisp/byte-run.el had been edited in place.
 fn eval_and_compile_evaluates_its_body_at_expansion_as_gnu_does() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    vm.load_file(&root.join("lisp/emacs-lisp/byte-run.el")).unwrap();
+    vm.load_file(&library(&root, "byte-run.el")).unwrap();
     vm.eval_source("(defvar bootstrap-timing 0)").unwrap();
     let id = vm.compile_source("(eval-and-compile (setq bootstrap-timing (1+ bootstrap-timing)))").unwrap();
     let before = vm.eval_source("bootstrap-timing").unwrap();
@@ -138,36 +141,28 @@ fn eval_and_compile_evaluates_its_body_at_expansion_as_gnu_does() {
 }
 
 #[test]
-// RATCHET (Phase 0), not a goal. GNU's `buffer-local-restore-state`
-// (lisp/subr.el:256) destructures with `pcase-dolist`, which GNU autoloads from
-// pcase.el. This test used to pass against an in-place rewrite of subr.el
-// (plain `dolist` + `car-safe`, ledger row VM2-BOOT2, withdrawn). GNU 32.0.50
-// answers `(nil 9 (nil))` and `nil` for the two calls below. VM2 cannot reach pcase yet:
-// subr.el stops at form 139 (radix reader, G1), so pcase-dolist is unbound,
-// and `eval_source` (which compiles the body eagerly, unlike GNU's lazy
-// `defun`) already signals on the definition. Measured 2026-10-20 on the
-// restored tree: the argument the compiled body evaluates before its unbound head. When this fails because the call now
-// SUCCEEDS, assert GNU's answers above instead; never relax the pin.
-fn restore_state_needs_pcase_dolist_which_vm2_cannot_reach_yet() {
+// The bare prelude has no autoload for pcase-dolist. Once it can run
+// the definition from subr.el, assert GNU's result (nil 9 (nil)) below.
+fn restore_state_needs_pcase_dolist_in_the_bare_prelude() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source = std::fs::read_to_string(root.join("lisp/subr.el")).unwrap();
+    let source = std::fs::read_to_string(library(&root, "subr.el")).unwrap();
     let definition = source.split("(defun buffer-local-restore-state").nth(1).unwrap()
         .split("(defmacro push").next().unwrap();
     assert!(definition.contains("(pcase-dolist (`(,variable ,local ,value) states)"),
-        "lisp/subr.el is GNU's again; this pins GNU's definition: {definition}");
+        "subr.el is GNU's again; this pins GNU's definition: {definition}");
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     // `.map(|_| ())` ends the result's borrow of `vm` (master's heap boundary:
     // a returned value borrows the VM) before the next request.
     let defined = vm.eval_source(&format!("(defun buffer-local-restore-state{definition}")).map(|_| ());
-    let called = defined.and_then(|_| vm.eval_source("(defvar restore-a 5) (defvar restore-b 6)
+    let called = defined.and_then(|()| vm.eval_source("(defvar restore-a 5) (defvar restore-b 6)
         (defvar restore-kills nil)
         (defun kill-local-variable (symbol) (setq restore-kills (cons symbol restore-kills)))
         (buffer-local-restore-state '((restore-a t . tail) atom (restore-b t 9 extra)))
         (list restore-a restore-b restore-kills)").map(|v| v.display().unwrap()));
-    // The body is compiled: its arguments run before the unbound head is read
-    // (ledger/divergences VM2-BCALL1), so the backquote argument fails first.
-    assert_eq!(called, Err("(invalid-function (` ((, variable) (, local) (, value))))".to_owned()),
+    // A source call whose head is still undefined at reach must name
+    // that head before interpreting its pattern as an argument.
+    assert_eq!(called, Err("(void-function pcase-dolist)".to_owned()),
         "frontier moved: if this is GNU's (nil 9 (nil)), turn the ratchet into the GNU assertion");
 }
 
@@ -184,7 +179,7 @@ fn restore_state_needs_pcase_dolist_which_vm2_cannot_reach_yet() {
 // forms complete (243 -> 280 total), form 226 (line 2309) faults on autoload.
 // Re-measured after the autoload primitive (eval.c:2411): 225 -> 227 subr
 // forms complete (280 -> 282 total). Form 228 (line 2315, add-hook) fails to
-// COMPILE: VM2's native setf has no `get'/`alist-get' place. In GNU those
+// COMPILE: the native setf has no `get'/`alist-get' place. In GNU those
 // places come from gv.el (Lisp), so this frontier is not a C primitive.
 // Re-measured after lazy function bodies (R215, GNU's non-eager regime before
 // macroexp.el): 227 -> 284 subr forms complete (282 -> 339 total). add-hook is
@@ -237,18 +232,19 @@ fn restore_state_needs_pcase_dolist_which_vm2_cannot_reach_yet() {
 // put, adds one more: 524/524 (580 with byte-run's).
 // The obsolete autoloads' removal takes two, ignore and always as subrs
 // with their five declaration puts add three: 525/525 (581).
+// The compiled-closure-p definition adds one more: 526/526 (582).
 // Sequential macroexp and pcase then complete; files needs custom's defgroup.
 fn subr_cold_frontier_is_pinned() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")]).unwrap();
-    vm.load_file(&root.join("lisp/emacs-lisp/byte-run.el")).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
+    vm.load_file(&library(&root, "byte-run.el")).unwrap();
     // The returned `Local` borrows `vm`; drop it before `load_report`.
-    let outcome = vm.load_file(&root.join("lisp/subr.el")).map(drop);
+    let outcome = vm.load_file(&library(&root, "subr.el")).map(drop);
     let report = vm.load_report();
-    let subr = root.join("lisp/subr.el").canonicalize().unwrap();
+    let subr = library(&root, "subr.el").canonicalize().unwrap();
     let subr = subr.to_string_lossy();
 
     // Count first, so that a frontier move in EITHER direction (including subr.el
@@ -257,27 +253,27 @@ fn subr_cold_frontier_is_pinned() {
         .filter(|s| s["file"] == subr.as_ref() && s["status"] == "ok")
         .count();
     let failure = match &outcome {
-        Ok(_) => "subr.el LOADED COMPLETELY".to_owned(),
-        Err(e) => e.to_string(),
+        Ok(()) => "subr.el LOADED COMPLETELY",
+        Err(error) => error.as_str(),
     };
     eprintln!("subr frontier measured: completed={completed}, total={}, failure={failure}", report["completed_forms"]);
-    assert_eq!(completed, 525, "subr frontier moved; re-measure, do not edit blindly: {failure}");
+    assert_eq!(completed, 526, "subr frontier moved; re-measure, do not edit blindly: {failure}");
     assert!(outcome.is_ok(), "{failure}");
-    assert_eq!(report["completed_forms"], 581, "{failure}");
+    assert_eq!(report["completed_forms"], 582, "{failure}");
     assert_eq!(vm.eval_source("(fboundp 'add-hook)").unwrap().display().unwrap(), "t", "SUBR_ADD_HOOK_MISSING");
-    for (relative, expected) in [("lisp/emacs-lisp/macroexp.el", 50), ("lisp/emacs-lisp/pcase.el", 53), ("lisp/files.el", 49)] {
-        let path = root.join(relative);
+    for (name, expected) in [("macroexp.el", 50), ("pcase.el", 53), ("files.el", 49)] {
+        let path = library(&root, name);
         let result = vm.load_file(&path).map(drop);
         let canonical = path.canonicalize().unwrap().to_string_lossy().into_owned();
         let report = vm.load_report();
         let completed = report["steps"].as_array().unwrap().iter().filter(|s| s["file"] == canonical && s["status"] == "ok").count();
-        eprintln!("BOOTSTRAP_CHAIN {relative}: completed={completed}; result={result:?}");
-        assert_eq!(completed, expected, "BOOTSTRAP_CHAIN_MOVED {relative}: {result:?}");
-        if relative == "lisp/files.el" {
+        eprintln!("BOOTSTRAP_CHAIN {name}: completed={completed}; result={result:?}");
+        assert_eq!(completed, expected, "BOOTSTRAP_CHAIN_MOVED {name}: {result:?}");
+        if name == "files.el" {
             let error = result.unwrap_err();
-            // The expander's compiled body reads the unbound `bound-and-true-p'
-            // after its argument, the void variable (ledger/divergences VM2-BCALL1).
-            assert!(error.contains(" form 50: ") && error.ends_with("(void-variable emacs-lisp-docstring-fill-column)"), "FILES_MACRO_FRONTIER_MOVED {error}");
+            // The form count is unchanged. The unresolved head now
+            // signals before its argument, as it does in interpreted Lisp.
+            assert!(error.contains(" form 50: ") && error.ends_with("(void-function bound-and-true-p)"), "FILES_MACRO_FRONTIER_MOVED {error}");
             assert!(report["steps"].as_array().unwrap().iter().any(|s| s["file"] == canonical && s["status"] == "error" && s["source"].as_str().unwrap().starts_with("(define-minor-mode auto-save-visited-mode")), "FILES_MACRO_FRONTIER_MOVED {error}");
             // Native defgroup is a compiler form, not a callable function cell.
             assert_eq!(vm.eval_source("(fboundp 'defgroup)").unwrap().display().unwrap(), "nil", "FILES_DEFGROUP_ATTRIBUTION_CHANGED");

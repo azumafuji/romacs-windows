@@ -2,34 +2,60 @@
 //! glyph batches, and text decorations, run once for buffer text and once for
 //! overlay (mode-line/echo) text.
 
+use romacs_display_protocol::px;
+use super::geometry::add_rect;
 use romacs_display_protocol::types::{FaceId, Rect};
-use std::collections::HashSet;
+
+mod tessellator;
+pub(super) use tessellator::{CoveragePaint, SeenGlyphKeys, TextStreams, TextTessellator, moved_bounds, subpixel_allowed};
 
 use romacs_display_protocol::face::{FaceAttributes, UnderlineStyle};
-use romacs_display_protocol::frame_glyphs::{FrameGlyph, MaterializedFaceData};
-use romacs_display_protocol::types::Color;
 
-use super::super::glyph_atlas::{
-    AnyAtlasEntry, ComposedGlyphKey, GlyphKey, SubpixelRequest, WgpuGlyphAtlas,
-};
-use super::super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
-use super::frame_pass::{BoxSpanSet, FrameParams, FramePassCtx};
-use super::overhang::{CoverageQuad, draw_coverage, push_coverage};
-use super::glyphs::{
-    CHAR_OVERLAP_MIN_AXIS, RenderedCharBounds, RenderedGlyphGeometry, build_coverage_vertices,
-    color_is_grayscale, coverage_background_color, coverage_foreground_color,
-    glyph_geometry_diagnostics_enabled, log_rendered_char_overlaps,
-    trace_face_debug_enabled,
-};
+use super::clip::moved;
+use super::text_geometry::{UnderlineRun, underline_segments};
+use romacs_display_protocol::frame_glyphs::{FrameGlyph, MaterializedFaceData};
+
+use super::super::glyph_atlas::WgpuGlyphAtlas;
+use super::super::vertex::{QUAD_VERTICES, RectInstance};
+use super::frame_pass::{BoxSpan, FrameParams, FramePassCtx};
+use super::glyph_pass::{GlyphLayers, LayerUploads};
+use super::overhang::draw_page_runs;
 use super::{GlyphRenderStats, WgpuRenderer};
 
-/// Per-pass glyph vertex batches keyed by atlas entry, split by pipeline.
-pub(super) struct TextGlyphBatches {
-    mask_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    subpixel_data: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    color_data: Vec<(AnyAtlasEntry, [GlyphVertex; 6])>,
-    overhang_data: Vec<CoverageQuad>,
-    rendered_char_bounds: Vec<RenderedCharBounds>,
+/// One text pass's decoration lines, kept apart by kind so they draw as
+/// they always have: the characters', then the stretches'.
+#[derive(Default)]
+pub(super) struct PassLines {
+    chars: Vec<RectInstance>,
+    stretches: Vec<RectInstance>,
+    /// The last face a character's lines resolved.
+    face: Option<(FaceId, MaterializedFaceData)>,
+    /// The underline the pass's characters are running.
+    underline: UnderlineRun,
+}
+
+impl PassLines {
+    /// The lines, in draw order.
+    pub(super) fn finish(mut self) -> Vec<RectInstance> {
+        self.chars.append(&mut self.stretches);
+        self.chars
+    }
+
+    /// Add OTHER's lines after these, each kind after its own, moved DY down.
+    pub(super) fn extend_moved(&mut self, other: &Self, dy: f32) {
+        extend_moved_rects(&mut self.chars, &other.chars, dy);
+        extend_moved_rects(&mut self.stretches, &other.stretches, dy);
+    }
+
+    /// Every line it holds.
+    pub(super) fn rects(&self) -> impl Iterator<Item = &RectInstance> {
+        self.chars.iter().chain(&self.stretches)
+    }
+}
+
+/// Add FROM's rects to TO, moved DY down.
+pub(super) fn extend_moved_rects(to: &mut Vec<RectInstance>, from: &[RectInstance], dy: f32) {
+    to.extend(from.iter().map(|rect| RectInstance { bounds: moved_bounds(rect.bounds, dy), ..*rect }));
 }
 
 impl WgpuRenderer {
@@ -50,19 +76,17 @@ impl WgpuRenderer {
             faces: &frame.faces,
             cursor_visible: false,
             cursor_inverse_video: None,
-            hovered_scroll_bar: None,
-            logical_w: frame.width,
             device_scale,
             glyph_cull_bounds: Some(area),
-            face_debug_call_id: 0,
+            offset: (0.0, 0.0),
         };
-        let enable_subpixel = atlas.subpixel_enabled() && frame.background_alpha == 1.0;
-        let mut out = TextStreams { ink: Some(vec![None; frame.glyphs.len()]), ..Default::default() };
+        let enable_subpixel = subpixel_allowed(atlas, frame);
+        let mut out = TextStreams { ink: Some(vec![None; frame.len()]), ..Default::default() };
         TextTessellator {
-            renderer: self, atlas, params: &params, want_overlay: false, enable_subpixel,
-            seen_single_keys: &mut HashSet::new(), seen_composed_keys: &mut HashSet::new(),
-            glyph_face_cache: None, geometry_diagnostics: false,
-        }.tessellate::<true>(&mut out);
+            renderer: self, atlas, params: &params, enable_subpixel,
+            seen: None,
+            glyph_face_cache: None,
+        }.tessellate::<true>(&mut out, false);
         out.ink.unwrap_or_default()
     }
 
@@ -73,1271 +97,153 @@ impl WgpuRenderer {
     /// Pass 1 (overlay): chrome backgrounds and pills, chrome text, chrome images.
     ///
     /// So a floating pane header's pill shows over a browser's or document's surface.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_text_and_overlay_passes(
         &mut self,
         ctx: &mut FramePassCtx<'_, '_>,
-        spans: &BoxSpanSet,
-        overlay_rect_vertices: &[RectVertex],
+        (layers, uploads): (&GlyphLayers, &LayerUploads),
         glyph_atlas: &mut WgpuGlyphAtlas,
         stats: &mut GlyphRenderStats,
-        seen_single_keys: &mut HashSet<GlyphKey>,
-        seen_composed_keys: &mut HashSet<ComposedGlyphKey>,
     ) {
-        let geometry_diagnostics = glyph_geometry_diagnostics_enabled();
-        for overlay_pass in 0..2 {
-            let want_overlay = overlay_pass == 1;
-
+        for (pass, streams) in layers.text.iter().enumerate() {
+            let want_overlay = pass == 1;
             // === Step 3: buffer media, then overlay backgrounds before overlay text ===
             if want_overlay {
                 self.draw_buffer_media(ctx);
-                self.draw_overlay_background_layer(ctx, spans, overlay_rect_vertices);
+                self.draw_overlay_background_layer(ctx, uploads.box_fills[1].as_ref(), uploads.overlay_backgrounds.as_ref());
             }
-
-            let batches = self.build_text_glyph_batches(
-                ctx.params, want_overlay, glyph_atlas, seen_single_keys, seen_composed_keys, stats, geometry_diagnostics,
-            );
-
-            if geometry_diagnostics {
-                let frame_id = ctx.params.frame_glyphs.frame_placement.frame().get();
-                let pass_name = if want_overlay { "overlay" } else { "text" };
-                log_rendered_char_overlaps(frame_id, pass_name, &batches.rendered_char_bounds);
+            // Box runs' edges, under the pass's text.
+            if let Some(edges) = &uploads.box_edges[pass] {
+                edges.draw_quads(&mut ctx.pass, ctx.pipes.quad());
             }
-
-            self.draw_box_borders(ctx, want_overlay, spans);
             self.draw_stretch_vectors(ctx, want_overlay);
-            self.draw_text_glyph_batches(ctx, want_overlay, glyph_atlas, &batches, stats);
-            self.draw_text_decorations(ctx, want_overlay);
-        }
-        self.draw_inline_images(ctx, true);
-    }
-
-    /// Build the glyph vertex batches for one text pass: every glyph of the
-    /// pass tessellated through the atlas, in glyph order.
-    fn build_text_glyph_batches(
-        &mut self,
-        params: &FrameParams<'_>,
-        want_overlay: bool,
-        glyph_atlas: &mut WgpuGlyphAtlas,
-        seen_single_keys: &mut HashSet<GlyphKey>,
-        seen_composed_keys: &mut HashSet<ComposedGlyphKey>,
-        stats: &mut GlyphRenderStats,
-        geometry_diagnostics: bool,
-    ) -> TextGlyphBatches {
-        let frame_glyphs = params.frame_glyphs;
-        let _tessellate = crate::diagnostics::Span::new(
-            romacs_display_protocol::present_trace::Stage::TessellateStart,
-            romacs_display_protocol::present_trace::Stage::TessellateEnd,
-            frame_glyphs.frame_placement.frame().get(),
-            frame_glyphs.presentation_id,
-        );
-        let face_debug_call_id = params.face_debug_call_id;
-        if trace_face_debug_enabled() {
-            tracing::info!(
-                "face-debug call={} milestone=before_glyph_loop overlay={}",
-                face_debug_call_id,
-                want_overlay
-            );
-        }
-
-        let enable_subpixel =
-            glyph_atlas.subpixel_enabled() && frame_glyphs.background_alpha == 1.0;
-        let mut out = TextStreams::default();
-        TextTessellator {
-            renderer: self,
-            atlas: glyph_atlas,
-            params,
-            want_overlay,
-            enable_subpixel,
-            seen_single_keys,
-            seen_composed_keys,
-            glyph_face_cache: None,
-            geometry_diagnostics,
-        }
-        .tessellate::<false>(&mut out);
-        let rows = text_rows(&frame_glyphs.glyphs, want_overlay);
-        stats.rows_tessellated += rows;
-        crate::cost::add_rows(rows);
-
-        TextGlyphBatches {
-            mask_data: out.mask,
-            subpixel_data: out.subpixel,
-            color_data: out.color,
-            overhang_data: out.overhang,
-            rendered_char_bounds: out.bounds,
-        }
-    }
-}
-
-/// The text rows of one pass: runs of its glyphs on one window's row.
-fn text_rows<'a>(glyphs: impl IntoIterator<Item = &'a FrameGlyph>, want_overlay: bool) -> usize {
-    let mut last = None;
-    let mut rows = 0;
-    for glyph in glyphs {
-        let FrameGlyph::Char { window_id, slot_id, row_role, .. } = glyph else {
-            continue;
-        };
-        if row_role.is_chrome() != want_overlay {
-            continue;
-        }
-        let row = Some((window_id.get(), slot_id.row));
-        if row != last {
-            rows += 1;
-            last = row;
-        }
-    }
-    rows
-}
-
-/// One pass's glyph vertex streams, split by pipeline, with the drawn
-/// characters' bounds for the geometry diagnostics.
-#[derive(Default)]
-struct TextStreams {
-    mask: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    subpixel: Vec<(AnyAtlasEntry, [CoverageGlyphVertex; 6])>,
-    color: Vec<(AnyAtlasEntry, [GlyphVertex; 6])>,
-    /// Coverage past the text area, blended over what is there.
-    overhang: Vec<CoverageQuad>,
-    bounds: Vec<RenderedCharBounds>,
-    ink: Option<Vec<Option<Rect>>>,
-}
-
-/// The per-glyph atlas tessellation of one text pass.
-struct TextTessellator<'r, 'p> {
-    renderer: &'r WgpuRenderer,
-    atlas: &'r mut WgpuGlyphAtlas,
-    params: &'r FrameParams<'p>,
-    want_overlay: bool,
-    enable_subpixel: bool,
-    seen_single_keys: &'r mut HashSet<GlyphKey>,
-    seen_composed_keys: &'r mut HashSet<ComposedGlyphKey>,
-    glyph_face_cache: Option<(FaceId, MaterializedFaceData)>,
-    /// Collect [`RenderedCharBounds`] for the geometry diagnostics.
-    geometry_diagnostics: bool,
-}
-
-impl TextTessellator<'_, '_> {
-    #[inline]
-    fn skip_ink<const INK_ONLY: bool>(&self, out: &mut TextStreams, index: usize, ink: Rect, clip: Option<Rect>) -> bool {
-        if !self.geometry_diagnostics && self.params.glyph_cull_bounds.is_some_and(|bounds| !bounds.intersects(&ink)) {
-            return true;
-        }
-        if !INK_ONLY { return false; }
-        let Some(inks) = out.ink.as_mut() else { return true };
-        if let Some((x, y, w, h)) = super::clip::clip_geometry(ink.x, ink.y, ink.width, ink.height, clip.as_ref()) {
-            inks[index] = Some(inks[index].map_or(Rect::new(x, y, w, h), |old| {
-                let (left, top) = (x.min(old.x), y.min(old.y));
-                Rect::new(left, top, (x + w).max(old.right()) - left, (y + h).max(old.bottom()) - top)
-            }));
-        }
-        true
-    }
-
-    fn tessellate<const INK_ONLY: bool>(&mut self, out: &mut TextStreams) {
-        let frame_glyphs = self.params.frame_glyphs;
-        let want_overlay = self.want_overlay;
-
-        for (glyph_index, glyph) in frame_glyphs.glyphs.iter().enumerate() {
-            if let FrameGlyph::Char {
-                slot_id,
-                char,
-                composed,
-                x,
-                y,
-                baseline,
-                width,
-                height,
-                ascent,
-                face_id,
-                row_role,
-                clip_rect,
-                ..
-            } = glyph
-            {
-                if row_role.is_chrome() != want_overlay {
-                    continue;
-                }
-
-                // Resolve the face-derived attributes that used to be
-                // inlined on the glyph. Glyphs arrive in face-runs, so a
-                // one-entry cache avoids re-resolving per glyph.
-                let paint = super::clip::FacePaint::new(
-                    *face_id,
-                    Rect::new(*x, *y, *width, *height),
-                    *clip_rect,
-                );
-                let face_id = paint.face_id();
-                let effective_clip = glyph.ink_clip();
-                let rf = match self.glyph_face_cache {
-                    Some((id, ref data)) if id == face_id => *data,
-                    _ => {
-                        let data = frame_glyphs.resolved_face(face_id);
-                        self.glyph_face_cache = Some((face_id, data));
-                        data
-                    }
-                };
-                let fg = &rf.fg;
-                let bg: Option<Color> = Some(rf.bg);
-                let font_size = rf.font_size;
-                let overstrike = rf.overstrike;
-
-                let face = self.params.faces.get(&face_id);
-
-                // Snap glyph origins to whole physical pixels via the SAME
-                // shared helper the child-frame path uses (see
-                // `content::snap_glyph_origin`), so both text surfaces keep one
-                // subpixel policy -- the atlas key must be position-invariant or
-                // scrolling re-rasterizes every glyph. Keeping this call (not a
-                // local `SubpixelBin::new`) is what makes content.rs's
-                // "full parity with the main frame" claim structurally true.
-                let sf = self.renderer.scale_factor;
-                let phys_x = (*x) * sf;
-                let phys_y = *baseline * sf;
-                let (x_int, y_int, x_bin, y_bin) =
-                    super::content::snap_glyph_origin(phys_x, phys_y);
-
-                let subpixel_request = if self.enable_subpixel {
-                    SubpixelRequest::Enabled
-                } else {
-                    SubpixelRequest::Disabled
-                };
-                // Only painting records atlas spans, and only on a miss.
-                let misses_before = self.atlas.cache_misses_this_frame;
-                let atlas_start = (!INK_ONLY).then(|| romacs_display_protocol::present_trace::stamp(
-                    romacs_display_protocol::present_trace::Stage::AtlasUploadStart,
-                    frame_glyphs.frame_placement.frame().get(),
-                    frame_glyphs.presentation_id,
-                )).flatten();
-                let handles = if let Some(text) = composed {
-                    self.seen_composed_keys.insert(ComposedGlyphKey {
-                        text: text.clone(),
-                        face_id,
-                        font_size_bits: font_size.to_bits(),
-                        font_identity: self.atlas.glyph_font_identity_for_char(face, *char),
-                        glyph_stream_identity: self
-                            .atlas
-                            .glyph_stream_identity_for_composed(face, text),
-                        x_bin,
-                        y_bin,
-                    });
-                    self.atlas
-                        .get_or_create_composed_atlas(
-                            &self.renderer.device,
-                            &self.renderer.queue,
-                            text,
-                            face_id,
-                            font_size.to_bits(),
-                            face,
-                            x_bin,
-                            y_bin,
-                            subpixel_request,
-                        )
-                        .unwrap_or_default()
-                } else {
-                    let key = GlyphKey::for_cell(*char, face_id, font_size.to_bits(), (x_bin, y_bin), (face, glyph.box_vertical_edges().unwrap_or_default()), (*width, *height, *baseline - *y, sf));
-                    self.seen_single_keys.insert(key.clone());
-                    if trace_face_debug_enabled() && !want_overlay && !color_is_grayscale(*fg) {
-                        tracing::info!(
-                            "face-debug call={} milestone=before_get_or_create char={:?} face={} pos=({:.1},{:.1}) fg=({:.3},{:.3},{:.3},{:.3})",
-                            self.params.face_debug_call_id,
-                            char,
-                            face_id,
-                            x,
-                            y,
-                            fg.r,
-                            fg.g,
-                            fg.b,
-                            fg.a
-                        );
-                    }
-                    self.atlas
-                        .get_or_create_atlas(
-                            &self.renderer.device,
-                            &self.renderer.queue,
-                            &key,
-                            face,
-                            subpixel_request,
-                        )
-                        .into_iter()
-                        .collect()
-                };
-
-                if self.atlas.cache_misses_this_frame != misses_before
-                    && let Some(start) = atlas_start {
-                        start.emit();
-                        romacs_display_protocol::present_trace::record(
-                            romacs_display_protocol::present_trace::Stage::AtlasUploadEnd,
-                            frame_glyphs.frame_placement.frame().get(),
-                            frame_glyphs.presentation_id,
-                        );
-                    }
-
-                for handle in handles {
-                    let entry = handle.entry;
-                    let metrics = entry.metrics();
-                    let uv = entry.uv();
-                    let content_rect = entry.rect();
-                    let glyph_x = (x_int as f32 + metrics.bearing_x) / sf;
-                    let glyph_y = (y_int as f32 - metrics.bearing_y) / sf;
-                    let glyph_w = content_rect.width() as f32 / sf;
-                    let glyph_h = content_rect.height() as f32 / sf;
-                    let raster_bounds = Rect::new(glyph_x, glyph_y, glyph_w, glyph_h);
-                    // An overstruck glyph is drawn a device pixel right again.
-                    let struck = if overstrike { 1.0 / sf } else { 0.0 };
-                    let ink = Rect::new(glyph_x, glyph_y, glyph_w + struck, glyph_h);
-                    super::root_picture::reach::note(
-                        slot_id.window_id.get(),
-                        Rect::new(*x, *y, *width, *height),
-                        ink,
-                    );
-                    if self.skip_ink::<INK_ONLY>(out, glyph_index, ink, effective_clip) {
-                        continue;
-                    }
-
-                    let tex_u_min = uv.min()[0];
-                    let tex_u_max = uv.max()[0];
-                    let tex_v_min_base = uv.min()[1];
-                    let tex_v_max_base = uv.max()[1];
-
-                    let (glyph_x, glyph_w, tex_u_min, tex_u_max) =
-                        if let Some(clip) = &effective_clip {
-                            let full_w = glyph_w;
-                            let u_range = tex_u_max - tex_u_min;
-                            let mut x0 = glyph_x;
-                            let mut w0 = glyph_w;
-                            let mut u0 = tex_u_min;
-                            let mut u1 = tex_u_max;
-                            let left = clip.x;
-                            let right = clip.x + clip.width;
-                            if x0 < left {
-                                let cut = left - x0;
-                                if cut >= w0 {
-                                    continue;
-                                }
-                                x0 = left;
-                                w0 -= cut;
-                                u0 += (cut / full_w) * u_range;
-                            }
-                            if x0 + w0 > right {
-                                let cut = (x0 + w0) - right;
-                                if cut >= w0 {
-                                    continue;
-                                }
-                                w0 -= cut;
-                                u1 -= (cut / full_w) * u_range;
-                            }
-                            (x0, w0, u0, u1)
-                        } else {
-                            (glyph_x, glyph_w, tex_u_min, tex_u_max)
-                        };
-
-                    let (glyph_y, glyph_h, tex_v_min, tex_v_max) =
-                        if let Some(clip) = &effective_clip {
-                            let full_h = glyph_h;
-                            let v_range = tex_v_max_base - tex_v_min_base;
-                            let mut y0 = glyph_y;
-                            let mut h0 = glyph_h;
-                            let mut v0 = tex_v_min_base;
-                            let mut v1 = tex_v_max_base;
-                            let top = clip.y;
-                            let bottom = clip.y + clip.height;
-                            if y0 < top {
-                                let cut = top - y0;
-                                if cut >= h0 {
-                                    continue;
-                                }
-                                y0 = top;
-                                h0 -= cut;
-                                v0 += (cut / full_h) * v_range;
-                            }
-                            if y0 + h0 > bottom {
-                                let cut = (y0 + h0) - bottom;
-                                if cut >= h0 {
-                                    continue;
-                                }
-                                h0 -= cut;
-                                v1 -= (cut / full_h) * v_range;
-                            }
-                            (y0, h0, v0, v1)
-                        } else {
-                            (glyph_y, glyph_h, tex_v_min_base, tex_v_max_base)
-                        };
-
-                    if self.geometry_diagnostics
-                        && glyph_w > CHAR_OVERLAP_MIN_AXIS
-                        && glyph_h > CHAR_OVERLAP_MIN_AXIS
-                    {
-                        out.bounds.push(RenderedCharBounds {
-                            glyph_index,
-                            row_role: *row_role,
-                            slot_id: *slot_id,
-                            label: composed
-                                .as_deref()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| char.to_string()),
-                            face_id,
-                            font_size,
-                            geometry: RenderedGlyphGeometry::new(
-                                Rect::new(*x, *y, *width, *height),
-                                Rect::new(glyph_x, glyph_y, glyph_w, glyph_h),
-                                raster_bounds,
-                            ),
-                        });
-                    }
-
-                    // Determine effective foreground color.
-                    // For the character under a filled box cursor, swap to
-                    // cursor_fg (inverse video) when cursor is visible.
-                    let mut effective_fg = *fg;
-                    let mut effective_bg =
-                        WgpuRenderer::sample_face_paint_background(face, bg, paint)
-                            .unwrap_or(Color::rgb(1.0, 1.0, 1.0));
-                    if self.params.cursor_visible
-                        && let Some(inverse) = self.params.cursor_inverse_video
-                        && inverse.covers(glyph)
-                    {
-                        effective_fg = inverse.paint.glyph_foreground;
-                        effective_bg = inverse.paint.body_background;
-                    }
-
-                    // Color glyphs use white vertex color (no tinting),
-                    // mask glyphs use foreground color for tinting
-                    let is_color = matches!(entry, AnyAtlasEntry::Color(_));
-                    let color = if is_color {
-                        [1.0, 1.0, 1.0, 1.0]
-                    } else {
-                        [effective_fg.r, effective_fg.g, effective_fg.b, effective_fg.a]
-                    };
-                    let subpixel_fg = coverage_foreground_color(effective_fg, effective_fg.a);
-                    let subpixel_bg = coverage_background_color(effective_bg);
-
-                    // Debug: log glyphs near y≈27 (where gray line appears in screenshot)
-                    // and first few header glyphs (y < 5) to see row start
-                    if !want_overlay && (glyph_y + glyph_h > 24.0 && glyph_y < 32.0) {
-                        tracing::trace!(
-                            "glyph_near_y27: char='{}' face={} pos=({:.1},{:.1}) size=({:.1},{:.1}) ascent={:.1} bottom={:.1} fg=({:.3},{:.3},{:.3},{:.3}) is_color={} cell=({:.1},{:.1},{:.1})",
-                            if let Some(text) = composed {
-                                text.to_string()
-                            } else {
-                                format!("{}", *char as u8 as char)
-                            },
-                            face_id,
-                            glyph_x,
-                            glyph_y,
-                            glyph_w,
-                            glyph_h,
-                            *ascent,
-                            glyph_y + glyph_h,
-                            color[0],
-                            color[1],
-                            color[2],
-                            color[3],
-                            is_color,
-                            *x,
-                            *y,
-                            *width,
-                        );
-                    }
-                    if !want_overlay && *y < 1.0 {
-                        tracing::trace!(
-                            "first_row_glyph: char='{}' face={} cell=({:.1},{:.1},{:.1}) glyph_pos=({:.1},{:.1}) glyph_size=({:.1},{:.1}) ascent={:.1} fg=({:.3},{:.3},{:.3})",
-                            if let Some(text) = composed {
-                                text.to_string()
-                            } else {
-                                format!("{}", *char as u8 as char)
-                            },
-                            face_id,
-                            *x,
-                            *y,
-                            *width,
-                            glyph_x,
-                            glyph_y,
-                            glyph_w,
-                            glyph_h,
-                            *ascent,
-                            color[0],
-                            color[1],
-                            color[2],
-                        );
-                    }
-
-                    let vertices = [
-                        GlyphVertex {
-                            position: [glyph_x, glyph_y],
-                            tex_coords: [tex_u_min, tex_v_min],
-                            color,
-                        },
-                        GlyphVertex {
-                            position: [glyph_x + glyph_w, glyph_y],
-                            tex_coords: [tex_u_max, tex_v_min],
-                            color,
-                        },
-                        GlyphVertex {
-                            position: [glyph_x + glyph_w, glyph_y + glyph_h],
-                            tex_coords: [tex_u_max, tex_v_max],
-                            color,
-                        },
-                        GlyphVertex {
-                            position: [glyph_x, glyph_y],
-                            tex_coords: [tex_u_min, tex_v_min],
-                            color,
-                        },
-                        GlyphVertex {
-                            position: [glyph_x + glyph_w, glyph_y + glyph_h],
-                            tex_coords: [tex_u_max, tex_v_max],
-                            color,
-                        },
-                        GlyphVertex {
-                            position: [glyph_x, glyph_y + glyph_h],
-                            tex_coords: [tex_u_min, tex_v_max],
-                            color,
-                        },
-                    ];
-
-                    // Overstrike: simulate bold by drawing the
-                    // glyph a second time shifted 1px right.
-                    // This matches official Emacs behavior when
-                    // a bold font variant is unavailable.
-                    let overstrike_vertices = if overstrike {
-                        let ox = 1.0 / self.renderer.scale_factor;
-                        super::clip::clip_glyph_quad(
-                            [
-                                GlyphVertex {
-                                    position: [glyph_x + ox, glyph_y],
-                                    tex_coords: [tex_u_min, tex_v_min],
-                                    color,
-                                },
-                                GlyphVertex {
-                                    position: [glyph_x + ox + glyph_w, glyph_y],
-                                    tex_coords: [tex_u_max, tex_v_min],
-                                    color,
-                                },
-                                GlyphVertex {
-                                    position: [glyph_x + ox + glyph_w, glyph_y + glyph_h],
-                                    tex_coords: [tex_u_max, tex_v_max],
-                                    color,
-                                },
-                                GlyphVertex {
-                                    position: [glyph_x + ox, glyph_y],
-                                    tex_coords: [tex_u_min, tex_v_min],
-                                    color,
-                                },
-                                GlyphVertex {
-                                    position: [glyph_x + ox + glyph_w, glyph_y + glyph_h],
-                                    tex_coords: [tex_u_max, tex_v_max],
-                                    color,
-                                },
-                                GlyphVertex {
-                                    position: [glyph_x + ox, glyph_y + glyph_h],
-                                    tex_coords: [tex_u_min, tex_v_max],
-                                    color,
-                                },
-                            ],
-                            effective_clip.as_ref(),
-                        )
-                    } else {
-                        None
-                    };
-
-                    if is_color {
-                        out.color.push((entry, vertices));
-                        if let Some(ov) = overstrike_vertices {
-                            out.color.push((entry, ov));
-                        }
-                        continue;
-                    }
-                    let opaque = if matches!(entry, AnyAtlasEntry::Subpixel(_)) { &mut out.subpixel } else { &mut out.mask };
-                    for ox in [Some(0.0), overstrike.then_some(1.0 / sf)].into_iter().flatten() {
-                        let quad = build_coverage_vertices(glyph_x + ox, glyph_y, glyph_w, glyph_h,
-                            tex_u_min, tex_u_max, tex_v_min, tex_v_max, subpixel_fg, subpixel_bg);
-                        push_coverage((entry, quad), (*clip_rect, effective_clip), opaque, &mut out.overhang);
-                    }
-                }
+            self.draw_text_glyph_batches(ctx, glyph_atlas, streams, stats);
+            // Underlines, overlines and strike-throughs, over the glyphs.
+            if let Some(lines) = &uploads.lines[pass] {
+                lines.draw_quads(&mut ctx.pass, ctx.pipes.quad());
             }
         }
+        if ctx.params.frame_glyphs.has_images() { self.draw_inline_images(ctx, true); }
     }
 }
 
 impl WgpuRenderer {
-    /// Draw one pass's glyph batches: mask glyphs, subpixel glyphs, ink
-    /// past the text area, then color glyphs, batched by atlas page.
+    /// Draw one pass's glyph streams: mask glyphs, subpixel glyphs, ink
+    /// past the text area, then color glyphs, a draw per atlas page run.
     fn draw_text_glyph_batches(
         &mut self,
         ctx: &mut FramePassCtx<'_, '_>,
-        want_overlay: bool,
-        glyph_atlas: &mut WgpuGlyphAtlas,
-        batches: &TextGlyphBatches,
+        glyph_atlas: &WgpuGlyphAtlas,
+        streams: &TextStreams,
         stats: &mut GlyphRenderStats,
     ) {
-        let render_pass = &mut ctx.pass;
-        let logical_w = ctx.params.logical_w;
-        let face_debug_call_id = ctx.params.face_debug_call_id;
-        let TextGlyphBatches {
-            mask_data,
-            subpixel_data,
-            color_data,
-            overhang_data,
-            ..
-        } = batches;
-        tracing::trace!(
-            "render_frame_glyphs: role={:?} {} mask glyphs, {} color glyphs",
-            want_overlay,
-            mask_data.len(),
-            color_data.len()
-        );
-        if trace_face_debug_enabled() {
-            tracing::info!(
-                "face-debug call={} milestone=after_glyph_loop overlay={} mask={} subpixel={} color={}",
-                face_debug_call_id,
-                want_overlay,
-                mask_data.len(),
-                subpixel_data.len(),
-                color_data.len()
-            );
+        let pass = &mut ctx.pass;
+        // Grayscale coverage keeps the foreground/background contract of LCD masks.
+        let grayscale =
+            if super::is_opaque(ctx.params.frame_glyphs.background_alpha) { ctx.pipes.grayscale_glyph() } else { ctx.pipes.transparent_glyph() };
+        let coverage = [
+            (grayscale, &streams.mask),
+            (ctx.pipes.subpixel_glyph(), &streams.subpixel),
+            // Ink past the text area, over the fringe or padding already there.
+            (ctx.pipes.transparent_glyph(), &streams.overhang),
+        ];
+        for (pipeline, runs) in coverage {
+            let arena = (&*self.device, &*self.queue, &mut self.arenas.coverage);
+            draw_page_runs(pass, pipeline, runs, arena, (glyph_atlas, &mut *stats), |pass, quads| pass.draw(QUAD_VERTICES, quads));
         }
-        // Debug: dump first few glyph positions
-        if !mask_data.is_empty() && !want_overlay {
-            for (i, (entry, verts)) in mask_data.iter().take(3).enumerate() {
-                let p0 = verts[0].position;
-                let c0 = verts[0].fg_color;
-                tracing::trace!(
-                    "  glyph[{}]: page={:?} pos=({:.1},{:.1}) color=({:.3},{:.3},{:.3},{:.3}) logical_w={:.1}",
-                    i,
-                    entry.binding_id_value(),
-                    p0[0],
-                    p0[1],
-                    c0[0],
-                    c0[1],
-                    c0[2],
-                    c0[3],
-                    logical_w
-                );
-            }
-        }
+        // Color glyphs (color emoji) draw their RGBA through the image pipeline.
+        let arena = (&*self.device, &*self.queue, &mut self.arenas.glyph);
+        draw_page_runs(pass, ctx.pipes.image(), &streams.color, arena, (glyph_atlas, stats), |pass, quads| {
+            pass.draw(quads.start.saturating_mul(6)..quads.end.saturating_mul(6), 0..1);
+        });
+    }
 
-        // Draw grayscale coverage with the same foreground/background contract as LCD masks.
-        // Batch consecutive glyphs sharing the same atlas page.
-        if !mask_data.is_empty() {
-            render_pass.set_pipeline(if ctx.params.frame_glyphs.background_alpha == 1.0 {
-                &self.pipelines.grayscale_glyph
-            } else {
-                &self.pipelines.transparent_glyph
-            });
-
-            let all_vertices: Vec<CoverageGlyphVertex> = mask_data
-                .iter()
-                .flat_map(|(_, verts)| verts.iter().copied())
-                .collect();
-
-            if trace_face_debug_enabled() {
-                for (idx, vertex) in all_vertices.iter().take(6).enumerate() {
-                    let raw = bytemuck::bytes_of(vertex);
-                    tracing::info!(
-                        "face-debug call={} mask-vertex idx={} pos=({:.1},{:.1}) uv=({:.3},{:.3}) color=({:.3},{:.3},{:.3},{:.3}) raw={:02x?}",
-                        face_debug_call_id,
-                        idx,
-                        vertex.position[0],
-                        vertex.position[1],
-                        vertex.tex_coords[0],
-                        vertex.tex_coords[1],
-                        vertex.fg_color[0],
-                        vertex.fg_color[1],
-                        vertex.fg_color[2],
-                        vertex.fg_color[3],
-                        raw,
-                    );
-                }
-                if let Some((idx, vertex)) = all_vertices.iter().enumerate().find(|(_, v)| {
-                    let [r, g, b, _] = v.fg_color;
-                    (r - g).abs() > 0.001 || (g - b).abs() > 0.001
-                }) {
-                    let raw = bytemuck::bytes_of(vertex);
-                    tracing::info!(
-                        "face-debug call={} mask-vertex-colored idx={} pos=({:.1},{:.1}) uv=({:.3},{:.3}) color=({:.3},{:.3},{:.3},{:.3}) raw={:02x?}",
-                        face_debug_call_id,
-                        idx,
-                        vertex.position[0],
-                        vertex.position[1],
-                        vertex.tex_coords[0],
-                        vertex.tex_coords[1],
-                        vertex.fg_color[0],
-                        vertex.fg_color[1],
-                        vertex.fg_color[2],
-                        vertex.fg_color[3],
-                        raw,
-                    );
-                } else {
-                    tracing::info!(
-                        "face-debug call={} mask-vertex-colored none",
-                        face_debug_call_id
-                    );
-                }
-            }
-
-            let mask_upload = self
-                .arenas
-                .coverage
-                .upload(&self.device, &self.queue, &all_vertices);
-            stats.glyph_vertex_buffer_creations += 1;
-
-            if let Some(ref upload) = mask_upload {
-                render_pass.set_vertex_buffer(0, self.arenas.coverage.slice(upload));
-            }
-
-            let mut i = 0;
-            while i < mask_data.len() {
-                let (entry, _) = &mask_data[i];
-                let page_id = entry.binding_id_value();
-                let batch_start = i;
-                i += 1;
-                while i < mask_data.len() && mask_data[i].0.binding_id_value() == page_id {
-                    i += 1;
-                }
-                let bg = match glyph_atlas.atlas_bind_group(*entry) {
-                    Ok(bg) => bg,
-                    Err(err) => {
-                        tracing::warn!(?err, "skipping stale mask glyph batch");
-                        continue;
-                    }
-                };
-                let vert_start = (batch_start * 6) as u32;
-                let vert_end = (i * 6) as u32;
-                render_pass.set_bind_group(1, bg, &[]);
-                stats.glyph_bind_group_changes += 1;
-                render_pass.draw(vert_start..vert_end, 0..1);
-                stats.glyph_draw_calls += 1;
-            }
-        }
-
-        let arena = (&*self.device, &*self.queue, &mut self.arenas.coverage);
-        draw_coverage(render_pass, &self.pipelines.subpixel_glyph, subpixel_data, arena, glyph_atlas, stats);
-        // Ink past the text area, over the fringe or padding already there.
-        let arena = (&*self.device, &*self.queue, &mut self.arenas.coverage);
-        draw_coverage(render_pass, &self.pipelines.transparent_glyph, overhang_data, arena, glyph_atlas, stats);
-
-        // Draw color glyphs with image pipeline (direct RGBA, e.g. color emoji)
-        if !color_data.is_empty() {
-            render_pass.set_pipeline(&self.pipelines.image);
-
-            let all_vertices: Vec<GlyphVertex> = color_data
-                .iter()
-                .flat_map(|(_, verts)| verts.iter().copied())
-                .collect();
-
-            let color_upload = self
-                .arenas
-                .glyph
-                .upload(&self.device, &self.queue, &all_vertices);
-            stats.glyph_vertex_buffer_creations += 1;
-
-            if let Some(ref upload) = color_upload {
-                render_pass.set_vertex_buffer(0, self.arenas.glyph.slice(upload));
-            }
-
-            let mut i = 0;
-            while i < color_data.len() {
-                let (entry, _) = &color_data[i];
-                let page_id = entry.binding_id_value();
-                let batch_start = i;
-                i += 1;
-                while i < color_data.len() && color_data[i].0.binding_id_value() == page_id {
-                    i += 1;
-                }
-                let bg = match glyph_atlas.atlas_bind_group(*entry) {
-                    Ok(bg) => bg,
-                    Err(err) => {
-                        tracing::warn!(?err, "skipping stale color glyph batch");
-                        continue;
-                    }
-                };
-                let vert_start = (batch_start * 6) as u32;
-                let vert_end = (i * 6) as u32;
-                render_pass.set_bind_group(1, bg, &[]);
-                stats.glyph_bind_group_changes += 1;
-                render_pass.draw(vert_start..vert_end, 0..1);
-                stats.glyph_draw_calls += 1;
-            }
+    /// Add GLYPH's lines, a character's or a stretch's, to its pass's OUT.
+    pub(super) fn push_lines(out: &mut PassLines, params: &FrameParams<'_>, glyph: &FrameGlyph) {
+        match glyph {
+            FrameGlyph::Char { .. } => Self::push_char_lines(out, params, glyph),
+            // Stretches (align-to gaps in a mode line) take their face's lines too.
+            FrameGlyph::Stretch { .. } => Self::push_stretch_lines(&mut out.stretches, params, glyph),
+            _ => {}
         }
     }
 
-    /// Draw underline/overline/strike-through decorations for one text pass.
-    fn draw_text_decorations(&mut self, ctx: &mut FramePassCtx<'_, '_>, want_overlay: bool) {
-        let render_pass = &mut ctx.pass;
-        let frame_glyphs = ctx.params.frame_glyphs;
-        // === Draw text decorations (underline, overline, strike-through) ===
-        // Rendered after text so decorations appear on top of glyphs.
-        // Box borders are handled separately via merged box_spans below.
-        {
-            let mut decoration_vertices: Vec<RectVertex> = Vec::new();
-
-            let mut deco_face_cache: Option<(FaceId, MaterializedFaceData)> = None;
-            let mut underline_run = super::content::UnderlineRun::default();
-            for glyph in &frame_glyphs.glyphs {
-                if let FrameGlyph::Char {
-                    window_id,
-                    x,
-                    y,
-                    baseline,
-                    width,
-                    height,
-                    ascent,
-                    face_id,
-                    row_role,
-                    clip_rect,
-                    ..
-                } = glyph
-                {
-                    if row_role.is_chrome() != want_overlay {
-                        continue;
-                    }
-
-                    let paint = super::clip::FacePaint::new(
-                        *face_id,
-                        Rect::new(*x, *y, *width, *height),
-                        *clip_rect,
-                    );
-                    let face_id = paint.face_id();
-                    let effective_clip = paint.clip();
-                    let decoration_start = decoration_vertices.len();
-
-                    let rf = match deco_face_cache {
-                        Some((id, ref data)) if id == face_id => *data,
-                        _ => {
-                            let data = frame_glyphs.resolved_face(face_id);
-                            deco_face_cache = Some((face_id, data));
-                            data
-                        }
-                    };
-                    let fg = &rf.fg;
-                    let underline = &rf.underline;
-                    let underline_color = &rf.underline_color;
-                    let strike_through = &rf.strike_through;
-                    let strike_through_color = &rf.strike_through_color;
-                    let overline = &rf.overline;
-                    let overline_color = &rf.overline_color;
-
-                    let ya = *y;
-                    let baseline_y = *baseline;
-
-                    // Get per-face font metrics for proper decoration positioning
-                    let (ul_position, ul_thick) = frame_glyphs
-                        .faces
-                        .get(&face_id)
-                        .map(|f| (f.underline_placement, f.underline_thickness as f32))
-                        .unwrap_or_default();
-
-                    // --- Underline ---
-                    if *underline == UnderlineStyle::None { underline_run.end(); }
-                    if *underline != UnderlineStyle::None {
-                        let ul_color = underline_color.as_ref().unwrap_or(fg);
-                        let geometry = underline_run.geometry((window_id.get(), *x, ya, *width), ul_position, *underline == UnderlineStyle::Wave,
-                                                              || ul_position.resolve(ya, *height, baseline_y, ul_thick));
-                        let ul_y = geometry.top_y;
-                        let line_thickness = geometry.thickness;
-
-                        match *underline {
-                            UnderlineStyle::Line => {
-                                // Single solid line
-                                self.add_rect(
-                                    &mut decoration_vertices,
-                                    *x,
-                                    ul_y,
-                                    *width,
-                                    line_thickness,
-                                    ul_color,
-                                );
-                            }
-                            UnderlineStyle::Wave => {
-                                // Wave: smooth sine wave underline
-                                let amplitude: f32 = 2.0;
-                                let wavelength: f32 = 8.0;
-                                let seg_w: f32 = 1.0;
-                                let mut cx = *x;
-                                while cx < *x + *width {
-                                    let sw = seg_w.min(*x + *width - cx);
-                                    let phase = (cx - *x) * std::f32::consts::TAU / wavelength;
-                                    let offset = phase.sin() * amplitude;
-                                    self.add_rect(
-                                        &mut decoration_vertices,
-                                        cx,
-                                        ul_y + offset,
-                                        sw,
-                                        line_thickness,
-                                        ul_color,
-                                    );
-                                    cx += seg_w;
-                                }
-                            }
-                            UnderlineStyle::Double => {
-                                // Double line
-                                self.add_rect(
-                                    &mut decoration_vertices,
-                                    *x,
-                                    ul_y,
-                                    *width,
-                                    line_thickness,
-                                    ul_color,
-                                );
-                                self.add_rect(
-                                    &mut decoration_vertices,
-                                    *x,
-                                    ul_y - line_thickness - 1.0,
-                                    *width,
-                                    line_thickness,
-                                    ul_color,
-                                );
-                            }
-                            UnderlineStyle::Dotted => {
-                                // Dots (dot size = thickness, gap = 2px)
-                                let mut cx = *x;
-                                while cx < *x + *width {
-                                    let dw = line_thickness.min(*x + *width - cx);
-                                    self.add_rect(
-                                        &mut decoration_vertices,
-                                        cx,
-                                        ul_y,
-                                        dw,
-                                        line_thickness,
-                                        ul_color,
-                                    );
-                                    cx += line_thickness + 2.0;
-                                }
-                            }
-                            UnderlineStyle::Dashed => {
-                                // Dashes (4px with 3px gap)
-                                let mut cx = *x;
-                                while cx < *x + *width {
-                                    let dw = 4.0_f32.min(*x + *width - cx);
-                                    self.add_rect(
-                                        &mut decoration_vertices,
-                                        cx,
-                                        ul_y,
-                                        dw,
-                                        line_thickness,
-                                        ul_color,
-                                    );
-                                    cx += 7.0;
-                                }
-                            }
-                            // None reaches here only for an out-of-range
-                            // code (the `*underline > 0` guard excludes a
-                            // real None): fall back to a single line.
-                            UnderlineStyle::None => {
-                                self.add_rect(
-                                    &mut decoration_vertices,
-                                    *x,
-                                    ul_y,
-                                    *width,
-                                    line_thickness,
-                                    ul_color,
-                                );
-                            }
-                        }
-                    }
-
-                    // --- Overline ---
-                    if *overline {
-                        let ol_color = overline_color.as_ref().unwrap_or(fg);
-                        self.add_rect(
-                            &mut decoration_vertices,
-                            *x,
-                            ya,
-                            *width,
-                            ul_thick.max(1.0),
-                            ol_color,
-                        );
-                    }
-
-                    // --- Strike-through ---
-                    if *strike_through {
-                        let st_color = strike_through_color.as_ref().unwrap_or(fg);
-                        // Position at ~1/3 of ascent above baseline (standard typographic position)
-                        let st_y = baseline_y - *ascent / 3.0;
-                        self.add_rect(
-                            &mut decoration_vertices,
-                            *x,
-                            st_y,
-                            *width,
-                            ul_thick.max(1.0),
-                            st_color,
-                        );
-                    }
-                    super::clip::clip_new_rect_vertices(
-                        &mut decoration_vertices,
-                        decoration_start,
-                        effective_clip.as_ref(),
-                    );
-                    // A wave or a low underline can leave the cell.
-                    super::root_picture::reach::note_points(
-                        window_id.get(),
-                        Rect::new(*x, *y, *width, *height),
-                        decoration_vertices[decoration_start..].iter().map(|v| v.position),
-                    );
-                }
-            }
-
-            // Also draw decorations for Stretch glyphs (e.g. align-to
-            // gaps in mode-line).  Look up the face by face_id to get
-            // underline/overline/strike-through attributes.
-            for glyph in &frame_glyphs.glyphs {
-                if let FrameGlyph::Stretch {
-                    window_id,
-                    x,
-                    y,
-                    width,
-                    height,
-                    face_id,
-                    row_role,
-                    clip_rect,
-                    ..
-                } = glyph
-                {
-                    if row_role.is_chrome() != want_overlay {
-                        continue;
-                    }
-                    let paint = super::clip::FacePaint::new(
-                        *face_id,
-                        Rect::new(*x, *y, *width, *height),
-                        *clip_rect,
-                    );
-                    let face_id = paint.face_id();
-                    let effective_clip = paint.clip();
-                    let decoration_start = decoration_vertices.len();
-                    let face = match frame_glyphs.faces.get(&face_id) {
-                        Some(f) => f,
-                        None => continue,
-                    };
-                    let has_underline = face.attributes.contains(FaceAttributes::UNDERLINE);
-                    let has_overline = face.attributes.contains(FaceAttributes::OVERLINE);
-                    let has_strike = face.attributes.contains(FaceAttributes::STRIKE_THROUGH);
-                    if !has_underline && !has_overline && !has_strike {
-                        continue;
-                    }
-
-                    let ya = *y;
-                    let font_ascent = face.font_ascent as f32;
-                    let baseline_y = ya + font_ascent;
-                    let ul_thick = face.underline_thickness as f32;
-                    let fg = &face.foreground;
-
-                    // --- Underline ---
-                    if has_underline {
-                        let ul_color = face.underline_color.as_ref().unwrap_or(fg);
-                        let geometry = face
-                            .underline_placement
-                            .resolve(ya, *height, baseline_y, ul_thick);
-                        let ul_y = geometry.top_y;
-                        let line_thickness = geometry.thickness;
-
-                        match face.underline_style {
-                            UnderlineStyle::Line => {
-                                self.add_rect(
-                                    &mut decoration_vertices,
-                                    *x,
-                                    ul_y,
-                                    *width,
-                                    line_thickness,
-                                    ul_color,
-                                );
-                            }
-                            UnderlineStyle::Wave => {
-                                let amplitude: f32 = 2.0;
-                                let wavelength: f32 = 8.0;
-                                let seg_w: f32 = 1.0;
-                                let mut cx = *x;
-                                while cx < *x + *width {
-                                    let sw = seg_w.min(*x + *width - cx);
-                                    let phase = (cx - *x) * std::f32::consts::TAU / wavelength;
-                                    let offset = phase.sin() * amplitude;
-                                    self.add_rect(
-                                        &mut decoration_vertices,
-                                        cx,
-                                        ul_y + offset,
-                                        sw,
-                                        line_thickness,
-                                        ul_color,
-                                    );
-                                    cx += seg_w;
-                                }
-                            }
-                            UnderlineStyle::Double => {
-                                self.add_rect(
-                                    &mut decoration_vertices,
-                                    *x,
-                                    ul_y,
-                                    *width,
-                                    line_thickness,
-                                    ul_color,
-                                );
-                                self.add_rect(
-                                    &mut decoration_vertices,
-                                    *x,
-                                    ul_y - line_thickness - 1.0,
-                                    *width,
-                                    line_thickness,
-                                    ul_color,
-                                );
-                            }
-                            UnderlineStyle::Dotted => {
-                                let mut cx = *x;
-                                while cx < *x + *width {
-                                    let dw = line_thickness.min(*x + *width - cx);
-                                    self.add_rect(
-                                        &mut decoration_vertices,
-                                        cx,
-                                        ul_y,
-                                        dw,
-                                        line_thickness,
-                                        ul_color,
-                                    );
-                                    cx += line_thickness + 2.0;
-                                }
-                            }
-                            UnderlineStyle::Dashed => {
-                                let mut cx = *x;
-                                while cx < *x + *width {
-                                    let dw = 4.0_f32.min(*x + *width - cx);
-                                    self.add_rect(
-                                        &mut decoration_vertices,
-                                        cx,
-                                        ul_y,
-                                        dw,
-                                        line_thickness,
-                                        ul_color,
-                                    );
-                                    cx += 7.0;
-                                }
-                            }
-                            UnderlineStyle::None => {}
-                        }
-                    }
-
-                    // --- Overline ---
-                    if has_overline {
-                        let ol_color = face.overline_color.as_ref().unwrap_or(fg);
-                        self.add_rect(
-                            &mut decoration_vertices,
-                            *x,
-                            ya,
-                            *width,
-                            ul_thick.max(1.0),
-                            ol_color,
-                        );
-                    }
-
-                    // --- Strike-through ---
-                    if has_strike {
-                        let st_color = face.strike_through_color.as_ref().unwrap_or(fg);
-                        let st_y = baseline_y - font_ascent / 3.0;
-                        self.add_rect(
-                            &mut decoration_vertices,
-                            *x,
-                            st_y,
-                            *width,
-                            ul_thick.max(1.0),
-                            st_color,
-                        );
-                    }
-                    super::clip::clip_new_rect_vertices(
-                        &mut decoration_vertices,
-                        decoration_start,
-                        effective_clip.as_ref(),
-                    );
-                    // A wave or a low underline can leave the cell.
-                    super::root_picture::reach::note_points(
-                        window_id.get(),
-                        Rect::new(*x, *y, *width, *height),
-                        decoration_vertices[decoration_start..].iter().map(|v| v.position),
-                    );
-                }
-            }
-
-            if let Some(upload) =
-                self.arenas
-                    .rect
-                    .upload(&self.device, &self.queue, &decoration_vertices)
-            {
-                render_pass.set_pipeline(&self.pipelines.rect);
-                render_pass.set_vertex_buffer(0, upload.buffer_slice());
-                render_pass.draw(0..decoration_vertices.len() as u32, 0..1);
-            }
+    /// Add the lines of GLYPH, a character, to OUT, clipped as it is.
+    fn push_char_lines(out: &mut PassLines, params: &FrameParams<'_>, glyph: &FrameGlyph) {
+        let FrameGlyph::Char { window_id, x, y, baseline, width, height, ascent, face_id, clip_rect, .. } = glyph else { return };
+        let (frame, (dx, dy)) = (params.frame_glyphs, params.offset);
+        let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, *y, *width, *height), *clip_rect);
+        let face_id = paint.face_id();
+        let rf = match out.face {
+            Some((id, data)) if id == face_id => data,
+            _ => out.face.insert((face_id, frame.resolved_face(face_id))).1,
+        };
+        let (ul_position, ul_thick) = frame.faces.get(&face_id)
+            .map(|f| (f.underline_placement, px::signed(i64::from(f.underline_thickness)))).unwrap_or_default();
+        let (gx, gy, baseline_y) = (*x + dx, *y + dy, *baseline + dy);
+        let vertices = &mut out.chars;
+        let start = vertices.len();
+        if rf.underline == UnderlineStyle::None {
+            out.underline.end();
+        } else {
+            let color = rf.underline_color.unwrap_or(rf.fg);
+            let geometry = out.underline.geometry((window_id.get(), gx, gy, *width), ul_position, rf.underline == UnderlineStyle::Wave,
+                                                  || ul_position.resolve(gy, *height, baseline_y, ul_thick));
+            underline_segments(rf.underline, (gx, *width), (geometry.top_y, geometry.thickness),
+                               |x, y, w, h| add_rect(vertices, x, y, w, h, &color));
         }
+        if rf.overline {
+            add_rect(vertices, gx, gy, *width, ul_thick.max(1.0), &rf.overline_color.unwrap_or(rf.fg));
+        }
+        if rf.strike_through {
+            // About a third of the ascent above the baseline.
+            let color = rf.strike_through_color.unwrap_or(rf.fg);
+            add_rect(vertices, gx, baseline_y - *ascent / 3.0, *width, ul_thick.max(1.0), &color);
+        }
+        super::clip::clip_new_rects(vertices, start, moved(paint.clip(), params.offset).as_ref());
     }
 
-    /// Draw merged box-span borders (sharp rects and rounded SDF rings) for
-    /// one text pass.
-    fn draw_box_borders(
-        &mut self,
-        ctx: &mut FramePassCtx<'_, '_>,
-        want_overlay: bool,
-        spans: &BoxSpanSet,
-    ) {
-        let render_pass = &mut ctx.pass;
-        let faces = ctx.params.faces;
-        let box_spans = &spans.spans;
-        // === Draw box borders (merged spans) ===
-        // Standard boxes (corner_radius=0): merged rect borders (top/bottom/left/right).
-        // Rounded boxes (corner_radius>0): SDF border ring.
-        {
-            // Sharp box borders as merged rect spans
-            let mut sharp_border_vertices: Vec<RectVertex> = Vec::new();
-            // Rounded box borders via SDF
-            let mut rounded_border_vertices: Vec<RoundedRectVertex> = Vec::new();
+    /// Add the lines GLYPH, a stretch, takes from its face to VERTICES,
+    /// clipped as it is.
+    fn push_stretch_lines(vertices: &mut Vec<RectInstance>, params: &FrameParams<'_>, glyph: &FrameGlyph) {
+        let FrameGlyph::Stretch { x, y, width, height, face_id, clip_rect, .. } = glyph else { return };
+        let (frame, (dx, dy)) = (params.frame_glyphs, params.offset);
+        let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, *y, *width, *height), *clip_rect);
+        let Some(face) = frame.faces.get(&paint.face_id()) else { return };
+        let has = |line| face.attributes.contains(line);
+        let (underline, overline, strike) =
+            (has(FaceAttributes::UNDERLINE), has(FaceAttributes::OVERLINE), has(FaceAttributes::STRIKE_THROUGH));
+        if !(underline || overline || strike) {
+            return;
+        }
+        let (gx, gy, ascent) = (*x + dx, *y + dy, px::signed(i64::from(face.font_ascent)));
+        let (baseline_y, ul_thick, fg) = (gy + ascent, px::signed(i64::from(face.underline_thickness)), face.foreground);
+        let start = vertices.len();
+        if underline {
+            let color = face.underline_color.unwrap_or(fg);
+            let geometry = face.underline_placement.resolve(gy, *height, baseline_y, ul_thick);
+            underline_segments(face.underline_style, (gx, *width), (geometry.top_y, geometry.thickness),
+                               |x, y, w, h| add_rect(vertices, x, y, w, h, &color));
+        }
+        if overline {
+            add_rect(vertices, gx, gy, *width, ul_thick.max(1.0), &face.overline_color.unwrap_or(fg));
+        }
+        if strike {
+            let color = face.strike_through_color.unwrap_or(fg);
+            add_rect(vertices, gx, baseline_y - ascent / 3.0, *width, ul_thick.max(1.0), &color);
+        }
+        super::clip::clip_new_rects(vertices, start, moved(paint.clip(), params.offset).as_ref());
+    }
 
-            // Filter spans for this overlay pass
-            let pass_spans: Vec<usize> = box_spans
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.row_role.is_chrome() == want_overlay)
-                .map(|(i, _)| i)
-                .collect();
-
-            for &span_idx in &pass_spans {
-                let span = &box_spans[span_idx];
-                let (sharp_start, rounded_start) = (sharp_border_vertices.len(), rounded_border_vertices.len());
-                if let Some(face) = faces.get(&span.face_id)
-                    && self.append_box_border_geometry(
-                        &mut sharp_border_vertices,
-                        &mut rounded_border_vertices,
-                        span,
-                        face,
-                        ctx.params.device_scale,
-                        0.0,
-                        0.0,
-                    )
-                {
-                    self.frame_effects.animated_borders = true;
-                }
-                super::root_picture::reach::note_points(
-                    span.window,
-                    Rect::new(span.x, span.y, span.width, span.height),
-                    sharp_border_vertices[sharp_start..]
-                        .iter()
-                        .map(|v| v.position)
-                        .chain(rounded_border_vertices[rounded_start..].iter().map(|v| v.position)),
-                );
-            }
-
-            // Draw sharp box borders
-            if let Some(upload) =
-                self.arenas
-                    .rect
-                    .upload(&self.device, &self.queue, &sharp_border_vertices)
-            {
-                render_pass.set_pipeline(&self.pipelines.rect);
-                render_pass.set_vertex_buffer(0, upload.buffer_slice());
-                render_pass.draw(0..sharp_border_vertices.len() as u32, 0..1);
-            }
-
-            // Draw rounded box borders
-            if let Some(upload) =
-                self.arenas
-                    .rounded
-                    .upload(&self.device, &self.queue, &rounded_border_vertices)
-            {
-                render_pass.set_pipeline(&self.pipelines.rounded_rect);
-                render_pass.set_vertex_buffer(0, upload.buffer_slice());
-                render_pass.draw(0..rounded_border_vertices.len() as u32, 0..1);
+    /// Add SPANS' fills and edges to FILLS and EDGES, each pass's apart:
+    /// the text rows', then the chrome rows'.
+    pub(super) fn push_box_spans((fills, edges): (&mut [Vec<RectInstance>; 2], &mut [Vec<RectInstance>; 2]),
+                                 params: &FrameParams<'_>, spans: &[BoxSpan]) {
+        let (dx, dy) = params.offset;
+        for span in spans {
+            let pass = usize::from(span.row_role.is_chrome());
+            Self::append_required_box_background_fill_geometry(&mut fills[pass], span, dx, dy);
+            if let Some(face) = params.faces.get(&span.face_id) {
+                Self::append_box_border_geometry(&mut edges[pass], span, face, params.device_scale, dx, dy);
             }
         }
     }

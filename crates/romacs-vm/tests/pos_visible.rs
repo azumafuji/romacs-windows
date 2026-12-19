@@ -1,16 +1,16 @@
 //! pos-visible-in-window-p (window.c:1998). In batch the window is on the
-//! initial frame, where pos_visible_p (xdisp.c:1703) sees nothing, so after
-//! GNU's argument checks the answer is nil, whatever `noninteractive' holds:
+//! initial frame, where `pos_visible_p` (xdisp.c:1703) sees nothing, so after
+//! GNU's argument checks the answer is nil, whatever `noninteractive` holds:
 //! compared against pinned GNU. Once a host has laid the frame out, a
 //! displayed window refuses unless a host layout is attached to answer
 //! (VM2-POSVIS1); romacs-vm-gui's measure.rs tests the hosted answers.
 use romacs_vm::Vm;
 
 /// One expression per line.
-const BATCH: &str = r###"
+const BATCH: &str = r#"
 (mapcar (lambda (f) (condition-case e (funcall f) (error e))) (list (lambda () (pos-visible-in-window-p)) (lambda () (pos-visible-in-window-p 1)) (lambda () (pos-visible-in-window-p t)) (lambda () (pos-visible-in-window-p 1 nil t)) (lambda () (pos-visible-in-window-p 1000)) (lambda () (pos-visible-in-window-p "x")) (lambda () (pos-visible-in-window-p 1 3)) (lambda () (pos-visible-in-window-p (make-marker))) (lambda () (pos-visible-in-window-p (point-marker) (selected-window))) (lambda () (pos-visible-in-window-p 1.5)) (lambda () (pos-visible-in-window-p 1 (minibuffer-window)))))
 (list (pos-visible-in-window-p (expt 2 80)) (pos-visible-in-window-p (- (expt 2 80))) (let ((noninteractive nil)) (pos-visible-in-window-p 1)) (with-temp-buffer (insert "abc") (pos-visible-in-window-p)))
-"###;
+"#;
 
 #[test]
 fn batch_pos_visible_in_window_p_matches_pinned_gnu() {
@@ -40,7 +40,7 @@ fn displayed_window_refuses_after_a_host_layout() {
     let (_, ends) = romacs_layout::layout_frame(&snapshot, 1).unwrap();
     vm.display_apply_layout(&ends).unwrap();
     let refused = vm.eval_source("(condition-case e (pos-visible-in-window-p 1) (error (car (cdr e))))").unwrap().display().unwrap();
-    assert_eq!(refused, "\"VM2 pos-visible-in-window-p in a displayed window is unsupported\"");
+    assert_eq!(refused, "\"Romacs VM pos-visible-in-window-p in a displayed window is unsupported\"");
     // GNU's range checks still answer nil first, and argument errors still signal.
     assert_eq!(vm.eval_source("(list (pos-visible-in-window-p 0) (pos-visible-in-window-p 1000))").unwrap().display().unwrap(), "(nil nil)");
     assert_eq!(vm.eval_source("(condition-case e (pos-visible-in-window-p \"x\") (error e))").unwrap().display().unwrap(), "(wrong-type-argument integer-or-marker-p \"x\")");

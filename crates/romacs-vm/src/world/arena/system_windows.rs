@@ -16,7 +16,7 @@ use super::*;
 
 /// Who serves a process whose arena did not start: here, every process, so
 /// the allocator a restored one has on Linux.
-pub(super) const FALLBACK: romacs_allocator::PlatformAllocator = PLATFORM;
+pub(super) const FALLBACK: romacs_allocator::PlatformAllocator = romacs_allocator::PLATFORM_ALLOCATOR;
 
 /// No range is reserved.
 pub fn reserved(_: usize, _: usize) -> bool {
@@ -36,14 +36,14 @@ pub(super) fn start(_: &mut Locked) -> u8 {
 pub(super) struct Unmapped(std::convert::Infallible);
 
 /// Give pages of an arena back: there are none.
-pub(super) fn release(words: Words, _: usize, _: usize) {
+pub(super) fn release(words: Words, _: usize, _: usize) -> usize {
     match words.none.0 {}
 }
 
 /// No image is mapped: what Linux answers in a process without an arena.
 #[expect(clippy::unnecessary_wraps, reason = "Unix's, which may find another image adopted")]
 pub(super) fn map_image(_: &std::fs::File) -> Option<Restore> {
-    Some(refuse(1, 0, false))
+    Some(Restore::Map)
 }
 
 /// Where this process's executable loaded, for an image's record: 0, as on

@@ -7,11 +7,13 @@
 //! it when the claim is handed on, and the write's primitive runs again. A
 //! write that cannot park (no host turn, a nested engine, a continuation, a
 //! turn inside a minibuffer) goes through, counted by its site, and so does
-//! a process filter's or sentinel's, which claims nothing (D3).
+//! a callback borrowing its caller's turn (D3). A background process turn
+//! holds free buffers through its waits. A callback cannot queue behind
+//! a command which may be waiting for its reply.
 use std::collections::BTreeMap;
 
 use romacs_core::claims::Claims;
-use romacs_core::{BufferId, TurnId};
+use romacs_core::{BufferId, ClaimKey, TurnId};
 
 use crate::data::Object;
 use crate::prim::{Fault, Leaf, Next, Step};
@@ -29,10 +31,10 @@ pub(crate) struct TurnClaims {
     /// (`Vm::call_generated`), whose retry would repeat that write.
     pub(crate) parks: bool,
     /// Turns handed a buffer by a release, for the host to resume.
-    handed: Vec<(TurnId, BufferId)>,
+    handed: Vec<(TurnId, ClaimKey)>,
     /// Turns woken from a claim wait that closed a cycle, each the
     /// youngest of its cycle: its retried write signals
-    /// `buffer-lock-cycle' (`claim_write`).
+    /// `buffer-lock-cycle` (`claim_write`).
     cycled: std::collections::BTreeSet<TurnId>,
     /// Writes into a buffer another turn holds that went through, by site.
     through: BTreeMap<&'static str, u64>,
@@ -40,15 +42,112 @@ pub(crate) struct TurnClaims {
     /// one count a call, however many gates its write passes.
     counted: bool,
     /// A process's output goes into its buffer with no Lisp run
-    /// (`romacs--read-process-output''s quiet insertion): a filter's write.
+    /// (`romacs--read-process-output`'s quiet insertion): a filter's write.
     quiet_filter: bool,
 }
 
 impl TurnClaims {
+    pub(crate) fn running(&self) -> Option<TurnId> {
+        self.running
+    }
+
+    /// The last grant is valid only while the same turn keeps running.
+    pub(crate) fn set_running(&mut self, turn: Option<TurnId>) {
+        self.running = turn;
+        self.granted = None;
+    }
+
+    /// Keep the turn's claims and hold its own buffer when free, so
+    /// type-ahead there waits for the parked command.
+    pub(crate) fn park(&mut self, id: TurnId, owner: Option<BufferId>) {
+        if let Some(buffer) = owner { self.claims.grant(ClaimKey::Buffer(buffer), id); }
+        self.set_running(None);
+    }
+
+    /// Hand each claim to the first turn queued for it.
+    pub(crate) fn end(&mut self, id: TurnId) {
+        let handed = self.claims.release(id);
+        self.handed.extend(handed.into_iter().map(|(key, turn)| (turn, key)));
+        self.cycled.remove(&id);
+        self.set_running(None);
+    }
+
+    pub(crate) fn handoffs_pending(&self) -> bool {
+        !self.handed.is_empty()
+    }
+
+    pub(crate) fn held_by_peer(&self, key: ClaimKey) -> bool {
+        self.claims.holder(key).is_some_and(|id| Some(id) != self.running)
+    }
+
+    pub(crate) fn feature_claimed(&self, slot: usize) -> bool {
+        self.claims.holder(ClaimKey::Feature(slot)).is_some()
+    }
+
+    /// The loader checks for peers before opening a file or feature.
+    pub(crate) fn claim_load(&mut self, key: ClaimKey) {
+        let Some(turn) = self.running else { return };
+        let granted = self.claims.grant(key, turn);
+        debug_assert!(granted);
+    }
+
+    /// Release one buffer, feature, file or output before the turn ends.
+    pub(crate) fn release(&mut self, key: ClaimKey) {
+        let Some(turn) = self.running else { return };
+        if let Some(next) = self.claims.release_key(key, turn) {
+            self.handed.push((next, key));
+        }
+        if let ClaimKey::Buffer(buffer) = key && self.granted == Some(buffer) {
+            self.granted = None;
+        }
+    }
+
+    fn grant_buffer(&mut self, buffer: BufferId, turn: TurnId) -> bool {
+        if !self.claims.grant(ClaimKey::Buffer(buffer), turn) { return false; }
+        self.granted = Some(buffer);
+        true
+    }
+
+    /// Quit can be caught by a command which waits again.
+    fn abandon_wait(&mut self) {
+        let Some(turn) = self.running else { return };
+        self.claims.withdraw(turn);
+        self.cycled.remove(&turn);
+    }
+
+    fn take_cycle(&mut self) -> bool {
+        self.running.is_some_and(|id| self.cycled.remove(&id))
+    }
+
+    /// One wait graph includes buffer, feature, file and output claims. The youngest
+    /// turn in a cycle signals on retry and releases its claims on unwind.
+    fn enqueue(&mut self, key: ClaimKey, turn: TurnId) -> bool {
+        let _ = self.claims.claim(key, turn);
+        if let Some(cycle) = self.claims.cycle(turn)
+            && let Some(&(youngest, waits_on)) = cycle.iter().max_by_key(|(turn, _)| *turn) {
+            self.claims.withdraw(youngest);
+            if youngest == turn { return false; }
+            self.cycled.insert(youngest);
+            self.handed.push((youngest, waits_on));
+        }
+        true
+    }
+
     /// A primitive's body begins, at a call: it may park until it writes.
     pub(crate) fn enter(&mut self) {
         self.parks = true;
         self.counted = false;
+    }
+
+    /// Quiet process output borrows the caller's turn without claiming
+    /// buffers on its behalf.
+    pub(crate) fn set_quiet_filter(&mut self, on: bool) {
+        self.quiet_filter = on;
+    }
+
+    /// Writes into a buffer another turn held that went through, by site.
+    pub(crate) fn throughs(&self) -> Vec<(&'static str, u64)> {
+        self.through.iter().map(|(&site, &n)| (site, n)).collect()
     }
 
     fn count(&mut self, site: &'static str) {
@@ -63,37 +162,29 @@ impl Vm {
     /// turn, or parked on its holder (`Fault::Claim`, at a primitive's entry
     /// only), or let through and counted.
     pub(crate) fn claim_write(&mut self, index: usize, site: &'static str) -> Result<(), Fault> {
-        let Some(turn) = self.turn_claims.running else {
-            if !self.turn_claims.claims.is_empty() { self.count_through(index, site); }
+        let Some(buffer) = self.buffer_to_check(index) else { return Ok(()) };
+        let Some(turn) = self.claiming_turn() else {
+            if self.turn_claims.held_by_peer(ClaimKey::Buffer(buffer)) { self.turn_claims.count(site); }
             return Ok(());
         };
-        let Some(buffer) = self.claim_id(index) else { return Ok(()) };
-        if self.turn_claims.granted == Some(buffer) { return Ok(()); }
-        if self.filtering() {
-            self.count_through(index, site);
+        if self.turn_claims.grant_buffer(buffer, turn) {
+            self.turn_claims.parks = false;
             return Ok(());
         }
-        let claims = &mut self.turn_claims;
-        if claims.claims.grant(buffer, turn) {
-            claims.granted = Some(buffer);
-            claims.parks = false;
+        // A callback may already have consumed the only reply that
+        // will let the holder finish. Preserve D3 on a conflict.
+        if self.callback_process().is_some() {
+            self.turn_claims.count("process-turn");
             return Ok(());
         }
         // Woken out of a cycle's wait: its retried write signals, before any
         // gate lets it through.
-        if self.turn_claims.cycled.remove(&turn) {
+        if self.turn_claims.take_cycle() {
             return Err(self.lock_cycle());
         }
         if self.turn_claims.parks && self.may_park() && self.turn_blocks_at().is_none() {
-            let _ = self.turn_claims.claims.claim(buffer, turn);
-            if let Some(cycle) = self.turn_claims.claims.cycle(turn)
-                && let Some(&(youngest, waits_on)) = cycle.iter().max_by_key(|(turn, _)| *turn) {
-                // CORE-SEAM §3: the youngest turn of the cycle signals, its
-                // claims released as it unwinds; the others wait on.
-                self.turn_claims.claims.withdraw(youngest);
-                if youngest == turn { return Err(self.lock_cycle()); }
-                self.turn_claims.cycled.insert(youngest);
-                self.turn_claims.handed.push((youngest, waits_on));
+            if !self.turn_claims.enqueue(ClaimKey::Buffer(buffer), turn) {
+                return Err(self.lock_cycle());
             }
             let written = self.buffer_id_at(index).unwrap_or(buffer.0);
             return Err(Fault::Claim(buffer.0, written));
@@ -106,14 +197,18 @@ impl Vm {
     /// (an in-place or quiet case): claimed and true, or false when another
     /// turn holds it, for the general path, which parks or counts.
     pub(crate) fn claim_free(&mut self, index: usize) -> bool {
-        if self.turn_claims.claims.is_empty() && self.turn_claims.running.is_none() { return true; }
-        let Some(buffer) = self.claim_id(index) else { return true };
-        let Some(turn) = self.turn_claims.running else { return self.turn_claims.claims.holder(buffer).is_none() };
-        if self.turn_claims.granted == Some(buffer) { return true; }
-        if self.filtering() { return self.turn_claims.claims.holder(buffer).is_none_or(|holder| holder == turn); }
-        let granted = self.turn_claims.claims.grant(buffer, turn);
-        if granted { self.turn_claims.granted = Some(buffer); }
-        granted
+        let Some(buffer) = self.buffer_to_check(index) else { return true };
+        if let Some(turn) = self.claiming_turn() {
+            return self.turn_claims.grant_buffer(buffer, turn);
+        }
+        !self.turn_claims.held_by_peer(ClaimKey::Buffer(buffer))
+    }
+
+    /// Skip identity lookup when idle and all further checks on a cache hit.
+    fn buffer_to_check(&mut self, index: usize) -> Option<BufferId> {
+        if self.turn_claims.running.is_none() && self.turn_claims.claims.is_empty() { return None; }
+        let buffer = self.claim_id(index)?;
+        (self.turn_claims.granted != Some(buffer)).then_some(buffer)
     }
 
     /// Put point of the buffer at INDEX at AT, which the caller has checked:
@@ -131,98 +226,122 @@ impl Vm {
         Fault::Signal(self.known_symbol(crate::known::Known::BufferLockCycle), Value::NIL)
     }
 
-    /// Whether a process filter or sentinel runs now, in the running turn or none: its
-    /// writes claim nothing and go through, counted where another turn
-    /// holds the buffer (D3).
-    fn filtering(&self) -> bool {
-        self.turn_claims.quiet_filter
-            || self.known_slot_peek(crate::known::Known::RomacsFiltering).is_some_and(|slot| self.var(slot) != Value::NIL)
-    }
-
-    /// Process output goes into its buffer with no Lisp run while ON: a
-    /// filter's write (`filtering`).
-    pub(crate) fn set_quiet_filter(&mut self, on: bool) {
-        self.turn_claims.quiet_filter = on;
-    }
-
-    fn count_through(&mut self, index: usize, site: &'static str) {
-        let Some(buffer) = self.claim_id(index) else { return };
-        if self.turn_claims.claims.holder(buffer).is_some_and(|holder| Some(holder) != self.turn_claims.running) {
-            self.turn_claims.count(site);
+    /// A quiet insertion cannot park. A callback borrowing a command's
+    /// wait must not claim buffers on the command's behalf (D3).
+    fn claiming_turn(&self) -> Option<TurnId> {
+        let turn = self.turn_claims.running?;
+        if self.turn_claims.quiet_filter || (self.callback_process().is_some() && !self.process_turn()) {
+            return None;
         }
+        Some(turn)
+    }
+
+    pub(crate) fn process_turn(&self) -> bool {
+        self.known_slot_peek(crate::Known::RomacsProcessTurn).is_some_and(|slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND))
+    }
+
+    fn callback_process(&self) -> Option<Value> {
+        let proc = self.var(self.known_slot_peek(crate::Known::RomacsFiltering)?);
+        (!matches!(proc, Value::NIL | Value::UNBOUND)).then_some(proc)
     }
 
     /// The claim key of the buffer at INDEX: its base's, for an indirect
     /// buffer, which shares the base's text.
     fn claim_id(&mut self, index: usize) -> Option<BufferId> {
         let index = match self.objects.get(index)? {
-            Object::Buffer(b) if b.base != Value::NIL => b.base.index(0).ok()?.checked_sub(1)?,
+            Object::Buffer(b) if b.base != Value::NIL => b.base.object_index_if()?,
             Object::Buffer(_) | Object::ByteBuffer(_) => index,
             _ => return None,
         };
         self.buffer_id_at(index).map(BufferId)
     }
 
-    /// The host turn running now, if any.
-    pub(crate) fn running_turn(&self) -> Option<TurnId> {
-        self.turn_claims.running
+    pub(crate) fn buffer_claim(&mut self, buffer: Value) -> Option<BufferId> {
+        self.claim_id(buffer.object_index_if()?)
     }
 
-    /// Turn ID runs: its writes claim.
-    pub(crate) fn claims_run(&mut self, id: TurnId) {
-        self.turn_claims.running = Some(id);
-        self.turn_claims.granted = None;
+    pub(crate) fn feature_slot(&self, name: Value) -> Option<usize> {
+        self.sympos_bare(name).index_if(7)?.checked_sub(1)
     }
 
-    /// Turn ID parked: it keeps its claims, and claims OWNER, the buffer it
-    /// runs for, when free (the type-ahead in that buffer waits for it).
-    pub(crate) fn claims_park(&mut self, id: TurnId, owner: Option<Value>) {
-        if let Some(index) = owner.and_then(|owner| owner.index(0).ok()?.checked_sub(1))
-            && let Some(buffer) = self.claim_id(index) {
-            self.turn_claims.claims.grant(buffer, id);
+    pub(crate) fn has_outputs(&self) -> bool {
+        self.turn_claims.claims.has_outputs()
+    }
+
+    /// Claim the pipe in the same graph as the source buffer. Remember a
+    /// queued claim too, since the owner may hand it on just before a quit.
+    pub(crate) fn wait_for_output(&mut self, key: ClaimKey, can_park: bool) -> Result<bool, Fault> {
+        let claims = &mut self.turn_claims;
+        let Some(turn) = claims.running.filter(|_| can_park) else {
+            if claims.held_by_peer(key) {
+                return Err(Fault::Error("Another turn is writing this pipe".into()));
+            }
+            return Ok(false);
+        };
+        if claims.take_cycle() { return Err(self.lock_cycle()); }
+        let waiting = !claims.claims.grant(key, turn);
+        if waiting && !claims.enqueue(key, turn) { return Err(self.lock_cycle()); }
+        if !self.mutator_rest.output_claims.contains(&key) {
+            self.hold_output(key);
         }
-        self.turn_claims.running = None;
-        self.turn_claims.granted = None;
+        Ok(waiting)
     }
 
-    /// Turn ID ended: its buffers go to the turns queued for them.
-    pub(crate) fn claims_end(&mut self, id: TurnId) {
-        let handed = self.turn_claims.claims.release(id);
-        self.turn_claims.handed.extend(handed.into_iter().map(|(buffer, turn)| (turn, buffer)));
-        self.turn_claims.cycled.remove(&id);
-        self.turn_claims.running = None;
-        self.turn_claims.granted = None;
-    }
-
-    /// The running turn's claim on the buffer at INDEX ends now, before the
-    /// turn does, handed to the turn queued first for it.
-    pub(crate) fn claims_release_buffer(&mut self, index: usize) {
-        let (Some(turn), Some(buffer)) = (self.turn_claims.running, self.claim_id(index)) else { return };
-        if let Some(next) = self.turn_claims.claims.release_buffer(buffer, turn) {
-            self.turn_claims.handed.push((next, buffer));
+    /// Hand off a granted claim or withdraw a waiter, even if a lock
+    /// hook escaped or the turn quit just as the old owner let go.
+    pub(crate) fn release_output_claim(&mut self, depth: usize) {
+        debug_assert_eq!(self.mutator_rest.output_claims.len(), depth + 1);
+        if let Some(key) = self.mutator_rest.output_claims.pop() {
+            self.turn_claims.abandon_wait();
+            self.turn_claims.release(key);
         }
-        if self.turn_claims.granted == Some(buffer) { self.turn_claims.granted = None; }
+    }
+
+    /// Check before require looks for an early provide. The owner itself
+    /// retains GNU's recursive-load handling.
+    pub(crate) fn wait_for_feature(&mut self, slot: usize) -> Result<bool, Fault> {
+        let Some(turn) = self.turn_claims.running else { return Ok(false) };
+        if !self.turn_claims.take_cycle() {
+            if !self.turn_claims.held_by_peer(ClaimKey::Feature(slot)) { return Ok(false); }
+            if self.turn_blocks_at().is_some() {
+                return Err(Fault::Error("Another turn is loading this feature".into()));
+            }
+            if self.turn_claims.enqueue(ClaimKey::Feature(slot), turn) { return Ok(true); }
+        }
+        let data = self.list_value(&[Value::reference(slot + 1, 7)]);
+        Err(Fault::Signal(self.known_symbol(crate::known::Known::BufferLockCycle), data))
+    }
+
+    pub(crate) fn wait_for_file(&mut self, file: usize) -> Result<(), Fault> {
+        let turn = self.turn_claims.running.filter(|_| self.turn_blocks_at().is_none())
+            .ok_or_else(|| Fault::Error("Another turn is loading this file".into()))?;
+        if self.turn_claims.enqueue(ClaimKey::File(file), turn) { return Ok(()); }
+        Err(self.file_cycle(file))
+    }
+
+    fn file_cycle(&mut self, file: usize) -> Fault {
+        let name = self.loader.files[file].to_string_lossy().into_owned();
+        let Ok(value) = self.literal(&crate::Form::String(name.clone())) else { return Fault::Error(name) };
+        let data = self.list_value(&[value]);
+        Fault::Signal(self.known_symbol(crate::known::Known::BufferLockCycle), data)
+    }
+
+    pub(crate) fn loading_file(&self, path: &std::path::Path) -> Option<usize> {
+        self.turn_claims.claims.loading_files().find_map(|(id, owner)| {
+            (Some(owner) != self.turn_claims.running && self.loader.files[id] == path).then_some(id)
+        })
     }
 
     /// The turn writing the buffer at INDEX, if any.
     pub(crate) fn claim_holder(&mut self, index: usize) -> Option<TurnId> {
         let buffer = self.claim_id(index)?;
-        self.turn_claims.claims.holder(buffer)
+        self.turn_claims.claims.holder(ClaimKey::Buffer(buffer))
     }
 
-    /// The waiting turns handed a buffer since the last look, each with it:
+    /// The waiting turns handed a claim since the last look, each with it:
     /// the host resumes each with `Woke::Claimed`, in this order.
-    pub fn take_handed_turns(&mut self) -> Vec<(TurnId, BufferId)> {
+    pub fn take_handed_turns(&mut self) -> Vec<(TurnId, ClaimKey)> {
         std::mem::take(&mut self.turn_claims.handed)
-    }
-
-    pub(crate) fn claims_handed_pending(&self) -> bool {
-        !self.turn_claims.handed.is_empty()
-    }
-
-    /// Writes into a buffer another turn held that went through, by site.
-    pub(crate) fn claim_throughs(&self) -> Vec<(&'static str, u64)> {
-        self.turn_claims.through.iter().map(|(&site, &n)| (site, n)).collect()
     }
 }
 
@@ -233,17 +352,53 @@ pub(crate) fn park_for_claim(buffer: u64, written: u64, target: Value, args: &[V
     saved.push(Value::integer(i64::try_from(written).expect("a buffer id")).expect("a buffer id is a fixnum"));
     saved.push(target);
     saved.extend_from_slice(args);
-    Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(BufferId(buffer))), then: claimed, saved }
+    Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(ClaimKey::Buffer(BufferId(buffer)))), then: claimed, saved }
+}
+
+/// A load claim retries in the existing loader activation. The last
+/// register records a resolved file id, or nil for a feature claim.
+pub(crate) fn park_for_load(key: ClaimKey, mut saved: Vec<Value>) -> Step {
+    let file = match key {
+        ClaimKey::File(file) => {
+            let Some(id) = i64::try_from(file).ok().and_then(|n| Value::integer(n).ok()) else { unreachable!("file index fits a fixnum") };
+            id
+        }
+        ClaimKey::Feature(_) => Value::NIL,
+        ClaimKey::Buffer(_) | ClaimKey::Output { .. } => unreachable!("a loader waits for a feature or a file"),
+    };
+    saved.push(file);
+    Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(key)), then: load_ready, saved }
+}
+
+fn load_ready(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let file = saved.last().and_then(|v| v.integer_value()).and_then(|n| usize::try_from(n).ok());
+    let vm = cx.vm_mut();
+    if vm.poll_quit().is_err() {
+        vm.turn_claims.abandon_wait();
+        if let Some(id) = file {
+            vm.turn_claims.release(ClaimKey::File(id));
+        } else if let Some(slot) = vm.feature_slot(saved[0]) {
+            vm.turn_claims.release(ClaimKey::Feature(slot));
+        }
+        return Err(Fault::Escape);
+    }
+    if let Some(file) = file && vm.turn_claims.take_cycle() {
+        return Err(vm.file_cycle(file));
+    }
+    Ok(Step::RetryLoad)
 }
 
 /// The claim is the turn's, or a C-g quits it: the primitive runs again,
 /// unless the buffer it wrote was killed while it waited. Then it signals,
 /// as writing a killed buffer does: the retry never lands in another.
 fn claimed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    if cx.vm_mut().poll_quit().is_err() { return Err(Fault::Escape); }
+    if cx.vm_mut().poll_quit().is_err() {
+        cx.vm_mut().turn_claims.abandon_wait();
+        return Err(Fault::Escape);
+    }
     let written = saved[0].integer_value().and_then(|id| u64::try_from(id).ok());
     if !written.is_some_and(|id| cx.vm_mut().buffer_with_id_live(id)) {
         return Err(Fault::Error("Selecting deleted buffer".into()));
     }
-    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::returned, saved: Vec::new() })
+    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::RETURNED, saved: Vec::new() })
 }

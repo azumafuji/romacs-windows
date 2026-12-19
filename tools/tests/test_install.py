@@ -6,6 +6,7 @@ import fcntl
 import io
 import os
 from pathlib import Path
+import platform
 import pty
 import select
 import shutil
@@ -16,7 +17,7 @@ import termios
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'install.sh'
-NAME = 'romacs-x86_64-linux'
+NAME = f'romacs-{platform.machine()}-linux'
 # Stands in for the binary: records its arguments and succeeds.
 STUB = '#!/bin/sh\nprintf "%s\\n" "$*" >>"$HOME/romacs-calls"\n'
 CORE_LIBS = (
@@ -32,22 +33,24 @@ CEF_LIBS = (
 )
 
 
-def release(root, damaged=False):
+def release(root, damaged=False, name=NAME, extra_checksums=()):
     """Write a release under ROOT/latest/download and return ROOT."""
-    tree = root / 'tree' / NAME
+    tree = root / 'tree' / name
     (tree / 'bin').mkdir(parents=True)
-    (tree / 'bin/romacs').write_text(STUB)
-    (tree / 'bin/romacs').chmod(0o755)
+    for program in ('romacs', 'romacs-mcp', 'romacs-relay'):
+        (tree / 'bin' / program).write_text(STUB)
+        (tree / 'bin' / program).chmod(0o755)
     for path in ('share/applications/romacs.desktop', 'share/icons/hicolor/scalable/apps/romacs.svg'):
         (tree / path).parent.mkdir(parents=True)
         (tree / path).write_text('Exec=romacs %F\n')
     out = root / 'latest/download'
-    out.mkdir(parents=True)
-    archive = out / f'{NAME}.tar.gz'
+    out.mkdir(parents=True, exist_ok=True)
+    archive = out / f'{name}.tar.gz'
     with tarfile.open(archive, 'w:gz') as tar:
-        tar.add(tree, arcname=NAME)
+        tar.add(tree, arcname=name)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (out / 'SHA256SUMS').write_text(f'{digest}  {NAME}.tar.gz\n')
+    lines = [f'{digest}  {name}.tar.gz'] + list(extra_checksums)
+    (out / 'SHA256SUMS').write_text('\n'.join(lines) + '\n')
     if damaged:
         archive.write_bytes(archive.read_bytes()[:64])
     return root
@@ -237,11 +240,104 @@ class InstallTests(unittest.TestCase):
         for args in ((), ('--no-compile',)):
             run = self.run_script(*args)
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual((self.home / '.local/bin/romacs').resolve(), self.prefix / 'bin/romacs')
+            for program in ('romacs', 'romacs-mcp', 'romacs-relay'):
+                self.assertEqual((self.home / '.local/bin' / program).resolve(), self.prefix / 'bin' / program)
             self.assertTrue((self.home / '.local/share/applications/romacs.desktop').exists())
             self.assertFalse((self.home / 'romacs-calls').exists(), 'the installer ran the binary')
         entry = (self.home / '.local/share/applications/romacs.desktop').read_text()
         self.assertEqual(entry, f'Exec="{self.home}/.local/bin/romacs" %F\n')
+
+    def test_desktop_and_icon_follow_the_data_home(self):
+        xdg = self.root / 'desktop data'
+        default = self.home / '.local/share'
+        for value, data in ((str(xdg), xdg), ('relative', default)):
+            with self.subTest(value=value):
+                env = {'XDG_DATA_HOME': value}
+                run = self.run_script('--no-cef', env_extra=env)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                desktop = data / 'applications/romacs.desktop'
+                icon = data / 'icons/hicolor/scalable/apps/romacs.svg'
+                self.assertTrue(desktop.is_file())
+                self.assertEqual(icon.read_bytes(), (self.prefix / 'share/icons/hicolor/scalable/apps/romacs.svg').read_bytes())
+                run = self.run_script('--uninstall', env_extra=env)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertFalse(desktop.exists())
+                self.assertFalse(icon.exists())
+
+    def test_existing_icon_theme_is_refreshed_when_its_icon_changes(self):
+        data = self.root / 'desktop data'
+        theme = data / 'icons/hicolor'
+        (theme / 'scalable/apps').mkdir(parents=True)
+        os.utime(theme, (1, 1))
+        for action in ('--no-cef', '--no-cef', '--uninstall'):
+            previous = int(theme.stat().st_mtime)
+            run = self.run_script(action, env_extra={'XDG_DATA_HOME': str(data)})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertGreater(int(theme.stat().st_mtime), previous, action)
+
+    def test_upgrade_moves_legacy_desktop_files_to_xdg(self):
+        xdg = self.root / 'desktop data'
+        env = {'XDG_DATA_HOME': str(xdg)}
+        old = self.home / '.local/share'
+        files = ['applications/romacs.desktop', 'icons/hicolor/scalable/apps/romacs.svg']
+        self.assertEqual(self.run_script('--no-cef').returncode, 0)
+        expected = {p: (old / p).read_bytes() for p in files}
+        stubs = self.root / 'interrupt'
+        stub(stubs, 'update-desktop-database',
+             'stat -c %Y "$HOME/.local/share/icons/hicolor" "$XDG_DATA_HOME/icons/hicolor" >before\n'
+             'kill -INT $PPID\n')
+        run = self.run_script('--no-cef', path=f'{stubs}{os.pathsep}{self.base_path}', env_extra=env)
+        self.assertEqual(run.returncode, 130, run.stderr)
+        before = (self.root / 'before').read_text().splitlines()
+        for data_home, stamp in zip((old, xdg), before, strict=True):
+            self.assertGreater(int((data_home / 'icons/hicolor').stat().st_mtime), int(stamp))
+        for path, data in expected.items():
+            self.assertEqual((old / path).read_bytes(), data)
+            self.assertFalse((xdg / path).exists())
+        for _ in range(2):
+            run = self.run_script('--no-cef', env_extra=env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            for path, data in expected.items():
+                self.assertEqual((xdg / path).read_bytes(), data)
+                self.assertFalse((old / path).exists())
+
+    def test_legacy_install_does_not_own_custom_xdg_files(self):
+        xdg = self.root / 'desktop data'
+        env = {'XDG_DATA_HOME': str(xdg)}
+        self.assertEqual(self.run_script('--no-cef').returncode, 0)
+        old = self.home / '.local/share'
+        files = ['applications/romacs.desktop', 'icons/hicolor/scalable/apps/romacs.svg']
+        for path in files:
+            (xdg / path).parent.mkdir(parents=True)
+            (xdg / path).write_text('my file')
+        run = self.run_script('--no-cef', env_extra=env)
+        self.assertNotEqual(run.returncode, 0)
+        for path in files:
+            self.assertEqual((xdg / path).read_text(), 'my file')
+            self.assertTrue((old / path).exists())
+        run = self.run_script('--uninstall', env_extra=env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for path in files:
+            self.assertEqual((xdg / path).read_text(), 'my file')
+            self.assertFalse((old / path).exists())
+
+    def test_legacy_uninstall_keeps_everything_if_comparison_fails(self):
+        env = {'XDG_DATA_HOME': str(self.root / 'desktop data')}
+        self.assertEqual(self.run_script('--no-cef').returncode, 0)
+        (self.prefix / 'kept').write_text('still here\n')
+        before = self.installed_state()
+        missing = path_without(self.root, self.base_path, 'cmp')
+        broken = self.root / 'broken'
+        stub(broken, 'cmp', 'case "$3" in *.svg) exit 2 ;; esac\n'
+             f'exec "{shutil.which("cmp")}" "$@"\n')
+        for path in [missing, f'{broken}{os.pathsep}{self.base_path}']:
+            with self.subTest(missing=path == missing):
+                run = self.run_script('--uninstall', path=path, env_extra=env)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(b'cmp', run.stderr)
+                for program in ('romacs-mcp', 'romacs-relay'):
+                    self.assertEqual((self.home / '.local/bin' / program).resolve(), self.prefix / 'bin' / program)
+                self.assertEqual(self.installed_state(), before)
 
     def test_a_reinstall_leaves_nothing_of_the_old_tree(self):
         self.run_script('--no-compile')
@@ -281,6 +377,15 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.run_script('--uninstall').returncode, 0)
         self.assertEqual(launcher.read_text(), 'mine\n')
 
+    def test_foreign_companion_is_preserved(self):
+        relay = self.home / '.local/bin/romacs-relay'
+        relay.parent.mkdir(parents=True)
+        relay.symlink_to('elsewhere')
+        self.assertNotEqual(self.run_script('--no-cef').returncode, 0)
+        self.assertFalse(self.prefix.exists())
+        self.assertEqual(self.run_script('--uninstall').returncode, 0)
+        self.assertEqual(os.readlink(relay), 'elsewhere')
+
     def test_uninstall_removes_only_what_it_placed(self):
         self.run_script('--no-compile')
         init = self.home / '.config/romacs/init.el'
@@ -288,7 +393,8 @@ class InstallTests(unittest.TestCase):
         init.write_text(';; mine\n')
         self.assertEqual(self.run_script('--uninstall').returncode, 0)
         self.assertFalse(self.prefix.exists())
-        self.assertFalse((self.home / '.local/bin/romacs').is_symlink())
+        for program in ('romacs', 'romacs-mcp', 'romacs-relay'):
+            self.assertFalse((self.home / '.local/bin' / program).is_symlink())
         self.assertFalse((self.home / '.local/share/applications/romacs.desktop').exists())
         self.assertTrue(init.exists())
 
@@ -1023,12 +1129,75 @@ class InstallTests(unittest.TestCase):
                     self.assertFalse((self.home / '.local').exists())
 
     def test_other_architectures_refuse_clearly(self):
-        stubs = self.root / 'arm'
-        stub(stubs, 'uname', 'case $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n')
+        stubs = self.root / 'riscv'
+        stub(stubs, 'uname', 'case $1 in -m) echo riscv64 ;; *) echo Linux ;; esac\n')
         run = self.run_script(path=f'{stubs}{os.pathsep}{self.base_path}')
         self.assertEqual(run.returncode, 1)
-        self.assertIn(b'releases are x86_64 only; this is aarch64', run.stderr)
+        self.assertIn(b'releases are x86_64 and aarch64 only; this is riscv64', run.stderr)
         self.assertFalse((self.home / '.local').exists())
+
+    def test_aarch64_installs_and_uninstalls_from_multi_arch_checksums(self):
+        stubs = self.root / 'arm64'
+        stub(stubs, 'uname', 'case $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n')
+        arm_rel = release(
+            self.root / 'arm-rel',
+            name='romacs-aarch64-linux',
+            extra_checksums=('0' * 64 + '  romacs-x86_64-linux.tar.gz',),
+        )
+        ok = make_ldconfig_stub(self.root / 'ldconfig-arm', CORE_LIBS + CEF_LIBS)
+        path = f'{stubs}{os.pathsep}{self.base_path}'
+        env = {'ROMACS_RELEASES': arm_rel.as_uri(), 'ROMACS_LDCONFIG': str(ok)}
+        run = self.run_script('--no-cef', path=path, env_extra=env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'Platform: aarch64 Linux', run.stdout)
+        prefix = self.home / '.local/opt/romacs-aarch64-linux'
+        self.assertTrue((prefix / 'bin/romacs').is_file())
+        self.assertEqual(os.readlink(self.home / '.local/bin/romacs'), str(prefix / 'bin/romacs'))
+        uninstall = self.run_script('--uninstall', path=path, env_extra=env)
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+        self.assertFalse(prefix.exists())
+        self.assertFalse((self.home / '.local/bin/romacs').exists())
+
+    def test_multi_arch_checksums_missing_host_arch_refuses(self):
+        stubs = self.root / 'arm64-missing'
+        stub(stubs, 'uname', 'case $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n')
+        arm_rel = release(self.root / 'arm-rel-missing', name='romacs-aarch64-linux')
+        (arm_rel / 'latest/download/SHA256SUMS').write_text('0' * 64 + '  romacs-x86_64-linux.tar.gz\n')
+        ok = make_ldconfig_stub(self.root / 'ldconfig-arm-missing', CORE_LIBS + CEF_LIBS)
+        run = self.run_script(
+            '--no-cef',
+            path=f'{stubs}{os.pathsep}{self.base_path}',
+            env_extra={'ROMACS_RELEASES': arm_rel.as_uri(), 'ROMACS_LDCONFIG': str(ok)},
+        )
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"doesn't match its SHA256SUMS", run.stderr)
+        self.assertFalse((self.home / '.local/opt/romacs-aarch64-linux').exists())
+
+    def test_uninstall_on_aarch64_leaves_x86_64_install_and_shared_assets_intact(self):
+        cef, digest = cef_archive(self.root, layout='split', name='cef-shared.tar.gz')
+        ok = make_ldconfig_stub(self.root / 'ldconfig-shared', CORE_LIBS + CEF_LIBS)
+        env = {
+            'ROMACS_LDCONFIG': str(ok),
+            'ROMACS_CEF_URL': cef.as_uri(),
+            'ROMACS_CEF_SHA256': digest,
+            'ROMACS_CEF_SEARCH_PATH': str(self.home / '.local/share/romacs/cef'),
+        }
+        # Install on x86_64 (with managed CEF), then run --uninstall on aarch64.
+        x64_stubs = self.root / 'x64-stubs'
+        stub(x64_stubs, 'uname', 'case $1 in -m) echo x86_64 ;; *) echo Linux ;; esac\n')
+        x64_rel = release(self.root / 'x64-rel', name='romacs-x86_64-linux')
+        run = self.run_script('--with-cef', path=f'{x64_stubs}{os.pathsep}{self.base_path}',
+                              env_extra={**env, 'ROMACS_RELEASES': x64_rel.as_uri()})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        arm_stubs = self.root / 'arm64-uninstall'
+        stub(arm_stubs, 'uname', 'case $1 in -m) echo aarch64 ;; *) echo Linux ;; esac\n')
+        un = self.run_script('--uninstall', path=f'{arm_stubs}{os.pathsep}{self.base_path}', env_extra=env)
+        self.assertEqual(un.returncode, 0, un.stderr)
+        self.assertTrue((self.home / '.local/opt/romacs-x86_64-linux/bin/romacs').is_file())
+        self.assertTrue((self.home / '.local/bin/romacs').is_symlink())
+        self.assertTrue((self.home / '.local/share/applications/romacs.desktop').is_file())
+        self.assertTrue((self.home / '.local/share/icons/hicolor/scalable/apps/romacs.svg').is_file())
+        self.assertTrue((self.home / '.local/share/romacs/cef/Release/libcef.so').is_file())
 
     def test_without_sudo_the_root_command_is_shown_not_offered(self):
         # Stock Debian, installed with a root password, has no sudo.
@@ -1173,6 +1342,8 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run.returncode, 130, run.stderr)
         self.assertIn(b'rolled back; nothing was installed', run.stderr)
         self.assertEqual(self.installed_state(), (None, None, None, None))
+        for program in ('romacs-mcp', 'romacs-relay'):
+            self.assertFalse((self.home / '.local/bin' / program).is_symlink())
         self.assertEqual(list(self.prefix.parent.iterdir()), [])
         # An upgrade leaves the earlier one as it was.
         self.assertEqual(self.run_script('--no-compile').returncode, 0)

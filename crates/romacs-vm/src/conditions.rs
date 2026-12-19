@@ -2,9 +2,9 @@
 //! the symbol's own plist (eval.c:1978, subr.el:554). A built-in's go there
 //! the first time anything could see them, so a VM starts with no Lisp
 //! objects. `signal` reads the list once; a search holds it.
-use super::*;
-#[path = "conditions_builtin.rs"]
+use super::{HashSet, Known, Primitive, Result, Value, Vm, annotations, char_table::CharTable, data, prim, threaded, world};
 mod builtins;
+mod primitive;
 
 #[derive(Debug)]
 pub(super) struct Fault {
@@ -44,34 +44,44 @@ impl Vm {
         if v == Value::NIL || v == Value::TRUE || v.tag() == 7 && v != Value::UNBOUND { Ok(v) }
         else { Err(Fault::wrong(self.intern_symbol("symbolp"), v)) }
     }
-    /// The built-in conditions, each pending on its symbol's slot until
-    /// observed (`observe_condition`).
+    /// Startup properties are pending on the original symbols only.
     pub(super) fn initialize_conditions(&mut self) {
+        // GNU's init_category_once sets the slot count on the symbol that
+        // is also the category-table primitive. Leave the Lisp heap empty.
+        let category = self.slot(CharTable::CATEGORY);
+        self.slots.startup_slot_mut(category).builtin_plist_pending = true;
         for &(name, ancestors, _) in all_builtins() {
             let symbol = self.intern_symbol(name);
-            ancestors.iter().for_each(|name| { self.intern_symbol(name); });
+            for name in ancestors { self.intern_symbol(name); }
             let slot = symbol.index(7).expect("a built-in condition is a symbol") - 1;
-            self.slots.startup_slot_mut(slot).condition_pending = true;
+            self.slots.startup_slot_mut(slot).builtin_plist_pending = true;
         }
     }
-    /// SYMBOL's plist as anything may see it: a pending built-in condition's
+    /// SYMBOL's plist as anything may see it: a pending built-in symbol's
     /// properties put ahead of what it holds, as if put when the VM started.
     /// A plain slot write, as GNU's own startup puts are no Lisp write.
-    pub(super) fn observe_condition(&mut self, symbol: Value) {
-        let Some(slot) = self.plist_owner(symbol).ok().flatten().filter(|&slot| self.slots[slot].condition_pending) else { return };
-        self.slots.startup_slot_mut(slot).condition_pending = false;
-        let name = self.symbol_names[slot].clone();
-        let Some(&(_, ancestors, text)) = all_builtins().find(|(builtin, _, _)| *builtin == name) else { return };
+    pub(super) fn observe_builtin_plist(&mut self, symbol: Value) {
+        let Some(slot) = self.plist_owner(symbol).ok().flatten().filter(|&slot| self.slots[slot].builtin_plist_pending) else { return };
+        self.slots.startup_slot_mut(slot).builtin_plist_pending = false;
+        let rest = self.slots[slot].plist;
+        let name = self.symbol_names[slot].as_str();
+        let plist = if name == CharTable::CATEGORY {
+            self.char_table_plist(CharTable::CATEGORY_SLOTS, rest)
+        } else {
+            let Some(&(_, ancestors, text)) = all_builtins().find(|(builtin, _, _)| *builtin == name) else { return };
+            self.condition_plist(ancestors, text, rest)
+        };
+        self.slots.startup_slot_mut(slot).plist = plist;
+    }
+    fn condition_plist(&mut self, ancestors: &[&str], text: &str, rest: Value) -> Value {
         let ancestors: Vec<Value> = ancestors.iter().map(|name| self.intern_symbol(name)).collect();
         let conditions = self.list_value(&ancestors);
         let message = self.allocate_object(data::Object::String(Box::new(data::LispString::new(text))));
         let (conditions_key, message_key) = (self.known_symbol(Known::ErrorConditions), self.known_symbol(Known::ErrorMessage));
-        let rest = self.slots[slot].plist;
         let rest = self.alloc_cons(message, rest);
         let rest = self.alloc_cons(message_key, rest);
         let rest = self.alloc_cons(conditions, rest);
-        let plist = self.alloc_cons(conditions_key, rest);
-        self.slots.startup_slot_mut(slot).plist = plist;
+        self.alloc_cons(conditions_key, rest)
     }
     /// SYMBOL's `error-conditions`, then its `error-message` unless None.
     fn put_condition(&mut self, symbol: Value, conditions: Value, message: Option<Value>) -> Checked<()> {
@@ -90,9 +100,29 @@ impl Vm {
             annotations::PlistFault::Circular(v) => Fault { condition: "circular-list", values: vec![v] },
         })
     }
+    /// What `get` signals for FAULT, met reading `overriding-plist-environment`.
+    fn get_fault(&mut self, fault: prim::Fault) -> Fault {
+        match fault {
+            prim::Fault::Wrong(predicate, value) => Fault::wrong(self.intern_symbol(predicate), value),
+            prim::Fault::Circular(list) => Fault { condition: "circular-list", values: vec![list] },
+            other => {
+                let text = if let prim::Fault::Error(text) = other { text } else { "get failed".into() };
+                Fault { condition: "error", values: vec![self.make_lisp_string(text.into_bytes(), true)] }
+            }
+        }
+    }
+    /// Lisp `get` and native callers that depend on the same property.
+    /// SYMBOL is already checked. Track just KEY as the startup input.
+    pub(super) fn observed_property(&mut self, symbol: Value, key: Value) -> prim::Out {
+        self.observe_builtin_plist(symbol);
+        if self.tracking.is_some() {
+            self.tracked_property(symbol, Some(key), world::Access::Read, None);
+        }
+        self.get_property(symbol, key)
+    }
     /// CONDITION's property KEY, nil for a non-symbol.
     fn condition_property(&mut self, condition: Value, key: Known) -> Value {
-        self.observe_condition(condition);
+        self.observe_builtin_plist(condition);
         let key = self.known_symbol(key);
         self.symbol_property(condition, key).unwrap_or(Value::NIL)
     }
@@ -114,6 +144,59 @@ impl Vm {
         if conditions == Value::NIL { return choice == self.known_symbol(Known::Error); }
         threaded::conditions_member(self, choice, conditions)
     }
+    /// Recover a signal from a legacy kernel's diagnostic. Leave unrecognized
+    /// errors to the engine and preserve the original data of a pending signal.
+    #[inline(never)]
+    pub(super) fn primitive_condition(
+        &mut self,
+        p: Primitive,
+        start: usize,
+        argc: usize,
+        error: &str,
+    ) -> Option<(Value, Value)> {
+        use Primitive as Op;
+        let arg = |i: usize| if i < argc { self.mutator.stack[start + i] } else { Value::NIL };
+        let (x, y) = (arg(0), arg(1));
+        if error == "buffer mutation refused: read-only" {
+            let condition = self.intern("buffer-read-only");
+            return Some((condition, self.list_value(&[self.buffer_cell()])));
+        }
+        // The engine takes any native poll escape first. A caller that only
+        // accepts a condition must leave non-signal escapes in place.
+        if error == crate::quit::ESCAPED
+            && let Some(threaded::Escape::Signal(condition, data)) = self.mutator.propagated_escape {
+            self.mutator.propagated_escape = None;
+            return Some((condition, data));
+        }
+        let key_error = match (p, error) {
+            (Op::Format | Op::Message, "floating-point overflow") => return Some((self.intern("overflow-error"), Value::NIL)),
+            (Op::Featurep, "featurep subfeature fault") => {
+                let fault = self.feature_subfeature_matches(x, y).err()?;
+                return Some(self.fault(fault));
+            }
+            (Op::LookupKey | Op::UseLocalMap, "keymap required") => Some(("keymapp", x)),
+            (Op::DefineKey, "character range end must be a character") => Some(("characterp", primitive::key_range_end(self, y)?)),
+            _ => None,
+        };
+        if let Some((predicate, value)) = key_error {
+            let condition = self.intern("wrong-type-argument");
+            let predicate = self.intern(predicate);
+            return Some((condition, self.list_value(&[predicate, value])));
+        }
+        if let Some(fault) = self.core_condition(p, start, argc, error) {
+            return Some(self.fault(fault));
+        }
+        if matches!(p, Op::Set | Op::Makunbound | Op::MakeLocalVariable | Op::MakeVariableBufferLocal | Op::DefvarSetDefault)
+            && let Some(condition) = self.forwarded_condition(error, y) {
+            return Some(condition);
+        }
+        if error == "arithmetic error" {
+            return Some((self.intern("arith-error"), Value::NIL));
+        }
+        let fault = primitive::classify(self, p, start, argc, [x, y], error)?;
+        Some(self.fault(fault))
+    }
+
     pub(super) fn condition_call(
         &mut self,
         p: Primitive,
@@ -134,7 +217,7 @@ impl Vm {
         }
     }
     fn condition_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Checked<Value> {
-        use Primitive::*;
+        use Primitive::{DefineError, ErrorMessage, Get, Put};
         let valid = match p {
             DefineError => (2..=3).contains(&n),
             Get => n == 2,
@@ -146,8 +229,8 @@ impl Vm {
             return Err(Fault {
                 condition: "wrong-number-of-arguments",
                 values: vec![
-                    Value::reference(p as usize, 6),
-                    Value::integer(n as i64).unwrap(),
+                    p.value(),
+                    Value::integer(n).unwrap(),
                 ],
             });
         }
@@ -156,14 +239,11 @@ impl Vm {
             return self.error_message(x);
         }
         self.symbolp(x)?;
-        self.observe_condition(x);
         let y = self.mutator.stack[start + 1];
         if p == Get {
-            if self.tracking.is_some() {
-                self.tracked_property(x, Some(y), world::Access::Read, None);
-            }
-            return Ok(self.symbol_property(x, y).expect("checked symbol"));
+            return self.observed_property(x, y).map_err(|fault| self.get_fault(fault));
         }
+        self.observe_builtin_plist(x);
         if p == Put {
             let value = self.mutator.stack[start + 2];
             return self.put_plist(x, y, value);
@@ -225,7 +305,21 @@ impl Vm {
             _ => Err("string required".into()),
         }
     }
-    /// GNU Ferror_message_string and print_error_message.
+    /// Only a condition's own template is quote-substituted. Explicit
+    /// error and file-error messages stay literal. Like GNU's `safe_call1`,
+    /// keep the original template if substitution fails.
+    fn condition_template(&mut self, condition: Value) -> Value {
+        let template = self.condition_property(condition, Known::ErrorMessage);
+        let quoted = self.message_string(template).ok().filter(|t| t.contains(['`', '\''])).map(str::to_owned);
+        let Some(text) = quoted else { return template };
+        let Ok(style) = prim::Leaf::new(self).text_quoting_style() else { return template };
+        let text: String = text.chars()
+            .map(|c| char::from_u32(crate::format::requoted(style, c as u32)).unwrap_or(c))
+            .collect();
+        self.allocate_object(data::Object::String(Box::new(data::LispString::new(&text))))
+    }
+
+    /// GNU `Ferror_message_string` and `print_error_message`.
     fn error_message(&mut self, error: Value) -> Checked<Value> {
         let listp = self.intern_symbol("listp");
         let (condition, data) = if error == Value::NIL { (Value::NIL, Value::NIL) }
@@ -242,22 +336,7 @@ impl Vm {
             (template, tail, false)
         } else {
             self.symbolp(condition)?;
-            let template = self.condition_property(condition, Known::ErrorMessage);
-            // Only the condition's template is quote-substituted, as GNU
-            // print_error_message passes it through `substitute-command-keys';
-            // an explicit error/file-error message is user data and stays literal.
-            let quoted = self.message_string(template).ok().filter(|t| t.contains(['`', '\''])).map(str::to_owned);
-            // GNU's safe_call1 keeps the template when substitution fails.
-            let style = quoted.as_ref().and_then(|_| crate::prim::text_quoting_style(self).ok());
-            let template = match (quoted, style) {
-                (Some(text), Some(style)) => {
-                    let text: String = text.chars()
-                        .map(|c| char::from_u32(crate::productivity::requoted(style, c as u32)).unwrap_or(c))
-                        .collect();
-                    self.allocate_object(data::Object::String(Box::new(data::LispString::new(&text))))
-                }
-                _ => template,
-            };
+            let template = self.condition_template(condition);
             let file_error = self.intern_symbol("file-error");
             (template, data, self.condition_matches(condition, file_error))
         };
@@ -266,13 +345,13 @@ impl Vm {
         }
         // user-error, end-of-file and file-error data print with princ.
         let princ = file_error || condition == self.intern_symbol("user-error") || condition == self.intern_symbol("end-of-file");
-        let print = |vm: &mut Self, value: Value, quoted: bool| vm.print_render(value, quoted, Value::NIL, true)
+        let render = |vm: &mut Self, value: Value, quoted: bool| vm.print_render(value, quoted, Value::NIL, true)
             .map_err(|message| Fault { condition: "error", values: vec![vm.allocate_object(data::Object::String(Box::new(data::LispString::new(&message))))] });
         let mut message = String::new();
         let mut separator = Some(": ");
         match self.str_view(template).map(|s| s.bytes().is_empty()) {
             None => message.push_str("peculiar error"),
-            Some(false) => message.push_str(&print(self, template, false)?),
+            Some(false) => message.push_str(&render(self, template, false)?),
             Some(true) => separator = None,
         }
         let mut seen = HashSet::default();
@@ -280,7 +359,7 @@ impl Vm {
             if !seen.insert(tail.0) { return Err(Fault { condition: "circular-list", values: vec![data] }); }
             message.push_str(separator.unwrap_or(""));
             separator = Some(", ");
-            message.push_str(&print(self, item, !princ)?);
+            message.push_str(&render(self, item, !princ)?);
             tail = rest;
         }
         Ok(self.printed_value(&message))

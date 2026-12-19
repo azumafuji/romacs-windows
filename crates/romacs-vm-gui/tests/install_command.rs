@@ -1,3 +1,6 @@
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 #[path = "../../romacs-vm/tests/support/own_test.rs"]
 mod own_test;
 
@@ -29,7 +32,7 @@ fn install_command_real_global_map_dispatch() {
         printed(&mut vm, "(define-key (current-global-map) [24 57345] nil)");
     }
     let mut commands = command::Commands::default();
-    let mut presentation = presentation::Presentation::new();
+    let mut presentation = presentation::Presentation::default();
     for code in [24, 57345] {
         if let Some(outcome) = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap() {
             assert!(outcome.signal.is_none(), "{outcome:?}");
@@ -42,7 +45,7 @@ fn install_command_real_global_map_dispatch() {
 
 #[test]
 fn install_command_after_gnu_loadup() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+    on_evaluator(|| {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "install-command");
@@ -58,14 +61,14 @@ fn install_command_after_gnu_loadup() {
         // The startup screen is read-only; type into *scratch*.
         printed(&mut vm, "(progn (switch-to-buffer \"*scratch*\") (goto-char (point-max)) (setq romacs-test-start (point)))");
         let mut commands = command::Commands::default();
-        let mut presentation = presentation::Presentation::new();
+        let mut presentation = presentation::Presentation::default();
         for code in [24, 57344] {
             if let Some(outcome) = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap() {
                 assert!(outcome.signal.is_none(), "{outcome:?}");
             }
         }
         assert_eq!(printed(&mut vm, "(buffer-substring romacs-test-start (point-max))"), "\"loadup\"", "INSTALL_SEAM_LOADUP_DISPATCH");
-    }).unwrap().join().unwrap();
+    });
 }
 
 #[test]
@@ -74,7 +77,7 @@ fn install_command_module_activates_during_initialize() {
         let mut vm = vm();
         assert_eq!(printed(&mut vm, "(key-binding [24 57345])"), "romacs-gui-module-probe", "INSTALL_SEAM_INITIALIZE_MODULE");
         let mut commands = command::Commands::default();
-        let mut presentation = presentation::Presentation::new();
+        let mut presentation = presentation::Presentation::default();
         for code in [24, 57345] {
             if let Some(outcome) = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap() {
                 assert!(outcome.signal.is_none(), "{outcome:?}");

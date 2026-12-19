@@ -769,6 +769,21 @@ Assume point is at an item."
       ;; 4. Return STRUCT
       struct)))
 
+(defun org-list--struct-table (struct)
+  "Return an `eql' hash table mapping each item position in STRUCT to its entry."
+  (let ((ht (make-hash-table :test #'eql :size (length struct))))
+    (dolist (e struct ht)
+      (unless (gethash (car e) ht)
+        (puthash (car e) e ht)))))
+
+(defun org-list--alist-table (alist)
+  "Return an `eql' hash table mapping each car in ALIST to its first cdr."
+  (let ((ht (make-hash-table :test #'eql :size (length alist)))
+        (missing (make-symbol "missing")))
+    (dolist (cell alist ht)
+      (when (eq (gethash (car cell) ht missing) missing)
+        (puthash (car cell) (cdr cell) ht)))))
+
 (defun org-list-struct-assoc-end (struct end-list)
   "Associate proper ending point to items in STRUCT.
 
@@ -776,29 +791,38 @@ END-LIST is a pseudo-alist where car is indentation and cdr is
 ending position.
 
 This function modifies STRUCT."
-  (let ((endings end-list))
-    (mapc
-     (lambda (elt)
-       (let ((pos (car elt))
-	     (ind (nth 1 elt)))
-	 ;; Remove end candidates behind current item.
-	 (while (or (<= (cdar endings) pos))
-	   (pop endings))
-	 ;; Add end position to item assoc.
-	 (let ((old-end (nthcdr 6 elt))
-	       (new-end (assoc-default ind endings '<=)))
-	   (if old-end
-	       (setcar old-end new-end)
-	     (setcdr elt (append (cdr elt) (list new-end)))))))
-     struct)))
+  (let ((r-end (reverse end-list))
+        stack)
+    (dolist (elt (reverse struct))
+      (let ((pos (car elt))
+            (ind (nth 1 elt)))
+        ;; Advance candidates strictly after POS, keeping a monotonic
+        ;; stack ordered by decreasing indentation from top to bottom.
+        (while (and r-end (> (cdar r-end) pos))
+          (let ((cand (pop r-end)))
+            (while (and stack (>= (caar stack) (car cand)))
+              (pop stack))
+            (push cand stack)))
+        ;; Add end position to item assoc.
+        (let ((s stack) new-end)
+          (while (and s (not new-end))
+            (if (<= (caar s) ind)
+                (setq new-end (cdar s))
+              (setq s (cdr s))))
+          (let ((old-end (nthcdr 6 elt)))
+            (if old-end
+                (setcar old-end new-end)
+              (setcdr elt (append (cdr elt) (list new-end))))))))))
 
 (defun org-list-prevs-alist (struct)
   "Return alist between item and previous item in STRUCT."
-  (let ((item-end-alist (mapcar (lambda (e) (cons (car e) (nth 6 e)))
-				struct)))
+  (let ((end-to-pos (make-hash-table :test #'eql :size (length struct))))
+    (dolist (e struct)
+      (let ((end (nth 6 e)))
+        (unless (gethash end end-to-pos)
+          (puthash end (car e) end-to-pos))))
     (mapcar (lambda (e)
-	      (let ((prev (car (rassq (car e) item-end-alist))))
-		(cons (car e) prev)))
+	      (cons (car e) (gethash (car e) end-to-pos)))
 	    struct)))
 
 (defun org-list-parents-alist (struct)
@@ -986,8 +1010,11 @@ STRUCT is the list structure."
 (defun org-list-get-bottom-point (struct)
   "Return point at bottom of list.
 STRUCT is the list structure."
-  (apply #'max
-	 (mapcar (lambda (e) (org-list-get-item-end (car e) struct)) struct)))
+  (let ((max-end (nth 6 (car struct))))
+    (dolist (e (cdr struct) max-end)
+      (let ((end (nth 6 e)))
+        (when (> end max-end)
+          (setq max-end end))))))
 
 (defun org-list-get-list-begin (item struct prevs)
   "Return point at beginning of sub-list ITEM belongs.
@@ -1662,73 +1689,84 @@ as returned by `org-list-prevs-alist'."
      ;; Unordered bullet: leave it.
      (t bullet))))
 
+(defun org-list--use-alpha-bul-p (first struct-ht next-ht)
+  "Non-nil if list starting at FIRST can have alphabetical bullets.
+STRUCT-HT maps item positions to struct entries and NEXT-HT maps each
+item position to the next item in the same sub-list."
+  (and org-list-allow-alphabetical
+       (catch 'exit
+	 (let ((item first) (ascii 64) (case-fold-search nil))
+	   (while item
+	     (let ((count (nth 3 (gethash item struct-ht))))
+	       (if (and count (string-match-p "[a-zA-Z]" count))
+		   (setq ascii (string-to-char (upcase count)))
+		 (setq ascii (1+ ascii)))
+	       (if (> ascii 90)
+		   (throw 'exit nil)
+		 (setq item (gethash item next-ht)))))
+	   t))))
+
+(defun org-list--fix-bul-string (prev prev-bul counter bullet alphap)
+  "Compute corrected bullet string from PREV, PREV-BUL, COUNTER, BULLET, ALPHAP."
+  (let ((case-fold-search nil))
+    (org-list-bullet-string
+     (cond
+      ((and prev counter
+	    (string-match "[a-zA-Z]" counter)
+	    (string-match "[a-zA-Z]" prev-bul))
+       (let ((real-count
+	      (cond
+	       ((string-match "[a-z]" prev-bul) (downcase counter))
+	       ((string-match "[A-Z]" prev-bul) (upcase counter)))))
+	 (replace-match real-count nil nil prev-bul)))
+      ((and prev counter
+	    (string-match "[0-9]+" counter)
+	    (string-match "[0-9]+" prev-bul))
+       (replace-match counter nil nil prev-bul))
+      (prev (org-list-inc-bullet-maybe prev-bul))
+      ((and counter alphap
+	    (string-match "[A-Za-z]" counter)
+	    (string-match "[A-Za-z]" bullet))
+       (let ((real-count
+	      (cond
+	       ((string-match "[a-z]" bullet) (downcase counter))
+	       ((string-match "[A-Z]" bullet) (upcase counter)))))
+	 (replace-match real-count nil nil bullet)))
+      ((and counter
+	    (string-match "[0-9]+" counter)
+	    (string-match "[0-9]+" bullet))
+       (replace-match counter nil nil bullet))
+      ((and alphap (string-match "[A-Z]" bullet))
+       (replace-match "A" nil nil bullet))
+      ((and alphap (string-match "[a-z]" bullet))
+       (replace-match "a" nil nil bullet))
+      ((string-match "\\([0-9]+\\|[A-Za-z]\\)" bullet)
+       (replace-match "1" nil nil bullet))
+      (t bullet)))))
+
 (defun org-list-struct-fix-bul (struct prevs)
   "Verify and correct bullets in STRUCT.
 PREVS is the alist of previous items, as returned by
 `org-list-prevs-alist'.
 
 This function modifies STRUCT."
-  (let ((case-fold-search nil)
-	(fix-bul
-	 ;; Set bullet of ITEM in STRUCT, depending on the type of
-	 ;; first item of the list, the previous bullet and counter
-	 ;; if any.
-	 (lambda (item)
-	   (let* ((prev (org-list-get-prev-item item struct prevs))
-		  (prev-bul (and prev (org-list-get-bullet prev struct)))
-		  (counter (org-list-get-counter item struct))
-		  (bullet (org-list-get-bullet item struct))
-		  (alphap (and (not prev)
-			       (org-list-use-alpha-bul-p item struct prevs))))
-	     (org-list-set-bullet
-	      item struct
-	      (org-list-bullet-string
-	       (cond
-		;; Alpha counter in alpha list: use counter.
-		((and prev counter
-		      (string-match "[a-zA-Z]" counter)
-		      (string-match "[a-zA-Z]" prev-bul))
-		 ;; Use cond to be sure `string-match' is used in
-		 ;; both cases.
-		 (let ((real-count
-			(cond
-			 ((string-match "[a-z]" prev-bul) (downcase counter))
-			 ((string-match "[A-Z]" prev-bul) (upcase counter)))))
-		   (replace-match real-count nil nil prev-bul)))
-		;; Num counter in a num list: use counter.
-		((and prev counter
-		      (string-match "[0-9]+" counter)
-		      (string-match "[0-9]+" prev-bul))
-		 (replace-match counter nil nil prev-bul))
-		;; No counter: increase, if needed, previous bullet.
-		(prev
-		 (org-list-inc-bullet-maybe (org-list-get-bullet prev struct)))
-		;; Alpha counter at first item: use counter.
-		((and counter (org-list-use-alpha-bul-p item struct prevs)
-		      (string-match "[A-Za-z]" counter)
-		      (string-match "[A-Za-z]" bullet))
-		 (let ((real-count
-			(cond
-			 ((string-match "[a-z]" bullet) (downcase counter))
-			 ((string-match "[A-Z]" bullet) (upcase counter)))))
-		   (replace-match real-count nil nil bullet)))
-		;; Num counter at first item: use counter.
-		((and counter
-		      (string-match "[0-9]+" counter)
-		      (string-match "[0-9]+" bullet))
-		 (replace-match counter nil nil bullet))
-		;; First bullet is alpha uppercase: use "A".
-		((and alphap (string-match "[A-Z]" bullet))
-		 (replace-match "A" nil nil bullet))
-		;; First bullet is alpha lowercase: use "a".
-		((and alphap (string-match "[a-z]" bullet))
-		 (replace-match "a" nil nil bullet))
-		;; First bullet is num: use "1".
-		((string-match "\\([0-9]+\\|[A-Za-z]\\)" bullet)
-		 (replace-match "1" nil nil bullet))
-		;; Not an ordered list: keep bullet.
-		(t bullet))))))))
-    (mapc fix-bul (mapcar #'car struct))))
+  (let ((struct-ht (org-list--struct-table struct))
+	(prev-ht (org-list--alist-table prevs))
+	(next-ht (when org-list-allow-alphabetical
+		   (let ((ht (make-hash-table :test #'eql :size (length prevs))))
+		     (dolist (cell prevs ht)
+		       (when (and (cdr cell) (not (gethash (cdr cell) ht)))
+			 (puthash (cdr cell) (car cell) ht)))))))
+    (dolist (e struct)
+      (let* ((item (car e))
+	     (prev (gethash item prev-ht))
+	     (prev-bul (and prev (nth 2 (gethash prev struct-ht))))
+	     (counter (nth 3 e))
+	     (bullet (nth 2 e))
+	     (alphap (and (not prev)
+			  (org-list--use-alpha-bul-p item struct-ht next-ht))))
+	(setcar (nthcdr 2 e)
+		(org-list--fix-bul-string prev prev-bul counter bullet alphap))))))
 
 (defun org-list-struct-fix-ind (struct parents &optional bullet-size)
   "Verify and correct indentation in STRUCT.
@@ -1740,25 +1778,39 @@ If numeric optional argument BULLET-SIZE is set, assume all
 bullets in list have this length to determine new indentation.
 
 This function modifies STRUCT."
-  (let* ((ancestor (org-list-get-top-point struct))
-         (top-ind (org-list-get-ind ancestor struct))
-         (new-ind
-          (lambda (item)
-            (let ((parent (org-list-get-parent item struct parents)))
-              (if parent
-                  ;; Indent like parent + length of parent's bullet +
-		  ;; sub-list offset.
-                  (org-list-set-ind
-		   item struct (+ (or bullet-size
-				      (length
-				       (org-list-get-bullet parent struct)))
-				  (org-list-get-ind parent struct)
-				  org-list-indent-offset))
-                ;; If no parent, indent like top-point.
-		(org-list-set-ind item struct top-ind))))))
-    (mapc new-ind (mapcar #'car (cdr struct)))))
+  (let* ((parents (or parents (org-list-parents-alist struct)))
+	 (struct-ht (org-list--struct-table struct))
+	 (parent-ht (org-list--alist-table parents))
+	 (top-ind (nth 1 (car struct))))
+    (dolist (e (cdr struct))
+      (let* ((parent (gethash (car e) parent-ht))
+	     (p-entry (and parent (gethash parent struct-ht))))
+	(setcar (nthcdr 1 e)
+		(if p-entry
+		    (+ (or bullet-size (length (nth 2 p-entry)))
+		       (nth 1 p-entry)
+		       org-list-indent-offset)
+		  top-ind))))))
 
-(defun org-list-struct-fix-box (struct parents prevs &optional ordered)
+(defun org-list--fix-parent-boxes (parent-entries struct-ht children-ht)
+  "Update parent checkboxes in PARENT-ENTRIES using STRUCT-HT and CHILDREN-HT."
+  (dolist (pair parent-entries)
+    (let* ((p-entry (cdr pair))
+	   (has-unchecked nil)
+	   (has-checked nil)
+	   (has-trans nil))
+      (dolist (child (gethash (car p-entry) children-ht))
+	(let ((box (nth 4 (gethash child struct-ht))))
+	  (cond ((equal box "[ ]") (setq has-unchecked t))
+		((equal box "[X]") (setq has-checked t))
+		((equal box "[-]") (setq has-trans t)))))
+      (let ((new-box (cond ((or has-trans (and has-unchecked has-checked)) "[-]")
+			   (has-checked "[X]")
+			   (has-unchecked "[ ]")
+			   (t (nth 4 p-entry)))))
+	(setcar (nthcdr 4 p-entry) new-box)))))
+
+(defun org-list-struct-fix-box (struct parents _prevs &optional ordered)
   "Verify and correct checkboxes in STRUCT.
 
 PARENTS is the alist of parents and PREVS is the alist of
@@ -1771,76 +1823,70 @@ break this rule, the function will return the blocking item.  In
 all others cases, the return value will be nil.
 
 This function modifies STRUCT."
-  (let ((all-items (mapcar #'car struct))
-	(set-parent-box
-	 (lambda (item)
-	   (let* ((box-list
-		   (mapcar (lambda (child)
-			     (org-list-get-checkbox child struct))
-			   (org-list-get-children item struct parents))))
-	     (org-list-set-checkbox
-	      item struct
-	      (cond
-	       ((and (member "[ ]" box-list) (member "[X]" box-list)) "[-]")
-	       ((member "[-]" box-list) "[-]")
-	       ((member "[X]" box-list) "[X]")
-	       ((member "[ ]" box-list) "[ ]")
-	       ;; Parent has no boxed child: leave box as-is.
-	       (t (org-list-get-checkbox item struct)))))))
-	parent-list)
-    ;; 1. List all parents with a checkbox.
-    (mapc
-     (lambda (e)
-       (let* ((parent (org-list-get-parent e struct parents))
-	      (parent-box-p (org-list-get-checkbox parent struct)))
-	 (when (and parent-box-p (not (memq parent parent-list)))
-	   (push parent parent-list))))
-     all-items)
+  (let* ((parents (or parents (org-list-parents-alist struct)))
+	 (size (length struct))
+	 (struct-ht (org-list--struct-table struct))
+	 (parent-ht (org-list--alist-table parents))
+	 (children-ht (make-hash-table :test #'eql :size size))
+	 (seen-parents (make-hash-table :test #'eql))
+	 parent-entries)
+    (dolist (cell parents)
+      (when (cdr cell)
+	(push (car cell) (gethash (cdr cell) children-ht))))
+    ;; 1. List all parents with a checkbox, keyed by indentation.
+    (dolist (e struct)
+      (let* ((par (gethash (car e) parent-ht))
+	     (p-entry (and par (gethash par struct-ht))))
+	(when (and p-entry (nth 4 p-entry) (not (gethash par seen-parents)))
+	  (puthash par t seen-parents)
+	  (push (cons (nth 1 p-entry) p-entry) parent-entries))))
     ;; 2. Sort those parents by decreasing indentation.
-    (setq parent-list (sort parent-list
-			    (lambda (e1 e2)
-			      (> (org-list-get-ind e1 struct)
-				 (org-list-get-ind e2 struct)))))
-    ;; 3. For each parent, get all children's checkboxes to determine
-    ;;    and set its checkbox accordingly.
-    (mapc set-parent-box parent-list)
+    (setq parent-entries (sort parent-entries (lambda (a b) (> (car a) (car b)))))
+    ;; 3. Update parent checkboxes bottom-up.
+    (org-list--fix-parent-boxes parent-entries struct-ht children-ht)
     ;; 4. If ORDERED is set, see if we need to uncheck some boxes.
     (when ordered
-      (let* ((box-list
-	      (mapcar (lambda (e) (org-list-get-checkbox e struct)) all-items))
-	     (after-unchecked (member "[ ]" box-list)))
-	;; There are boxes checked after an unchecked one: fix that.
-	(when (member "[X]" after-unchecked)
-	  (let ((index (- (length struct) (length after-unchecked))))
-	    (dolist (e (nthcdr index all-items))
-	      (when (org-list-get-checkbox e struct)
-		(org-list-set-checkbox e struct "[ ]")))
-	    ;; Verify once again the structure, without ORDERED.
-	    (org-list-struct-fix-box struct parents prevs nil)
-	    ;; Return blocking item.
-	    (nth index all-items)))))))
+      (let ((tail struct))
+	(while (and tail (not (equal (nth 4 (car tail)) "[ ]")))
+	  (setq tail (cdr tail)))
+	(when (and tail
+		   (let ((scan (cdr tail)) found)
+		     (while (and scan (not found))
+		       (when (equal (nth 4 (car scan)) "[X]")
+			 (setq found t))
+		       (setq scan (cdr scan)))
+		     found))
+	  (dolist (e tail)
+	    (when (nth 4 e)
+	      (setcar (nthcdr 4 e) "[ ]")))
+	  (org-list--fix-parent-boxes parent-entries struct-ht children-ht)
+	  (caar tail))))))
 
 (defun org-list-struct-fix-item-end (struct)
   "Verify and correct each item end position in STRUCT.
 
 This function modifies STRUCT."
-  (let (end-list acc-end)
-    (pcase-dolist (`(,pos . ,_) struct)
-      (let ((ind-pos (org-list-get-ind pos struct))
-	    (end-pos (org-list-get-item-end pos struct)))
-	(unless (assq end-pos struct)
+  (let ((struct-ht (org-list--struct-table struct))
+	end-list open-stack)
+    (dolist (e struct)
+      (let ((pos (car e))
+	    (ind-pos (nth 1 e))
+	    (end-pos (nth 6 e)))
+	(while (and open-stack (<= (caar open-stack) end-pos))
+	  (pop open-stack))
+	(unless (gethash end-pos struct-ht)
 	  ;; To determine real ind of an ending position that is not
 	  ;; at an item, we have to find the item it belongs to: it is
 	  ;; the last item (ITEM-UP), whose ending is further than the
 	  ;; position we're interested in.
-	  (let ((item-up (assoc-default end-pos acc-end #'>)))
+	  (let ((item-up (cdar open-stack)))
 	    (push (cons
 		   ;; Else part is for the bottom point.
-		   (if item-up (+ (org-list-get-ind item-up struct) 2) 0)
+		   (if item-up (+ (nth 1 (gethash item-up struct-ht)) 2) 0)
 		   end-pos)
 		  end-list)))
 	(push (cons ind-pos pos) end-list)
-	(push (cons end-pos pos) acc-end)))
+	(push (cons end-pos pos) open-stack)))
     (setq end-list (sort end-list (lambda (e1 e2) (< (cdr e1) (cdr e2)))))
     (org-list-struct-assoc-end struct end-list)))
 
@@ -1878,17 +1924,18 @@ Initial position of cursor is restored after the changes."
 		(indent-line-to (max (+ (org-current-text-indentation) delta)
                                      (if ind (1+ ind) -1)))))
 	      (forward-line -1))))
+	 (struct-ht (org-list--struct-table struct))
+	 (old-ht (org-list--struct-table old-struct))
 	 (modify-item
 	  ;; Replace ITEM first line elements with new elements from
 	  ;; STRUCT, if appropriate.
-	  (lambda (item)
+	  (lambda (item new-entry old-entry)
 	    (goto-char item)
-	    (let* ((new-ind (org-list-get-ind item struct))
+	    (let* ((new-ind (nth 1 new-entry))
 		   (old-ind (org-current-text-indentation))
-		   (new-bul (org-list-bullet-string
-			     (org-list-get-bullet item struct)))
-		   (old-bul (org-list-get-bullet item old-struct))
-		   (new-box (org-list-get-checkbox item struct)))
+		   (new-bul (org-list-bullet-string (nth 2 new-entry)))
+		   (old-bul (nth 2 old-entry))
+		   (new-box (nth 4 new-entry)))
 	      (looking-at org-list-full-item-re)
 	      ;; a.  Replace bullet
 	      (unless (equal old-bul new-bul)
@@ -1924,49 +1971,48 @@ Initial position of cursor is restored after the changes."
                 (delete-region (goto-char (line-beginning-position))
 			       (progn (skip-chars-forward " \t") (point)))
 		(indent-to new-ind))))))
-    ;; 1. First get list of items and position endings.  We maintain
-    ;;    two alists: ITM-SHIFT, determining indentation shift needed
-    ;;    at item, and END-LIST, a pseudo-alist where key is ending
-    ;;    position and value point.
-    (let (end-list acc-end itm-shift all-ends sliced-struct)
+    ;; 1. First index item indentation shifts and unique slice boundaries.
+    (let* ((size (length old-struct))
+	   (itm-shift-ht (make-hash-table :test #'eql :size size))
+	   (end-first-pos (make-hash-table :test #'eql :size size))
+	   (all-ends-set (make-hash-table :test #'eql :size (* 2 size)))
+	   all-ends sliced-struct)
       (dolist (e old-struct)
 	(let* ((pos (car e))
-	       (ind-pos (org-list-get-ind pos struct))
-	       (ind-old (org-list-get-ind pos old-struct))
-	       (bul-pos (org-list-get-bullet pos struct))
-	       (bul-old (org-list-get-bullet pos old-struct))
+	       (new-e (gethash pos struct-ht))
+	       (ind-pos (nth 1 new-e))
+	       (ind-old (nth 1 e))
+	       (bul-pos (nth 2 new-e))
+	       (bul-old (nth 2 e))
 	       (ind-shift (- (+ ind-pos (length bul-pos))
 			     (+ ind-old (length bul-old))))
-	       (end-pos (org-list-get-item-end pos old-struct)))
-	  (push (list pos ind-shift ind-pos) itm-shift)
-	  (unless (assq end-pos old-struct)
-	    ;; To determine real ind of an ending position that
-	    ;; is not at an item, we have to find the item it
-	    ;; belongs to: it is the last item (ITEM-UP), whose
-	    ;; ending is further than the position we're
-	    ;; interested in.
-	    (let ((item-up (assoc-default end-pos acc-end #'>)))
-	      (push (cons end-pos item-up) end-list)))
-	  (push (cons end-pos pos) acc-end)))
+	       (end-pos (nth 6 e)))
+	  (puthash pos (cons ind-shift ind-pos) itm-shift-ht)
+	  (unless (gethash pos all-ends-set)
+	    (puthash pos t all-ends-set)
+	    (push pos all-ends))
+	  (unless (or (gethash end-pos old-ht) (gethash end-pos all-ends-set))
+	    (puthash end-pos t all-ends-set)
+	    (push end-pos all-ends))
+	  (unless (gethash end-pos end-first-pos)
+	    (puthash end-pos pos end-first-pos))))
       ;; 2. Slice the items into parts that should be shifted by the
       ;;    same amount of indentation.  Each slice follow the pattern
       ;;    (END BEG DELTA).  Slices are returned in reverse order.
-      (setq all-ends (sort (append (mapcar #'car itm-shift)
-				   (org-uniquify (mapcar #'car end-list)))
-			   #'<)
-	    acc-end (nreverse acc-end))
+      (setq all-ends (sort all-ends #'<))
       (while (cdr all-ends)
 	(let* ((up (pop all-ends))
 	       (down (car all-ends))
-	       (itemp (assq up struct))
+	       (itemp (gethash up struct-ht))
+	       (shift-info (and itemp (gethash up itm-shift-ht)))
 	       (delta
-		(if itemp (nth 1 (assq up itm-shift))
+		(if itemp (car shift-info)
 		  ;; If we're not at an item, there's a child of the
 		  ;; item point belongs to above.  Make sure the less
 		  ;; indented line in this slice has the same column
 		  ;; as that child.
-		  (let* ((child (cdr (assq up acc-end)))
-			 (ind (org-list-get-ind child struct))
+		  (let* ((child (gethash up end-first-pos))
+			 (ind (nth 1 (gethash child struct-ht)))
 			 (min-ind most-positive-fixnum))
 		    (save-excursion
 		      (goto-char up)
@@ -1986,16 +2032,17 @@ Initial position of cursor is restored after the changes."
 						    down t)))))
 			(forward-line)))
 		    (- ind min-ind)))))
-	  (push (list down up delta (when itemp (nth 2 (assq up itm-shift)))) sliced-struct)))
+	  (push (list down up delta (when itemp (cdr shift-info))) sliced-struct)))
       ;; 3. Shift each slice in buffer, provided delta isn't 0, from
       ;;    end to beginning.  Take a special action when beginning is
       ;;    at item bullet.
       (dolist (e sliced-struct)
 	(unless (zerop (nth 2 e)) (apply shift-body-ind e))
 	(let* ((beg (nth 1 e))
-	       (cell (assq beg struct)))
-	  (unless (or (not cell) (equal cell (assq beg old-struct)))
-	    (funcall modify-item beg)))))
+	       (cell (gethash beg struct-ht))
+	       (old-cell (gethash beg old-ht)))
+	  (unless (or (not cell) (equal cell old-cell))
+	    (funcall modify-item beg cell old-cell)))))
     ;; 4. Go back to initial position and clean marker.
     (goto-char origin)
     (move-marker origin nil)))
@@ -2090,7 +2137,8 @@ Possible values are: `folded', `children' or `subtree'.  See
   (save-excursion
     (goto-char item)
     (looking-at "[ \t]*\\(\\S-+\\)")
-    (+ (progn (goto-char (match-end 1)) (current-column))
+    ;; Presentation can replace the bullet and its separator.
+    (+ (current-indentation) (string-width (match-string-no-properties 1))
        (if (and org-list-two-spaces-after-bullet-regexp
 		(string-match-p org-list-two-spaces-after-bullet-regexp
 				(match-string 1)))

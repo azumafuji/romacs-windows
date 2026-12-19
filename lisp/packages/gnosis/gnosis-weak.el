@@ -394,22 +394,18 @@ file-level entry.  Assume a widened buffer."
            (org-entry-get nil "ID")))))
 
 (defun gnosis-weak--buffer-nodes ()
-  "Return (ID . ANCHOR) for each node in the current Org buffer.
-ANCHOR is the start of the owning heading line, or of the root title
-line.  Ignore narrowing; do not move point or create IDs."
+  "Return the ID and heading or title anchor of each node in the whole buffer."
   (org-with-wide-buffer
    (goto-char (point-min))
-   (let (nodes)
-     (while (re-search-forward "^[ \t]*:ID:[ \t]+\\(\\S-+\\)[ \t]*$" nil t)
-       (let ((id (match-string-no-properties 1)))
-         (save-excursion
-           (when (equal id (org-entry-get nil "ID"))
-             (push (cons id (if (org-before-first-heading-p)
-                                (gnosis-weak--root-anchor)
-                              (org-back-to-heading t)
-                              (point)))
-                   nodes)))))
-     (nreverse nodes))))
+   (when (re-search-forward "^[ \t]*:ID:[ \t]+" nil t)
+     (let* ((depth (if (featurep 'org-inlinetask) 'greater-element 'headline))
+            (tree (org-element-parse-buffer depth nil t))
+            (root (org-entry-get tree "ID"))
+            (nodes (org-element-map tree '(headline inlinetask)
+                     (lambda (entry)
+                       (when-let* ((id (org-entry-get entry "ID")))
+                         (cons id (org-element-begin entry)))))))
+       (if root (cons (cons root (gnosis-weak--root-anchor)) nodes) nodes)))))
 
 (defun gnosis-weak--keys-help ()
   "Return the key hint shown at the end of indicator details."

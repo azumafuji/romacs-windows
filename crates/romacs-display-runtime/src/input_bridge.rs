@@ -55,6 +55,8 @@ pub(crate) struct State {
     key_repeats: KeyRepeatLog,
     /// What the renderer's device imports of the browser's frames.
     browser_display: Option<(u64, Vec<(u32, u64)>)>,
+    /// The monitors and the root frames on each, as last reported.
+    monitors: Vec<romacs_display_protocol::Monitor>,
 }
 
 /// What answers a request when its reply comes: called once, on the bridge.
@@ -110,9 +112,11 @@ fn apply(state: &mut State, fact: Fact) -> Notice {
         Fact::FrameClosed(frame) => {
             state.rendered.remove(&frame);
             state.sizes.remove(&frame);
+            for monitor in &mut state.monitors { monitor.frames.retain(|on| *on != frame); }
             Notice::Nothing
         }
         Fact::BrowserDisplay(display) => { state.browser_display = display; Notice::Nothing }
+        Fact::Monitors(monitors) => { state.monitors = monitors; Notice::Nothing }
         Fact::Reply { .. } => Notice::Nothing,
     }
 }
@@ -171,6 +175,8 @@ impl Facts {
     pub(crate) fn browser_display(&self) -> Option<(u64, Vec<(u32, u64)>)> { self.state().browser_display.clone() }
 
     pub(crate) fn pointer(&self) -> Option<(u64, (i32, i32))> { self.state().pointer }
+
+    pub(crate) fn monitors(&self) -> Vec<romacs_display_protocol::Monitor> { self.state().monitors.clone() }
 
     pub(crate) fn window_size(&self, frame: u64) -> Option<(u32, u32)> { self.state().sizes.get(&frame).copied() }
 
@@ -270,14 +276,18 @@ fn run(
         let ready = select.select();
         let index = Some(ready.index());
         if index == tell {
-            match ready.recv(facts) {
-                Ok(fact) => kept.take(fact),
-                Err(_) => { facts_open = false; kept.abandon(); }
+            if let Ok(fact) = ready.recv(facts) {
+                kept.take(fact);
+            } else {
+                facts_open = false;
+                kept.abandon();
             }
         } else if index == read {
-            match ready.recv(input) {
-                Ok(event) => if !accept_input(&mut held, out, cutoff, event) { return kept.abandon(); },
-                Err(_) => { input_open = false; kept.abandon(); }
+            if let Ok(event) = ready.recv(input) {
+                if !accept_input(&mut held, out, cutoff, event) { return kept.abandon(); }
+            } else {
+                input_open = false;
+                kept.abandon();
             }
         } else if index == room {
             let Some(event) = held.pop_front() else { continue };
@@ -302,19 +312,19 @@ mod tests {
         Fact::PresentationRendered { frame, presentation, unresolved_face_text_total: presentation * 10 }
     }
 
-    fn bridge(capacity: usize) -> (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>) {
-        let (input, facts, kept, out, _cutoff) = bridge_with_cutoff(capacity);
-        (input, facts, kept, out)
+    /// A bridge's ends: input in, facts in, the facts it keeps, input out.
+    type Ends = (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>);
+
+    fn bridge(capacity: usize) -> Ends {
+        bridge_with_cutoff(capacity).0
     }
 
-    fn bridge_with_cutoff(capacity: usize)
-        -> (Sender<InputEvent>, Sender<Fact>, Arc<Facts>, Receiver<InputEvent>, Arc<InputCutoff>)
-    {
+    fn bridge_with_cutoff(capacity: usize) -> (Ends, Arc<InputCutoff>) {
         let (input, input_rx) = crossbeam_channel::unbounded();
         let (facts, facts_rx) = crossbeam_channel::unbounded();
         let cutoff = Arc::new(InputCutoff::default());
         let (kept, out) = spawn(input_rx, facts_rx, capacity, cutoff.clone()).unwrap();
-        (input, facts, kept, out, cutoff)
+        ((input, facts, kept, out), cutoff)
     }
 
     /// Facts stay with the bridge; input goes on, in order.
@@ -375,6 +385,21 @@ mod tests {
         assert_eq!(kept.pointer(), Some((2, (5, 6))), "a late leave of the first window");
         kept.take(Fact::PointerOver { frame: 2, at: None });
         assert_eq!(kept.pointer(), None);
+    }
+
+    /// The latest report replaces the last whole; a closed frame leaves
+    /// the monitor it was on before the next report says so.
+    #[test]
+    fn monitors_are_the_latest_report_less_closed_frames() {
+        use romacs_display_protocol::Monitor;
+        let kept = Facts::default();
+        assert!(kept.monitors().is_empty(), "nothing reported yet");
+        let left = Monitor { name: Some("DP-1".into()), width: 1920, height: 1080, frames: vec![1, 3], ..Monitor::default() };
+        let right = Monitor { name: Some("DP-2".into()), x: 1920, width: 1280, height: 1024, frames: vec![2], ..Monitor::default() };
+        kept.take(Fact::Monitors(vec![left.clone()]));
+        kept.take(Fact::Monitors(vec![left.clone(), right.clone()]));
+        kept.take(Fact::FrameClosed(3));
+        assert_eq!(kept.monitors(), vec![Monitor { frames: vec![1], ..left }, right]);
     }
 
     #[test]
@@ -447,7 +472,7 @@ mod tests {
     #[test]
     fn discard_cutoff_drops_held_keys_and_keeps_system_and_later_input() {
         use romacs_display_protocol::input_progress::InputDelivery;
-        let (input, _facts, _kept, out, cutoff) = bridge_with_cutoff(1);
+        let ((input, _facts, _kept, out), cutoff) = bridge_with_cutoff(1);
         let stamped = |ch: char| {
             let delivery = InputDelivery::new().with_generation(cutoff.current());
             let receipt = delivery.receipt();

@@ -8,7 +8,12 @@
 
 pub mod bidi;
 pub mod claims;
+pub mod file_encoding;
+pub mod fzf;
+pub mod markup;
+pub mod orderless;
+pub mod timsort;
 pub mod turn;
 pub mod window_geometry;
 
-pub use turn::{BufferId, Busy, Step, TurnId, Wait, Woke};
+pub use turn::{BufferId, Busy, ClaimKey, Step, TurnId, Wait, Woke};

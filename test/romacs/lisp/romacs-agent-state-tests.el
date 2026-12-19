@@ -15,6 +15,28 @@
 (defun romacs-agent-state-tests--session (&rest fields)
   (apply #'romacs-agent--make (append fields (list :id "s" :harness 'claude :provider "claude"))))
 
+(ert-deftest romacs-agent-state-withdrawal-forgets-the-parent-notice-through-its-owner ()
+  (let* ((session (romacs-agent-state-tests--session))
+         (requests (romacs-agent-approvals session))
+         (notices nil)
+         (romacs-agent--forget-ask-function
+          (lambda (owner id)
+            (should (eq owner session))
+            (should-not (gethash id requests))
+            (push id notices))))
+    (dolist (id '("a" "b"))
+      (puthash id t requests))
+    (should-not
+     (romacs-agent--apply-record-events session '((:type approval-withdrawn :request-id "a"))))
+    (should (equal notices '("a")))
+    (should (gethash "b" requests))
+    ;; Replays also run without the parent's notification service.
+    (let ((romacs-agent--forget-ask-function nil))
+      (should-not
+       (romacs-agent--apply-record-events session '((:type approval-withdrawn :request-id "b")))))
+    (should (zerop (hash-table-count requests)))
+    (should (equal notices '("a")))))
+
 (defconst romacs-agent-state-tests--table
   '(((:state waiting-approval :driver-state (:asks ("a"))) approval)
     ((:state waiting-approval :driver-state (:asks ("q") :questions ("q"))) question)
@@ -82,7 +104,7 @@
         (should (= state-rank (cl-incf rank))))))
   ;; What wants the user outranks what runs, which outranks what finished.
   (should (equal (seq-filter #'romacs-agent-ui--news-p (mapcar #'car romacs-agent-ui--states))
-                 '(approval question failed working waiting completed)))
+                 '(approval question failed working waiting limited completed)))
   (should-not (nth 1 (romacs-agent-ui--state-of 'settled))))
 
 (ert-deftest romacs-agent-state-task-words ()

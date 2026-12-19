@@ -13,3 +13,4 @@ treesit_shared_graphs: registers the bundled grammars for its process, which the
 apply_alloc: installs a #[global_allocator], and an executable has one
 insert_alloc: installs a #[global_allocator], and an executable has one
 arena_settle: installs a #[global_allocator], and an executable has one
+quit_wake: times a C-g's wake against a 40 ms quit slice; inside `all` its call-process form runs 140-200 ms, alone under one slice

@@ -255,7 +255,7 @@ Assume `epg-context' is set."
 (defvar-local org-crypt--decrypted nil
   "Non-nil once `org-decrypt-entry' decrypted text in this buffer: neither
 it nor the undo that holds it reaches a session image (Romacs,
-lisp/session/warm-restart-kept-out.el).")
+lisp/session/restart/warm-restart-kept-out.el).")
 (put 'org-crypt--decrypted 'permanent-local t)
 
 ;;;###autoload

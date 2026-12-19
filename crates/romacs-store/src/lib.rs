@@ -30,6 +30,7 @@ pub mod ops;
 pub mod overlays;
 mod persist;
 mod piece_io;
+mod positions;
 pub mod props;
 pub mod recode;
 pub mod rows;
@@ -38,7 +39,6 @@ mod spans;
 pub mod store;
 pub mod text;
 mod tree;
-pub mod view;
 
 pub use anchors::{AnchorId, Bias};
 pub use apply::{Delta, PropChange, Removed};

@@ -1,0 +1,1 @@
+Each pointer capture Lisp asks for is a generation its surface pointer events carry: romacs--surface-capture-owners keys the owners by it, the VM names the owner before each capture and reset event, and a capture's end forgets no later capture

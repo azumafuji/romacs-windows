@@ -1,0 +1,202 @@
+;;; romacs-project-completion-tests.el --- Project completion snapshot reuse -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+(require 'ert)
+(require 'bytecomp)
+(require 'project)
+(require 'romacs-fzf)
+(require 'romacs-orderless)
+
+(defun romacs-project-completion-tests--strings (result)
+  "Extract the completion strings from completion RESULT."
+  (let (out)
+    (while (consp result)
+      (push (substring-no-properties (car result)) out)
+      (setq result (cdr result)))
+    (nreverse out)))
+
+(defun romacs-project-completion-tests--all (style query table &optional pred)
+  "Run `completion-all-completions' with STYLE over TABLE."
+  (let ((completion-styles (list style))
+        (completion-category-defaults nil)
+        (completion-category-overrides nil))
+    (completion-all-completions query table pred (length query))))
+
+(ert-deftest romacs-project-completion-reuses-snapshot-and-keeps-metadata ()
+  (let* ((files (list "src/alpha.rs" "src/beta.rs" "src/zygote.rs"))
+         (table (project--file-completion-table files))
+         (other (project--completion-table-with-category files 'buffer)))
+    (should (equal (completion-metadata "" table nil)
+                   '(metadata (category . project-file))))
+    (should (eq (car (romacs-completion-list "" table nil)) files))
+    (should (eq (romacs-completion-candidates "" table nil) t))
+    (should-not (gethash other romacs-completion--snapshots))
+    (should-not (eq (car (romacs-completion-list "" other nil)) files))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "zy" table))
+                   '("src/zygote.rs")))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'orderless "src be" table))
+                   '("src/beta.rs")))
+    (should (equal (try-completion "src/" table) "src/"))
+    (should (test-completion "src/alpha.rs" table))
+    (should (equal (completion-boundaries "src/a" table nil "") '(0 . 0)))))
+
+(ert-deftest romacs-project-completion-returns-fresh-spines-including-blank-queries ()
+  (let* ((orig (list (copy-sequence "alpha.rs") (copy-sequence "beta.rs")))
+         (table (project--file-completion-table orig))
+         (all-direct (all-completions "" table))
+         (fzf-blank (let ((completion-lazy-hilit t)
+                          (completion-lazy-hilit-fn nil))
+                      (romacs-project-completion-tests--all 'fzf "" table)))
+         (fzf-spaces (let ((completion-lazy-hilit t)
+                           (completion-lazy-hilit-fn nil))
+                       (romacs-project-completion-tests--all 'fzf "   " table)))
+         (fzf-eager (let ((completion-lazy-hilit nil))
+                      (romacs-project-completion-tests--all 'fzf "a" table)))
+         (fzf-lazy (let ((completion-lazy-hilit t)
+                         (completion-lazy-hilit-fn nil))
+                     (romacs-project-completion-tests--all 'fzf "a" table))))
+    (should (equal (romacs-project-completion-tests--strings fzf-blank)
+                   '("alpha.rs" "beta.rs")))
+    (should (equal (romacs-project-completion-tests--strings fzf-spaces)
+                   '("alpha.rs" "beta.rs")))
+    (dolist (res (list all-direct fzf-blank fzf-spaces fzf-eager fzf-lazy))
+      (should-not (eq res orig))
+      (setcar res "mutated")
+      (setcdr res nil))
+    (should (equal orig '("alpha.rs" "beta.rs")))
+    (dolist (s orig)
+      (should-not (text-properties-at 0 s)))))
+
+(ert-deftest romacs-project-completion-respects-predicates-and-regexp-fallback ()
+  (let* ((files (list "src/alpha.el" "src/alpha.rs" "src/beta.rs"))
+         (table (project--file-completion-table files))
+         (calls 0)
+         (pred (lambda (f)
+                 (setq calls (1+ calls))
+                 (string-suffix-p ".rs" f))))
+    (should-not (eq (car (romacs-completion-list "" table pred)) files))
+    (should (= calls 3))
+    (setq calls 0)
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "al" table pred))
+                   '("src/alpha.rs")))
+    (should (= calls 3))
+    (let ((completion-regexp-list '("\\.el\\'")))
+      (should-not (eq (car (romacs-completion-list "" table nil)) files))
+      (should (equal (romacs-project-completion-tests--strings
+                      (romacs-project-completion-tests--all 'fzf "al" table))
+                     '("src/alpha.el" "src/alpha.rs"))))))
+
+(ert-deftest romacs-project-completion-observes-list-and-string-mutations ()
+  (let* ((s1 (copy-sequence "alpha.rs"))
+         (s2 (copy-sequence "beta.rs"))
+         (files (list s1 s2))
+         (table (project--file-completion-table files)))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "alp" table))
+                   '("alpha.rs")))
+    (aset s1 0 ?z)
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "zlp" table))
+                   '("zlpha.rs")))
+    (setcar files "gamma.rs")
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "gam" table))
+                   '("gamma.rs")))
+    (nconc files (list "delta.rs"))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "del" table))
+                   '("delta.rs")))
+    (setcdr files nil)
+    (should (null (romacs-project-completion-tests--all 'fzf "del" table)))))
+
+(ert-deftest romacs-project-completion-handles-non-strings-and-mutation-fallback ()
+  (let ((alist-table (project--file-completion-table '(("/proj/a/") ("/proj/b/"))))
+        (mixed-table (project--file-completion-table
+                      '("... (choose a dir)" ("proj-one" . 1) sym 42 nil)))
+        (improper-table (project--file-completion-table (cons "only.rs" "tail"))))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "proj/b" alist-table))
+                   '("/proj/b/")))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "proj" mixed-table))
+                   '("proj-one")))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "sym" mixed-table))
+                   '("sym")))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "nil" mixed-table))
+                   '("nil")))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "on" improper-table))
+                   '("only.rs"))))
+  (let* ((files (list "alpha.rs" "beta.rs"))
+         (table (project--file-completion-table files)))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "al" table))
+                   '("alpha.rs")))
+    (setcar (cdr files) '("omega.rs" . 1))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "om" table))
+                   '("omega.rs")))
+    (setcdr files "dotted")
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "al" table))
+                   '("alpha.rs")))))
+
+(ert-deftest romacs-project-completion-preserves-dynamic-and-other-tables ()
+  (let* ((current '("first.rs"))
+         (calls 0)
+         (dyn (lambda (s p a)
+                (setq calls (1+ calls))
+                (complete-with-action a current s p)))
+         (table (project--file-completion-table dyn))
+         (hash (let ((h (make-hash-table :test #'equal)))
+                 (puthash "hashed.rs" t h)
+                 h))
+         (hash-table (project--file-completion-table hash))
+         (empty-table (project--file-completion-table nil)))
+    (should-not (gethash table romacs-completion--snapshots))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "fir" table))
+                   '("first.rs")))
+    (setq current '("second.rs"))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "sec" table))
+                   '("second.rs")))
+    (should (>= calls 2))
+    (should (equal (romacs-project-completion-tests--strings
+                    (romacs-project-completion-tests--all 'fzf "hash" hash-table))
+                   '("hashed.rs")))
+    (should (null (romacs-project-completion-tests--all 'fzf "a" empty-table)))))
+
+(ert-deftest romacs-project-completion-works-for-compiled-and-source-callers ()
+  (let* ((files (list "src/a.rs" "src/target.rs"))
+         (source-fn (lambda (fs) (project--file-completion-table fs)))
+         (compiled-fn (byte-compile (lambda (fs) (project--file-completion-table fs))))
+         (t-src (funcall source-fn files))
+         (t-comp (funcall compiled-fn files)))
+    (dolist (tab (list t-src t-comp))
+      (should (eq (car (romacs-completion-list "" tab nil)) files))
+      (should (equal (romacs-project-completion-tests--strings
+                      (romacs-project-completion-tests--all 'fzf "tar" tab))
+                     '("src/target.rs"))))))
+
+(ert-deftest romacs-project-completion-preserves-real-wrong-type-errors ()
+  (let* ((files (list "alpha.rs" "beta.rs"))
+         (table (project--file-completion-table files))
+         (romacs-fzf-parallel-threshold 'not-an-integer))
+    (should-error (romacs-project-completion-tests--all 'fzf "al" table)
+                  :type 'wrong-type-argument)))
+
+(ert-deftest romacs-project-completion-reclaims-unreferenced-tables ()
+  (let ((before (hash-table-count romacs-completion--snapshots)))
+    (dotimes (_ 32)
+      (project--file-completion-table (list "ephemeral.rs")))
+    (garbage-collect)
+    (should (< (hash-table-count romacs-completion--snapshots) (+ before 16)))))
+
+(provide 'romacs-project-completion-tests)
+;;; romacs-project-completion-tests.el ends here

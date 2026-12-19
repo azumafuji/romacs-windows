@@ -1,8 +1,14 @@
 //! Top-level frames in the `--loadup` GUI's Lisp, over a host that shows
-//! more than one: frame.el's `make-frame' makes one, `other-frame' and
-//! `delete-frame' move between them, and Romacs's layers (romacs-layer.el,
+//! more than one: frame.el's `make-frame` makes one, `other-frame` and
+//! `delete-frame` move between them, and Romacs's layers (romacs-layer.el,
 //! romacs-complete.el) are child frames of the selected frame's top-level
 //! frame, never one left over another.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use romacs_vm_gui::startup;
 
@@ -20,7 +26,7 @@ impl HostInput for Display {
 struct Pgtk;
 
 impl romacs_vm::DisplayHost for Pgtk {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, _: &romacs_vm::FontQuery) -> Vec<romacs_vm::FontEntity> { vec![] }
     fn font_families(&mut self) -> Vec<String> { vec![] }
@@ -28,12 +34,8 @@ impl romacs_vm::DisplayHost for Pgtk {
     fn char_font(&mut self, _: &romacs_vm::FaceFont, _: char) -> Option<(romacs_vm::OpenedFont, u32)> { None }
 }
 
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
-
 fn on_loadup(test: impl FnOnce(&mut Vm) + Send + 'static) {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    on_evaluator(move || {
         let home = std::env::temp_dir().join(format!("romacs-frame-layers-{}", std::process::id()));
         std::fs::create_dir_all(home.join("config")).unwrap();
         let mut vm = Vm::new();
@@ -46,11 +48,11 @@ fn on_loadup(test: impl FnOnce(&mut Vm) + Send + 'static) {
         vm.set_host_input(Some(Box::new(Display)));
         test(&mut vm);
         let _ = std::fs::remove_dir_all(&home);
-    }).unwrap().join().unwrap();
+    });
 }
 
-/// frame.el's commands over two top-level frames: `make-frame' makes one
-/// without selecting it, `other-frame' selects it, `delete-frame' hands
+/// frame.el's commands over two top-level frames: `make-frame` makes one
+/// without selecting it, `other-frame` selects it, `delete-frame` hands
 /// the selection back.
 #[test]
 fn frame_commands_move_between_top_level_frames() {
@@ -64,8 +66,8 @@ fn frame_commands_move_between_top_level_frames() {
 
 /// A buffer's layer is a child of the selected frame's top-level frame:
 /// asked for over another frame, the one it had goes and a new one is made
-/// there; the completion layer moves the same way, giving the first frame
-/// its minibuffer window back.
+/// there. Each root keeps its own completion host so an inactive root
+/// cannot draw the same echo again in its bottom minibuffer line.
 #[test]
 fn layers_follow_the_selected_top_level_frame() {
     on_loadup(|vm| {
@@ -79,8 +81,12 @@ fn layers_follow_the_selected_top_level_frame() {
         assert_eq!(printed(vm, "(progn (select-frame F) (setq C1 (romacs-complete--frame))
             (list (eq (frame-parent C1) F) (eq (romacs--minibuffer-host) C1)))"), "(t t)");
         assert_eq!(printed(vm, "(progn (select-frame G) (setq C2 (romacs-complete--frame))
-            (list (eq (frame-parent C2) G) (frame-live-p C1) (eq (romacs--minibuffer-host) C2)
-                  (progn (select-frame F) (romacs--minibuffer-host))))"), "(t nil t nil)");
+            (list (eq (frame-parent C2) G) (not (eq C1 C2)) (eq (romacs--minibuffer-host) C2)
+                  (progn (select-frame F) (eq (romacs--minibuffer-host) C1))
+                  (eq (romacs-complete--frame) C1) (eq (frame-parent C1) F)))"), "(t t t t t t)");
+        assert_eq!(printed(vm, "(progn (romacs-complete-mode -1)
+            (list (frame-live-p C1) (frame-live-p C2)
+                  (romacs--minibuffer-host F) (romacs--minibuffer-host G)))"), "(nil nil nil nil)");
     });
 }
 

@@ -70,8 +70,7 @@ def main():
         if len(matches) != 1:
             raise ValueError(f"unknown workspace crate: {args.crate}")
         targets = select(matches[0], args.test, args.lib)
-        config = ["--config", str(ROOT / ".cargo/dev.toml")] if args.profile == "dev-fast" else []
-        command = ["cargo", "nextest", "run", *config,
+        command = ["cargo", "nextest", "run",
                    "--cargo-profile", args.profile, "--locked", "--offline", "-p", args.crate,
                    *targets, "--test-threads", str(args.threads), "--no-fail-fast", "--retries", "0",
                    "--no-tests=fail", "--status-level", "fail", "--final-status-level", "fail"]
@@ -82,11 +81,6 @@ def main():
         print("dev-loop:", shlex.join(command), flush=True)
         print(f"dev-loop: target={env.get('CARGO_TARGET_DIR', str(ROOT / 'target'))}", flush=True)
         if not args.list:
-            overrides = [key for key in env if key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"}
-                         or (key.startswith("CARGO_TARGET_") and key.endswith("_RUSTFLAGS"))]
-            if overrides and args.profile == "dev-fast":
-                raise ValueError("unset rustflag overrides so the dev linker config is effective: "
-                                 + ", ".join(sorted(overrides)))
             with private_tmpdir(env) as tmpdir:
                 print(f"dev-loop: TMPDIR={tmpdir}", flush=True)
                 subprocess.run(command, cwd=ROOT, env={**env, "TMPDIR": tmpdir}, check=True)
@@ -101,4 +95,7 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "tools/lib"))
+    from gate_loader import load_gate
+    load_gate().prepare_shell()
     sys.exit(main())

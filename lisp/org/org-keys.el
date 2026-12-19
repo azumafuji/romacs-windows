@@ -603,7 +603,6 @@ COMMANDS is a list of alternating OLDDEF NEWDEF command names."
 (org-defkey org-mode-map (kbd "C-c C-y") #'org-evaluate-time-range)
 (org-defkey org-mode-map (kbd "C-c >") #'org-goto-calendar)
 (org-defkey org-mode-map (kbd "C-c <") #'org-date-from-calendar)
-(org-defkey org-mode-map (kbd "C-,") #'org-cycle-agenda-files)
 (org-defkey org-mode-map (kbd "C-'") #'org-cycle-agenda-files)
 (org-defkey org-mode-map (kbd "C-c [") #'org-agenda-file-to-front)
 (org-defkey org-mode-map (kbd "C-c ]") #'org-remove-file)
@@ -626,6 +625,9 @@ COMMANDS is a list of alternating OLDDEF NEWDEF command names."
 (org-defkey org-mode-map (kbd "C-c \" a") #'orgtbl-ascii-plot)
 (org-defkey org-mode-map (kbd "C-c \" g") #'org-plot/gnuplot)
 (org-defkey org-mode-map (kbd "C-c |") #'org-table-create-or-convert-from-region)
+(autoload 'romacs-org-table-toggle-raw "org-table-display"
+  "Toggle raw editing for the Org table at point." t)
+(org-defkey org-mode-map (kbd "C-c C-x |") #'romacs-org-table-toggle-raw)
 (org-defkey org-mode-map (kbd "C-#") #'org-table-rotate-recalc-marks)
 (org-defkey org-mode-map (kbd "C-c ~") #'org-table-create-with-table.el)
 (org-defkey org-mode-map (kbd "C-c C-a") #'org-attach)

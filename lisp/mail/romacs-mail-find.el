@@ -388,6 +388,24 @@ or \"...\" while that is asked."
   "The first word of the first of AUTHORS (as the daemon joins them)."
   (or (car (split-string (car (split-string authors "," t)) "[ \t]" t)) ""))
 
+;;; Search and tree rows
+
+(defun romacs-mail-find-secondary-mark (tags &optional attachments)
+  "Return the highest priority state mark for TAGS and ATTACHMENTS count."
+  (cond ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
+        ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
+        ((or (and (integerp attachments) (> attachments 0)) (member "attachment" tags))
+         (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark))
+        ((member "replied" tags) (romacs-mail-glyph 'replied 'romacs-mail-replied-mark))))
+
+(defun romacs-mail-find-subject (subject unread)
+  "Style SUBJECT for a thread or message according to UNREAD."
+  (propertize subject 'face (if unread 'romacs-mail-subject-unread 'romacs-mail-subject)))
+
+(defun romacs-mail-find-chips-pad (width &optional spaces)
+  "Align WIDTH columns of chips to the right, with SPACES fallback spaces."
+  (propertize (make-string (or spaces 1) ?\s) 'display `(space :align-to (- right ,(1+ width)))))
+
 ;;; Hit lines
 
 (defun romacs-mail-find-hit-text (hit face)
@@ -433,6 +451,18 @@ the way before it with `…' where cut, its faces kept."
 
 (defvar-local romacs-mail-find--lifted nil
   "Overlays keeping the selected row's matches above its band.")
+
+(defun romacs-mail-find-track-row ()
+  "Follow the selected row when point, window focus or the list changes."
+  (add-hook 'post-command-hook #'romacs-mail-find-mark-row nil t)
+  (add-hook 'window-selection-change-functions #'romacs-mail-find-mark-row nil t)
+  (add-hook 'romacs-list-highlight-hook #'romacs-mail-find-mark-row nil t))
+
+(defun romacs-mail-find-disable-hl-line ()
+  "Leave the row highlight to `romacs-mail-find-mark-row'.
+A minibuffer filter can move point without running a list command,
+leaving the default highlight on the previous row."
+  (hl-line-mode -1))
 
 (defun romacs-mail-find-mark-row (&rest _)
   "Mark the row at point of a mail list: a stronger line and the

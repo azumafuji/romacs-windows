@@ -4,11 +4,12 @@
 //! pixels whose bodies are 59 columns each, and a tab bar of one line that
 //! puts the root window 25 pixels down. Window dividers and the internal
 //! border (romacs-chrome.el's pane gap) against pinned GNU X11's answers
-//! on the same frame (frame_chrome.el, frame_chrome.gnu).
+//! on the same frame (`frame_chrome.el`, `frame_chrome.gnu`).
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use romacs_vm::Vm;
 use std::path::Path;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 mod gui_probe;
 use gui_probe::{Pgtk, gnu_session};
@@ -35,10 +36,6 @@ fn session(display: bool) -> Vm {
     }
     vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
 }
 
 #[test]
@@ -134,7 +131,7 @@ fn defined_fringe_bitmaps_take_numbers_above_the_standard_ones() {
 }
 
 /// tab-bar.el's width cache: a hash table on a test of GNU's own
-/// `equal-including-properties' and its hash.
+/// `equal-including-properties` and its hash.
 #[test]
 fn a_hash_table_test_of_equal_including_properties_works() {
     let mut vm = session(false);
@@ -144,7 +141,7 @@ fn a_hash_table_test_of_equal_including_properties_works() {
           (list (gethash \"a\" h) (gethash (propertize \"a\" 'face 'bold) h) (hash-table-test h) (hash-table-count h))))"),
                "(nil 1 props 1)");
     assert_eq!(eval(&mut vm, "(progn (define-hash-table-test 'mine #'string= #'sxhash-equal) (condition-case e (make-hash-table :test 'mine) (error (car (cdr e)))))"),
-               "\"VM2 does not support user-defined hash table tests\"");
+               "\"Romacs VM does not support user-defined hash table tests\"");
 }
 
 /// A child frame's size parameters give its text area; its fringes widen
@@ -169,7 +166,7 @@ fn reused_snapshots_follow_bitmaps_and_margins() {
     let mut vm = session(true);
     eval(&mut vm, "(define-fringe-bitmap 'dot [1] nil 8) (set-default 'fringe-indicator-alist '((continuation dot dot)))");
     eval(&mut vm, "(set-window-margins nil 1 2)");
-    let mut snap = |vm: &mut Vm, form: &str| {
+    let snap = |vm: &mut Vm, form: &str| {
         eval(vm, form);
         vm.frame_snapshot(1216, 876).unwrap().windows.remove(0)
     };
@@ -220,11 +217,11 @@ fn the_mini_window_has_no_bottom_divider_and_ordinary_windows_do() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// window.c's prepared_check: along a combination's axis its children sum
+/// window.c's `prepared_check`: along a combination's axis its children sum
 /// to it, across it each is as large; each body is its window less its
 /// divider, fringes, margins, header and mode line; the root window fills
 /// the text area above the mini-window.
-const INVARIANTS: &str = r#"(progn
+const INVARIANTS: &str = r"(progn
   (defun probe-invariants (w)
     (let ((child (window-child w)) (bad nil))
       (if (null child)
@@ -246,7 +243,7 @@ const INVARIANTS: &str = r#"(progn
     (append (probe-invariants r)
             (unless (equal (list (window-pixel-left r) (window-pixel-top r) (window-pixel-width r) (window-pixel-height r))
                            (list 0 0 (- (frame-native-width) b b) (- (frame-native-height) b b (window-pixel-height (minibuffer-window)))))
-              (list 'root)))))"#;
+              (list 'root)))))";
 
 #[test]
 fn uneven_resize_cycles_keep_sibling_sums_and_bodies() {
@@ -264,10 +261,10 @@ fn balance_windows_with_dividers_matches_gnu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Under `romacs-classic-chrome' every value is 0 again, and every
+/// Under `romacs-classic-chrome` every value is 0 again, and every
 /// assertion above about a window-system frame's geometry holds as it does
 /// without the chrome. (The bitmap numbers of
-/// `defined_fringe_bitmaps_take_numbers_above_the_standard_ones' count
+/// `defined_fringe_bitmaps_take_numbers_above_the_standard_ones` count
 /// the bitmaps GNU's fringe.el defines in this session, so it is not run.)
 #[test]
 fn classic_chrome_is_todays_geometry() {
@@ -284,7 +281,7 @@ fn classic_chrome_is_todays_geometry() {
 }
 
 /// A divider width change keeps every allocation and changes bodies, so
-/// the next redisplay runs `window-size-change-functions', and the one
+/// the next redisplay runs `window-size-change-functions`, and the one
 /// after it none.
 #[test]
 fn a_divider_change_runs_the_size_change_functions() {
@@ -327,7 +324,7 @@ fn luminance(rgb: [f64; 3]) -> f64 {
 }
 
 /// An inactive pane's default text, blended toward the frame background
-/// (the default background) by the largest `romacs-pane-dim', 0.3, keeps
+/// (the default background) by the largest `romacs-pane-dim`, 0.3, keeps
 /// WCAG AA contrast (4.5) on the shipped palette, whether the blend is in
 /// sRGB values or in linear light (an sRGB surface's).
 #[test]
@@ -335,7 +332,7 @@ fn a_dimmed_pane_keeps_aa_contrast() {
     let face = Vm::new().display_default_face().unwrap();
     let [fg, bg] = [face.foreground, face.background].map(|c| c.map(|v| f64::from(v) / 255.0));
     let to_linear = |c: f64| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    let to_srgb = |c: f64| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let to_srgb = |c: f64| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
     let dim = 0.3;
     let srgb: [f64; 3] = std::array::from_fn(|i| fg[i] * (1.0 - dim) + bg[i] * dim);
     let light: [f64; 3] = std::array::from_fn(|i| to_srgb(to_linear(fg[i]) * (1.0 - dim) + to_linear(bg[i]) * dim));
@@ -346,22 +343,23 @@ fn a_dimmed_pane_keeps_aa_contrast() {
     }
 }
 
-/// `gnu_session' with romacs-chrome.el's panes and Romacs's themes on the
+/// `gnu_session` with romacs-chrome.el's panes and Romacs's themes on the
 /// theme path.
 fn themed_session() -> Vm {
     let mut vm = gnu_session();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    eval(&mut vm, &format!("(progn (push {:?} load-path) (push {:?} custom-theme-load-path) (require 'romacs-chrome) (romacs-chrome-refresh))",
-                           root.join("lisp/ui"), root.join("etc/themes")));
+    // Debug keeps the path literals quoted and escaped for Lisp.
+    eval(&mut vm, &format!("(progn (push {:?} load-path) (push {:?} load-path) (push {:?} custom-theme-load-path) (require 'romacs-chrome) (romacs-chrome-refresh))",
+                           root.join("lisp/ui/themes").display(), root.join("lisp/ui").display(), root.join("etc/themes").display()));
     vm
 }
 
 fn chrome(vm: &mut Vm) -> romacs_layout_input::FrameChrome { vm.frame_snapshot(1216, 876).unwrap().chrome }
 
-/// The edge and hairline are the `romacs-pane-focus' and
-/// `romacs-pane-border' faces as the display realises them: a theme, a
+/// The edge and hairline are the `romacs-pane-focus` and
+/// `romacs-pane-border` faces as the display realises them: a theme, a
 /// customised face and an inherited colour show on the next snapshot with
-/// no parameter set, and `romacs-chrome-state' reports them.
+/// no parameter set, and `romacs-chrome-state` reports them.
 #[test]
 fn pane_chrome_colours_are_the_faces() {
     let mut vm = themed_session();
@@ -422,7 +420,7 @@ fn the_cursor_follows_the_theme() {
     assert_eq!(cursor(&mut vm), Some([0x12, 0x34, 0x56]));
     eval(&mut vm, "(romacs-classic-chrome 1)");
     assert_eq!(cursor(&mut vm), Some([0x12, 0x34, 0x56]), "classic chrome keeps the cursor's colour");
-    eval(&mut vm, r##"(set-face-background 'cursor "red")"##);
+    eval(&mut vm, r#"(set-face-background 'cursor "red")"#);
     assert_eq!(cursor(&mut vm), Some([0xff, 0, 0]));
 }
 

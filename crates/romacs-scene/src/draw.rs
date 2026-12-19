@@ -16,7 +16,7 @@
 //! - Colours are sRGB-encoded with straight alpha, components in `0..=1`, so
 //!   motion can interpolate them without quantising.
 
-use kurbo::{Affine, BezPath, Point, Rect, Size, Vec2};
+use kurbo::{Affine, BezPath, Rect, Size, Vec2};
 use std::sync::Arc;
 
 /// A node's id inside its scene.
@@ -60,8 +60,6 @@ pub struct Item {
 pub enum Paint {
     Rect(RectPaint),
     Path(PathPaint),
-    Text(TextPaint),
-    Cells(CellsPaint),
     Sample(SamplePaint),
 }
 
@@ -156,44 +154,6 @@ pub enum Cap {
     Square,
 }
 
-/// One line of text, shaped and rasterised by the renderer's glyph atlas.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TextPaint {
-    /// Start of the baseline.
-    pub origin: Point,
-    pub text: Arc<str>,
-    pub font: Font,
-    pub color: Color,
-}
-
-/// A font as the wire carries it; the renderer resolves it to a realised
-/// font through the frame's font table.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Font {
-    pub family: Arc<str>,
-    /// Pixel size.
-    pub size: f64,
-    pub weight: u16,
-    pub italic: bool,
-}
-
-/// A character grid (braille, half blocks, ramps) drawn with the glyph atlas.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CellsPaint {
-    /// Top-left corner of cell (0, 0).
-    pub origin: Point,
-    pub cols: u16,
-    pub rows: u16,
-    /// Advance of one cell.
-    pub cell: Size,
-    /// Row-major, `cols × rows` characters; a space draws nothing.
-    pub glyphs: Arc<[char]>,
-    /// Row-major palette indices, one per cell.
-    pub shades: Arc<[u8]>,
-    pub palette: Arc<[Color]>,
-    pub font: Font,
-}
-
 /// A texture drawn into `rect`, clipped to `radius` rounded corners.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SamplePaint {
@@ -229,22 +189,26 @@ pub struct Color {
 impl Color {
     pub const TRANSPARENT: Color = Color::rgba(0.0, 0.0, 0.0, 0.0);
 
+    #[must_use]
     pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
     }
 
+    #[must_use]
     pub const fn rgb8(r: u8, g: u8, b: u8) -> Self {
         Self::rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
     }
 
     /// `#rrggbb`, as the Omarchy palette files write colours.
+    #[must_use]
     pub fn hex(text: &str) -> Option<Self> {
         let digits = text.strip_prefix('#')?;
         let value = u32::from_str_radix(digits, 16).ok()?;
-        (digits.len() == 6)
-            .then(|| Self::rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8))
+        let [_, r, g, b] = value.to_be_bytes();
+        (digits.len() == 6).then(|| Self::rgb8(r, g, b))
     }
 
+    #[must_use]
     pub const fn with_alpha(self, a: f32) -> Self {
         Self::rgba(self.r, self.g, self.b, a)
     }

@@ -13,7 +13,7 @@ fn native_xi2_detent_reaches_lisp_input() {
     let delta = ScrollInput::default().convert(
         MouseScrollDelta::ContinuousLineDelta(0.0, -1.0),
         ScrollTarget {
-            frame: 1, height: 64.0, scale: 1.0, x11_factor: 1.0, modifiers: 0, device: None,
+            frame: 1, height: 64.0, scale: 1.0, modifiers: 0, device: None,
         }, TouchPhase::Moved,
     ).unwrap();
     let actual = romacs_vm_gui::native::translate(InputEvent::PositionedPointer(PositionedPointerInput {

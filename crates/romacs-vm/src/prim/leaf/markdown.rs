@@ -3,37 +3,53 @@
 //! written as `face` properties, blocks, links and code returned as Lisp
 //! values. Positions here are the buffer's; the module's are byte offsets
 //! into the region's text.
-#[path = "markdown_links.rs"]
 mod markdown_links;
 
-use markdown_links::{clipped_ranges, min_opt};
+use markdown_links::{SliceMap, clipped_ranges, for_each_prop_run, min_opt};
 use super::{Fault, Leaf};
 use crate::buffer::PropertyEdit;
+use crate::coordinates::CharOffset;
 use crate::data;
-use crate::markdown::{self, BlockKind, Kind};
+use crate::markdown::{self, BlockKind, Kind, RunSet};
+use crate::properties::Key;
+use crate::store_val::store_key;
 use crate::Value;
 use std::collections::HashMap;
+use std::ops::Range;
 
 pub(super) type R<T> = std::result::Result<T, Fault>;
 
-/// A run of text, from one byte to another, and the kinds over it.
-type KindRun<'a> = (usize, usize, &'a [Kind]);
+struct TextSlice {
+    text: String,
+    map: SliceMap,
+}
 
 impl Leaf<'_> {
-    /// The current buffer's text from character position BEG to END.
-    pub(super) fn markdown_text(&mut self, beg: i64, end: i64) -> R<String> {
+    /// The current buffer's text from character position BEG to END, with
+    /// its starting buffer byte offset and ASCII flag.
+    fn markdown_text_slice(&mut self, beg: i64, end: i64) -> R<TextSlice> {
         let buffer = self.current_buffer()?;
-        let char_offset = |p: i64| usize::try_from(p - 1).map(crate::coordinates::CharOffset).map_err(|_| Fault::Error("position out of range".into()));
+        let char_offset = |p: i64| usize::try_from(p - 1).map(CharOffset).map_err(|_| Fault::Error("position out of range".into()));
         match self.vm.object_if(buffer) {
             Some(data::Object::Buffer(text)) => {
                 let a = text.byte_of_char(char_offset(beg)?).map_err(Fault::Error)?;
                 let b = text.byte_of_char(char_offset(end)?).map_err(Fault::Error)?;
                 // A placeholder reads as a letter of its width, never as the
                 // character it borrows (a space or a symbol to the parser).
-                Ok(text.slice_standing_in(a..b, &crate::text::LETTER_STAND_INS).map_err(Fault::Error)?.into_owned())
+                let out = text.slice_standing_in(a..b, &crate::text::LETTER_STAND_INS).map_err(Fault::Error)?.into_owned();
+                if out.len() != b.0 - a.0 {
+                    return Err(Fault::Error("romacs-markdown: byte length mismatch".into()));
+                }
+                let chars = usize::try_from(end - beg).unwrap_or(usize::MAX);
+                Ok(TextSlice { text: out, map: SliceMap { base: beg, base_byte: a.0, is_ascii: b.0 - a.0 == chars } })
             }
             _ => Err(Fault::Error("romacs-markdown: not a multibyte buffer".into())),
         }
+    }
+
+    /// The current buffer's text from character position BEG to END.
+    pub(super) fn markdown_text(&mut self, beg: i64, end: i64) -> R<String> {
+        Ok(self.markdown_text_slice(beg, end)?.text)
     }
 
     /// Fontify BEG..END of the current buffer, one Markdown document: its
@@ -41,22 +57,22 @@ impl Leaf<'_> {
     /// alist of kind symbols to faces; a kind absent or nil gets none).
     /// With FROM, the text before it is unchanged since the last call, and
     /// only the blocks from the one before FROM's are written again. When
-    /// HIDE_LINKS is non-nil, also sync `invisible' `romacs-markdown-link'
+    /// `HIDE_LINKS` is non-nil, also sync `invisible` `romacs-markdown-link`
     /// on parser-owned labelled link syntax. The writes record no undo and
     /// run no hooks: the caller binds them off (`with-silent-modifications`),
     /// else this signals. Returns (START CHANGED . CODES).
     pub(crate) fn markdown_fontify(&mut self, beg: Value, end: Value, faces: Value, from: Value, hide_links: Value) -> R<Value> {
         let (beg, end) = self.validate_region(beg, end)?;
         let buffer = self.markdown_silent_buffer()?;
-        let text = self.markdown_text(beg, end)?;
-        let parsed = markdown::spans(&text);
+        let slice = self.markdown_text_slice(beg, end)?;
+        let parsed = markdown::spans(&slice.text);
         let kept = match from.integer_value() {
-            Some(position) if position > beg => Some(byte_of_char(&text, usize::try_from(position.min(end) - beg).unwrap_or(0))),
+            Some(position) if position > beg => Some(byte_of_char_fast(&slice.text, usize::try_from(position.min(end) - beg).unwrap_or(0), slice.map.is_ascii)),
             _ => None,
         };
-        let restart = if parsed.body_start.is_none() { 0 } else { markdown::restart(&text, &parsed.tops, kept.unwrap_or(0)) };
-        let write = Write { range: restart..text.len(), kept, mark_links: hide_links != Value::NIL };
-        let Written { start, changed, codes } = self.markdown_write_runs(&text, &parsed, write, beg, faces, buffer)?;
+        let restart = if parsed.body_start.is_none() { 0 } else { markdown::restart(&slice.text, &parsed.tops, kept.unwrap_or(0)) };
+        let write = Write { range: restart..slice.text.len(), kept, mark_links: hide_links != Value::NIL };
+        let Written { start, changed, codes } = self.markdown_write_runs(&slice, &parsed, write, faces, buffer)?;
         let tail = self.cons(changed, codes);
         Ok(self.cons(start, tail))
     }
@@ -74,21 +90,28 @@ impl Leaf<'_> {
         let buffer = self.markdown_silent_buffer()?;
         let shape = self.buffer_shape()?;
         let to_offset = |p: i64| usize::try_from(p - 1).unwrap_or(0);
-        let (blocks, text, parsed) = self.markdown_synced(buffer, |index, read| {
+        let (blocks, text, base_byte, byte_len, parsed) = self.markdown_synced(buffer, |index, body, read| {
             let blocks = index.blocks(to_offset(beg), to_offset(end));
             let text = read(blocks.clone());
+            let base_byte = body.byte_of_char(CharOffset(blocks.start)).map_or(0, |b| b.0);
+            let end_byte = body.byte_of_char(CharOffset(blocks.end)).map_or(base_byte, |b| b.0);
             let parsed = markdown::spans_with(&text, blocks.start == 0, &|label| index.defines(label));
             let written = blocks.start.max(to_offset(shape.begv))..blocks.end.min(to_offset(shape.zv));
-            ((blocks, text, parsed), written)
+            ((blocks, text, base_byte, end_byte.saturating_sub(base_byte), parsed), written)
         })?;
+        if text.len() != byte_len {
+            return Err(Fault::Error("romacs-markdown: byte length mismatch".into()));
+        }
         let lo = i64::try_from(blocks.start).map_err(|_| Fault::Error("position out of range".into()))? + 1;
-        let hi = lo + i64::try_from(text.chars().count()).map_err(|_| Fault::Error("position out of range".into()))?;
+        let hi = i64::try_from(blocks.end).map_err(|_| Fault::Error("position out of range".into()))? + 1;
+        let is_ascii = byte_len == blocks.end - blocks.start;
+        let slice = TextSlice { text, map: SliceMap { base: lo, base_byte, is_ascii } };
         // Narrowed, only the accessible text is written.
-        let write_from = byte_of_char(&text, usize::try_from((shape.begv - lo).max(0)).unwrap_or(0));
-        let write_to = byte_of_char(&text, usize::try_from((shape.zv.min(hi) - lo).max(0)).unwrap_or(0));
+        let write_from = byte_of_char_fast(&slice.text, usize::try_from((shape.begv - lo).max(0)).unwrap_or(0), is_ascii);
+        let write_to = byte_of_char_fast(&slice.text, usize::try_from((shape.zv.min(hi) - lo).max(0)).unwrap_or(0), is_ascii);
         let write = Write { range: write_from..write_to.max(write_from), kept: None, mark_links: true };
-        let recoloured = recoloured_before(&parsed, &write, byte_of_char(&text, usize::try_from(beg - lo).unwrap_or(0)));
-        let Written { start, changed, codes } = self.markdown_write_runs(&text, &parsed, write, lo, faces, buffer)?;
+        let recoloured = recoloured_before(&parsed, &write, byte_of_char_fast(&slice.text, usize::try_from(beg - lo).unwrap_or(0), is_ascii));
+        let Written { start, changed, codes } = self.markdown_write_runs(&slice, &parsed, write, faces, buffer)?;
         let start = bounds_start(beg, start, changed, recoloured)?;
         let end_value = Value::integer(hi.min(shape.zv)).map_err(Fault::Error)?;
         let tail = self.cons(end_value, codes);
@@ -97,14 +120,14 @@ impl Leaf<'_> {
 
     /// Sync the block index, then invalidate the damaged text except what F
     /// is already fontifying. A navigation query can discover damage too.
-    fn markdown_synced<T>(&mut self, buffer: Value, f: impl FnOnce(&markdown::Index, &dyn Fn(std::ops::Range<usize>) -> String)
-        -> (T, std::ops::Range<usize>)) -> R<T> {
+    fn markdown_synced<T>(&mut self, buffer: Value, f: impl FnOnce(&markdown::Index, &crate::text::TextBody, &dyn Fn(Range<usize>) -> String)
+        -> (T, Range<usize>)) -> R<T> {
         let Some(data::Object::Buffer(body)) = self.vm.object_if(buffer) else {
             return Err(Fault::Error("romacs-markdown: not a multibyte buffer".into()));
         };
-        let read = |r: std::ops::Range<usize>| -> String {
-            let a = body.byte_of_char(crate::coordinates::CharOffset(r.start));
-            let b = body.byte_of_char(crate::coordinates::CharOffset(r.end));
+        let read = |r: Range<usize>| -> String {
+            let a = body.byte_of_char(CharOffset(r.start));
+            let b = body.byte_of_char(CharOffset(r.end));
             match (a, b) {
                 (Ok(a), Ok(b)) => body.slice_standing_in(a..b, &crate::text::LETTER_STAND_INS).map(std::borrow::Cow::into_owned).unwrap_or_default(),
                 _ => String::new(),
@@ -113,7 +136,7 @@ impl Leaf<'_> {
         let mut index = body.markdown.borrow_mut();
         let was_built = index.built();
         let changed = index.sync(body.len_chars(), &mut |r| read(r)).filter(|_| was_built);
-        let (result, written) = f(&index, &read);
+        let (result, written) = f(&index, body, &read);
         drop(index);
         if let Some(d) = changed {
             self.markdown_unfontify(buffer, d.start..d.end.min(written.start))?;
@@ -145,7 +168,7 @@ impl Leaf<'_> {
         let pos = pos.integer_value().ok_or_else(|| Fault::Wrong("integer-or-marker-p", pos))?;
         let buffer = self.current_buffer()?;
         let offset = usize::try_from(pos - 1).unwrap_or(0);
-        let blocks = self.markdown_synced(buffer, |index, _| (index.blocks(offset, offset), 0..0))?;
+        let blocks = self.markdown_synced(buffer, |index, _, _| (index.blocks(offset, offset), 0..0))?;
         let (a, b) = (at(1, blocks.start)?, at(1, blocks.end)?);
         Ok(self.cons(a, b))
     }
@@ -158,7 +181,7 @@ impl Leaf<'_> {
         let (beg, end) = self.validate_region(beg, end)?;
         let buffer = self.current_buffer()?;
         let range = usize::try_from(beg - 1).unwrap_or(0)..usize::try_from(end - 1).unwrap_or(0);
-        let (text, parsed, start) = self.markdown_synced(buffer, |index, read| {
+        let (text, parsed, start) = self.markdown_synced(buffer, |index, _, read| {
             let start = range.start.max(index.body_start()).min(range.end);
             let text = read(start..range.end);
             let parsed = markdown::spans_with(&text, false, &|label| index.defines(label));
@@ -202,14 +225,10 @@ impl Leaf<'_> {
     /// Write PARSED's faces, TEXT beginning at position BASE, over WRITE's
     /// bytes, where the `face` there differs, but in the part of a fence's
     /// body that is as it was (`markdown_grown`).
-    fn markdown_write_runs(&mut self, text: &str, parsed: &markdown::Parsed, write: Write, base: i64, faces: Value, buffer: Value) -> R<Written> {
+    fn markdown_write_runs(&mut self, slice: &TextSlice, parsed: &markdown::Parsed, write: Write, faces: Value, buffer: Value) -> R<Written> {
         let Write { range: write, kept, mark_links } = write;
-        let runs = markdown::runs(&parsed.spans);
-        let runs: Vec<KindRun<'_>> = runs
-            .iter()
-            .filter(|r| r.end > write.start && r.start < write.end)
-            .map(|r| (r.start.max(write.start), r.end.min(write.end), r.kinds.as_slice()))
-            .collect();
+        let text = slice.text.as_str();
+        let runs = markdown::runs_in(&parsed.spans, write.clone());
         // A code block's text as far as it is written (narrowing may cut it).
         let codes: Vec<markdown::Code> = parsed
             .codes
@@ -218,17 +237,20 @@ impl Leaf<'_> {
             .map(|c| markdown::Code { body: c.body.start.max(write.start)..c.body.end.min(write.end), ..c.clone() })
             .collect();
         let link_hide = if mark_links { clipped_ranges(&parsed.link_hide, &write) } else { Vec::new() };
-        let mut offsets: Vec<usize> = vec![write.start, write.end];
-        offsets.extend(runs.iter().flat_map(|r| [r.0, r.1]));
-        offsets.extend(codes.iter().flat_map(|c| [c.body.start, c.body.end]));
-        offsets.extend(link_hide.iter().flat_map(|r| [r.start, r.end]));
         // The line the text changed from, and whether within it.
         let line = kept.map(|from| {
             let line = text[..from].rfind('\n').map_or(0, |newline| newline + 1);
             (line, from > line)
         });
-        offsets.extend(line.map(|(line, _)| line));
-        let positions = Positions::new(text, offsets, base);
+        let positions = if slice.map.is_ascii {
+            Positions::ascii(slice.map.base)
+        } else {
+            let mut offsets: Vec<usize> = Vec::with_capacity(2 + codes.len() * 2);
+            offsets.push(write.start);
+            offsets.extend(codes.iter().flat_map(|c| [c.body.start, c.body.end]));
+            offsets.extend(line.map(|(line, _)| line));
+            Positions::new(text, offsets, slice.map.base)
+        };
         let table = self.markdown_face_table(faces);
         let start = positions.at(write.start)?;
         let code_block = table[Kind::CodeBlock.index()];
@@ -240,11 +262,11 @@ impl Leaf<'_> {
             });
         }
         // What stays as it is, ascending and disjoint, as code bodies are.
-        let held: Vec<std::ops::Range<usize>> = codes.iter().zip(&grown)
+        let held: Vec<Range<usize>> = codes.iter().zip(&grown)
             .filter_map(|(code, grown)| grown.map(|at| code.body.start..at)).collect();
-        let face_changed = self.markdown_put_runs(&runs, write.clone(), &held, &table, &positions, buffer)?;
+        let face_changed = self.markdown_put_runs(&runs, write.clone(), &held, &table, slice.map, buffer)?;
         let link_changed = if mark_links {
-            self.markdown_put_link_invisibility(&link_hide, write, &positions, buffer)?
+            self.markdown_put_link_invisibility(&link_hide, write, slice.map, buffer)?
         } else {
             None
         };
@@ -255,67 +277,102 @@ impl Leaf<'_> {
     /// Give WRITE but for HELD RUNS' faces, from TABLE, and none between
     /// them, writing only what has another. Returns the first position that
     /// had, code under its language's colours not counted.
-    fn markdown_put_runs(&mut self, runs: &[KindRun<'_>], write: std::ops::Range<usize>, held: &[std::ops::Range<usize>], table: &[Value], positions: &Positions, buffer: Value) -> R<Option<i64>> {
+    fn markdown_put_runs(
+        &mut self,
+        runs: &RunSet,
+        write: Range<usize>,
+        held: &[Range<usize>],
+        table: &[Value; Kind::ALL.len()],
+        map: SliceMap,
+        buffer: Value,
+    ) -> R<Option<i64>> {
         let code_block = table[Kind::CodeBlock.index()];
-        let mut values: HashMap<Vec<Kind>, Value> = HashMap::new();
+        let face_sym = self.intern("face");
+        let mut remove_face: Option<PropertyEdit> = None;
+        let mut single = *table;
+        let mut multi: HashMap<Vec<Kind>, Value> = HashMap::new();
         let mut first = None;
-        for (range, kinds) in covering(runs, write) {
-            let mut wanted = match values.get(kinds) {
-                Some(&value) => value,
-                None => self.markdown_face_value(table, kinds),
-            };
-            for part in outside(held, range) {
-                let (start, end) = (positions.number(part.start)?, positions.number(part.end)?);
-                // One write over all that differs: a body under its colours
-                // is many stretches of one value.
-                if let Some(Unlike { span, counted }) = self.markdown_unlike(&mut wanted, start..end, code_block, buffer)? {
+        let mut cursor = PartCursor::new(runs, held);
+        let mut at = write.start;
+        while at < write.end {
+            let (next, kinds) = cursor.next(at, write.end);
+            if let Some(kinds) = kinds {
+                let mut wanted = self.markdown_cached_face(table, &single, &mut multi, kinds);
+                let orig = wanted;
+                let bytes = (map.base_byte + at)..(map.base_byte + next);
+                if let Some(Unlike { span, counted }) = self.markdown_unlike(&mut wanted, bytes, code_block, map, buffer)? {
                     first = first.or(counted);
-                    self.markdown_write_face(wanted, span, buffer)?;
+                    self.markdown_write_face(wanted, span, face_sym, &mut remove_face, buffer)?;
+                }
+                if wanted != orig {
+                    update_cached_face(&mut single, &mut multi, kinds, wanted);
                 }
             }
-            values.insert(kinds.to_vec(), wanted);
+            at = next;
         }
         Ok(first)
     }
 
-    /// What of SPAN, positions in BUFFER, has a `face` other than WANTED
-    /// (nil: none), if any has. WANTED becomes the last value there that
-    /// is it, so that what is put beside it is one run.
-    fn markdown_unlike(&self, wanted: &mut Value, span: std::ops::Range<i64>, code_block: Value, buffer: Value) -> R<Option<Unlike>> {
+    /// Cached `face` value for KINDS: direct for 0 or 1 kind, `HashMap` for 2+.
+    fn markdown_cached_face(
+        &mut self,
+        table: &[Value; Kind::ALL.len()],
+        single: &[Value; Kind::ALL.len()],
+        multi: &mut HashMap<Vec<Kind>, Value>,
+        kinds: &[Kind],
+    ) -> Value {
+        match kinds {
+            [] => Value::NIL,
+            [kind] => single[kind.index()],
+            _ => {
+                if let Some(&value) = multi.get(kinds) { return value; }
+                let value = self.markdown_face_value(table, kinds);
+                multi.insert(kinds.to_vec(), value);
+                value
+            }
+        }
+    }
+
+    /// What of BYTES in BUFFER has a `face` other than WANTED (nil: none),
+    /// if any has. WANTED becomes the last value there that is it, so that
+    /// what is put beside it is one run.
+    fn markdown_unlike(&self, wanted: &mut Value, bytes: Range<usize>, code_block: Value, map: SliceMap, buffer: Value) -> R<Option<Unlike>> {
         let Some(data::Object::Buffer(body)) = self.vm.object_if(buffer) else {
             return Err(Fault::Error("romacs-markdown: not a multibyte buffer".into()));
         };
-        let Some(key) = self.vm.property_key("face") else { return Ok(None) };
-        let sk = crate::store_val::store_key(key);
-        let bytes = self.vm.byte_position(buffer, span.start)?..self.vm.byte_position(buffer, span.end)?;
+        let sk = store_key(Key::FACE);
+        if !body.store().props().has_prop_key(sk) {
+            if *wanted == Value::NIL {
+                return Ok(None);
+            }
+            let from = map.char_at(self.vm, buffer, bytes.start)?;
+            let to = map.char_at(self.vm, buffer, bytes.end)?;
+            return Ok(Some(Unlike { span: from..to, counted: Some(from) }));
+        }
         let (mut unlike, mut counted) = (None, None);
-        let mut at = bytes.start.0;
-        while at < bytes.end.0 {
-            let next = body.store().props().single_prop_change(romacs_store::Dir::Forward, at, bytes.end.0, sk).0;
-            let had = body.store().props_ref_at(at).and_then(|(s, _)| s.get(sk)).map(|p| self.vm.store_pool.resolve(&p.value));
-            let run = crate::coordinates::ByteOffset(at)..crate::coordinates::ByteOffset(next);
+        for_each_prop_run(body, bytes, sk, |seg, val| {
+            let had = val.map(|v| self.vm.store_pool.resolve(v));
             let same = match had {
                 Some(value) => *wanted != Value::NIL && self.markdown_same_face(value, *wanted),
                 None => *wanted == Value::NIL,
             };
             if same {
                 *wanted = had.unwrap_or(Value::NIL);
-                at = next;
-                continue;
+                return Ok(());
             }
             if counted.is_none() && !(*wanted == code_block && had.is_some_and(|had| self.markdown_coloured(had, code_block))) {
-                counted = Some(run.start);
+                counted = Some(seg.start);
             }
-            let from = unlike.map_or(run.start, |(from, _)| from);
-            unlike = Some((from, run.end));
-            at = next;
-        }
+            let from = unlike.map_or(seg.start, |(from, _)| from);
+            unlike = Some((from, seg.end));
+            Ok(())
+        })?;
         let Some((from, to)) = unlike else { return Ok(None) };
-        let position = |at| self.vm.char_position(buffer, at);
+        let position = |at| map.char_at(self.vm, buffer, at);
         Ok(Some(Unlike { span: position(from)?..position(to)?, counted: counted.map(position).transpose()? }))
     }
 
-    /// Whether `face' values A and B are the same faces in the same order.
+    /// Whether `face` values A and B are the same faces in the same order.
     fn markdown_same_face(&self, mut a: Value, mut b: Value) -> bool {
         while a != b {
             match (self.pair(a), self.pair(b)) {
@@ -335,11 +392,14 @@ impl Leaf<'_> {
     }
 
     /// Make the `face` of SPAN VALUE (nil: none).
-    fn markdown_write_face(&mut self, value: Value, span: std::ops::Range<i64>, buffer: Value) -> R<()> {
-        let face = self.intern("face");
-        let edit = if value == Value::NIL { PropertyEdit::Remove(vec![face]) } else { PropertyEdit::Put(face, value) };
+    fn markdown_write_face(&mut self, value: Value, span: Range<i64>, face: Value, remove_face: &mut Option<PropertyEdit>, buffer: Value) -> R<()> {
         let (start, end) = (Value::integer(span.start).map_err(Fault::Error)?, Value::integer(span.end).map_err(Fault::Error)?);
-        self.markdown_write(&edit, start, end, buffer)
+        if value == Value::NIL {
+            let edit = remove_face.get_or_insert_with(|| PropertyEdit::Remove(vec![face]));
+            self.markdown_write(edit, start, end, buffer)
+        } else {
+            self.markdown_write(&PropertyEdit::Put(face, value), start, end, buffer)
+        }
     }
 
     /// CODES as a Lisp list, each (LANGUAGE BODY-START BODY-END GROWN-FROM).
@@ -367,7 +427,7 @@ impl Leaf<'_> {
     /// no fence opens, one that began at LINE or after, one with any face
     /// but CODE-BLOCK's own (a container's marks), or a part not faced so
     /// yet, with whatever its language's colours put in front.
-    fn markdown_grown(&mut self, code: &markdown::Code, (line, changed): (usize, bool), runs: &[KindRun<'_>], positions: &Positions, code_block: Value, buffer: Value) -> R<Option<usize>> {
+    fn markdown_grown(&mut self, code: &markdown::Code, (line, changed): (usize, bool), runs: &RunSet, positions: &Positions, code_block: Value, buffer: Value) -> R<Option<usize>> {
         let grown = line.min(code.body.end);
         // A closer that began on the line that grew took the end of what was
         // the body: its colours are not those of the body left.
@@ -376,7 +436,7 @@ impl Leaf<'_> {
             return Ok(None);
         }
         let mut covered = code.body.start;
-        for &(start, end, kinds) in runs.iter().filter(|r| r.1 > code.body.start && r.0 < grown) {
+        for (start, end, kinds) in runs.iter().filter(|r| r.1 > code.body.start && r.0 < grown) {
             if start > covered || kinds != [Kind::CodeBlock] {
                 return Ok(None);
             }
@@ -408,9 +468,9 @@ impl Leaf<'_> {
     }
 
     /// Each kind's face, by [`Kind::index`], from FACES, an alist.
-    fn markdown_face_table(&mut self, faces: Value) -> Vec<Value> {
-        let names: Vec<Value> = Kind::ALL.iter().map(|k| self.intern(k.name())).collect();
-        let mut table = vec![Value::NIL; Kind::ALL.len()];
+    fn markdown_face_table(&mut self, faces: Value) -> [Value; Kind::ALL.len()] {
+        let names = Kind::ALL.map(|k| self.intern(k.name()));
+        let mut table = [Value::NIL; Kind::ALL.len()];
         let mut tail = faces;
         while let Some((entry, rest)) = self.pair(tail) {
             if let Some((key, face)) = self.pair(entry)
@@ -477,10 +537,10 @@ impl Leaf<'_> {
 
     /// The blocks of BEG..END of the current buffer, one Markdown document:
     /// each (KIND START END . PLIST), in document order. KIND is
-    /// `heading', `code', `table', `item', `quote', `rule' or `html'; PLIST
-    /// has `:depth' (nesting in lists and quotes), and `:level' for a
-    /// heading, `:language', `:body' (START . END) and `:lines' (list of
-    /// (START . END) per line of code content) for code, `:ordered' for an
+    /// `heading`, `code`, `table`, `item`, `quote`, `rule` or `html`; PLIST
+    /// has `:depth` (nesting in lists and quotes), and `:level` for a
+    /// heading, `:language`, `:body` (START . END) and `:lines` (list of
+    /// (START . END) per line of code content) for code, `:ordered` for an
     /// item.
     pub(crate) fn markdown_blocks(&mut self, beg: Value, end: Value) -> R<Value> {
         let (beg, end) = self.validate_region(beg, end)?;
@@ -509,11 +569,11 @@ impl Leaf<'_> {
 
     /// The kind name and plist entries of BLOCK, using POSITIONS for offsets.
     fn markdown_block_entry(&mut self, block: &markdown::Block, positions: &Positions) -> R<(&'static str, Vec<Value>)> {
-        let depth = Value::integer(i64::from(block.depth)).map_err(Fault::Error)?;
+        let depth = Value::integer(block.depth).map_err(Fault::Error)?;
         let mut plist = vec![self.intern(":depth"), depth];
         let kind = match &block.kind {
             BlockKind::Heading(level) => {
-                plist.extend([self.intern(":level"), Value::integer(i64::from(*level)).map_err(Fault::Error)?]);
+                plist.extend([self.intern(":level"), Value::integer(*level).map_err(Fault::Error)?]);
                 "heading"
             }
             BlockKind::Code { language, body, lines } => {
@@ -547,7 +607,7 @@ impl Leaf<'_> {
     }
 }
 
-/// The bytes of a text `markdown_write_runs' writes, and up to where the
+/// The bytes of a text `markdown_write_runs` writes, and up to where the
 /// text is as it was when last written, if it says.
 struct Write {
     range: std::ops::Range<usize>,
@@ -555,7 +615,7 @@ struct Write {
     mark_links: bool,
 }
 
-/// What `markdown_write_runs' wrote: the position it starts at, the first
+/// What `markdown_write_runs` wrote: the position it starts at, the first
 /// whose face it changed, or nil, and the code blocks whose text ends
 /// there, as Lisp lists (LANGUAGE BODY-START BODY-END GROWN-FROM).
 struct Written {
@@ -566,7 +626,7 @@ struct Written {
 
 /// Whether Lisp colours a code body of PARSED written in WRITE from before
 /// byte BEFORE: it recolours every body written whole, and may change faces
-/// there that `markdown_put_runs' does not see.
+/// there that `markdown_put_runs` does not see.
 fn recoloured_before(parsed: &markdown::Parsed, write: &Write, before: usize) -> bool {
     parsed.codes.iter().any(|c| c.body.start < before && c.body.end > write.range.start && c.body.start < write.range.end)
 }
@@ -588,38 +648,52 @@ struct Unlike {
     counted: Option<i64>,
 }
 
-/// RUNS, ascending inside RANGE, and the gaps between them, of no kinds.
-fn covering<'a>(runs: &[KindRun<'a>], range: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, &'a [Kind])> {
-    let none: &[Kind] = &[];
-    let mut parts = Vec::with_capacity(2 * runs.len() + 1);
-    let mut at = range.start;
-    for &(start, end, kinds) in runs {
-        if start > at {
-            parts.push((at..start, none));
-        }
-        parts.push((start..end, kinds));
-        at = end;
-    }
-    if at < range.end {
-        parts.push((at..range.end, none));
-    }
-    parts
+/// Zero-allocation cursor walking RUNS, their gaps, and HELD stretches.
+struct PartCursor<'a> {
+    runs: &'a RunSet,
+    held: &'a [Range<usize>],
+    run_idx: usize,
+    held_idx: usize,
 }
 
-/// The parts of RANGE outside HELD, ascending disjoint ranges.
-fn outside(held: &[std::ops::Range<usize>], range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
-    let mut parts = Vec::new();
-    let mut at = range.start;
-    for hold in held.iter().filter(|h| h.end > range.start && h.start < range.end) {
-        if hold.start > at {
-            parts.push(at..hold.start);
+impl<'a> PartCursor<'a> {
+    fn new(runs: &'a RunSet, held: &'a [Range<usize>]) -> Self {
+        Self { runs, held, run_idx: 0, held_idx: 0 }
+    }
+
+    /// Next stretch from POS up to LIMIT: `(end, Some(kinds))` to write, or
+    /// `(end, None)` for a held code body left untouched.
+    fn next(&mut self, pos: usize, limit: usize) -> (usize, Option<&'a [Kind]>) {
+        while self.held.get(self.held_idx).is_some_and(|h| h.end <= pos) {
+            self.held_idx += 1;
         }
-        at = at.max(hold.end);
+        while self.runs.get(self.run_idx).is_some_and(|r| r.1 <= pos) {
+            self.run_idx += 1;
+        }
+        if let Some(h) = self.held.get(self.held_idx)
+            && h.start <= pos
+        {
+            return (h.end.min(limit), None);
+        }
+        let stop = self.held.get(self.held_idx).map_or(limit, |h| h.start.min(limit));
+        match self.runs.get(self.run_idx) {
+            Some((r_start, r_end, kinds)) if r_start <= pos => (r_end.min(stop), Some(kinds)),
+            Some((r_start, _, _)) => (r_start.min(stop), Some(&[])),
+            None => (stop, Some(&[])),
+        }
     }
-    if at < range.end {
-        parts.push(at..range.end);
+}
+
+fn update_cached_face(single: &mut [Value; Kind::ALL.len()], multi: &mut HashMap<Vec<Kind>, Value>, kinds: &[Kind], wanted: Value) {
+    match kinds {
+        [] => {}
+        [kind] => single[kind.index()] = wanted,
+        _ => {
+            if let Some(slot) = multi.get_mut(kinds) {
+                *slot = wanted;
+            }
+        }
     }
-    parts
 }
 
 /// Byte offsets of a text, each as the position it is at: the text begins
@@ -628,21 +702,28 @@ pub(super) struct Positions {
     offsets: Vec<usize>,
     chars: Vec<usize>,
     base: i64,
+    ascii: bool,
 }
 
 impl Positions {
+    pub(super) fn ascii(base: i64) -> Positions {
+        Positions { offsets: Vec::new(), chars: Vec::new(), base, ascii: true }
+    }
+
     pub(super) fn new(text: &str, mut offsets: Vec<usize>, base: i64) -> Positions {
+        if text.is_ascii() {
+            return Self::ascii(base);
+        }
         offsets.sort_unstable();
         offsets.dedup();
         let chars = char_offsets(text, &offsets);
-        Positions { offsets, chars, base }
-    }
-
-    pub(super) fn number(&self, offset: usize) -> R<i64> {
-        self.at(offset)?.integer_value().ok_or_else(|| Fault::Error("romacs-markdown: lost offset".into()))
+        Positions { offsets, chars, base, ascii: false }
     }
 
     fn at(&self, offset: usize) -> R<Value> {
+        if self.ascii {
+            return at(self.base, offset);
+        }
         let i = self.offsets.binary_search(&offset).map_err(|_| Fault::Error("romacs-markdown: lost offset".into()))?;
         at(self.base, self.chars[i])
     }
@@ -654,8 +735,11 @@ fn at(beg: i64, chars: usize) -> R<Value> {
     Value::integer(beg + chars).map_err(Fault::Error)
 }
 
-/// The byte offset of character CHARS in TEXT.
-fn byte_of_char(text: &str, chars: usize) -> usize {
+/// The byte offset of character CHARS in TEXT, O(1) when TEXT is ASCII.
+fn byte_of_char_fast(text: &str, chars: usize, is_ascii: bool) -> usize {
+    if is_ascii {
+        return chars.min(text.len());
+    }
     text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
 }
 

@@ -5,12 +5,13 @@
 ;;; Commentary:
 
 ;; A page can live in a buffer of no browser mode, out of sight, as an
-;; agent's page does (lisp/agents/romacs-agent-browser.el).  Showing it
+;; agent's page does (lisp/agents/tools/romacs-agent-browser.el).  Showing it
 ;; makes that buffer a browser buffer like any other.
 
 ;;; Code:
 
 (require 'romacs-browser-mode)
+(require 'romacs-display)
 
 (defun romacs-browser-show-page-in-buffer (buffer)
   "Make BUFFER, which owns a page out of sight, a browser buffer named
@@ -23,10 +24,7 @@ it."
         (romacs-browser-mode)
         (romacs-browser-view-attach page)
         (romacs-browser--on-own-event 'state (romacs-browser-page-state page)))))
-  (unless (get-buffer-window buffer 'visible)
-    (save-selected-window
-      (display-buffer buffer '((display-buffer-reuse-window display-buffer-use-some-window display-buffer-pop-up-window)
-                               (inhibit-same-window . t)))))
+  (romacs-display-buffer-beside buffer)
   (romacs-browser--sync-views))
 
 (provide 'romacs-browser-show)

@@ -1,7 +1,7 @@
 //! fixtures/definition-files-test.el in Romacs's `--batch` session and in
 //! pinned GNU's: both run every test and pass it.  Then Romacs's own
 //! answers: a primitive's and a forwarded variable's Rust file, visited in
-//! the tree `ROMACS_SOURCE_DIRECTORY' names, and none when it names none.
+//! the tree `ROMACS_SOURCE_DIRECTORY` names, and none when it names none.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;
@@ -55,16 +55,16 @@ fn rust_definitions_name_their_files_and_a_missing_tree_says_so() {
     let (_, text) = batch(binary, &dir, &["--eval", form], Some(&tree.display().to_string()));
     let line = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../romacs-vm/src/prims/minibuf.rs")).unwrap()
         .lines().position(|l| l.contains("name = \"read-string\"")).unwrap() + 1;
-    assert!(text.ends_with(&format!("(\"crates/romacs-vm/src/prims/minibuf.rs\" \"crates/romacs-vm/src/lib.rs\" \"crates/romacs-vm/src/forwarded.rs\" t {line})")), "{text}");
+    assert!(text.ends_with(&format!("(\"crates/romacs-vm/src/prims/minibuf.rs\" \"crates/romacs-vm/src/legacy_prim/registry.rs\" \"crates/romacs-vm/src/forwarded/builtins.rs\" t {line})")), "{text}");
     // Advised, aliased, and each way Rust declares a variable: a string
     // spread over lines, a loop over names, and not a test's.
     let forms = "(progn (require 'find-func) (require 'xref) (require 'elisp-mode)
         (advice-add 'read-string :filter-return #'identity) (defalias 'definition-files-car 'car)
         (prin1 (list (mapcar (lambda (x) (xref-location-group (xref-item-location x))) (elisp--xref-find-definitions 'read-string))
                      (mapcar (lambda (x) (xref-location-group (xref-item-location x))) (elisp--xref-find-definitions 'definition-files-car))
-                     (mapcar (lambda (v) (car (romacs--rust-definition v 'defvar))) '(default-text-properties most-positive-fixnum this-command global-map before-change-functions)))))";
+                     (mapcar (lambda (v) (car (romacs--rust-definition v 'defvar))) '(default-text-properties most-positive-fixnum this-command global-map before-change-functions display-fill-column-indicator)))))";
     let (_, text) = batch(binary, &dir, &["--eval", forms], Some(&tree.display().to_string()));
-    assert!(text.ends_with("((\"crates/romacs-vm/src/prims/minibuf.rs\") (\"crates/romacs-vm/src/lib.rs\") (\"crates/romacs-vm/src/vm_init.rs\" \"crates/romacs-vm/src/vm_init.rs\" \"crates/romacs-vm/src/forwarded.rs\" \"crates/romacs-vm/src/keymap.rs\" \"crates/romacs-vm/src/forwarded.rs\"))"), "{text}");
+    assert!(text.ends_with("((\"crates/romacs-vm/src/prims/minibuf.rs\") (\"crates/romacs-vm/src/legacy_prim/registry.rs\") (\"crates/romacs-vm/src/vm_init.rs\" \"crates/romacs-vm/src/vm_init.rs\" \"crates/romacs-vm/src/forwarded/builtins.rs\" \"crates/romacs-vm/src/keymap.rs\" \"crates/romacs-vm/src/forwarded/initialize.rs\" \"crates/romacs-vm/src/forwarded/specials.rs\"))"), "{text}");
     // A relative tree, named from the tree: absolute, so navigating from a
     // buffer visiting a file elsewhere still finds it.
     let visit = dir.join("elsewhere.el");

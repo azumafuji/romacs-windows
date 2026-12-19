@@ -1,8 +1,8 @@
 //! Native completion with callback state in traced continuation registers.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value};
 use crate::prim::Kind;
 use std::cmp::Ordering;
-use super::callint::Verdict;
+use super::commandp::{Verdict, command_verdict};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -12,15 +12,15 @@ enum Mode {
 }
 
 defsubr! { name = "try-completion", gnu = "minibuf.c:1615", effect = Global,
-fn try_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Step {
+fn try_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Next {
     prepare(cx, Mode::Try, string, collection, predicate)
 }}
 defsubr! { name = "all-completions", gnu = "minibuf.c:1846", effect = Global,
-fn all_completions(cx, string: Value, collection: Value; optional predicate: Value) -> Step {
+fn all_completions(cx, string: Value, collection: Value; optional predicate: Value) -> Next {
     prepare(cx, Mode::All, string, collection, predicate)
 }}
 defsubr! { name = "test-completion", gnu = "minibuf.c:2062", effect = Global,
-fn test_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Step {
+fn test_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Next {
     prepare(cx, Mode::Test, string, collection, predicate)
 }}
 
@@ -31,10 +31,10 @@ defsubr! { name = "romacs--buffer-name-completions", gnu = "romacs:minibuffer", 
 fn romacs_buffer_name_completions(cx, string: Value; optional except: Value) {
     let fold = fold_case(cx)?;
     let prefix = cx.buffer_name_prefix(string, fold)?;
-    let regexps = variable(cx, "completion-regexp-list")? != Value::NIL;
+    let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
     let except = cx.buffer_completion_exclusion(except);
     let empty = prefix.is_empty();
-    let mut matcher = None;
+    let mut compiled = None;
     let mut order = cx.buffer_order_walk();
     let mut steps = crate::quit::Steps::default();
     let mut keep_hidden = empty;
@@ -45,7 +45,7 @@ fn romacs_buffer_name_completions(cx, string: Value; optional except: Value) {
         if !prefix.matches(cx, name)? { continue; }
         let hidden = empty && name.starts_with(' ');
         let excluded = !hidden && except.as_deref() == Some(name);
-        let matched = !regexps || buffer_regexp_matches(cx, &mut matcher, fold, buffer)?;
+        let matched = !regexps || buffer_regexp_matches(cx, &mut compiled, fold, buffer)?;
         // The provisional list of hidden names survives only if every buffer is hidden and matches.
         if keep_hidden && (!hidden || !matched) {
             keep_hidden = false;
@@ -81,14 +81,14 @@ fn buffer_regexp_matches(cx: &mut Leaf<'_>, matcher: &mut Option<crate::regexp::
 // definition or interning changed since the last call: judging again each symbol whose
 // definition or interning changed, and every alias.
 defsubr! { name = "romacs-command-symbols", gnu = "romacs:commands", effect = Reads,
-fn romacs_command_symbols(cx) {
+fn romacs_command_symbols(cx) -> Value {
     // A verdict that only Lisp can give, or an error `commandp' would
     // signal, keeps the symbol: callers filter with `commandp' itself.
     for (slot, symbol) in cx.command_set_stale() {
-        let member = !matches!(super::callint::command_verdict(cx, symbol, Value::NIL), Ok(Verdict::Known(false)));
+        let member = !matches!(command_verdict(cx, symbol, Value::NIL), Ok(Verdict::Known(false)));
         cx.command_set_mark(slot, member);
     }
-    Ok(cx.command_set_symbols())
+    cx.command_set_symbols()
 }}
 // A number that grows with each definition, each change to whether a symbol that has a
 // function definition is in the initial obarray, and each write to the plist of a symbol in
@@ -99,18 +99,8 @@ fn romacs_command_epoch(cx) {
     Value::integer(epoch).map_err(Fault::Error)
 }}
 
-fn number(n: usize) -> Value {
-    Value::integer(n as i64).unwrap()
-}
-fn index(n: Value) -> usize {
-    n.integer_value().unwrap() as usize
-}
-fn variable(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<Value, Fault> {
-    let symbol = cx.intern(name);
-    Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
-}
 fn fold_case(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    Ok(variable(cx, "completion-ignore-case")? != Value::NIL)
+    Ok(cx.variable_or_nil("completion-ignore-case")? != Value::NIL)
 }
 
 struct State {
@@ -129,29 +119,55 @@ struct State {
     name: Value,
     tortoise: Value,
     steps: i64,
-    /// This walk's identity, for what it computes once (`walk_case_ranges').
+    /// This walk's identity, for what it computes once (`walk_case_ranges`).
     walk: u64,
 }
 
 impl State {
+    fn new(cx: &mut Leaf<'_>, mode: Mode, input: Value, collection: Value, predicate: Value) -> Self {
+        let first = if cx.kind(collection) == Kind::Obarray {
+            cx.obarray_next(collection, 0, Value::UNBOUND)
+        } else {
+            None
+        };
+        Self {
+            mode,
+            input,
+            collection,
+            predicate,
+            tail: collection,
+            pending: first.map_or(Value::UNBOUND, |(_, symbol)| symbol),
+            bucket: first.map_or(0, |(bucket, _)| bucket),
+            index: 0,
+            best: Value::NIL,
+            best_len: 0,
+            count: 0,
+            matches: Value::NIL,
+            name: Value::NIL,
+            tortoise: collection,
+            steps: 0,
+            walk: cx.next_completion_walk(),
+        }
+    }
+
     fn save(self) -> Vec<Value> {
         vec![
-            number(self.mode as usize),
+            Value::expect_fixnum(self.mode as usize),
             self.input,
             self.collection,
             self.predicate,
             self.tail,
             self.pending,
-            number(self.bucket),
-            number(self.index),
+            Value::expect_fixnum(self.bucket),
+            Value::expect_fixnum(self.index),
             self.best,
-            number(self.best_len),
-            number(self.count),
+            Value::expect_fixnum(self.best_len),
+            Value::expect_fixnum(self.count),
             self.matches,
             self.name,
             self.tortoise,
             Value::integer(self.steps).unwrap(),
-            Value::integer(self.walk as i64).unwrap(),
+            Value::integer(self.walk.cast_signed()).unwrap(),
         ]
     }
 
@@ -178,7 +194,7 @@ impl State {
             unreachable!("completion saves sixteen registers")
         };
         Self {
-            mode: match index(mode) {
+            mode: match mode.saved_index() {
                 0 => Mode::Try,
                 1 => Mode::All,
                 2 => Mode::Test,
@@ -189,16 +205,16 @@ impl State {
             predicate,
             tail,
             pending,
-            bucket: index(bucket),
-            index: index(at),
+            bucket: bucket.saved_index(),
+            index: at.saved_index(),
             best,
-            best_len: index(best_len),
-            count: index(count),
+            best_len: best_len.saved_index(),
+            count: count.saved_index(),
             matches,
             name,
             tortoise,
             steps: steps.integer_value().unwrap(),
-            walk: walk.integer_value().unwrap() as u64,
+            walk: walk.integer_value().unwrap().cast_unsigned(),
         }
     }
 
@@ -257,7 +273,7 @@ fn prepare(
     predicate: Value,
 ) -> Next {
     if mode == Mode::Test {
-        cx.string_view(input)?;
+        cx.string_shape(input)?;
     }
     if cx.kind(collection) == Kind::Vector {
         collection = cx.resolve_obarray(collection)?;
@@ -265,7 +281,7 @@ fn prepare(
     let ordinary = matches!(cx.kind(collection), Kind::Obarray | Kind::HashTable)
         || collection == Value::NIL
         || (cx.pair(collection).is_some() && !super::vars::function_p(cx, collection)?);
-    cx.string_view(input)?;
+    cx.string_shape(input)?;
     if !ordinary {
         let flag = match mode {
             Mode::Try => Value::NIL,
@@ -275,33 +291,11 @@ fn prepare(
         return Ok(Step::Call {
             f: collection,
             args: vec![input, predicate, flag],
-            then: super::returned,
+            then: super::RETURNED,
             saved: vec![],
         });
     }
-    let first = if cx.kind(collection) == Kind::Obarray {
-        cx.obarray_next(collection, 0, Value::UNBOUND)
-    } else {
-        None
-    };
-    let state = State {
-        mode,
-        input,
-        collection,
-        predicate,
-        tail: collection,
-        pending: first.map_or(Value::UNBOUND, |(_, symbol)| symbol),
-        bucket: first.map_or(0, |(bucket, _)| bucket),
-        index: 0,
-        best: Value::NIL,
-        best_len: 0,
-        count: 0,
-        matches: Value::NIL,
-        name: Value::NIL,
-        tortoise: collection,
-        steps: 0,
-        walk: cx.next_completion_walk(),
-    };
+    let state = State::new(cx, mode, input, collection, predicate);
     if mode == Mode::Test {
         test_start(cx, state)
     } else {
@@ -328,9 +322,9 @@ fn candidate_name(
     }
 }
 
-/// The `completion-regexp-list' regexps, through FOR_EACH_TAIL.
+/// The `completion-regexp-list` regexps, through `FOR_EACH_TAIL`.
 fn regexp_patterns(cx: &mut Leaf<'_>) -> std::result::Result<Vec<Value>, Fault> {
-    let mut tail = variable(cx, "completion-regexp-list")?;
+    let mut tail = cx.variable_or_nil("completion-regexp-list")?;
     let (mut slow, mut steps, mut patterns) = (tail, 0, vec![]);
     while let Some((pattern, _)) = cx.pair(tail) {
         patterns.push(pattern);
@@ -340,7 +334,7 @@ fn regexp_patterns(cx: &mut Leaf<'_>) -> std::result::Result<Vec<Value>, Fault> 
 }
 
 fn matches_regexps(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<bool, Fault> {
-    let mut tail = variable(cx, "completion-regexp-list")?;
+    let mut tail = cx.variable_or_nil("completion-regexp-list")?;
     let (mut slow, mut steps) = (tail, 0);
     let fold = fold_case(cx)?;
     while let Some((pattern, _)) = cx.pair(tail) {
@@ -352,101 +346,81 @@ fn matches_regexps(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<bool, 
     Ok(true)
 }
 
+/// Compile on the first candidate that reaches the regexps. If a
+/// candidate's syntax properties matter, check each name separately.
+fn regexp_filter(fold: bool, walk: u64) -> impl FnMut(&mut Leaf<'_>, Value) -> std::result::Result<bool, Fault> {
+    let mut matcher = None;
+    move |cx, name| {
+        let compiled = if let Some(compiled) = &mut matcher {
+            compiled
+        } else {
+            let patterns = regexp_patterns(cx)?;
+            matcher.insert(cx.completion_matcher(&patterns, fold, false, Some(walk))?)
+        };
+        match compiled {
+            Some(compiled) => cx.completion_matches(compiled, name),
+            None => matches_regexps(cx, name),
+        }
+    }
+}
+
 fn walk(cx: &mut Leaf<'_>, mut state: State) -> Next {
-    // No Lisp runs until the next predicate call, after which the walk
-    // starts again: what the candidates are matched against holds till then.
+    // A predicate may run Lisp. Read these again only when it returns.
     let fold = fold_case(cx)?;
-    // Read once for the walk, not once a candidate.
     let input = cx.completion_input(state.input, !fold)?;
     let length = input.chars;
+    let exact = state.mode == Mode::Test;
+    let compared = if fold { 0 } else { length };
     let keyed = matches!(cx.kind(state.collection), Kind::HashTable | Kind::Obarray);
-    let regexps = variable(cx, "completion-regexp-list")? != Value::NIL;
-    // Compiled at the first candidate that reaches them, as GNU checks them.
-    let mut matcher = None;
+    let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
+    let mut matches = regexp_filter(fold, state.walk);
     let commandp = cx.intern("commandp");
     while let Some((candidate, associated)) = state.next(cx)? {
         let name = candidate_name(cx, keyed, candidate)?;
-        // Every name begins with the empty input.
-        let check = length > 0 || state.mode == Mode::Test;
-        // One read of the name: whether it is a string, its length, and,
-        // unless case folds, whether it begins with the input.
-        let compared = if check && !fold { length } else { 0 };
-        let Some((name_len, same)) = cx.completion_candidate(name, &input, compared, state.mode == Mode::Test)? else {
+        // One read checks the type, exact length if required, and the
+        // prefix when case matters. Only folded prefixes need a second pass.
+        let Some((name_len, true)) = cx.completion_candidate(name, &input, compared, exact)? else {
             continue;
         };
-        if check {
-            if name_len < length || (state.mode == Mode::Test && name_len != length) {
-                continue;
-            }
-            let same = if fold {
-                super::string_compare::prefix(cx, name, state.input, length, fold)?.0 == Ordering::Equal
-            } else {
-                same
-            };
-            if !same {
-                continue;
-            }
+        if fold && (length > 0 || exact) && (name_len < length
+            || super::string_compare::prefix(cx, name, state.input, length, fold)?.0 != Ordering::Equal)
+        {
+            continue;
         }
         state.name = name;
-        if state.mode == Mode::Test {
+        if exact {
             if candidate == Value::NIL && cx.pair(state.collection).is_some() {
                 return Ok(Step::Done(Value::NIL));
             }
             return test_found(cx, state, candidate, associated);
         }
-        if regexps {
-            if matcher.is_none() {
-                let patterns = regexp_patterns(cx)?;
-                matcher = Some(cx.completion_matcher(&patterns, fold, false, Some(state.walk))?);
-            }
-            let compiled = matcher.as_mut().unwrap();
-            let matched = match compiled {
-                Some(compiled) => cx.completion_matches(compiled, name)?,
-                None => matches_regexps(cx, name)?,
-            };
-            if !matched { continue; }
+        if regexps && !matches(cx, name)? {
+            continue;
         }
-        if state.predicate != Value::NIL {
-            // `commandp' answers most candidates without Lisp: those go on
-            // in this loop, so a walk's depth never grows with its count.
-            if state.predicate == commandp {
-                match super::callint::command_verdict(cx, candidate, Value::NIL)? {
-                    Verdict::Known(false) => continue,
-                    Verdict::Known(true) => {
-                        if accept(cx, &mut state)? {
-                            return finish(cx, state);
-                        }
-                        continue;
-                    }
-                    Verdict::Ask(fun) => {
-                        let f = cx.intern("interactive-form");
-                        return Ok(Step::Call { f, args: vec![fun], then: tested, saved: state.save() });
-                    }
+        // Keep native command verdicts on this stack, however many candidates there are.
+        if state.predicate == commandp {
+            match command_verdict(cx, candidate, Value::NIL)? {
+                Verdict::Known(false) => continue,
+                Verdict::Known(true) => {}
+                Verdict::Ask(fun) => {
+                    let f = cx.intern("interactive-form");
+                    return Ok(Step::Call { f, args: vec![fun], then: tested, saved: state.save() });
                 }
             }
-            let args = if cx.kind(state.collection) == Kind::HashTable {
-                vec![candidate, associated]
-            } else {
-                vec![candidate]
-            };
-            return Ok(Step::Call {
-                f: state.predicate,
-                args,
-                then: tested,
-                saved: state.save(),
-            });
+        } else if state.predicate != Value::NIL {
+            return Ok(call_predicate(cx, state, candidate, associated));
         }
         if accept(cx, &mut state)? {
-            return finish(cx, state);
+            return finish(cx, &state);
         }
     }
-    finish(cx, state)
+    finish(cx, &state)
 }
 
 fn tested(cx: &mut Leaf<'_>, accepted: Value, saved: &[Value]) -> Next {
     let mut state = State::restore(saved);
     if accepted != Value::NIL && accept(cx, &mut state)? {
-        return finish(cx, state);
+        return finish(cx, &state);
     }
     walk(cx, state)
 }
@@ -456,7 +430,7 @@ fn accept(cx: &mut Leaf<'_>, state: &mut State) -> std::result::Result<bool, Fau
         state.matches = cx.cons(state.name, state.matches);
         return Ok(false);
     }
-    let name_len = cx.string_view(state.name)?.chars;
+    let name_len = cx.string_shape(state.name)?.0;
     if state.best == Value::NIL {
         state.best = state.name;
         state.best_len = name_len;
@@ -467,8 +441,8 @@ fn accept(cx: &mut Leaf<'_>, state: &mut State) -> std::result::Result<bool, Fau
     let folded = fold_case(cx)?;
     let (_, matched) = super::string_compare::prefix(cx, state.best, state.name, compare, folded)?;
     let old_best = state.best;
-    let best_length = cx.string_view(state.best)?.chars;
-    let input_length = cx.string_view(state.input)?.chars;
+    let best_length = cx.string_shape(state.best)?.0;
+    let input_length = cx.string_shape(state.input)?.0;
     if folded {
         let shorter_exact = matched == name_len && matched < best_length;
         let candidate_case =
@@ -495,7 +469,7 @@ fn accept(cx: &mut Leaf<'_>, state: &mut State) -> std::result::Result<bool, Fau
     Ok(matched <= input_length && !folded && state.count > 1)
 }
 
-fn finish(cx: &mut Leaf<'_>, state: State) -> Next {
+fn finish(cx: &mut Leaf<'_>, state: &State) -> Next {
     if state.mode == Mode::Test {
         return Ok(Step::Done(Value::NIL));
     }
@@ -545,17 +519,24 @@ fn test_found(cx: &mut Leaf<'_>, state: State, candidate: Value, associated: Val
     if state.predicate == Value::NIL {
         return Ok(Step::Done(Value::TRUE));
     }
+    Ok(call_predicate(cx, state, candidate, associated))
+}
+
+/// Hash predicates also receive the associated value. A test returns
+/// the predicate result directly, other modes resume this walk.
+fn call_predicate(cx: &Leaf<'_>, state: State, candidate: Value, associated: Value) -> Step {
     let args = if cx.kind(state.collection) == Kind::HashTable {
         vec![candidate, associated]
     } else {
         vec![candidate]
     };
-    Ok(Step::Call {
-        f: state.predicate,
-        args,
-        then: super::returned,
-        saved: vec![],
-    })
+    let f = state.predicate;
+    let (then, saved): (Then, _) = if state.mode == Mode::Test {
+        (super::RETURNED, Vec::new())
+    } else {
+        (tested, state.save())
+    };
+    Step::Call { f, args, then, saved }
 }
 
 defsubr! { name = "completion--flex-cost-gotoh", gnu = "minibuf.c:2345", effect = Reads,
@@ -608,7 +589,7 @@ fn gotoh(pattern: &[u32], candidate: &[u32]) -> Option<(i64, Vec<i64>)> {
     const GAP_EXTEND: i32 = 1;
     const INFINITE: i32 = i32::MAX / 2;
     let width = candidate.len() + 1;
-    let at = |i: isize, j: isize| ((i + 1) as usize) * width + (j + 1) as usize;
+    let at = |i: isize, j: isize| (i + 1).cast_unsigned() * width + (j + 1).cast_unsigned();
     let mut m = vec![INFINITE; (pattern.len() + 1) * width];
     let mut d = vec![INFINITE; m.len()];
     // Leading gaps cost half an opening; D[-1,-1] promotes a match at the start.
@@ -617,20 +598,21 @@ fn gotoh(pattern: &[u32], candidate: &[u32]) -> Option<(i64, Vec<i64>)> {
     // The first match of the previous row: no earlier column can match now.
     let mut start = 0;
     for (i, &p) in pattern.iter().enumerate() {
-        let i = i as isize;
-        let mut seen = false;
+        let i = i.cast_signed();
+        let mut first = None;
         for j in start..candidate.len() {
-            let j = j as isize;
-            if candidate[j as usize] == p {
-                if !seen { seen = true; start = j as usize; }
+            let j = j.cast_signed();
+            if candidate[j.cast_unsigned()] == p {
+                first.get_or_insert(j.cast_unsigned());
                 m[at(i, j)] = m[at(i - 1, j - 1)].min(d[at(i - 1, j - 1)]);
             }
             d[at(i, j)] = (m[at(i, j - 1)] + GAP_OPEN).min(d[at(i, j - 1)] + GAP_EXTEND);
         }
+        start = first.unwrap_or(start);
     }
-    let last = pattern.len() as isize - 1;
+    let last = pattern.len().cast_signed() - 1;
     // The first cheapest match of the last pattern character.
-    let (column, cost) = (0..candidate.len() as isize).map(|j| (j, m[at(last, j)]))
+    let (column, cost) = (0..candidate.len().cast_signed()).map(|j| (j, m[at(last, j)]))
         .fold((-1, INFINITE), |best, (j, cost)| if cost < best.1 { (j, cost) } else { best });
     if column < 0 { return None; }
     // Walk back: each earlier character matched where a match beat a gap.

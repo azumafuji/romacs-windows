@@ -1,7 +1,7 @@
-//! emacs.c Fkill_emacs: `kill-emacs-hook' runs as safe_run_hooks runs it,
+//! emacs.c `Fkill_emacs`: `kill-emacs-hook` runs as `safe_run_hooks` runs it,
 //! then the session host ends the session with ARG's exit code (an integer
 //! ARG's, else success). With no session host the VM refuses, so a library
-//! embedder's process is never ended. romacs-vm-gui's batch_command_line.rs
+//! embedder's process is never ended. romacs-vm-gui's `batch_command_line.rs`
 //! compares the batch session's exit statuses with pinned GNU.
 use romacs_vm::Vm;
 
@@ -17,7 +17,7 @@ fn kill_emacs_runs_its_hook_then_ends_the_session_with_args_code() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let refused = vm.eval_source("(condition-case e (kill-emacs 3) (error (car (cdr e))))").unwrap().display().unwrap();
-    assert_eq!(refused, "\"VM2 kill-emacs without a session host is unsupported\"");
+    assert_eq!(refused, "\"Romacs VM kill-emacs without a session host is unsupported\"");
     vm.set_session_host(Some(Box::new(|code| std::panic::panic_any(code))));
     vm.eval_source("(setq t-ran nil kill-emacs-hook (list (lambda () (error \"hook failed\")) (lambda () (push 'second t-ran))))").unwrap();
     let previous = std::panic::take_hook();
@@ -29,14 +29,14 @@ fn kill_emacs_runs_its_hook_then_ends_the_session_with_args_code() {
     // safe_run_hooks reports the failing function, drops it and runs the next.
     assert_eq!(vm.eval_source("(list (length kill-emacs-hook) t-ran)").unwrap().display().unwrap(), "(1 (second second second second))");
     let restart = vm.eval_source("(condition-case e (kill-emacs nil t) (error (car (cdr e))))").unwrap().display().unwrap();
-    assert_eq!(restart, "\"VM2 kill-emacs RESTART is unsupported\"");
+    assert_eq!(restart, "\"Romacs VM kill-emacs RESTART is unsupported\"");
 }
 
-/// shut_down_emacs's order: `kill-emacs-hook', then Fdo_auto_save, then
-/// unlock_all_files, so the hook and `auto-save-hook' both see the lock a
+/// `shut_down_emacs`'s order: `kill-emacs-hook`, then `Fdo_auto_save`, then
+/// `unlock_all_files`, so the hook and `auto-save-hook` both see the lock a
 /// modified file buffer holds and the session ends with it gone. (The bare
-/// VM has no `utf-8-emacs', so the buffer has no auto-save file to write;
-/// command_errors_live.py compares the written auto-save with pinned GNU.)
+/// VM has no `utf-8-emacs`, so the buffer has no auto-save file to write;
+/// `command_errors_live.py` compares the written auto-save with pinned GNU.)
 #[test]
 fn kill_emacs_auto_saves_then_unlocks_modified_files() {
     let root = std::env::temp_dir().join(format!("romacs-kill-emacs-{}", std::process::id()));

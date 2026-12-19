@@ -2,12 +2,17 @@
 //! installer runs it), but those `lisp_tree_compile_failures.txt` lists.
 //! The installer and world build can load source when compilation fails.
 //! This check compares the recorded diagnostics, reports recovered libraries,
-//! and lets a trunk recorder remove their rows.
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+//! and lets a trunk recorder remove their rows. A row names its file where
+//! it was; the check knows it as its library, wherever the tree keeps it.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 const BASELINE: &str = "crates/romacs-vm-gui/tests/lisp_tree_compile_failures.txt";
+#[cfg(target_os = "linux")]
 const KNOWN: &str = include_str!("lisp_tree_compile_failures.txt");
 
 /// What starts the reason a unit refuses a constant it cannot keep
@@ -15,6 +20,7 @@ const KNOWN: &str = include_str!("lisp_tree_compile_failures.txt");
 const UNSERIALISABLE: &str = "a constant that cannot be serialised";
 
 /// Compile processes at a time.
+#[cfg(target_os = "linux")]
 const JOBS: usize = 4;
 
 /// The path and diagnostic on a baseline row.
@@ -26,8 +32,22 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     Some(line.split_once(": ").unwrap_or_else(|| panic!("{BASELINE}: expected PATH: diagnostic in {line:?}")))
 }
 
+/// The library of the file at PATH, as `load` finds it by name: its file
+/// name, or quail/NAME for an input method, whose names repeat others'.
+fn library(path: &str) -> &str {
+    let start = path.rfind('/').map_or(0, |slash| slash + 1);
+    let dir = &path[..start];
+    if dir == "quail/" || dir.ends_with("/quail/") { &path[start - "quail/".len()..] } else { &path[start..] }
+}
+
+/// The diagnostics a baseline's ROWS record, by library.
+fn known_rows(rows: &str) -> BTreeMap<&str, &str> {
+    rows.lines().filter_map(entry).map(|(file, why)| (library(file), why)).collect()
+}
+
+#[cfg(target_os = "linux")]
 fn known() -> BTreeMap<&'static str, &'static str> {
-    KNOWN.lines().filter_map(entry).collect()
+    known_rows(KNOWN)
 }
 
 /// The compiler may put a source line before a serialization diagnostic.
@@ -39,8 +59,16 @@ fn diagnostic(reason: &str) -> &str {
 
 /// The repository's runtime tree, by its true name: the summary names
 /// files by theirs.
+#[cfg(target_os = "linux")]
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// Whether DIR, or a directory under it, holds a file of library NAME.
+#[cfg(target_os = "linux")]
+fn holds(dir: &Path, name: &str) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path())
+        .any(|path| if path.is_dir() { holds(&path, name) } else { library(&path.to_string_lossy()) == name })
 }
 
 /// The compiled-Lisp store the check keeps across runs, under the target
@@ -48,6 +76,7 @@ fn tree() -> PathBuf {
 /// world's identity, and holds only while its observed inputs do, so a run
 /// compiles what changed since the last and decides the rest without a
 /// compile process (`--compile-lisp-tree`).
+#[cfg(target_os = "linux")]
 fn kept_store() -> PathBuf {
     use std::os::unix::fs::DirBuilderExt;
     let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lisp-tree-store");
@@ -59,6 +88,7 @@ fn kept_store() -> PathBuf {
 
 /// `--compile-lisp-tree` over TREE into STORE, in the fresh private HOME
 /// under ROOT: its summary.
+#[cfg(target_os = "linux")]
 fn compile_tree(tree: &Path, root: &Path, store: &Path) -> serde_json::Value {
     let home = root.join("home");
     for dir in ["config", "cache", "data", "state", "tmp"] {
@@ -89,7 +119,7 @@ fn errors(summary: &serde_json::Value, tree: &Path, known: &BTreeMap<&str, &str>
             let file = Path::new(item["file"].as_str().unwrap());
             let file = file.strip_prefix(tree).unwrap_or(file).to_string_lossy();
             let why = item["why"].as_str().unwrap();
-            (kind == "errors" || known.contains_key(file.as_ref()) || why.contains(UNSERIALISABLE))
+            (kind == "errors" || known.contains_key(library(&file)) || why.contains(UNSERIALISABLE))
                 .then(|| (file.into_owned(), why.to_owned()))
         })
     }).collect()
@@ -97,7 +127,7 @@ fn errors(summary: &serde_json::Value, tree: &Path, known: &BTreeMap<&str, &str>
 
 /// The new or changed compiler failures.
 fn findings(errors: &BTreeMap<String, String>, known: &BTreeMap<&str, &str>) -> Vec<String> {
-    errors.iter().filter_map(|(file, why)| match known.get(file.as_str()) {
+    errors.iter().filter_map(|(file, why)| match known.get(library(file)) {
         None => Some(format!("{file}: fails to compile: {why}; fix: make it compile")),
         Some(before) if *before != diagnostic(why) => {
             Some(format!("{file}: compiler failure changed from {before} to {why}; fix: make it compile"))
@@ -106,6 +136,7 @@ fn findings(errors: &BTreeMap<String, String>, known: &BTreeMap<&str, &str>) -> 
     }).collect()
 }
 
+#[cfg(target_os = "linux")]
 fn recording(tree: &Path) -> bool {
     if std::env::var_os("ROMACS_RECORD_LISP_COMPILE_FAILURES").as_deref() != Some("1".as_ref()) {
         return false;
@@ -124,9 +155,11 @@ fn recording(tree: &Path) -> bool {
 }
 
 fn retained(baseline: &str, errors: &BTreeMap<String, String>) -> String {
-    baseline.split_inclusive('\n').filter(|line| entry(line).is_none_or(|(file, _)| errors.contains_key(file))).collect()
+    let failing: BTreeSet<&str> = errors.keys().map(|file| library(file)).collect();
+    baseline.split_inclusive('\n').filter(|line| entry(line).is_none_or(|(file, _)| failing.contains(library(file)))).collect()
 }
 
+#[cfg(target_os = "linux")]
 fn record_fixes(path: &Path, baseline: &str, errors: &BTreeMap<String, String>) {
     let updated = retained(baseline, errors);
     if updated == baseline {
@@ -140,6 +173,8 @@ fn record_fixes(path: &Path, baseline: &str, errors: &BTreeMap<String, String>) 
     });
 }
 
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn every_file_of_the_lisp_tree_compiles_but_the_known_failures() {
     let tree = tree();
@@ -158,8 +193,9 @@ fn every_file_of_the_lisp_tree_compiles_but_the_known_failures() {
     let errors = errors(&summary, &tree, &known);
     let found = findings(&errors, &known);
     assert!(found.is_empty(), "{} of {} files:\n{}", found.len(), summary["files"], found.join("\n"));
-    for file in known.keys().filter(|file| !errors.contains_key(**file)) {
-        let state = if tree.join(file).is_file() { "compiles now" } else { "removed from the tree" };
+    let failing: BTreeSet<&str> = errors.keys().map(|file| library(file)).collect();
+    for (file, _) in KNOWN.lines().filter_map(entry).filter(|(file, _)| !failing.contains(library(file))) {
+        let state = if tree.join(file).is_file() || holds(&tree.join("lisp"), library(file)) { "compiles now" } else { "removed from the tree" };
         eprintln!("{file}: {state}");
     }
     if record {
@@ -169,21 +205,21 @@ fn every_file_of_the_lisp_tree_compiles_but_the_known_failures() {
 
 #[test]
 fn a_known_library_compiling_again_passes() {
-    let listed = BTreeMap::from([("lisp/a.el", "old reason"), ("lisp/b.el", "old reason")]);
+    let listed = known_rows("lisp/a.el: old reason\nlisp/b.el: old reason\n");
     let errors = BTreeMap::from([("lisp/a.el".into(), "line 90: old reason".into())]);
     assert!(findings(&errors, &listed).is_empty());
 }
 
 #[test]
 fn a_known_library_failing_differently_fails() {
-    let listed = BTreeMap::from([("lisp/a.el", "old reason")]);
+    let listed = known_rows("lisp/a.el: old reason\n");
     let errors = BTreeMap::from([("lisp/a.el".into(), "new reason".into())]);
     assert!(!findings(&errors, &listed).is_empty());
 }
 
 #[test]
 fn a_new_compiler_failure_fails() {
-    let listed = BTreeMap::from([("lisp/a.el", "(error \"x\")")]);
+    let listed = known_rows("lisp/a.el: (error \"x\")\n");
     let errors = BTreeMap::from([("lisp/a.el".into(), "(error \"x\")".into()),
                                  ("lisp/b.el".into(), "(error \"x\")".into())]);
     assert_eq!(findings(&errors, &listed),
@@ -192,7 +228,7 @@ fn a_new_compiler_failure_fails() {
 
 #[test]
 fn an_existing_failure_switching_to_source_only_still_fails() {
-    let listed = BTreeMap::from([("lisp/a.el", "old reason")]);
+    let listed = known_rows("lisp/a.el: old reason\n");
     let summary = serde_json::json!({"errors": [], "source_only": [
         {"file": "/tree/lisp/a.el", "why": "no-byte-compile"},
         {"file": "/tree/lisp/b.el", "why": "no-byte-compile"}
@@ -200,6 +236,20 @@ fn an_existing_failure_switching_to_source_only_still_fails() {
     let measured = errors(&summary, Path::new("/tree"), &listed);
     assert_eq!(findings(&measured, &listed),
                ["lisp/a.el: compiler failure changed from old reason to no-byte-compile; fix: make it compile"]);
+}
+
+#[test]
+fn a_known_library_is_known_wherever_the_tree_keeps_it() {
+    let baseline = "lisp/language/ethiopic.el: (error \"x\")\nlisp/leim/quail/ethiopic.el: (error \"y\")\n";
+    let listed = known_rows(baseline);
+    let summary = serde_json::json!({"errors": [], "source_only": [
+        {"file": "/tree/lisp/international/locales/ethiopic.el", "why": "(error \"x\")"},
+        {"file": "/tree/lisp/international/quail/ethiopic.el", "why": "line 3: (error \"y\")"}
+    ]});
+    let measured = errors(&summary, Path::new("/tree"), &listed);
+    assert_eq!(measured.len(), 2, "{measured:?}");
+    assert!(findings(&measured, &listed).is_empty());
+    assert_eq!(retained(baseline, &measured), baseline);
 }
 
 #[test]

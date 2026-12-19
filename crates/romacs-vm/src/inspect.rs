@@ -8,8 +8,9 @@
 //! dispatch to Lisp. Work is bounded, not only output: a cons or vector is
 //! walked within a node budget and cut with `elided', so a circular list
 //! costs what a long one does. Redaction here needs no Lisp policy.
-use super::*;
+use super::{Value, Vm, backtrace};
 use crate::data::Object;
+use std::fmt::Write as _;
 
 /// The frames kept, innermost first; the rest are counted.
 const FRAMES: usize = 256;
@@ -34,13 +35,19 @@ fn sensitive(text: &[u8]) -> bool {
 }
 
 fn json_string(out: &mut String, text: &str) {
-    out.push_str(&serde_json::Value::from(text).to_string());
+    let _ = write!(out, "{}", serde_json::Value::from(text));
+}
+
+/// The bounded prefix used for both symbols and string values.
+fn shown_prefix(text: &str) -> &str {
+    let len = text.chars().take(STRING_CHARS).map(char::len_utf8).sum::<usize>();
+    &text[..len]
 }
 
 /// A name, cut to what is shown: nothing past the cut is scanned or copied.
 fn name(out: &mut String, text: &str) {
-    let shown: String = text.chars().take(STRING_CHARS).collect();
-    json_string(out, &shown);
+    let shown = shown_prefix(text);
+    json_string(out, shown);
     if shown.len() < text.len() { out.push_str(r#","cut":true"#); }
 }
 
@@ -56,14 +63,14 @@ fn string_bytes(vm: &Vm, value: Value) -> Option<&[u8]> {
 
 fn string(out: &mut String, bytes: &[u8]) {
     if bytes.len() > SCAN_BYTES || sensitive(bytes) {
-        out.push_str(&format!(r#"{{"len":{},"redacted":true}}"#, bytes.len()));
+        let _ = write!(out, r#"{{"len":{},"redacted":true}}"#, bytes.len());
         return;
     }
     let text = String::from_utf8_lossy(bytes);
-    let shown: String = text.chars().take(STRING_CHARS).collect();
+    let shown = shown_prefix(&text);
     out.push_str(r#"{"str":"#);
-    json_string(out, &shown);
-    out.push_str(&format!(r#","len":{}}}"#, bytes.len()));
+    json_string(out, shown);
+    let _ = write!(out, r#","len":{}}}"#, bytes.len());
 }
 
 fn object_kind(object: &Object) -> &'static str {
@@ -97,7 +104,7 @@ pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, frames: &[crate::
         }
         out.push_str(r#","args":"unavailable: in native"}"#);
     }
-    out.push_str(&format!(r#"],"depth":{depth},"in":"#));
+    let _ = write!(out, r#"],"depth":{depth},"in":"#);
     json_string(&mut out, place);
     out.push('}');
     out
@@ -109,14 +116,12 @@ impl Vm {
     }
     fn inspect_items(&self, items: &[Value], depth: usize, nodes: &mut usize, out: &mut String) {
         out.push_str(r#"{"vector":["#);
-        let mut shown = 0;
-        for &item in items {
+        for (shown, &item) in items.iter().enumerate() {
             if *nodes == 0 { break; }
             if shown > 0 { out.push(','); }
             self.inspect_value(item, depth - 1, nodes, out);
-            shown += 1;
         }
-        out.push_str(&format!(r#"],"len":{}}}"#, items.len()));
+        let _ = write!(out, r#"],"len":{}}}"#, items.len());
     }
     fn inspect_list(&self, list: Value, depth: usize, nodes: &mut usize, out: &mut String) {
         out.push_str(r#"{"list":["#);
@@ -145,7 +150,7 @@ impl Vm {
         if value == Value::NIL { return out.push_str("null"); }
         if value == Value::TRUE { return out.push_str("true"); }
         if value == Value::UNBOUND { return out.push_str(r#"{"type":"unbound"}"#); }
-        if let Some(n) = value.integer_value() { return out.push_str(&n.to_string()); }
+        if let Some(n) = value.integer_value() { let _ = write!(out, "{n}"); return; }
         match value.tag() {
             7 => match self.inspect_symbol(value) {
                 Some(symbol) => { out.push_str(r#"{"sym":"#); name(out, symbol); out.push('}'); }
@@ -162,9 +167,9 @@ impl Vm {
     fn inspect_object(&self, value: Value, depth: usize, nodes: &mut usize, out: &mut String) {
         if let Some(bytes) = string_bytes(self, value) { return string(out, bytes); }
         match self.object_if(value) {
-            Some(Object::Float(f)) if f.is_finite() => out.push_str(&f.to_string()),
+            Some(Object::Float(f)) if f.is_finite() => { let _ = write!(out, "{f}"); }
             Some(Object::Vector(items) | Object::Record(items)) if depth > 0 => self.inspect_items(items, depth, nodes, out),
-            Some(object) => out.push_str(&format!(r#"{{"type":"{}"}}"#, object_kind(object))),
+            Some(object) => { let _ = write!(out, r#"{{"type":"{}"}}"#, object_kind(object)); }
             None => out.push_str(r#"{"type":"unknown"}"#),
         }
     }
@@ -177,7 +182,7 @@ impl Vm {
             None => self.inspect_value(function, 0, &mut 1, out),
         }
         let args = self.backtrace_arguments_if(entry).unwrap_or(&[]);
-        out.push_str(&format!(r#","argc":{}"#, args.len()));
+        let _ = write!(out, r#","argc":{}"#, args.len());
         // Past the scan budget a name counts as sensitive, as a string does.
         if symbol.is_some_and(|symbol| symbol.len() > SCAN_BYTES || sensitive(symbol.as_bytes())) {
             out.push_str(r#","args":"redacted"}"#);
@@ -202,7 +207,7 @@ impl Vm {
             self.inspect_frame(entry, &mut out);
             shown += 1;
         }
-        out.push_str(&format!(r#"],"depth":{total},"shown":{shown}"#));
+        let _ = write!(out, r#"],"depth":{total},"shown":{shown}"#);
         let buffer = self.buffer_cell();
         if let Some(name) = self.buffer_state(buffer).ok().and_then(|state| state.name.as_deref()) {
             out.push_str(r#","buffer":"#);
@@ -227,6 +232,7 @@ impl Vm {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::QuitSignal;
 
     /// One process, one inspection target: these tests take turns at it.
     static INSPECTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -251,14 +257,14 @@ pub(crate) mod tests {
         let window = vm.selected_window_value().unwrap();
         assert!(signal.interrupt(), "a busy evaluator takes the press");
         crate::host::inspect_request();
-        let shown = crate::prim::window_shown_elements(&mut vm, window, 1, 20001);
+        let shown = crate::prim::Leaf::new(&mut vm).window_shown_elements(window, 1, 20001);
         // Each character delivered, plain ones in runs.
         let characters = |elements: Vec<crate::prim::Shown>| elements.iter().map(|e| match e.kind { crate::prim::ShownKind::Run { len, .. } => len, _ => 1 }).sum::<usize>();
         assert_eq!(shown.map(|(elements, ..)| characters(elements)).ok(), Some(20000));
         assert!(vm.mutator.quit.due(), "redisplay took the quit");
         assert!(!crate::host::inspect_pending(), "redisplay left the inspection unanswered");
         vm.mutator.native_quit = true;
-        assert!(crate::prim::window_shown_elements(&mut vm, window, 1, 20001).is_err(), "a Lisp-called motion did not quit");
+        assert!(crate::prim::Leaf::new(&mut vm).window_shown_elements(window, 1, 20001).is_err(), "a Lisp-called motion did not quit");
     }
 
     /// An inspection a loop answers inside a leaf a site runs with no
@@ -357,6 +363,8 @@ pub(crate) mod tests {
     /// the Lisp after it, while `stall_sample::current_native()` names the
     /// stuck primitive immediately (for both named calls and direct primitive
     /// objects via `funcall`).
+    // Linux's: the sampler reads the thread's state from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_stall_sample_blames_the_loop_a_poll_would_miss() {
         if !crate::alone_tests::in_child() { return; }
@@ -366,7 +374,7 @@ pub(crate) mod tests {
         let probe_iters = 500u64;
         let t0 = std::time::Instant::now();
         vm.eval_source(&format!("(romacs-pbkdf2-hmac 'sha256 \"p\" \"s\" {probe_iters})")).unwrap();
-        let probe_us = (t0.elapsed().as_micros() as u64).max(1);
+        let probe_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX).max(1);
         let iters = (probe_iters.saturating_mul(400_000) / probe_us).max(1_000);
         vm.eval_source(&format!("(progn
           (defun burn () (funcall (symbol-function 'romacs-pbkdf2-hmac) 'sha256 \"p\" \"s\" {iters}))
@@ -393,6 +401,8 @@ pub(crate) mod tests {
     }
 
     /// A blocked evaluator thread reports state `S` and a kernel `wchan`.
+    // Linux's: the sampler reads the thread's state from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_blocked_evaluator_reports_waiting_state() {
         let _turn = inspection();
@@ -428,55 +438,65 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let fifo = dir.join("slow.fifo");
+        #[cfg(target_os = "linux")]
         rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo,
             rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+        // macOS's rustix has no mknodat.
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().unwrap().success());
         let reader_fd = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let flag = dir.join("in-lock");
+        // The callback holds until the worker has sampled it in Lisp
+        // (SEEN), and the worker samples the write until it names the
+        // primitive, then drains: no step counts on a sleep being short,
+        // which a loaded machine does not promise, and the write never
+        // stalls long (`write-region` gives up on a pipe that takes
+        // nothing for 1 s).
+        let (flag, seen) = (dir.join("in-lock"), dir.join("seen"));
         let saw_in_cb = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let saw_in_write = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (cb_s, wr_s, d_s, flag_s) = (saw_in_cb.clone(), saw_in_write.clone(), done.clone(), flag.clone());
+        let (cb_s, wr_s, d_s, flag_s, seen_s) = (saw_in_cb.clone(), saw_in_write.clone(), done.clone(), flag.clone(), seen.clone());
         let worker = std::thread::spawn(move || {
             let mut reader = reader_fd;
-            while !flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+            let pause = || std::thread::sleep(std::time::Duration::from_millis(5));
+            while !flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) { pause(); }
+            while !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                let native = crate::stall_sample::current_native();
+                cb_s.lock().unwrap().push(native);
+                if native.is_none() { break; }
+                pause();
             }
-            for _ in 0..4 {
-                cb_s.lock().unwrap().push(crate::stall_sample::current_native());
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            std::fs::write(&seen_s, "").unwrap();
+            while flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) { pause(); }
+            while !d_s.load(std::sync::atomic::Ordering::Acquire) {
+                let native = crate::stall_sample::current_native();
+                wr_s.lock().unwrap().push(native);
+                if native == Some("romacs--write-region-body") { break; }
+                pause();
             }
-            while flag_s.exists() && !d_s.load(std::sync::atomic::Ordering::Acquire) {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            for _ in 0..6 {
-                wr_s.lock().unwrap().push(crate::stall_sample::current_native());
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
+            // Until the write is done: an end of file is only the writer
+            // not open yet.
             let mut buf = [0u8; 8192];
             while !d_s.load(std::sync::atomic::Ordering::Acquire) {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-                }
+                if !matches!(reader.read(&mut buf), Ok(n) if n > 0) { pause(); }
             }
         });
         let form = format!(
             "(let ((write-region-inhibit-fsync t))
                (defun lock-file (_f)
-                 (make-directory-internal {:?})
-                 ;; Lisp, not `float-time' (a leaf that publishes itself
-                 ;; while it runs), takes the callback's time.
-                 (let ((end (+ (float-time) 0.12)))
-                   (while (< (float-time) end) (let ((i 0)) (while (< i 2000) (setq i (1+ i))))))
-                 (delete-directory-internal {:?})
+                 (make-directory-internal {flag:?})
+                 ;; Lisp, not a primitive that publishes itself while it
+                 ;; runs, takes the callback's time, until the worker saw it.
+                 (let ((end (+ (float-time) 30)))
+                   (while (and (not (file-exists-p {seen:?})) (< (float-time) end))
+                     (let ((i 0)) (while (< i 2000) (setq i (1+ i))))))
+                 (delete-directory-internal {flag:?})
                  nil)
                (defun unlock-file (_f) nil)
-               (write-region (make-string 262144 ?x) nil {:?} nil 'quiet))",
-            flag.to_str().unwrap(), flag.to_str().unwrap(), fifo.to_str().unwrap()
+               (write-region (make-string 262144 ?x) nil {fifo:?} nil 'quiet))",
+            flag = flag.to_str().unwrap(), seen = seen.to_str().unwrap(), fifo = fifo.to_str().unwrap()
         );
         vm.eval_source(&form).unwrap();
         done.store(true, std::sync::atomic::Ordering::Release);

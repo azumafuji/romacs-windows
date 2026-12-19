@@ -30,6 +30,7 @@ impl<'vm> Local<'vm> {
     }
     /// Keep this value across collections. The collector traces and
     /// rewrites it until the `Rooted` is dropped.
+    #[must_use]
     pub fn root(self) -> Rooted {
         let slot = Arc::new(AtomicU64::new(self.value.0));
         let mut slots = self.vm.rooted.slots.borrow_mut();
@@ -40,46 +41,53 @@ impl<'vm> Local<'vm> {
         }
         slots.push(Arc::downgrade(&slot));
         drop(slots);
-        Rooted {
-            slot,
-            vm: self.vm.rooted.id,
-        }
+        Rooted { slot, vm: self.vm.rooted.id }
     }
+    #[must_use]
     pub fn is_nil(self) -> bool {
         self.value == Value::NIL
     }
     /// Exactly the symbol `t`.
+    #[must_use]
     pub fn is_t(self) -> bool {
         self.value == Value::TRUE
     }
+    /// # Errors
+    /// The value must be a fixnum.
     pub fn as_integer(self) -> Result<i64> {
         self.value.as_integer()
     }
+    /// # Errors
+    /// Fails on invalid references, non-Unicode text or excessive nesting.
     pub fn display(self) -> Result<String> {
         self.vm.display(self.value)
     }
+    /// # Errors
+    /// The value must be a valid cons.
     pub fn cons_pair(self) -> Result<(Local<'vm>, Local<'vm>)> {
         let (car, cdr) = self.vm.cons_pair(self.value)?;
         Ok((Local::new(self.vm, car), Local::new(self.vm, cdr)))
     }
+    /// # Errors
+    /// The JSON encoding rejects invalid references, non-Unicode text and excessive nesting.
     pub fn typed_value(self) -> Result<serde_json::Value> {
         self.vm.typed_value(self.value)
     }
-    /// `eq`: the same object (or immediate) of the same `Vm`.
-    pub fn eq(self, other: Local<'_>) -> bool {
-        std::ptr::eq(self.vm, other.vm) && self.value == other.value
-    }
-    /// Bytes of a unibyte or multibyte string.
+    /// Borrow the contents of a unibyte string.
+    /// # Errors
+    /// Rejects multibyte strings and non-string values.
     pub fn bytes(self) -> Result<&'vm [u8]> {
         self.vm.bytes_value(self.value)
     }
     /// UTF-8 text of a string value (ASCII unibyte or UTF-8 multibyte);
     /// `None` for non-strings or strings holding raw non-UTF-8 bytes.
+    #[must_use]
     pub fn as_str(self) -> Option<&'vm str> {
         self.vm.str_view(self.value)?.as_str()
     }
     /// The node this buffer occupies in the order arena, for image tests.
     #[cfg(feature = "test-hooks")]
+    #[must_use]
     pub fn buffer_order_node(self) -> Option<u32> {
         self.vm.order_node(self.value)
     }
@@ -103,6 +111,8 @@ impl<'vm> Local<'vm> {
     }
     /// Overlays of this buffer covering a UTF-8 byte boundary. The visitor
     /// receives each overlay as a `Local` of the same borrow.
+    /// # Errors
+    /// Requires a text buffer and a valid byte boundary.
     pub fn visit_overlays_at(
         self,
         position: ByteOffset,
@@ -112,6 +122,8 @@ impl<'vm> Local<'vm> {
         vm.visit_overlays_at(self.value, position, |o, r| visitor(Local::new(vm, o), r))
     }
     /// Overlays of this buffer intersecting a half-open UTF-8 byte range.
+    /// # Errors
+    /// Requires a text buffer and ordered endpoints on valid byte boundaries.
     pub fn visit_overlays_in(
         self,
         range: Range<ByteOffset>,
@@ -121,21 +133,24 @@ impl<'vm> Local<'vm> {
         vm.visit_overlays_in(self.value, range, |o, r| visitor(Local::new(vm, o), r))
     }
     /// Next overlay endpoint of this buffer strictly after `position`.
+    /// # Errors
+    /// Requires a buffer and, for text, a valid byte boundary.
     pub fn next_overlay_change_byte(self, position: ByteOffset) -> Result<ByteOffset> {
         self.vm.next_overlay_change_byte(self.value, position)
     }
     /// One property of this overlay by symbol name; nil when absent.
+    /// # Errors
+    /// The value must be an overlay.
     pub fn overlay_property_named(self, key: &str) -> Result<Local<'vm>> {
-        Ok(Local::new(
-            self.vm,
-            self.vm.overlay_property_named(self.value, key)?,
-        ))
+        let value = self.vm.overlay_property_named(self.value, key)?;
+        Ok(Local::new(self.vm, value))
     }
 }
 
+/// `eq`: the same object (or immediate) of the same `Vm`.
 impl PartialEq for Local<'_> {
     fn eq(&self, other: &Self) -> bool {
-        Local::eq(*self, *other)
+        std::ptr::eq(self.vm, other.vm) && self.value == other.value
     }
 }
 
@@ -168,9 +183,13 @@ pub struct Fixed(Value);
 impl Fixed {
     pub const NIL: Self = Self(Value::NIL);
     pub const T: Self = Self(Value::TRUE);
+    /// # Errors
+    /// The number must fit in a fixnum.
     pub fn integer(n: i64) -> Result<Self> {
         Value::integer(n).map(Self)
     }
+    /// # Errors
+    /// The value must be a fixnum.
     pub fn as_integer(self) -> Result<i64> {
         self.0.as_integer()
     }
@@ -248,25 +267,35 @@ impl Vm {
     /// How many times `where-is-internal` walked keymaps for their
     /// bindings, which its cache saves: what a test of that cache counts.
     pub fn where_is_walks(&self) -> usize {
-        let walks = self.names.get(crate::where_is::WALKS).and_then(|&slot| self.var(slot).integer_value());
-        walks.and_then(|walks| usize::try_from(walks).ok()).unwrap_or(0)
+        self.names.get(crate::where_is::WALKS).and_then(|&slot| self.var(slot).index_value()).unwrap_or(0)
+    }
+    /// The VM's own symbol NAME (`#:vm2-...`), which no Lisp name reaches
+    /// (names.rs), for a test to hand Lisp; None when the VM never made it.
+    #[cfg(feature = "test-hooks")]
+    pub fn private_symbol(&self, name: &str) -> Option<Local<'_>> {
+        let &slot = self.names.get(name).filter(|_| crate::names::is_private(name))?;
+        Some(Local::new(self, Value::reference(slot + 1, 7)))
     }
     /// Evaluate a UTF-8 source file sequentially in this persistent strand.
     /// This call may mark and compact; the result borrows the VM.
+    /// # Errors
+    /// Propagates reader, compiler and evaluation errors.
     pub fn eval_source(&mut self, source: &str) -> Result<Local<'_>> {
         // REENTRY(eval_source_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.eval_source_raw(source)?;
         Ok(Local::new(self, value))
     }
+    /// # Errors
+    /// Propagates errors compiling or evaluating the form.
     pub fn eval_form(&mut self, form: &crate::Form) -> Result<Local<'_>> {
         // REENTRY(eval_form_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.eval_form_raw(form)?;
         Ok(Local::new(self, value))
     }
-    /// Execute a live zero-argument function. Invalid or retired IDs return an
-    /// `"invalid function"` error; IDs returned by `compile` remain live. Its
-    /// end is a request's (`finish_request`): a collection due runs, then what
-    /// collections left pending (VM2-GC-FINALIZER).
+    /// Run a zero-argument function, then any due collection and pending
+    /// finalizers (VM2-GC-FINALIZER). IDs from `compile` stay live.
+    /// # Errors
+    /// Invalid or retired IDs give `"invalid function"`. Execution can also signal.
     pub fn execute(&mut self, function: usize) -> Result<Local<'_>> {
         // REENTRY(execute_raw, boundary): embedder API: the result is a Local borrowing the VM
         let outcome = self.execute_raw(function);
@@ -274,15 +303,35 @@ impl Vm {
         let value = self.finish_request(outcome)?;
         Ok(Local::new(self, value))
     }
+    /// # Errors
+    /// Propagates errors opening, reading or evaluating the file.
     pub fn load_file(&mut self, path: &std::path::Path) -> Result<Local<'_>> {
         // REENTRY(load_file_raw, boundary): embedder API: the result is a Local borrowing the VM
         let value = self.load_file_raw(path)?;
         Ok(Local::new(self, value))
     }
+    /// A VM as a bare isolate worker boots: `*scratch*` made and current,
+    /// as GNU's `init_buffer_once` leaves every session before any Lisp
+    /// runs, then the Lisp prelude. `Vm::new` itself stays lazy for
+    /// embedders and tests (ledger/divergences/VM2-SCRATCH1.md).
+    ///
+    /// # Errors
+    ///
+    /// When a prelude file is missing from the runtime tree or signals.
+    pub fn bare_worker() -> Result<Vm> {
+        let mut vm = Vm::new();
+        vm.buffer_index()?;
+        vm.install_lisp_prelude_raw()?;
+        Ok(vm)
+    }
+    /// # Errors
+    /// Fails if a prelude file cannot be loaded or signals.
     pub fn install_lisp_prelude(&mut self) -> Result<Local<'_>> {
         let value = self.install_lisp_prelude_raw()?;
         Ok(Local::new(self, value))
     }
+    /// # Errors
+    /// Rejects foreign roots, invalid handles and wrong arity. Lisp errors propagate.
     pub fn invoke_prepared(
         &mut self,
         handle: crate::PreparedHandle,
@@ -301,6 +350,8 @@ impl Vm {
     }
     /// Read one datum, returning its UTF-8 byte end offset. Comments and
     /// whitespace alone return None.
+    /// # Errors
+    /// Returns a reader error for malformed or incomplete input.
     pub fn read_source(&mut self, source: &str) -> Result<Option<(Local<'_>, usize)>> {
         // REENTRY(read_source_raw, boundary): the embedder's read: its caller holds no Value
         let read = self.read_source_raw(source)?;
@@ -310,6 +361,8 @@ impl Vm {
         self.declare_special_raw(name, value.0);
     }
     /// Bind a special variable to a rooted heap value of this VM.
+    /// # Errors
+    /// The root must belong to this VM.
     pub fn declare_special_rooted(&mut self, name: &str, value: &Rooted) -> Result<()> {
         let value = value.get(self)?.value;
         self.declare_special_raw(name, value);
@@ -354,6 +407,8 @@ pub struct Rooted {
 }
 
 impl Rooted {
+    /// # Errors
+    /// The root must belong to the supplied VM.
     pub fn get<'vm>(&self, vm: &'vm Vm) -> Result<Local<'vm>> {
         if vm.rooted.id != self.vm {
             return Err("rooted value belongs to another VM".into());
@@ -385,7 +440,9 @@ impl Vm {
         let minor = !until_key && !self.gc.collection_log.explicit && self.minor_chosen();
         let late = self.collection_late(minor);
         let last = std::mem::take(&mut self.gc.times);
+        let timers = self.root_timer_indexes();
         let collected = if minor { self.collect_minor_rooted(roots) } else { self.collect_rooted(roots, until_key) };
+        if let Some(frame) = timers { self.release_timer_indexes(frame); }
         if !collected {
             self.gc.times = last;
         }
@@ -488,28 +545,33 @@ mod tests {
         assert!(vm.rooted.slots.borrow().is_empty());
     }
 
-    /// A host whose key press shows from the Nth look on.
-    struct KeyAfter(usize);
-    impl crate::HostInput for KeyAfter {
-        fn input_pending(&mut self) -> bool { false }
-        fn key_pending(&mut self) -> bool {
-            self.0 = self.0.saturating_sub(1);
-            self.0 == 0
-        }
-        fn redisplay(&mut self, _: crate::HostFrame) -> std::result::Result<Vec<crate::WindowEnd>, String> { Ok(vec![]) }
-        fn next_event(&mut self, _: Option<std::time::Duration>) -> std::result::Result<crate::HostEvent, String> {
-            Err("no events".into())
-        }
+    /// Count the collector's key checks, deliver a key or panic on the Nth.
+    // CELL(Plain)
+    enum Keyboard {
+        KeyAfter(usize),
+        PanicAfter(usize),
+        Looks(std::rc::Rc<std::cell::Cell<usize>>),
     }
+    use Keyboard::{KeyAfter, Looks, PanicAfter};
 
-    /// A host that panics at its Nth look for a key.
-    struct PanicAfter(usize);
-    impl crate::HostInput for PanicAfter {
+    impl crate::HostInput for Keyboard {
         fn input_pending(&mut self) -> bool { false }
         fn key_pending(&mut self) -> bool {
-            self.0 = self.0.saturating_sub(1);
-            assert!(self.0 > 0, "the host failed");
-            false
+            match self {
+                KeyAfter(n) => {
+                    *n = n.saturating_sub(1);
+                    *n == 0
+                }
+                PanicAfter(n) => {
+                    *n = n.saturating_sub(1);
+                    assert!(*n > 0, "the host failed");
+                    false
+                }
+                Looks(count) => {
+                    count.set(count.get() + 1);
+                    false
+                }
+            }
         }
         fn redisplay(&mut self, _: crate::HostFrame) -> std::result::Result<Vec<crate::WindowEnd>, String> { Ok(vec![]) }
         fn next_event(&mut self, _: Option<std::time::Duration>) -> std::result::Result<crate::HostEvent, String> {
@@ -529,7 +591,7 @@ mod tests {
         vm.set_host_input(Some(Box::new(PanicAfter(3))));
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage_until_key()));
         assert!(unwound.is_err(), "the fixture panics part way through");
-        assert!(vm.has_host_input(), "the host is back after the panic");
+        assert!(vm.ui.has_keyboard(), "the host is back after the panic");
         vm.set_host_input(None);
         vm.collect_garbage();
         vm.eval_source_raw("(let ((i 0)) (while (< i 300000) (cons i nil) (setq i (1+ i))))").unwrap();
@@ -652,11 +714,12 @@ mod tests {
         };
         vm.collect_garbage();
         assert_eq!(shape(take(&mut vm)), "(0 (explicit MS nil nil T OBJECTS BYTES LATE))");
-        vm.set_host_input(Some(Box::new(KeyAfter(usize::MAX))));
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+        vm.set_host_input(Some(Box::new(Looks(seen.clone()))));
         assert!(vm.collect_garbage_until_key());
         assert_eq!(shape(take(&mut vm)), "(0 (idle MS nil nil T OBJECTS BYTES LATE))");
         // The key arrives after the last point the collection gives way.
-        vm.set_host_input(Some(Box::new(KeyAfter(2))));
+        vm.set_host_input(Some(Box::new(KeyAfter(seen.get()))));
         assert!(vm.collect_garbage_until_key());
         assert_eq!(shape(take(&mut vm)), "(0 (idle MS key nil T OBJECTS BYTES LATE))");
         vm.set_host_input(None);
@@ -670,7 +733,7 @@ mod tests {
         vm.collect(&mut []);
         assert_eq!(shape(take(&mut vm)), r#"(0 (automatic MS command "next-line" T OBJECTS BYTES LATE))"#);
         // Idle again: the command has ended, whatever the variable holds.
-        vm.idle_since = Some(crate::host::monotonic());
+        vm.ui.idle_since = Some(crate::host::monotonic());
         vm.set_host_input(Some(Box::new(KeyAfter(usize::MAX))));
         vm.collect(&mut []);
         assert_eq!(shape(take(&mut vm)), "(0 (automatic MS nil nil T OBJECTS BYTES LATE))");
@@ -682,21 +745,6 @@ mod tests {
         assert!(taken.starts_with("(44 (automatic"), "{}", &taken[..40]);
         assert_eq!(taken.matches("automatic").count(), crate::gc::COLLECTION_RECORDS);
         assert_eq!(take(&mut vm), "(0)", "taken means emptied");
-    }
-
-    /// A host that counts its looks for a key press and never has one.
-    // CELL(Plain)
-    struct Looks(std::rc::Rc<std::cell::Cell<usize>>);
-    impl crate::HostInput for Looks {
-        fn input_pending(&mut self) -> bool { false }
-        fn key_pending(&mut self) -> bool {
-            self.0.set(self.0.get() + 1);
-            false
-        }
-        fn redisplay(&mut self, _: crate::HostFrame) -> std::result::Result<Vec<crate::WindowEnd>, String> { Ok(vec![]) }
-        fn next_event(&mut self, _: Option<std::time::Duration>) -> std::result::Result<crate::HostEvent, String> {
-            Err("no events".into())
-        }
     }
 
     /// A key press at an idle collection's last look, after its mark found
@@ -719,16 +767,16 @@ mod tests {
             let seen = std::rc::Rc::new(std::cell::Cell::new(0));
             vm.set_host_input(Some(Box::new(Looks(seen.clone()))));
             assert!(vm.collect_garbage_until_key());
-            assert_eq!(vm.doomed_finalizers.len(), 1, "the fixture's finalizer is unreachable");
+            assert_eq!(vm.aftermath.queue_lengths().1, 1, "the fixture's finalizer is unreachable");
             seen.get() - 1
         };
         let mut vm = made();
         vm.set_host_input(Some(Box::new(KeyAfter(looks))));
         assert!(!vm.collect_garbage_until_key());
-        assert_eq!((vm.finalizers.len(), vm.doomed_finalizers.len()), (1, 0), "an abandoned collection doomed a finalizer");
+        assert_eq!(vm.aftermath.queue_lengths(), (1, 0), "an abandoned collection doomed a finalizer");
         vm.set_host_input(None);
         assert!(vm.collect_garbage_until_key());
-        assert_eq!((vm.finalizers.len(), vm.doomed_finalizers.len()), (0, 1));
+        assert_eq!(vm.aftermath.queue_lengths(), (0, 1));
     }
 
     #[test]
@@ -741,16 +789,9 @@ mod tests {
         for _ in 0..10_000 {
             drop(vm.eval_source("nil").unwrap().root());
         }
-        assert_eq!(
-            vm.heap_stats().collections,
-            before,
-            "fixture must not collect"
-        );
+        assert_eq!(vm.heap_stats().collections, before, "fixture must not collect");
         let slots = vm.rooted.slots.borrow().len();
-        assert!(
-            slots <= 128,
-            "dropped Rooted slots retained without collection: {slots}"
-        );
+        assert!(slots <= 128, "dropped Rooted slots retained without collection: {slots}");
     }
 
     // Moved from tests/executor.rs: the public API can no longer carry one
@@ -759,23 +800,15 @@ mod tests {
     #[test]
     fn foreign_arena_reference_cannot_bypass_entry_validation() {
         let mut owner = Vm::new();
-        let f = owner
-            .compile(&Form::from_json(json!(["lambda", [], 42])).unwrap())
-            .unwrap();
+        let lambda = Form::from_json(json!(["lambda", [], 42])).unwrap();
+        let f = owner.compile(&lambda).unwrap();
         let closure = owner.execute_raw(f).unwrap();
-        for args in [
-            json!(["funcall", "foreign"]),
-            json!(["funcall", "foreign", 1, 2, 3]),
-        ] {
+        for args in [json!(["funcall", "foreign"]), json!(["funcall", "foreign", 1, 2, 3])] {
             let mut other = Vm::new();
             other.declare_special_raw("foreign", closure);
             let f = other.compile(&Form::from_json(args).unwrap()).unwrap();
-            assert!(
-                other
-                    .execute_raw(f)
-                    .unwrap_err()
-                    .contains("invalid closure")
-            );
+            let error = other.execute_raw(f).unwrap_err();
+            assert!(error.contains("invalid closure"), "{error}");
         }
     }
 }

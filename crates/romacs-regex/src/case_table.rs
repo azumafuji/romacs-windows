@@ -5,10 +5,7 @@
 //! as [`EmacsText`] (bytes plus multibyteness).  Neither trait mentions a
 //! Lisp value, so nothing the engine stores can be a stale handle into a
 //! moving heap: a host whose table object moves keeps that object in its own
-//! implementation and traces it itself (romacs-core recovers its type through
-//! [`CaseTable::as_any`] when it enumerates regexp-cache GC roots).
-
-use std::any::Any;
+//! implementation and traces it itself.
 
 /// A host case-canon table: GNU's `case-canon-table` as read through
 /// `RE_TRANSLATE` (regex-emacs.c, `TRANSLATE`).
@@ -35,10 +32,6 @@ pub trait CaseTable: std::fmt::Debug + Send + Sync {
     /// already knows at `tick` and returns `None` otherwise.  With
     /// `allow_walk` true it must answer.
     fn folds_into_ascii(&self, tick: u64, allow_walk: bool) -> Option<bool>;
-
-    /// The implementation itself, so the host that created it can recover
-    /// its own type (for example to trace a heap object it holds).
-    fn as_any(&self) -> &dyn Any;
 }
 
 /// Text in Emacs's internal representation: the bytes of a string or buffer
@@ -60,6 +53,7 @@ pub struct EmacsStr<'a> {
 
 impl<'a> EmacsStr<'a> {
     /// `bytes` as multibyte text.
+    #[must_use]
     pub fn multibyte(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
@@ -68,6 +62,7 @@ impl<'a> EmacsStr<'a> {
     }
 
     /// `bytes` as unibyte text.
+    #[must_use]
     pub fn unibyte(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
@@ -76,6 +71,7 @@ impl<'a> EmacsStr<'a> {
     }
 
     /// `bytes` with the given multibyteness.
+    #[must_use]
     pub fn new(bytes: &'a [u8], multibyte: bool) -> Self {
         Self { bytes, multibyte }
     }
@@ -94,22 +90,21 @@ impl EmacsText for EmacsStr<'_> {
 /// The built-in downcase the matcher's standard canon uses: Unicode
 /// lowercase (first char of the mapping), except for the listed codes, which
 /// stay themselves.
-///
-/// Moved verbatim from romacs-core's `downcase_char_code_emacs_compat`,
-/// which now delegates here, so the standard canon and Lisp `downcase` agree
-/// by construction.
+#[must_use]
 pub fn emacs_downcase_compat(code: i64) -> i64 {
+    u32::try_from(code).map_or(code, |c| i64::from(downcase_code(c)))
+}
+
+pub(crate) fn downcase_code(code: u32) -> u32 {
     if preserve_emacs_downcase_payload(code) {
         return code;
     }
-    if let Some(c) = u32::try_from(code).ok().and_then(char::from_u32) {
-        c.to_lowercase().next().unwrap_or(c) as i64
-    } else {
-        code
-    }
+    char::from_u32(code)
+        .and_then(|c| c.to_lowercase().next())
+        .map_or(code, u32::from)
 }
 
-fn preserve_emacs_downcase_payload(code: i64) -> bool {
+fn preserve_emacs_downcase_payload(code: u32) -> bool {
     matches!(
         code,
         304 | 7305

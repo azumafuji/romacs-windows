@@ -1,5 +1,5 @@
-//! GNU window.c window configurations (`window_config.rs`).
-use super::*;
+//! GNU window.c window configurations (`window/config.rs`).
+use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "current-window-configuration", gnu = "window.c:8395", effect = Reads,
 fn current_window_configuration(cx; optional frame: Value) {
@@ -21,7 +21,7 @@ fn current_window_configuration(cx; optional frame: Value) {
 // DONT-SET-FRAME keeps the frame selected at entry selected (window.c:8076).
 // A window that will show another buffer first records its current one.
 defsubr! { name = "set-window-configuration", gnu = "window.c:7661", effect = Global,
-fn set_window_configuration(cx, configuration: Value; optional dont_set_frame: Value, dont_set_miniwindow: Value) -> Step {
+fn set_window_configuration(cx, configuration: Value; optional dont_set_frame: Value, dont_set_miniwindow: Value) -> Next {
     let held = &mut cx.vm_mut().mutator.window_configs;
     *held = held.saturating_sub(1);
     let windows = cx.windows().window_configuration_records(configuration)?;
@@ -54,8 +54,8 @@ fn finish(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "window-configuration-p", gnu = "window.c:7640", effect = Pure,
-fn window_configuration_p(cx, object: Value) {
-    Ok(cx.windows().window_configuration_p(object))
+fn window_configuration_p(cx, object: Value) -> Value {
+    cx.windows().window_configuration_p(object)
 }}
 
 defsubr! { name = "window-configuration-equal-p", gnu = "window.c:9135", effect = Reads,

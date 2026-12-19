@@ -96,7 +96,10 @@ string, an overlay."
 
 ;; What runs before a redisplay: a batch session has no host to run it.
 (unless (fboundp 'romacs--run-window-change-functions)
-  (load (expand-file-name "../vm/window-change.el" (file-name-directory (locate-library "romacs-agent.el"))) nil t))
+  (let* ((agent (locate-library "romacs-agent.el"))
+         (lisp (or (locate-dominating-file (file-name-directory agent) "bundled.json")
+                   (error "No bundled.json above %s" agent))))
+    (load (expand-file-name "vm/window-change.el" lisp) nil t)))
 
 (defun romacs-agent-header-tests--header ()
   "The chat's header as its buffer hands it to display."
@@ -440,16 +443,61 @@ string, an overlay."
 
 (ert-deftest romacs-agent-header-refreshes-a-workers-tooltip-without-a-count-change ()
   (romacs-agent-header-tests--with
-    (let ((worker "First worker"))
-      (cl-letf (((symbol-function 'romacs-agent-children-summary)
-                 (lambda (_) (propertize "Workers" 'help-echo worker))))
-        (romacs-agent-ui--header-refresh session)
-        (should (equal (get-text-property (string-search "Workers" header-line-format) 'help-echo header-line-format)
-                       "First worker"))
-        (setq worker "Next worker")
-        (romacs-agent-ui--header-refresh session)
-        (should (equal (get-text-property (string-search "Workers" header-line-format) 'help-echo header-line-format)
-                       "Next worker"))))))
+    (dolist (worker '("First worker" "Next worker"))
+      (setf (romacs-agent-children-summary session)
+            (propertize "Workers" 'help-echo worker))
+      (romacs-agent-ui--header-refresh session)
+      (let ((at (string-search "Workers" header-line-format)))
+        (should at)
+        (should (equal (get-text-property at 'help-echo header-line-format)
+                       worker))))))
+
+(ert-deftest romacs-agent-header-and-composer-resolve-their-own-switch-keys ()
+  (romacs-agent-header-tests--with
+    (let ((chat (current-buffer)))
+      (use-local-map (make-sparse-keymap))
+      (keymap-set (current-local-map) "C-c 5" #'romacs-agent-chat-switch)
+      (romacs-agent-log--header-show)
+      (with-temp-buffer
+        (use-local-map (make-sparse-keymap))
+        (keymap-set (current-local-map) "C-c 6" #'romacs-agent-composer-switch)
+        (let* ((chip (romacs-agent-composer--chip (romacs-agent-ui-chip-of chat)))
+               (hint (get-text-property 0 'help-echo chip)))
+          (should (string-search "C-c 6" hint))
+          (should-not (string-search "C-c 5" hint))))
+      (should (string-search "C-c 5" (get-text-property 0 'help-echo header-line-format))))))
+
+(ert-deftest romacs-agent-header-keys-follow-the-chat-and-menu ()
+  (romacs-agent-header-tests--with
+    (let ((romacs-agent-menu-map (make-sparse-keymap))
+          (first (make-sparse-keymap))
+          (second (make-sparse-keymap)))
+      (keymap-set first "C-c 1" #'romacs-agent-chat-switch)
+      (keymap-set second "C-c 2" #'romacs-agent-chat-switch)
+      (keymap-set second "C-c 3" #'romacs-agent-log-interrupt)
+      (keymap-set romacs-agent-menu-map "a" #'romacs-agent-chat-cancel-resume)
+      (setf (romacs-agent-options session) '(:resume-at 1000)
+            (romacs-agent-state session) 'running
+            (romacs-agent-turn-start session) (float-time))
+      (use-local-map first)
+      (romacs-agent-log--header-show)
+      (should (string-search "C-c 1" (get-text-property 0 'help-echo header-line-format)))
+      ;; Neither editing a map nor replacing the active map changes SESSION.
+      (use-local-map second)
+      (romacs-agent-log--header-show)
+      (should (string-search "C-c 2" (get-text-property 0 'help-echo header-line-format)))
+      (should (string-search "C-c 3 stops" header-line-format))
+      (keymap-unset second "C-c 2")
+      (keymap-set second "C-c 4" #'romacs-agent-chat-switch)
+      (keymap-unset romacs-agent-menu-map "a")
+      (keymap-set romacs-agent-menu-map "b" #'romacs-agent-chat-cancel-resume)
+      (romacs-agent-log--header-show)
+      (should (string-search "C-c 4" (get-text-property 0 'help-echo header-line-format)))
+      (let* ((at (string-search (format-time-string "%H:%M" 1000) header-line-format))
+             (hint (get-text-property at 'help-echo header-line-format))
+             (key (string-search "b in the actions menu" hint)))
+        (should key)
+        (should (eq 'help-key-binding (get-text-property key 'face hint)))))))
 
 (ert-deftest romacs-agent-header-unchanged-is-not-written ()
   (romacs-agent-header-tests--with
@@ -535,6 +583,17 @@ string, an overlay."
       (should (equal (shown session) '("bypass" romacs-agent-mode-bypass)))
       (setf (romacs-agent-options session) '(:plan t))
       (should (equal (shown session) '("plan" romacs-agent-mode-plan))))))
+
+(ert-deftest romacs-agent-header-reports-harness-speed-separately ()
+  (romacs-agent-header-tests--with
+    (cl-flet ((chip () (romacs-agent-ui--chip (romacs-agent-ui--header-inputs session))))
+      (let ((normal (chip)))
+        (dolist (label '("fast" "ultrafast" "standard"))
+          (romacs-agent--apply-driver-state session (list :speed label))
+          (should (equal (chip) (if (equal label "standard") normal (concat normal " speed " label))))
+          (should (string-search (concat "speed " label) (get-text-property 0 'help-echo (chip)))))
+        (romacs-agent--apply-driver-state session '(:speed nil))
+        (should (equal (chip) normal))))))
 
 (provide 'romacs-agent-header-tests)
 ;;; romacs-agent-header-tests.el ends here

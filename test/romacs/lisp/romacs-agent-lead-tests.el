@@ -128,12 +128,16 @@ what waited for that end goes."
       (should (= (length delivered) 1))
       (should (equal (mapcar #'cdr sent) '("Lead: also run the tests")))
       (should (= (romacs-agent-queue-length child) 0))
-      ;; Its answer's end wakes the lead with it, once.
+      ;; Its answer's end wakes the lead with it, once, saying it had the
+      ;; message its journal says its harness took (romacs#169).
+      (romacs-agent--raise child (list :type 'input :text "Lead: also run the tests" :seq 7
+                                       :messages (list (cdar (gethash child romacs-agent-sent--left)))))
       (romacs-agent-lead-tests--end child 9 "tests pass")
       (romacs-agent-tools--flush lead)
       (romacs-agent-tools--flush lead)
       (should (= (length delivered) 2))
-      (should (equal (plist-get (romacs-agent-tools--wake-parse (car delivered)) :result) "tests pass"))
+      (should (equal (plist-get (romacs-agent-tools--wake-parse (car delivered)) :result)
+                     "tests pass\n[Its turn had your messages up to 1.]"))
       (should (= (length sent) 1)))))
 
 (ert-deftest romacs-agent-lead-send-to-an-idle-task-goes-now ()
@@ -211,7 +215,11 @@ wait gives the end it waited for once, in place of its wake."
                     (should-not (gethash "result" record))
                     (should (= (gethash "resultChars" record) 50000))
                     (should (< (length (json-serialize record)) 2000))))
-           (wait (lambda () (car (funcall (cadr (romacs-agent-lead-tests--adopt cwd "mode" "wait")))))))
+           (wait (lambda ()
+                   (let* ((romacs-mcp-deferred-finish-function nil)
+                          (answer (funcall (cadr (romacs-agent-lead-tests--adopt cwd "mode" "wait")))))
+                     (when romacs-mcp-deferred-finish-function (funcall romacs-mcp-deferred-finish-function t))
+                     (car answer)))))
       (romacs-agent-lead-tests--end child 3 big)
       (let ((waited (funcall wait)))
         (should (equal (gethash "status" waited) "completed"))

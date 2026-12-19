@@ -6,7 +6,7 @@ use alacritty_terminal::grid::{Dimensions, Grid, ReflowedRow, SourceSpan};
 use alacritty_terminal::term::ResizeLineage;
 use alacritty_terminal::term::cell::Cell;
 
-use super::proto::{Damage, GridDamage, Row, State};
+use super::proto::{Damage, GridDamage, Row, State, count};
 use super::rows::KnownRows;
 
 #[derive(Default)]
@@ -55,9 +55,9 @@ fn append_column_moves(reflow: &mut Vec<ReflowedRow>, mut moves: Vec<ReflowedRow
         return;
     }
     compose_moves(reflow, &mut moves);
-    let moved: HashMap<_, _> = moves.into_iter().map(|row| (row.id, row)).collect();
-    reflow.retain(|row| !moved.contains_key(&row.id));
-    reflow.extend(moved.into_values());
+    let by_id: HashMap<_, _> = moves.into_iter().map(|row| (row.id, row)).collect();
+    reflow.retain(|row| !by_id.contains_key(&row.id));
+    reflow.extend(by_id.into_values());
 }
 
 fn compose_moves(before: &[ReflowedRow], next: &mut [ReflowedRow]) {
@@ -87,12 +87,12 @@ impl Screen {
         read_row: impl Fn(&alacritty_terminal::grid::Row<Cell>, usize) -> Row,
     ) -> Option<GridDamage> {
         let changes = self.known.capture(grid, history);
-        let changed = !self.published
+        let publish = !self.published
             || changes.cleared
             || changes.drop_history != 0
             || !changes.rows.is_empty()
             || !self.reflow.is_empty();
-        if !changed {
+        if !publish {
             return None;
         }
         self.published = true;
@@ -115,12 +115,12 @@ impl Screen {
             alternate,
             cleared: changes.cleared,
             reflowed: changes.reflowed,
-            drop_history: changes.drop_history as u32,
-            keep_history: changes.keep_history as u32,
+            drop_history: count(changes.drop_history),
+            keep_history: count(changes.keep_history),
             history: changes.history,
             screen: changes.screen,
-            cursor_line: grid.cursor.point.line.0 as u16,
-            cursor_column: grid.cursor.point.column.0 as u16,
+            cursor_line: u16::try_from(grid.cursor.point.line.0).unwrap_or(0),
+            cursor_column: u16::try_from(grid.cursor.point.column.0).unwrap_or(u16::MAX),
             cursor_wraps: grid.cursor.input_needs_wrap,
             rows,
             reflow,
@@ -142,8 +142,7 @@ impl Publisher {
 
     pub(crate) fn capture(
         &mut self,
-        primary: &mut Grid<Cell>,
-        alternate: &mut Grid<Cell>,
+        (primary, alternate): (&mut Grid<Cell>, &mut Grid<Cell>),
         active_alt: bool,
         history: bool,
         mut state: State,

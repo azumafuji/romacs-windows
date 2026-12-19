@@ -10,18 +10,16 @@ let
       version =
         inputs.self.shortRev or inputs.self.dirtyShortRev or inputs.self.lastModifiedDate or "0.0.1";
     };
-  romacsOverlay =
-    final: prev:
-    {
-      rust-romacs = (final.rust-bin.fromRustupToolchainFile ../../rust-toolchain.toml).override {
-        extensions = [
-          "rust-src"
-          "rust-analyzer"
-        ];
-      };
-
-      romacs = mkRomacs final inputs;
+  romacsOverlay = final: prev: {
+    rust-romacs = (final.rust-bin.fromRustupToolchainFile ../../rust-toolchain.toml).override {
+      extensions = [
+        "rust-src"
+        "rust-analyzer"
+      ];
     };
+
+    romacs = mkRomacs final inputs;
+  };
 in
 {
   # One self-contained public overlay: consumers get both the pinned Rust

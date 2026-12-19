@@ -1,7 +1,12 @@
 //! Writing an arena as an image: its used prefix copied by the kernel
 //! from the memory file behind it, with its free blocks zeroed first
 //! (`write_image`, a builder's; `save::write_save`, a session's).
-use super::*;
+use super::{
+    BACKING, BINS, CLASSES, FIRST_ARENA, Heap, IMAGE_ARENA, ImageFields, Locked,
+    PAGE, RUN_HEAD, Run, active, class_size,
+};
+#[cfg(unix)]
+use super::map;
 use crate::subprocess::endpoint::{EndpointRef, Held};
 
 /// Write the arena to FILE as an image with FIELDS (its length is set
@@ -14,10 +19,14 @@ use crate::subprocess::endpoint::{EndpointRef, Held};
 /// here loads heap memory as Rust values: the heap holds padding and
 /// unused capacity no Rust value initialized, and reading those bytes,
 /// even to test them for zero, would be undefined behaviour. The file's
-/// extents (SEEK_DATA) say which pages hold data, and copy_file_range,
+/// extents (`SEEK_DATA`) say which pages hold data, and `copy_file_range`,
 /// or pread into a buffer this function owns, moves it. The allocator's
 /// own loads here are of words it stored: the free-list links and run
 /// heads `scrub` follows.
+///
+/// # Errors
+/// The heap must be a builder's arena with room for the padded image.
+/// Copying or sizing the output file can also fail.
 ///
 /// # Safety
 /// FIELDS.root must be the address of a live allocation the image's reader
@@ -32,10 +41,15 @@ pub unsafe fn write_image(file: &std::fs::File, mut fields: ImageFields) -> std:
     };
     let mut locked = Locked::take();
     let Some(mut heap) = locked.heap(&FIRST_ARENA) else {
+        drop(locked);
         return Err(std::io::Error::other("the arena is not this process's heap"));
     };
-    scrub(&mut heap);
-    fields.len = heap.top - heap.base;
+    scrub(&mut heap, backing.lend());
+    let Some(len) = padded_len(&mut heap) else {
+        drop(locked);
+        return Err(std::io::Error::other("arena image reaches its reservation limit"));
+    };
+    fields.len = len;
     let saved = heap.image;
     heap.image = fields;
     let result = copy_extents(backing.lend(), file, fields.len);
@@ -44,16 +58,35 @@ pub unsafe fn write_image(file: &std::fs::File, mut fields: ImageFields) -> std:
     result.map(|()| fields.len)
 }
 
-/// Zero what free blocks still hold, but for their links, and give free
-/// runs' pages back: freed bytes are no part of a world, and a released
-/// page is a hole in its file.
-pub(super) fn scrub(heap: &mut Heap<'_>) {
+/// Round the image length up to the host OS page size, verify it fits strictly
+/// inside the reservation (matching `map_image_fd`'s `len < reserve`), and zero
+/// any padding between `heap.top` and `heap.base + len` so freed top bytes are
+/// never copied into the image. Allocates nothing (called under the arena lock).
+pub(super) fn padded_len(heap: &mut Heap<'_>) -> Option<usize> {
+    let used = heap.top - heap.base;
+    let len = used.next_multiple_of(super::kernel_page());
+    if len >= heap.reserve {
+        return None;
+    }
+    if len > used {
+        heap.zero(heap.top, len - used);
+    }
+    Some(len)
+}
+
+/// Zero free blocks (but for their links) and uncarved slab tails, and punch
+/// or zero free runs' tails directly in BACKING so freed bytes are never copied
+/// into an image.
+pub(super) fn scrub(heap: &mut Heap<'_>, backing: EndpointRef<'_>) {
     for class in 0..CLASSES {
         let size = class_size(class);
         let mut at = heap.free[class];
         while at != 0 {
             heap.zero(at + 8, size - 8);
             at = heap.word(at);
+        }
+        if heap.cursor[class] < heap.end[class] {
+            heap.zero(heap.cursor[class], heap.end[class] - heap.cursor[class]);
         }
     }
     for b in 0..BINS {
@@ -62,12 +95,42 @@ pub(super) fn scrub(heap: &mut Heap<'_>) {
             let run = heap.run(at);
             heap.zero(at + RUN_HEAD, PAGE - RUN_HEAD);
             if run.pages > 1 {
-                release(heap.words(), at + PAGE, (run.pages - 1) * PAGE);
-                heap.set_run(at, Run { released: true, ..run });
+                let tail_at = at + PAGE;
+                let tail_len = (run.pages - 1) * PAGE;
+                let released = scrub_run_tail(heap, backing, tail_at, tail_len);
+                heap.set_run(at, Run { released, ..run });
             }
             at = run.next;
         }
     }
+}
+
+#[cfg(unix)]
+fn scrub_run_tail(heap: &mut Heap<'_>, backing: EndpointRef<'_>, tail_at: usize, tail_len: usize) -> bool {
+    if let Some((rel_at, rel_len)) = map::whole_os_pages(tail_at, tail_len) {
+        if rel_at > tail_at {
+            heap.zero(tail_at, rel_at - tail_at);
+        }
+        let offset = (rel_at - heap.base) as u64;
+        let punched = super::sys::punch(backing, offset, rel_len as u64).is_ok();
+        if !punched {
+            heap.zero(rel_at, rel_len);
+        }
+        let tail_end = tail_at + tail_len;
+        if rel_at + rel_len < tail_end {
+            heap.zero(rel_at + rel_len, tail_end - (rel_at + rel_len));
+        }
+        punched
+    } else {
+        heap.zero(tail_at, tail_len);
+        false
+    }
+}
+
+#[cfg(windows)]
+fn scrub_run_tail(heap: &mut Heap<'_>, _: EndpointRef<'_>, tail_at: usize, tail_len: usize) -> bool {
+    heap.zero(tail_at, tail_len);
+    false
 }
 
 /// Copy the data extents of FROM's first LEN bytes to the same offsets
@@ -112,9 +175,7 @@ fn copy_range(from: EndpointRef<'_>, to: EndpointRef<'_>, start: u64, end: u64) 
     while at < end {
         let (mut input, mut output) = (at, at);
         let want = usize::try_from(end - at).unwrap_or(usize::MAX);
-        // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
-        // opened through host
-        match rustix::fs::copy_file_range(from, Some(&mut input), to, Some(&mut output), want) {
+        match super::sys::copy_file_range(from, &mut input, to, &mut output, want) {
             Ok(0) => return Err(ended()),
             Ok(n) => {
                 at += n as u64;

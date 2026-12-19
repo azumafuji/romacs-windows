@@ -12,40 +12,24 @@ impl RenderApp {
                 .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
             return true;
         }
+        let daemon = self.comms.keep_alive_without_frames;
         for _ in 0..64 {
-            let Ok(command) = self.comms.cmd_rx.try_recv_startup_for(
-                self.startup_commands.len() == 64,
-                self.comms.keep_alive_without_frames,
-            ) else {
+            let full = self.startup_commands.len() == 64;
+            let Ok(command) = self.comms.cmd_rx.try_recv_startup_for(full, daemon) else {
                 break;
             };
-            // Frame transactions and their cancellation are CPU lifecycle,
-            // including the legacy owner held behind pending GPU preparation.
-            if let RenderCommand::Window(command @ WindowCommand::RealizeFrame { .. }) = command {
-                self.handle_window(command);
-                continue;
-            }
-            if !self.comms.keep_alive_without_frames {
-                if matches!(
-                    command,
-                    RenderCommand::Lifecycle(LifecycleCommand::Shutdown)
-                ) {
-                    self.lifecycle_flags
-                        .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
-                    return true;
-                }
-                self.startup_commands.push_back(command);
-                continue;
-            }
             match command {
                 RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {
                     self.lifecycle_flags
                         .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
                     return true;
                 }
-                RenderCommand::Config(command) => self.handle_config(command),
-                RenderCommand::Window(command) => self.handle_window(command),
-                RenderCommand::Clipboard(command) => self.handle_clipboard(command),
+                // Both startup paths must establish frame identity before GPU readiness.
+                RenderCommand::Window(window) if daemon || matches!(window, WindowCommand::RealizeFrame { .. }) => {
+                    self.handle_window(window);
+                }
+                RenderCommand::Config(command) if daemon => self.handle_config(command),
+                RenderCommand::Clipboard(command) if daemon => self.handle_clipboard(command),
                 other => self.startup_commands.push_back(other),
             }
         }
@@ -73,15 +57,18 @@ impl RenderApp {
 
     pub(super) fn process_commands_with_waker(
         &mut self,
-        waker: Option<winit::event_loop::EventLoopProxy>,
+        waker: Option<&winit::event_loop::EventLoopProxy>,
     ) -> bool {
-        // A frame socket attached in this drain is read at once.
-        #[cfg(target_os = "linux")]
-        if let Some(waker) = &waker {
-            self.note_browser_waker(waker);
+        if let Some(waker) = waker {
+            // A frame socket attached in this drain is read at once.
+            #[cfg(target_os = "linux")]
+            self.note_external_frames_waker(waker);
+            // So is the answer to which pointer a grab holds.
+            if self.surface_pointers.client_pointers.wants_wake() {
+                let waker = waker.clone();
+                self.surface_pointers.client_pointers.wake_with(move || waker.wake_up());
+            }
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = waker;
         if self.comms.cmd_rx.take_shutdown() {
             self.lifecycle_flags
                 .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
@@ -104,7 +91,6 @@ impl RenderApp {
                     self.lifecycle_flags
                         .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
                     should_exit = true;
-                    continue;
                 }
                 RenderCommand::Window(c) => self.handle_window(c),
                 RenderCommand::Asset(c) => self.handle_asset(c),
@@ -120,7 +106,7 @@ impl RenderApp {
         match &self.clipboard {
             Ok(clipboard) => clipboard.submit(command),
             Err(err) => {
-                let (request, reply) = crate::clipboard::reject_command(command, err.clone());
+                let (request, reply) = crate::clipboard::reject_command(&command, err.clone());
                 self.comms.tell(crate::thread_comm::Fact::Reply { request, reply });
             }
         }

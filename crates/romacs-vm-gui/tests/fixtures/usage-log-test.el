@@ -118,7 +118,8 @@ with MS `open', COMMAND only starts."
     (should (= (length slow) 1))
     (should (equal (plist-get (car slow) :command) "slow-command"))
     (should (equal (plist-get (car slow) :mode) "text-mode"))
-    (should (>= (plist-get (car slow) :ms) 250))))
+    (should (>= (plist-get (car slow) :ms) 250))
+    (should (< (abs (- (plist-get (car slow) :t) (float-time))) 60))))
 
 (ert-deftest usage-log-counts-a-command-around-its-minibuffer-read-once
     ()
@@ -158,7 +159,11 @@ with MS `open', COMMAND only starts."
                              "" nil))))
          (errors (usage-log-test--kind "error" lines)))
     (should (equal (car reported) 'file-missing))
-    (should (equal errors
+    ;; When, as `float-time' reads, for a reader asking since a time.
+    (should (< (abs (- (plist-get (car errors) :t) (float-time))) 60))
+    (should (equal (mapcar (lambda (line) (cl-loop for (key value) on line by #'cddr
+                                                   unless (eq key :t) append (list key value)))
+                           errors)
                           '((:kind "error" :command "find-file" :mode "text-mode"
                              :error "(file-missing . \"<file>\")"))))
     (should (member "init-done" (mapcar (lambda (line) (plist-get line :event))

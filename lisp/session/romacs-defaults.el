@@ -10,7 +10,8 @@
 ;; blink, long lines wrapped at words in every buffer but tables and lists,
 ;; buffers that follow their files, relative line numbers in
 ;; programming buffers, tree-sitter modes for the languages whose
-;; grammars Romacs ships, Org buffers styled by org-modern, backups kept
+;; grammars Romacs ships, built-in Org presentation, Org links
+;; that open documents and web pages in Romacs's own viewers, backups kept
 ;; out of the directories being edited and no lock files written there,
 ;; unsaved buffers checkpointed while idle in place of auto-save files
 ;; and recovered after a crash (romacs-checkpoint.el), VC logs of the
@@ -62,42 +63,55 @@
 (require 'romacs-ram-files)
 (require 'romacs-checkpoint)
 (require 'romacs-search)
-(require 'romacs-org-modern)
+(require 'org-display)
+(require 'org-romacs)
 (require 'treesit)
 (declare-function romacs-mail "romacs-mail-home" ())
 
-;; vc.el stays out of the world: from source it loads dired, which runs tar
-;; as it loads.  Its option is declared here, with GNU's standard value, for
-;; the settings to find; vc.el's defcustom keeps whatever value it then has.
-(defvar vc-log-show-limit 500)
-(put 'vc-log-show-limit 'standard-value '(500))
-(put 'vc-log-show-limit 'custom-type 'natnum)
-;; auth-source.el stays out of the world too (it loads eieio); its option is
-;; declared likewise.  The password store's backend parser is
-;; auth-source-pass's, which loads with it.
-(defvar auth-sources '("~/.authinfo" "~/.authinfo.gpg" "~/.netrc"))
-(put 'auth-sources 'standard-value '('("~/.authinfo" "~/.authinfo.gpg" "~/.netrc")))
+;; The libraries of some options the settings name stay out of the world
+;; (`romacs-defaults--outside-options'); each such option is declared here,
+;; with its library's standard value, for the settings to find.
+(defconst romacs-defaults--outside-options
+  '(;; vc.el: from source it loads dired, which runs tar as it loads.
+    (vc vc-log-show-limit 500 natnum)
+    ;; auth-source.el: it loads eieio.
+    (auth-source auth-sources ("~/.authinfo" "~/.authinfo.gpg" "~/.netrc") sexp)
+    (org org-startup-truncated t boolean)
+    (org org-startup-folded showeverything sexp)
+    (org org-file-apps ((auto-mode . emacs) (directory . emacs) ("\\.mm\\'" . default)
+                        ("\\.x?html?\\'" . default) ("\\.pdf\\'" . default))
+         sexp)
+    (org-keys org-return-follows-link nil boolean)
+    (org org-support-shift-select nil sexp)
+    (org org-M-RET-may-split-line ((default . t)) sexp)
+    (org-compat org-imenu-depth 2 integer)
+    (org-src org-src-preserve-indentation nil boolean)
+    ;; notmuch is the user's package (site-lisp or a clone).
+    (notmuch-hello notmuch-hello-auto-refresh t boolean)
+    (ibuffer ibuffer-formats
+             ((mark modified read-only locked " " (name 18 18 :left :elide) " " (size 9 -1 :right)
+                    " " (mode 16 16 :left :elide) " " filename-and-process)
+              (mark " " (name 16 -1) " " filename))
+             sexp))
+  "Options of libraries the world leaves out, each (FEATURE OPTION VALUE TYPE).
+VALUE is OPTION's standard value in FEATURE's `defcustom', of TYPE.")
+
+(defun romacs-defaults--adopt (option)
+  "Once OPTION's library has defined it, make ours its standard value again.
+The library's `defcustom' made its own value standard: that is kept as
+GNU's, which `romacs-defaults-mode' off gives back."
+  (when (get option 'romacs-defaults-gnu)
+    (put option 'romacs-defaults-gnu (list (get option 'standard-value)))
+    (put option 'standard-value (list (cadr (assq option romacs-defaults-settings))))))
+
+(dolist (entry romacs-defaults--outside-options)
+  (let ((feature (nth 0 entry)) (option (nth 1 entry)) (value (nth 2 entry)))
+    (unless (featurep feature)
+      (defvar-1 option value nil)
+      (put option 'standard-value (list (custom-quote value)))
+      (put option 'custom-type (nth 3 entry))
+      (eval-after-load feature (lambda () (romacs-defaults--adopt option))))))
 (with-eval-after-load 'auth-source (require 'auth-source-pass))
-;; org.el stays out of the world as well; its option is declared likewise.
-(defvar org-startup-truncated t
-  "Non-nil means entering Org mode sets `truncate-lines' (org.el's option).")
-(put 'org-startup-truncated 'standard-value '(t))
-(put 'org-startup-truncated 'custom-type 'boolean)
-;; notmuch is the user's package (site-lisp or a clone); its option is
-;; declared likewise.
-(defvar notmuch-hello-auto-refresh t
-  "Non-nil means refresh the hello when returning to it (notmuch-hello.el's option).")
-(put 'notmuch-hello-auto-refresh 'standard-value '(t))
-(put 'notmuch-hello-auto-refresh 'custom-type 'boolean)
-;; ibuffer.el stays out of the world as well; its formats are declared
-;; likewise, with GNU's standard value.
-(defvar ibuffer-formats
-  '((mark modified read-only locked " " (name 18 18 :left :elide) " " (size 9 -1 :right)
-          " " (mode 16 16 :left :elide) " " filename-and-process)
-    (mark " " (name 16 -1) " " filename))
-  "The ways ibuffer shows a buffer's line (ibuffer.el's option).")
-(put 'ibuffer-formats 'standard-value (list (custom-quote ibuffer-formats)))
-(put 'ibuffer-formats 'custom-type 'sexp)
 (require 'romacs-omarchy)
 
 (defconst romacs-defaults--session-options '(savehist-file save-place-file recentf-save-file)
@@ -128,6 +142,7 @@
     (word-wrap t)
     (truncate-partial-width-windows nil)
     (org-startup-truncated nil)
+    (org-startup-folded 'nofold)
     (global-visual-line-mode t)
     ;; A steady cursor, never blinked away while the eye looks for it.
     (blink-cursor-mode nil)
@@ -147,7 +162,7 @@
              (which-key-sort-order #'romacs-popup-key-order)))
     (which-key-mode t)
     ;; Universal mode menu (`C-c ?') and grouped prefix menus replacing
-    ;; which-key's flat key list (lisp/ui/romacs-mode-menu.el).
+    ;; which-key's flat key list (lisp/ui/menus/romacs-mode-menu.el).
     (romacs-mode-menu-mode t)
     ;; Follow the desktop's theme, where the desktop is Omarchy.
     (omarchy-mode (omarchy-detected-p) idle)
@@ -166,7 +181,7 @@
              (list (list ".*" (expand-file-name "auto-save/" user-emacs-directory) t))))
     ;; No `#NAME#' auto-save files: an idle session checkpoints its unsaved
     ;; buffers in one private file instead, deleted once they are saved and
-    ;; recovered after a crash (lisp/session/romacs-checkpoint.el).  A
+    ;; recovered after a crash (lisp/session/restart/romacs-checkpoint.el).  A
     ;; buffer that turns `auto-save-mode' on saves into auto-save/, made
     ;; then (`romacs-defaults--auto-save-directory').
     (auto-save-default nil)
@@ -175,12 +190,21 @@
     (kill-do-not-save-duplicates t)
     (read-extended-command-predicate #'command-completion-default-include-p)
     ;; The tree-sitter modes are the modes for the shipped grammars
-    ;; whatever this switch says: lisp/progmodes/romacs-ts-modes.el.
-    ;; A search shows its matches in a floater (lisp/ui/romacs-search.el).
+    ;; whatever this switch says: lisp/languages/romacs-ts-modes.el.
+    ;; A search shows its matches in a floater (lisp/search/romacs-search.el).
     (romacs-search-mode t)
-    ;; Org buffers in org-modern's look (lisp/ui/romacs-org-modern.el),
-    ;; which loads with the first Org buffer.
-    (romacs-org-modern-mode t)
+    (org-presentation t)
+    ;; Org's file links open documents, at the page a link names, and web
+    ;; pages in Romacs's own viewers (lisp/org/org-romacs.el).  RET follows
+    ;; a link; shift selects where no Org command claims the key; M-RET
+    ;; never splits a line; imenu reaches four heading levels; a source
+    ;; block's code keeps the indentation it is written with.
+    (org-file-apps org-romacs-file-apps)
+    (org-return-follows-link t)
+    (org-support-shift-select t)
+    (org-M-RET-may-split-line '((default . nil)))
+    (org-imenu-depth 4)
+    (org-src-preserve-indentation t)
     (imenu-auto-rescan t)
     (imenu-flatten 'prefix)
     ;; `use-package' forms in a Lisp buffer's imenu, under "Packages".
@@ -351,23 +375,6 @@ init, unless started with -Q."
 (with-eval-after-load 'log-view
   (define-key log-view-mode-map [remap keyboard-quit]
     '(menu-item "" romacs-defaults-log-stop :filter romacs-defaults--log-arriving)))
-
-(with-eval-after-load 'vc
-  ;; Its defcustom gave the option GNU's standard value again.
-  (when romacs-defaults-mode (put 'vc-log-show-limit 'standard-value '(0))))
-
-(with-eval-after-load 'org
-  ;; Likewise.
-  (when romacs-defaults-mode (put 'org-startup-truncated 'standard-value '(nil))))
-
-(with-eval-after-load 'notmuch-hello
-  ;; Likewise.
-  (when romacs-defaults-mode (put 'notmuch-hello-auto-refresh 'standard-value '(nil))))
-
-(with-eval-after-load 'ibuffer
-  ;; Likewise.
-  (when romacs-defaults-mode
-    (put 'ibuffer-formats 'standard-value (cdr (assq 'ibuffer-formats romacs-defaults-settings)))))
 
 (defun romacs-defaults-start (quick)
   "Start this session's defaults; the GUI calls this before the user's init.

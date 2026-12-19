@@ -179,8 +179,8 @@ profiles give GNU the settings Romacs's `--loadup` makes by design, as the
 parity harnesses do, and Romacs GNU's completion: fido-vertical, not its
 own completion layer (`romacs-complete-mode`), which takes the root
 window's last line, and the completion styles without fzf.  Each engine serves
-`lisp/agents/romacs-mcp.el` with the session tools from
-`lisp/agents/romacs-mcp-session.el`.  The same Lisp runs in both engines, so both
+`romacs-mcp.el` with the session tools from
+`romacs-mcp-session.el`.  The same Lisp runs in both engines, so both
 expose the same tools with the same result shapes:
 
 * `romacs_send_keys`: `kbd` keys or literal text, fed through
@@ -398,12 +398,12 @@ private HOME/XDG/TMPDIR trees, and no row writes a user's data.
 
 After a whole run (it refuses one made with `--only`),
 `perfbench/readme.py OUT/COMMIT/TIME/results.json` writes
-the tables below, every row kept, and fills README's lead (`perfbench/lead.md`,
-each `{{name}}` from the run; a name with no value stops it and leaves both
-files as they were, and a wall refused for load counts as none).  It also
-lists the headlines: every row where Romacs is 0.80x or better against a rival
-on every metric measured, and names on standard error any headline the run
-lost.  A block the run did not measure is left as it was.
+every row to the tables below and fills the summary in `doc/benchmarks.md`
+from `perfbench/lead.md`. A missing value for any `{{name}}`, including a
+wall time refused for load, leaves both files unchanged. Headlines include
+every row where Romacs is 0.80x or better against a rival on every metric
+measured. The script reports lost headlines on standard error and leaves
+unmeasured blocks unchanged.
 
 ## Latest results
 
@@ -665,7 +665,7 @@ python3 -B crates/romacs-vm-gui/harness/render_stages_live.py --binary BIN --out
 
 `agentbench/agentbench.py` gives one task set to three browser MCP servers
 and compares what an agent spends to solve each task: the Romacs
-`browser_*` tools (lisp/agents/romacs-agent-browser.el), Playwright MCP
+`browser_*` tools (romacs-agent-browser.el), Playwright MCP
 and Chrome DevTools MCP.  Each task runs as its own `claude -p` session
 per arm, model and run: built-in tools off, `--strict-mcp-config` with that
 arm's server alone, no settings or CLAUDE.md, `--effort high` (recorded),
@@ -750,12 +750,13 @@ task tree's SHA-256 and state, the host and the arms' versions.
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py   # 3 arms, Opus, 3 runs
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --only js-dialogs,file-upload --runs 1
 python3 -B crates/romacs-vm-gui/harness/agentbench/agentbench.py --models claude-opus-5-5,claude-sonnet-5-5
-python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py OUT/COMMIT/TIME            # the README blocks
+python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py OUT/COMMIT/TIME            # the benchmark tables
 python3 -B crates/romacs-vm-gui/harness/agentbench/readme.py OUT/COMMIT/TIME --print    # a preview
 python3 -B -m unittest crates/romacs-vm-gui/harness/agentbench/test_agentbench.py
 ```
 
-`readme.py` writes the wins table between `<!-- agentbench-wins-begin -->`
+`readme.py` writes the wins table in `doc/benchmarks.md`
+between `<!-- agentbench-wins-begin -->`
 and `<!-- agentbench-wins-end -->` and the full table between the
 `agentbench-full` markers below, and refuses a run that is partial
 (`--only`, `--limit`, fewer than three arms or 3 runs), not on the held-out

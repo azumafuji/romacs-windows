@@ -1,19 +1,29 @@
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 fn collecting_vm() -> Vm {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.set_collection_floor(1);
+    vm.set_gc_moving(true);
     vm
 }
 
 fn show(vm: &mut Vm, source: &str) -> String {
     let wrapped = format!("(prin1-to-string (condition-case e (list 'ok {source}) (error (list 'sig e))))");
-    let printed = vm.eval_source(&wrapped).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
-    serde_json::from_str::<String>(&printed).unwrap_or(printed)
+    eval_printed(vm, &wrapped).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
-const CHURN: &str = "(let ((i 0)) (while (< i 24000) (setq i (1+ i)) (cons i i)))";
+fn churn(live: usize) -> String {
+    // At floor 1 one retained heap makes GC due. Allow another for the
+    // walk's own roots and poll interval, stopping as soon as GC runs.
+    let limit = 2 * live;
+    format!("(let ((k gcs-done) (i 0))
+                 (while (and (= k gcs-done) (< i {limit}))
+                   (setq i (1+ i)) (cons i i))
+                 (or (> gcs-done k) (signal 'error (list 'mapcan 'gcs-done k i))))")
+}
+
 const DROP: &str = "(setq mf-ballast (cdr mf-ballast))";
 
 const CLOSURES: &str = "(let (l (i 0)) (while (< i 64) (setq l (cons (let ((k i)) (lambda () (setq k (1+ k)))) l) i (1+ i))) l)";
@@ -23,7 +33,7 @@ fn chunks(n: u64) -> String {
              (setq c (cons (copy-sequence \"chunk-of-ballast\") c) i (1+ i))) c) l) k (1+ k))) l)")
 }
 
-fn walk(sequence: &str, elements: u64, map: &str, check: &str, expected: &str, held_objects: usize, held_bytes: usize) {
+fn walk(sequence: &str, elements: u64, callback: &str, check: &str, expected: &str, held_objects: usize, held_bytes: usize) {
     let setup = format!("(progn (setq mf-ballast {}) (setq mf-seq {sequence}) (setq mf-sep (copy-sequence \"-\")) (setq mf-pad {}) \
                          (setq mf-pad-fns {CLOSURES}) (setq mf-out nil) (setq mf-shown nil) nil)",
                         chunks(elements), chunks(2 * elements));
@@ -37,12 +47,14 @@ fn walk(sequence: &str, elements: u64, map: &str, check: &str, expected: &str, h
     let mut vm = collecting_vm();
     vm.eval_source(&setup).unwrap();
     vm.collect_garbage();
-    let before = vm.heap_stats().collections;
+    let stats = vm.heap_stats();
+    let before = stats.collections;
+    let churn = churn(stats.live_objects);
+    let map = format!("(mapcan (lambda (x) {DROP} {churn} {callback}) mf-seq)");
     vm.eval_source(&format!("(progn (setq mf-out (condition-case e {map} (error (list 'sig e)))) \
                              (setq mf-shown (prin1-to-string (condition-case e (list 'ok {check}) (error (list 'sig e))))) nil)")).unwrap();
     let during = vm.heap_stats().collections - before;
-    let shown = vm.eval_source("mf-shown").and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
-    let shown = serde_json::from_str::<String>(&shown).unwrap_or(shown);
+    let shown = eval_printed(&mut vm, "mf-shown").unwrap_or_else(|e| format!("VM-ERROR {e}"));
     assert_eq!(shown, expected, "{map}: identity and contents after moving collections inside the walk");
     assert!(during >= elements, "{map}: each callback must collect; saw {during}");
     assert_eq!(show(&mut vm, "mf-ballast"), "(ok nil)", "{map}: every callback dropped one ballast chunk");
@@ -66,7 +78,7 @@ const STRINGS: &str = "(list (make-string 4000 ?a) (make-string 4000 ?b) (make-s
 #[test]
 fn mapcan_accumulates_across_moving_collections_inside_every_callback() {
     walk(STRINGS, 3,
-         &format!("(mapcan (lambda (x) {DROP} {CHURN} (list x (copy-sequence x))) mf-seq)"),
+         "(list x (copy-sequence x))",
          "(list (length mf-out) (eq (nth 0 mf-out) (nth 0 mf-seq)) (eq (nth 2 mf-out) (nth 1 mf-seq))
                 (eq (nth 4 mf-out) (nth 2 mf-seq)) (eq (nth 1 mf-out) (nth 0 mf-seq))
                 (equal (nth 5 mf-out) (nth 2 mf-seq)) (aref (nth 1 mf-out) 3999) (aref (nth 3 mf-out) 0)
@@ -79,7 +91,7 @@ fn check(rows: &[(&str, &str)]) {
         .iter()
         .filter_map(|(source, expected)| {
             let actual = show(&mut collecting_vm(), source);
-            (actual != *expected).then(|| format!("{source}\n  GNU {expected}\n  VM2 {actual}"))
+            (actual != *expected).then(|| format!("{source}\n  GNU    {expected}\n  Romacs {actual}"))
         })
         .collect();
     assert!(bad.is_empty(), "{} of {} rows differ from GNU:\n{}", bad.len(), rows.len(), bad.join("\n"));
@@ -106,7 +118,7 @@ fn mapcan_matches_gnu_values() {
 #[test]
 fn mapcan_vector_accumulates_across_moving_collections_inside_every_callback() {
     walk("(vector (make-string 4000 ?a) (make-string 4000 ?b) (make-string 4000 ?c))", 3,
-         &format!("(mapcan (lambda (x) {DROP} {CHURN} (list x (copy-sequence x))) mf-seq)"),
+         "(list x (copy-sequence x))",
          "(list (length mf-out) (eq (nth 0 mf-out) (aref mf-seq 0)) (eq (nth 2 mf-out) (aref mf-seq 1))
                 (eq (nth 4 mf-out) (aref mf-seq 2)) (eq (nth 1 mf-out) (aref mf-seq 0))
                 (equal (nth 5 mf-out) (aref mf-seq 2)) (aref (nth 1 mf-out) 3999) (aref (nth 3 mf-out) 0)
@@ -118,7 +130,7 @@ fn mapcan_vector_accumulates_across_moving_collections_inside_every_callback() {
 #[test]
 fn mapcan_string_survives_moving_collections_inside_every_callback() {
     walk("(concat (make-string 2 ?λ) \"x\" (make-string 2 ?雪))", 5,
-         &format!("(mapcan (lambda (c) {DROP} {CHURN} (list c)) mf-seq)"),
+         "(list x)",
          "(list mf-out mf-seq)",
          "(ok ((955 955 120 38634 38634) \"λλx雪雪\"))", 5, 0);
 }

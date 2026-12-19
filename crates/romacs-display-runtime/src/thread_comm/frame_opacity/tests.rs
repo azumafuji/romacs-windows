@@ -98,3 +98,18 @@ fn redirect_clear_dead_target_and_late_leave_use_effective_highlight() {
     state.focus(1, false);
     assert_eq!(state.applied(3), Some(0.8));
 }
+
+#[test]
+fn opacity_updates_preserve_signed_zero_and_detect_single_step_changes() {
+    let mut state = FrameOpacityState::default();
+    let mut applied = -0.0_f32;
+    assert!(!state.update(1, &mut applied));
+    state.accept(1, [0.0; 2], 0.0);
+    assert!(!state.update(1, &mut applied));
+    assert!(applied.is_sign_negative());
+    state.accept(1, [1.0; 2], 0.0);
+    assert!(state.update(1, &mut applied));
+    state.accept(1, [1.0_f32.next_down(); 2], 0.0);
+    assert!(state.update(1, &mut applied));
+    assert_eq!(applied.to_bits(), 1.0_f32.next_down().to_bits());
+}

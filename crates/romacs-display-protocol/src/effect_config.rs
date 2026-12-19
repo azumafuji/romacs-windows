@@ -4,7 +4,7 @@
 /// customization widget for it.
 ///
 /// The registry *validates* all of this when a value arrives
-/// (`number_for_target`); this states it ahead of time, so Lisp learns more
+/// (`effect_command::number`); this states it ahead of time, so Lisp learns more
 /// about a property than the shape of its current value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropertyKind {
@@ -31,6 +31,9 @@ impl EffectProperty for bool {
     const KIND: PropertyKind = PropertyKind::Boolean;
 }
 impl EffectProperty for f32 {
+    const KIND: PropertyKind = PropertyKind::Number;
+}
+impl EffectProperty for u32 {
     const KIND: PropertyKind = PropertyKind::Number;
 }
 impl EffectProperty for std::time::Duration {
@@ -62,13 +65,11 @@ pub struct PropertySchema {
 impl PropertySchema {
     /// Refine a type-derived kind with what the registry knows by name.
     ///
-    /// `glow_opacity: f32` is not merely a number: `number_for_target` refuses
-    /// it outside the unit interval, and a widget should say so. The name rules live in
-    /// `effect_command.rs` because that is where they are enforced; this is the
-    /// one place they are *published*, and the test beside it pins the two
-    /// together.
+    /// `glow_opacity: f32` is not merely a number: `effect_command::number` refuses
+    /// it outside the unit interval, and a widget should say so. The name rules
+    /// live in `effect_command.rs`, where they are enforced.
     #[must_use]
-    pub const fn refined(self) -> Self {
+    pub fn refined(self) -> Self {
         let kind = match self.kind {
             PropertyKind::Number => crate::effect_command::kind_for_number_property(self.property),
             other => other,

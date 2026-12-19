@@ -3,6 +3,7 @@
 //! by `owner--turn-start` and closed by `romacs-turn-end` on every exit,
 //! with the outcome it left by.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -40,7 +41,7 @@ fn logged() -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 /// The log after a recursive edit reads KEYS.
@@ -67,7 +68,7 @@ fn every_open_turn_is_closed_on_every_exit() {
 }
 
 /// A host command thrown to `top-level`: its turn closes with the throw,
-/// and the prologue turn evaluates `top-level' inside it.
+/// and the prologue turn evaluates `top-level` inside it.
 #[test]
 fn a_throw_to_top_level_reenters_by_the_prologue_turn() {
     let mut vm = logged();

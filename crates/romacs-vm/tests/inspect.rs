@@ -1,4 +1,4 @@
-//! `romacs--inspect-frames' (inspect.rs): the call stack as JSON, in bounds
+//! `romacs--inspect-frames` (inspect.rs): the call stack as JSON, in bounds
 //! whatever the arguments hold, with secrets kept out.
 use romacs_vm::Vm;
 use serde_json::Value as Json;

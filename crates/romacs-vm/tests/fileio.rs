@@ -1,25 +1,24 @@
-//! `insert-file-contents' and `write-region' (prims/fileio.rs): what needs a
+//! `insert-file-contents` and `write-region` (prims/fileio.rs): what needs a
 //! real file checked byte for byte from Rust, the VM's own collector, or a
 //! refusal that must leave the buffer untouched.
 //!
 //! Every expected value was taken from the pinned GNU oracle
 //! (45b0f7699df) with
-//! `format-decode' and `after-insert-file-set-coding' unbound, as in VM2.
-//! Strings holding a newline are compared with `equal' inside Lisp: VM2's
+//! `format-decode` and `after-insert-file-set-coding` unbound, as in Romacs.
+//! Strings holding a newline are compared with `equal` inside Lisp: Romacs's
 //! printer escapes the newline where GNU prints it raw, a printer difference
 //! that is not the primitive's.
 use romacs_vm::Vm;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _};
 use std::path::PathBuf;
+include!("support/eval_signal.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
 /// The printed value, or the VM's error, so a missing or wrong primitive
 /// fails at the assertion that names the GNU answer.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// A fresh directory per test (tests run in parallel threads).
@@ -30,17 +29,31 @@ fn dir(test: &str) -> PathBuf {
     d
 }
 
+/// A FIFO at PATH, mode 600.
+#[cfg(target_os = "linux")]
+fn make_fifo(path: &std::path::Path) {
+    rustix::fs::mknodat(rustix::fs::CWD, path, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).expect("mkfifo");
+}
+
+/// A FIFO at PATH, mode 600, by mkfifo(1): macOS's rustix has no mknodat.
+#[cfg(target_os = "macos")]
+fn make_fifo(path: &std::path::Path) {
+    assert!(std::process::Command::new("mkfifo").args(["-m", "600"]).arg(path).status().expect("mkfifo").success());
+}
+
 fn lisp(path: &std::path::Path) -> String {
     serde_json::to_string(path.to_str().unwrap()).unwrap()
 }
 
 /// ASCII: the bare registry (before mule-conf.el) has no coding system
 /// that decodes UTF-8, so text these tests read stays 7-bit; GNU's UTF-8
-/// decoding is proven in the loadup regime (real_ert_load.rs).
+/// decoding is proven in the loadup regime (`real_ert_load.rs`).
 const ORG: &str = "* Heading\nA body\n";
 
+/// A reviewed child must end, not end fast: its own bounds are a second
+/// or so, and a loaded machine starts and boots a child slowly.
 fn reviewed_child_output(child: std::process::Child, marker: &str) -> std::process::Output {
-    child_output_with_timeout(child, marker, std::time::Duration::from_secs(5))
+    child_output_with_timeout(child, marker, std::time::Duration::from_secs(30))
 }
 
 fn child_output_with_timeout(mut child: std::process::Child, marker: &str, timeout: std::time::Duration) -> std::process::Output {
@@ -63,6 +76,8 @@ fn child_output_with_timeout(mut child: std::process::Child, marker: &str, timeo
     output
 }
 
+// Linux's: the fault comes from a shim LD_PRELOAD puts before the C library; macOS has no such preload.
+#[cfg(target_os = "linux")]
 #[test]
 fn reviewed_must_report_target_close_failure_before_visit_success() {
     if std::env::var_os("ROMACS_FILEIO_CLOSE_CHILD").is_none() {
@@ -104,10 +119,9 @@ fn reviewed_must_bound_stalled_fifo_write_in_completed_subprocess() {
         reviewed_child_output(child, "REVIEWED_FIFO_CHILD_COMPLETES");
         return;
     }
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("reviewed-stalled-fifo");
     let fifo = d.join("pipe");
-    rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
+    make_fifo(&fifo);
     let _reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, "(length (make-string 1048576 120))"), "1048576", "REVIEWED_FIFO_PAYLOAD_SUPPORTED");
@@ -131,17 +145,42 @@ fn reviewed_must_check_text_readonly_before_decode_and_refusals() {
     }
 }
 
+/// Run circular-input probes in a child so a broken list walker cannot
+/// hang the rest of the file I/O tests.
+fn circular_child(test: &str) -> bool {
+    if std::env::var_os("ROMACS_FILEIO_CIRCULAR_CHILD").is_some() { return true; }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &own_test::name(module_path!(), test), "--nocapture"])
+        .env("ROMACS_FILEIO_CIRCULAR_CHILD", "1")
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    let output = reviewed_child_output(child, test);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{test} did not run");
+    false
+}
+
+#[test]
+fn session_image_rejects_bad_buffer_lists_before_writing() {
+    if !circular_child("session_image_rejects_bad_buffer_lists_before_writing") { return; }
+    let path = dir("session-lists").join("image");
+    let mut vm = Vm::new();
+    for (input, expected) in [
+        ("(cons nil 'tail)", "(wrong-type-argument listp t)"),
+        ("(let ((x (list (current-buffer)))) (setcdr x x) x)", "(circular-list t)"),
+    ] {
+        let form = format!(r#"(let ((buffers {input}))
+          (condition-case err (romacs--session-image-write {} "()" buffers)
+            (circular-list (list 'circular-list (eq (car (cdr err)) buffers)))
+            (wrong-type-argument
+             (list (car err) (car (cdr err)) (eq (car (cdr (cdr err))) buffers)))))"#, lisp(&path));
+        assert_eq!(eval(&mut vm, &form), expected);
+        assert!(!path.exists());
+    }
+}
+
 #[test]
 fn reviewed_must_bound_circular_property_aliases() {
-    if std::env::var_os("ROMACS_FILEIO_CIRCULAR_CHILD").is_none() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own_test::name(module_path!(), "reviewed_must_bound_circular_property_aliases"), "--nocapture"])
-            .env("ROMACS_FILEIO_CIRCULAR_CHILD", "1")
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
-            .spawn().unwrap();
-        reviewed_child_output(child, "REVIEWED_CIRCULAR_ALIAS_COMPLETES");
-        return;
-    }
+    if !circular_child("reviewed_must_bound_circular_property_aliases") { return; }
     let d = dir("reviewed-circular-aliases");
     let f = d.join("input");
     std::fs::write(&f, b"X").unwrap();
@@ -239,7 +278,7 @@ fn reviewed_readonly_and_ordering_boundaries() {
     let source = format!("(with-temp-buffer (insert \"ab\") (condition-case e (insert-file-contents {} t nil nil t) (error e)))", lisp(&f));
     assert_eq!(eval(&mut vm, &source), format!("({} 1)", lisp(&f)), "FILEIO5 visiting REPLACE (pinned GNU)");
     let source = format!("(condition-case e (write-region \"x\" nil {} nil nil nil t) (error e))", lisp(&link));
-    assert_eq!(eval(&mut vm, &source), "(error \"VM2 write-region MUSTBENEW confirmation is unsupported\")", "FILEIO5 symlink directory confirmation");
+    assert_eq!(eval(&mut vm, &source), "(error \"Romacs VM write-region MUSTBENEW confirmation is unsupported\")", "FILEIO5 symlink directory confirmation");
 }
 
 #[test]
@@ -252,6 +291,8 @@ fn write_region_returns_nil_for_all_visit_modes() {
     }
 }
 
+// Linux's: the fault comes from a shim LD_PRELOAD puts before the C library; macOS has no such preload.
+#[cfg(target_os = "linux")]
 #[test]
 fn write_region_fsync_default_and_explicit_nil_use_real_syscall() {
     if std::env::var_os("ROMACS_FILEIO_FSYNC_CHILD").is_none() {
@@ -281,6 +322,8 @@ fn write_region_fsync_default_and_explicit_nil_use_real_syscall() {
 fn write_region_devices_report_actual_write_results() {
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, "(write-region \"x\" nil \"/dev/null\")"), "nil", "FILEIO8 null device");
+    // macOS has no /dev/full.
+    #[cfg(target_os = "linux")]
     assert_eq!(eval(&mut vm, "(condition-case e (write-region \"x\" nil \"/dev/full\") (error (list (car e) (nth 1 e) (nth 2 e))))"), "(file-error \"Write error\" \"No space left on device\")", "FILEIO8 full device");
 }
 
@@ -375,8 +418,8 @@ fn write_region_writes_regions_strings_offsets_and_visits() {
     assert_eq!(std::fs::read(f("vs")).unwrap(), b"x");
 }
 
-/// choose_write_coding_system's Lisp calls (prims/write_coding.rs): the
-/// alist's function entry and `select-safe-coding-system-function', the latter
+/// `choose_write_coding_system`'s Lisp calls (`prims/write_coding.rs`): the
+/// alist's function entry and `select-safe-coding-system-function`, the latter
 /// on the widened buffer of a nil START. Each collects; the registers carry
 /// the choice across.
 #[test]
@@ -420,6 +463,11 @@ fn file_errors_carry_gnu_conditions_and_data() {
         (format!("(condition-case e (insert-file-contents {e} nil -1) (error e))"), "(wrong-type-argument file-offset -1)"),
         (format!("(with-temp-buffer (condition-case e (insert-file-contents {e} t 1) (error e)))"), "(error \"Attempt to visit less than an entire file\")"),
         (format!("(with-temp-buffer (insert \"q\") (condition-case e (insert-file-contents {e} t) (error e)))"), "(error \"Cannot do file visiting in a non-empty buffer\")"),
+        // fileio.c:4143: refused in an indirect buffer, ahead of read-only.
+        (format!("(with-current-buffer (make-indirect-buffer (get-buffer-create \"fio-base\") \"fio-ind\") (condition-case e (insert-file-contents {e} t) (error e)))"),
+         "(error \"Cannot do file visiting in an indirect buffer\")"),
+        (format!("(with-current-buffer (make-indirect-buffer (get-buffer-create \"fio-base2\") \"fio-ind2\") (setq buffer-read-only t) (condition-case e (insert-file-contents {e} t) (error e)))"),
+         "(error \"Cannot do file visiting in an indirect buffer\")"),
         (format!("(condition-case e (write-region \"x\" nil {e} nil nil 'foo) (error e))"), "(wrong-type-argument stringp foo)"),
     ] {
         assert_eq!(eval(&mut vm, &source), gnu, "{source}");
@@ -461,7 +509,7 @@ fn unsupported_reads_refuse_and_leave_the_buffer_alone() {
         (format!("(write-region \"x\" nil {crlf} nil nil nil t)"), "write-region MUSTBENEW confirmation"),
     ] {
         let source = format!("(with-temp-buffer (insert \"keep\") (goto-char 3) (list (condition-case e {form} (error e)) (buffer-string) (point) last-coding-system-used))");
-        assert_eq!(eval(&mut vm, &source), format!("((error \"VM2 {message} is unsupported\") \"keep\" 3 nil)"), "{form}");
+        assert_eq!(eval(&mut vm, &source), format!("((error \"Romacs VM {message} is unsupported\") \"keep\" 3 nil)"), "{form}");
     }
     // REPLACE of the whole text, point spread over the new text (pinned GNU).
     let source = format!("(with-temp-buffer (insert \"keep\") (goto-char 3) (list (insert-file-contents {crlf} nil nil nil t) (buffer-string) (point) last-coding-system-used))");
@@ -478,7 +526,7 @@ fn unsupported_reads_refuse_and_leave_the_buffer_alone() {
     assert_eq!(eval(&mut vm, &source), "((6) t no-conversion)");
 }
 
-/// `buffer-file-name' is the one Lisp object a visit leaves behind, held in
+/// `buffer-file-name` is the one Lisp object a visit leaves behind, held in
 /// the buffer's per-buffer slot. It must move with a compacting collection
 /// and still read back as the same live string, with the text unchanged.
 #[test]
@@ -497,7 +545,7 @@ fn the_visited_file_name_survives_a_moving_collection() {
     let bits = format!("{before:?}");
     let rooted = before.root();
     vm.collect_garbage();
-    let after = rooted.get(&mut vm).unwrap();
+    let after = rooted.get(&vm).unwrap();
     assert_ne!(format!("{after:?}"), bits, "the collection did not move the name; the test proves nothing");
     let live = eval(&mut vm, "(with-current-buffer romacs-gc-b (list buffer-file-name (equal (buffer-string) \"* Heading\nA body\n\")))");
     assert_eq!(live, format!("({} t)", lisp(&f)));
@@ -509,6 +557,7 @@ fn the_visited_file_name_survives_a_moving_collection() {
 /// write with no reader returns ENXIO rather than blocking indefinitely.
 #[test]
 fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
+    use std::io::Read as _;
     // A concurrent test can fork while the reader is open. CLOEXEC closes its
     // inherited copy only at exec, so dropping our copy does not yet establish
     // the no-reader precondition. Open the FIFO in an isolated test process.
@@ -521,11 +570,9 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
         child_output_with_timeout(child, "FILEIO8_FIFO_CHILD_COMPLETES", std::time::Duration::from_secs(30));
         return;
     }
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("fifo");
     let fifo = d.join("pipe");
-    rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).expect("mkfifo");
+    make_fifo(&fifo);
     // A reader, so a write would be delivered if it were attempted.
     let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
     let f = lisp(&fifo);
@@ -547,12 +594,13 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
     drop(reader);
     let mut vm = Vm::new();
     let no_reader = format!("(condition-case e (write-region \"x\" nil {}) (error (list (car e) (nth 1 e) (nth 2 e))))", lisp(&fifo));
-    assert_eq!(eval(&mut vm, &no_reader), "(file-error \"Opening output file\" \"No such device or address\")", "FILEIO8 no-reader fail-closed");
-    assert_eq!(read, "((error \"VM2 insert-file-contents of a non-regular file is unsupported\") \"keep\")");
+    // ENXIO, in each C library's words.
+    let enxio = if cfg!(target_os = "macos") { "Device not configured" } else { "No such device or address" };
+    assert_eq!(eval(&mut vm, &no_reader), format!("(file-error \"Opening output file\" \"{enxio}\")"), "FILEIO8 no-reader fail-closed");
+    assert_eq!(read, "((error \"Romacs VM insert-file-contents of a non-regular file is unsupported\") \"keep\")");
 }
 #[test]
 fn visited_modtime_records_metadata_not_contents() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime"); let path = d.join("file");
     std::fs::write(&path, "first").unwrap();
     let mut vm = Vm::new();
@@ -565,12 +613,12 @@ fn visited_modtime_records_metadata_not_contents() {
     let seconds = meta.mtime(); let nanos = meta.mtime_nsec();
     let expected = format!("({} {} {} {})", seconds.div_euclid(65536), seconds.rem_euclid(65536), nanos / 1000, nanos % 1000 * 1000);
     assert_eq!(eval(&mut vm, "(visited-file-modtime)"), expected, "MTIME_DESCRIPTOR_TIME_RECORDED");
-    let changed = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime() as u64 + 2, meta.mtime_nsec() as u32);
+    let t = meta.modified().unwrap();
+    let changed = t + std::time::Duration::from_secs(2);
     std::fs::File::open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(changed)).unwrap();
     assert_eq!(eval(&mut vm, "(verify-visited-file-modtime)"), "nil", "MTIME_TIMESTAMP_ONLY_CHANGE");
     std::fs::write(&path, "other").unwrap();
     let file = std::fs::File::open(&path).unwrap();
-    let t = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime() as u64, meta.mtime_nsec() as u32);
     file.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
     assert_eq!(eval(&mut vm, "(verify-visited-file-modtime)"), "t", "MTIME_NOT_CONTENTS");
     std::fs::write(&path, "longer contents").unwrap(); file.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
@@ -610,13 +658,12 @@ fn visited_modtime_timeforms_gnu() {
 
 #[test]
 fn visited_modtime_default_descriptor_ticks() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime-ticks"); let path = d.join("file");
     std::fs::write(&path, "timestamp").unwrap();
     let mut vm = Vm::new();
     eval(&mut vm, &format!("(insert-file-contents {} t)", lisp(&path)));
     let meta = std::fs::metadata(&path).unwrap();
-    let ticks = meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128;
+    let ticks = i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec());
     assert_eq!(eval(&mut vm, "(visited-file-modtime)"), format!("({ticks} . 1000000000)"), "MTIME_DESCRIPTOR_TICKS");
     assert_eq!(eval(&mut vm, "(set-visited-file-modtime (visited-file-modtime)) (verify-visited-file-modtime)"), "t", "MTIME_TICKS_ROUNDTRIP");
 }
@@ -638,8 +685,49 @@ fn visited_modtime_time_errors_preserve_state() {
         assert_eq!(eval(&mut vm, &format!("(condition-case e (set-visited-file-modtime {time}) (error (car (cdr e))))")), format!("\"{message}\""), "MTIME_ERROR {time}");
         assert_eq!(eval(&mut vm, "(visited-file-modtime)"), "(1000000000 . 1000000000)", "MTIME_ERROR_PRESERVES_STATE {time}");
     }
-    assert_eq!(eval(&mut vm, "(set-visited-file-modtime '(40000 0)) (condition-case e (visited-file-modtime) (error (car (cdr e))))"), "\"VM2 visited-file-modtime requiring bignum ticks is unsupported\"", "MTIME_BIGNUM_SUBSTRATE_REFUSAL");
-    assert_eq!(eval(&mut vm, "(let ((current-time-list t)) (visited-file-modtime))"), "(40000 0 0 0)", "MTIME_BIGNUM_REFUSAL_KEEPS_NATIVE_TIME");
+}
+
+/// The first undo entry and the public accessor must encode the same
+/// native time, even where GNU has to promote the tick count to a bignum.
+#[test]
+fn visited_modtime_keeps_large_ticks_through_undo_and_round_trip() {
+    for (fields, ticks) in [
+        ("(40000 0 0 0)", "2621440000000000000"),
+        ("(-40000 1 4 12000)", "-2621439998999995988"),
+        ("(140737488355327 65535 999999 999000)", "9223372036854775807999999999"),
+        ("(-140737488355328 0 0 0)", "-9223372036854775808000000000"),
+    ] {
+        let pair = format!("({ticks} . 1000000000)");
+        for (list, expected) in [("nil", pair.as_str()), ("t", fields)] {
+            let mut vm = Vm::new();
+            vm.set_collection_floor(1);
+            let source = format!(r#"
+                (setq current-time-list {list} buffer-undo-list nil)
+                (set-buffer-modified-p nil)
+                (set-visited-file-modtime '{fields})
+                (insert "x")
+                (let ((record (cdr (assq t buffer-undo-list))))
+                  (set-visited-file-modtime record)
+                  (list (buffer-string) record (visited-file-modtime)))"#);
+            let result = format!(r#"("x" {expected} {expected})"#);
+            assert_eq!(eval(&mut vm, &source), result, "{fields}, list={list}");
+        }
+    }
+}
+
+#[test]
+fn visited_modtime_checks_the_reduced_seconds_before_narrowing() {
+    let mut vm = Vm::new();
+    for (time, ticks) in [
+        ("'(40000 0)", "2621440000000000000"),
+        ("2305843009213693952", "2305843009213693952000000000"),
+        ("-2305843009213693953", "-2305843009213693953000000000"),
+        ("'(340282366920938463463374607431768211456 . 170141183460469231731687303715884105728)", "2000000000"),
+        ("'(1 . 340282366920938463463374607431768211456)", "0"),
+    ] {
+        let form = format!("(set-visited-file-modtime {time}) (visited-file-modtime)");
+        assert_eq!(eval(&mut vm, &form), format!("({ticks} . 1000000000)"), "{time}");
+    }
 }
 
 #[test]
@@ -659,7 +747,7 @@ fn visited_modtime_flags_and_timestamp_forms() {
 /// fileio.c:5859: an interactive write names what it wrote in the echo
 /// area and *Messages*: "Wrote" (a VISIT string's file), "Added to" for
 /// an append, "Updated" at an offset, nothing for a quiet VISIT. Pinned
-/// GNU under `emacs -nw -Q' answered these; in batch it says nothing.
+/// GNU under `emacs -nw -Q` answered these; in batch it says nothing.
 #[test]
 fn write_region_reports_the_file_it_wrote_as_gnu_does() {
     let d = dir("wrote");

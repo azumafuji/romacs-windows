@@ -9,13 +9,14 @@
 use romacs_vm::{QuitSignal, Vm};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+include!("support/eval.rs");
 
 /// FORM's printed value in a fresh VM whose buffer holds TEXT, with
-/// `case-fold-search' as GNU's default.
+/// `case-fold-search` as GNU's default.
 fn run(text: &str, form: &str) -> String {
     let mut vm = Vm::new();
     let source = format!("(progn (setq case-fold-search t) (insert {text:?}) {form})");
-    vm.eval_source(&source).and_then(|v| v.display()).unwrap_or_else(|e| format!("error: {e}"))
+    eval_display(&mut vm, &source).unwrap_or_else(|e| format!("error: {e}"))
 }
 
 fn flush(text: &str, pattern: &str) -> String {
@@ -125,6 +126,7 @@ fn a_line_longer_than_a_budget_ends() {
 }
 
 /// Instructions FORM retires over TEXT.
+#[cfg(target_os = "linux")]
 fn cost(text: &str, form: &str) -> f64 {
     let out = run(text, &format!("(let ((a (romacs-instructions))) {form} (and a (- (romacs-instructions) a)))"));
     out.parse().unwrap_or_else(|_| panic!("no instruction counter (romacs-instructions gave {out})"))
@@ -132,6 +134,8 @@ fn cost(text: &str, form: &str) -> f64 {
 
 /// Keep and flush over a line of N matching characters, first, in the
 /// middle and last, cost about N: no match scans the line again.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_line_full_of_matches_costs_its_length() {
     for (name, before, after) in [("only", "", ""), ("only, ended", "", "\n"), ("first", "", "\nb\nb\n"),
@@ -147,6 +151,8 @@ fn a_line_full_of_matches_costs_its_length() {
 /// Short matching lines before a long one: the window that reaches into
 /// the long line is found once, not for each of them, so the long line
 /// adds about its own length.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn short_lines_before_a_long_one_do_not_scan_it() {
     for form in ["(romacs--line-events \"a\" 'keep 1 1 (point-max))", "(romacs--line-events \"a\" 'flush 1 nil (point-max))"] {
@@ -282,9 +288,8 @@ fn a_quit_stops_between_runs_after_batching_starts() {
             assert!(signal.interrupt(), "busy evaluator must accept interrupt");
             Instant::now()
         });
-        let out = vm.eval_source("(condition-case nil (progn (romacs--line-events-delete test-spans 1) 'done) \
+        let out = eval_display(&mut vm, "(condition-case nil (progn (romacs--line-events-delete test-spans 1) 'done) \
                                   (quit (list 'quit (buffer-size))))")
-            .and_then(romacs_vm::Local::display)
             .unwrap();
         let ended = Instant::now();
         let sent_at = worker.join().unwrap();
@@ -349,4 +354,72 @@ fn a_native_deletion_declines_when_a_hook_would_run() {
         let declined = after_spans(text, spans, &form);
         assert!(declined.starts_with(&format!("(nil {text:?}")), "{hook}: {declined}");
     }
+}
+
+#[test]
+fn contiguous_spans_with_seam_markers_match_the_loop() {
+    let dedup_spans = "(aref (romacs--duplicate-line-events (point-min) (point-max) nil nil nil) 0)";
+    let all = LOOP.replace("(i 3)", "(i 0)");
+    let check = |text: &str, setup: &str, pre: &str| {
+        let native = after(text, setup, dedup_spans, &format!("(progn {pre} (romacs--line-events-delete spans 0))"));
+        assert!(native.starts_with("(t "), "native deletion declined for {setup}: {native}");
+        let expected = after(text, setup, dedup_spans, &format!("(progn {pre} {all})"));
+        assert_eq!(native, expected, "mismatch for {setup} / {pre}");
+    };
+    let quad = "keep\ndup\ndup\ndup\ndup\ndup\n";
+    let setups = [
+        "(list (copy-marker 10) (copy-marker (point-max) t))",
+        "(list (copy-marker 10 t))",
+        "(list (copy-marker 14) (copy-marker 18))",
+        "(list (copy-marker 14 t) (copy-marker 18 t) (copy-marker 22 t))",
+        "(list (copy-marker 10) (copy-marker 10 t) (copy-marker 14) (copy-marker 14 t) \
+               (copy-marker 18 t) (copy-marker 26) (copy-marker 26 t))",
+    ];
+    for pre in ["", "(setq buffer-undo-list t)"] {
+        for setup in setups {
+            check(quad, setup, pre);
+        }
+        check(
+            "a\na\na\nb\na\na\na\n",
+            "(list (copy-marker 3) (copy-marker 5 t) (copy-marker 7 t) (copy-marker 8 t) \
+                   (copy-marker 9) (copy-marker 9 t) (copy-marker 11 t) (copy-marker 15) (copy-marker 15 t))",
+            pre,
+        );
+        check(
+            "pre\nκ\nαβ\nαβ\nαβ\nαβ\nγ\nαβ\nαβ\npost\n",
+            "(progn (narrow-to-region 5 27) \
+               (let ((e (make-overlay 10 16)) (k (make-overlay 10 19))) \
+                 (overlay-put e 'evaporate t) \
+                 (list e k (copy-marker 10) (copy-marker 13 t) (copy-marker 16) \
+                       (copy-marker 20 t) (copy-marker 21) (copy-marker 24 t) (copy-marker (point-max) t))))",
+            pre,
+        );
+    }
+}
+
+/// A left-biased marker at the start of contiguous deletions (such as
+/// `combine-change-calls`'s start marker) must not knock `romacs--line-events-delete`
+/// off its batched path.
+#[cfg(target_os = "linux")]
+#[test]
+fn contiguous_duplicate_apply_stays_batched_with_seam_marker() {
+    let text = "line 1\nline 2\nline 3\nline 4\n".repeat(4_000);
+    let measure = |seam: &str| {
+        let form = format!(
+            "(let* ((spans (aref (romacs--duplicate-line-events 1 (point-max) nil nil nil) 0)) \
+                    (m {seam})) \
+               (setq buffer-undo-list t) \
+               (let ((a (romacs-instructions))) \
+                 (and (romacs--line-events-delete spans 0) (= (buffer-size) 28) \
+                      a (- (romacs-instructions) a))))"
+        );
+        let out = run(&text, &form);
+        out.parse::<f64>().unwrap_or_else(|_| panic!("no instruction counter (got {out})"))
+    };
+    let unmarked = measure("nil");
+    let with_seam = measure("(list (copy-marker 29) (copy-marker (point-max) t))");
+    assert!(
+        with_seam <= 2.0 * unmarked,
+        "left-biased seam marker broke batching: unmarked={unmarked}, with_seam={with_seam}"
+    );
 }

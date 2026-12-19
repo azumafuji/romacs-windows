@@ -1,8 +1,8 @@
 //! Node kinds and their properties, as the host retains them.
 //!
 //! A node is plain data: a kind with its content, the properties every node
-//! shares, and its children. Heavy payloads (strings, paths, cell grids) sit
-//! behind `Arc` so a scene clones cheaply, which is what makes a diff
+//! shares, and its children. Heavy payloads (strings, paths) sit behind
+//! `Arc` so a scene clones cheaply, which is what makes a diff
 //! transactional: it is applied to a copy and the copy replaces the scene only
 //! when every check passed.
 
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use kurbo::BezPath;
 
-pub use crate::draw::{Cap, Color, FillRule, Font, Join};
+pub use crate::draw::{Cap, Color, FillRule, Join};
 
 /// A node id, scoped to its scene. Lisp chooses ids; the root is always 0.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -181,17 +181,19 @@ pub struct PathNode {
     pub dash_offset: f32,
 }
 
-/// The font a node uses when Lisp names none: the frame's default family.
-#[must_use]
-pub fn default_font() -> Font {
-    Font {
-        family: Arc::from(""),
-        size: 14.0,
-        weight: 400,
-        italic: false,
-    }
+/// A font as [`crate::layout::Measure`] names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Font {
+    pub family: Arc<str>,
+    /// Pixel size.
+    pub size: f64,
+    pub weight: u16,
+    pub italic: bool,
 }
 
+/// Text as [`crate::layout::Measure`] measures it. No node kind carries it:
+/// the scene draws no text, and `Measure` keeps its text and cell methods
+/// only until the page scenes that implement them drop them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextNode {
     pub text: Arc<str>,
@@ -267,30 +269,14 @@ pub struct ModelNode {
     pub camera: Camera,
 }
 
-/// A character grid drawn with the glyph atlas.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cells {
-    pub cols: u16,
-    pub rows: u16,
-    /// Exactly `cols * rows` characters, row-major.
-    pub glyphs: Arc<[char]>,
-    /// Empty (every cell uses palette entry 0), or one palette index per cell.
-    pub shades: Arc<[u8]>,
-    /// At least one colour.
-    pub palette: Arc<[Color]>,
-    pub font: Font,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Group { flex: Option<Flex>, target: bool },
     Rect(RectNode),
     Path(PathNode),
-    Text(TextNode),
     Image(ImageNode),
     Shader(ShaderNode),
     Model(ModelNode),
-    Cells(Cells),
 }
 
 impl Kind {
@@ -308,11 +294,9 @@ impl Kind {
             Self::Group { .. } => "group",
             Self::Rect(_) => "rect",
             Self::Path(_) => "path",
-            Self::Text(_) => "text",
             Self::Image(_) => "image",
             Self::Shader(_) => "shader",
             Self::Model(_) => "model",
-            Self::Cells(_) => "cells",
         }
     }
 

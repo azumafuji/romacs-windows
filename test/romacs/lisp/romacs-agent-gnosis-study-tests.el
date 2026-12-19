@@ -15,6 +15,8 @@
 (require 'gnosis-weak)
 (require 'gnosis-leech)
 (require 'gnosis-image)
+(require 'gnosis-review)
+(require 'gnosis-exam)
 
 (defconst romacs-agent-gnosis-study-tests--png
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAEUlEQVR4nGP4UKGBFTEMpAQAIGBLAbAg65EAAAAASUVORK5CYII="
@@ -94,6 +96,98 @@
         (should (= 1 (length (plist-get top-l :items))))
         (should (= id2 (plist-get (aref (plist-get top-l :items) 0) :id)))
         (should (= 1 (length (plist-get lim-l :items))))))))
+
+(defun romacs-agent-gnosis-study-tests--schedule (&rest pairs)
+  "Call `gnosis_study' action `schedule' with extra argument PAIRS."
+  (apply #'romacs-agent-gnosis-study-tests--call "gnosis_study" "action" "schedule" pairs))
+
+(ert-deftest romacs-agent-gnosis-study-schedule-empty ()
+  "`schedule' on an empty collection: zero counts, empty arrays, no fit."
+  (romacs-agent-gnosis-study-tests--with-db
+    (let ((empty (romacs-agent-gnosis-study-tests--schedule)))
+      (should (= (gnosis--today-int) (plist-get empty :today)))
+      (should (eql 0 (plist-get empty :due)))
+      (should (eql 0 (plist-get empty :overdue)))
+      (should (= (gnosis-scheduler-active-retention) (plist-get empty :retention)))
+      (should (equal [] (plist-get empty :exams)))
+      (should (equal [] (plist-get empty :weak)))
+      (should (eql 0 (plist-get empty :weak-total)))
+      (should (plist-member empty :fit))
+      (should-not (plist-get empty :fit))
+      (should-error (romacs-agent-gnosis-study-tests--schedule "tag" "x") :type 'user-error))))
+
+(defun romacs-agent-gnosis-study-tests--bytes (file)
+  "Return FILE's bytes as a unibyte string."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert-file-contents-literally file)
+    (buffer-string)))
+
+(ert-deftest romacs-agent-gnosis-study-schedule-never-creates-or-writes ()
+  "With no open connection, `schedule' checks `limit' first, refuses a missing
+collection without creating it, and reads an existing one without writing."
+  (let* ((dir (make-temp-file "gnosis-schedule-" t))
+         (gnosis-dir (file-name-as-directory (expand-file-name "collection" dir)))
+         (file (expand-file-name "gnosis.db" gnosis-dir))
+         (gnosis-db nil)
+         (gnosis--id-cache nil)
+         (gnosis-save-hook nil))
+    (unwind-protect
+        (progn
+          (should-error (romacs-agent-gnosis-study-tests--schedule "limit" 0) :type 'user-error)
+          (should-not gnosis-db)
+          (should-not (file-exists-p gnosis-dir))
+          (should-error (romacs-agent-gnosis-study-tests--schedule) :type 'user-error)
+          (should-not gnosis-db)
+          (should-not (file-exists-p gnosis-dir))
+          ;; An existing, current collection opens without a single write.
+          (gnosis-sqlite-close (gnosis-db--open gnosis-dir))
+          (let ((mtime (file-attribute-modification-time (file-attributes file)))
+                (bytes (romacs-agent-gnosis-study-tests--bytes file)))
+            (should (eql 0 (plist-get (romacs-agent-gnosis-study-tests--schedule) :due)))
+            (should gnosis-db)
+            (should (eql 0 (caar (sqlite-select gnosis-db "SELECT total_changes()"))))
+            (should (equal mtime (file-attribute-modification-time (file-attributes file))))
+            (should (equal bytes (romacs-agent-gnosis-study-tests--bytes file)))))
+      (when gnosis-db (gnosis-sqlite-close gnosis-db))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-agent-gnosis-study-schedule-matches-gnosis ()
+  "`schedule' reports exactly what Gnosis's own functions return, and writes nothing."
+  (romacs-agent-gnosis-study-tests--with-db
+    (sqlite-execute gnosis-db "INSERT INTO nodes (id, file, title, level, hash) VALUES ('n-heme', 'heme.org', 'Heme', 0, 'h1')")
+    (sqlite-execute gnosis-db "INSERT INTO nodes (id, file, title, level, hash) VALUES ('n-renal', 'renal.org', 'Renal', 0, 'h2')")
+    (dolist (spec '(("Heme enzyme?" "ALA synthase" "biochem" "n-heme")
+                    ("Loop diuretic site?" "TAL" "renal" "n-renal")))
+      (let ((id (gnosis-add-thema-fields "basic" (nth 0 spec) '("") (list (nth 1 spec)) ""
+                                         (list (nth 2 spec)) 0 (list (nth 3 spec)))))
+        (sqlite-execute gnosis-db "UPDATE scheduler_state SET stability = 0.8, difficulty = 9.0,
+                                   lapses = 5, reps = 8, last_review_day = 20260101,
+                                   due_day = 20260101 WHERE thema_id = ?" (list id))))
+    (gnosis-scheduler-set-retention 0.85)
+    (gnosis-exam-save "Final" (string-to-number
+                               (format-time-string "%Y%m%d" (time-add nil (days-to-time 30))))
+                      '(("biochem")))
+    (let* ((changes (lambda () (caar (sqlite-select gnosis-db "SELECT total_changes()"))))
+           (before (funcall changes))
+           (got (romacs-agent-gnosis-study-tests--schedule "limit" 1 "fit" t))
+           (exam (car (gnosis-exam-status)))
+           (fit (gnosis-scheduler-fit-parameters)))
+      (should (= before (funcall changes)))
+      (should (= 2 (plist-get got :due) (gnosis-review-count-due)))
+      (should (= (gnosis-review-count-overdue) (plist-get got :overdue)))
+      (should (= 0.85 (plist-get got :retention) (gnosis-scheduler-active-retention)))
+      (should (= 1 (length (plist-get got :exams))))
+      (cl-loop for (key value) on exam by #'cddr
+               do (should (equal value (plist-get (aref (plist-get got :exams) 0) key))))
+      (should (= 2 (plist-get got :weak-total) (length (gnosis-weak-nodes))))
+      (should (= 1 (length (plist-get got :weak))))
+      (should (equal (plist-get (car (gnosis-weak-nodes)) :node)
+                     (plist-get (aref (plist-get got :weak) 0) :node)))
+      (should (equal (symbol-name (plist-get fit :fitted)) (plist-get (plist-get got :fit) :fitted)))
+      (should (equal (plist-get fit :items) (plist-get (plist-get got :fit) :items)))
+      (should (= (length (plist-get fit :parameters))
+                 (length (plist-get (plist-get got :fit) :parameters)))))))
 
 (ert-deftest romacs-agent-gnosis-cards-check-statuses ()
   "`gnosis_cards' action `check' reports valid, invalid, in-inbox, exact-duplicate, and similar read-only."

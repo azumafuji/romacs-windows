@@ -4,15 +4,13 @@
 //! Lisp. Their geometry as GNU's tab line answers it, batch left alone,
 //! what each header shows, and what a click there finds.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the session, not the probe runner")]
 mod gui_probe;
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use gui_probe::{gnu_ert_vm, gnu_session};
-
-fn eval(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).unwrap_or_else(|e| panic!("{form}: {e}")).display().unwrap()
-}
 
 /// A session whose root frame shows pane headers in STYLE.
 fn session(style: &str) -> Vm {
@@ -268,8 +266,10 @@ fn a_click_finds_the_headers_string() {
 fn romacs_headers() -> Vm {
     let mut vm = gnu_session();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lisp/ui");
-    eval(&mut vm, &format!("(setq load-path (cons {:?} load-path))", root.to_str().unwrap()));
-    for file in ["romacs-layer.el", "romacs-chrome.el", "romacs-icons.el", "romacs-theme.el", "romacs-pane-header.el"] {
+    for dir in [root.clone(), root.join("icons"), root.join("themes")] {
+        eval(&mut vm, &format!("(setq load-path (cons {:?} load-path))", dir.to_str().unwrap()));
+    }
+    for file in ["romacs-layer.el", "romacs-chrome.el", "icons/romacs-icons.el", "themes/romacs-theme.el", "romacs-pane-header.el"] {
         vm.load_file(&root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     }
     eval(&mut vm, "(progn (setq romacs-icons--font t romacs-pane-gap 0) (romacs-pane-header-mode 1))");
@@ -289,9 +289,9 @@ fn diagnostics(vm: &mut Vm) -> Option<String> {
     Some(header.text.utf8[segment.bytes.clone()].chars().filter(char::is_ascii_digit).collect())
 }
 
-/// Motion evaluates no Lisp: a `global-mode-string' `:eval' runs only
-/// when its state changes; `:var' and `:function :on' segments follow
-/// their variable or hook only; VC, `mode-line-process' and minor modes show.
+/// Motion evaluates no Lisp: a `global-mode-string` `:eval` runs only
+/// when its state changes; `:var` and `:function :on` segments follow
+/// their variable or hook only; VC, `mode-line-process` and minor modes show.
 #[test]
 fn motion_evaluates_no_segment() {
     let mut vm = romacs_headers();
@@ -326,8 +326,8 @@ fn motion_evaluates_no_segment() {
     assert!(text.contains("main") && !text.contains("Git-") && text.contains(":run") && text.contains(" Min"), "{text:?}");
 }
 
-/// A process's status shows as it changes, without `force-mode-line-update':
-/// from `mode-line-process' (Comint's `:%s'), else from the process.
+/// A process's status shows as it changes, without `force-mode-line-update`:
+/// from `mode-line-process` (Comint's `:%s`), else from the process.
 #[test]
 fn a_process_status_shows_as_it_changes() {
     let mut vm = romacs_headers();
@@ -580,7 +580,7 @@ fn a_long_process_status_never_takes_the_tab() {
 
 /// The tab: its name, then its mode two spaces after, one space at either
 /// end and no blank kept for a state glyph; no mode that only repeats
-/// the name (`*Ibuffer*', `IBuffer').
+/// the name (`*Ibuffer*`, `IBuffer`).
 #[test]
 fn the_tab_is_compact_and_names_its_mode_once() {
     let mut vm = session("pill");
@@ -622,8 +622,8 @@ fn the_tabs_parts_take_their_own_faces() {
 }
 
 /// Another pane's details are its quiet face, never brighter than its
-/// name: its read-only glyph and its process status (`*Ibuffer*''s
-/// `by recency') in `romacs-pane-header-dim-inactive'.
+/// name: its read-only glyph and its process status (`*Ibuffer*`'s
+/// `by recency`) in `romacs-pane-header-dim-inactive`.
 #[test]
 fn another_panes_details_take_its_quiet_face() {
     let mut vm = two_panes("pill");
@@ -1410,7 +1410,7 @@ fn a_floating_flag_is_hit_as_painted() {
     let mut painted = None;
     for _ in 0..2 {
         let shown = snapshot(&mut vm);
-        let (frame, ends) = engine.borrow_mut().layout_frame(&shown, 1, None).unwrap();
+        let (frame, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(shown.clone()), 1, None).unwrap();
         vm.display_apply_layout(&ends).unwrap();
         painted = Some(frame);
     }
@@ -1420,4 +1420,36 @@ fn a_floating_flag_is_hit_as_painted() {
     let area = |vm: &mut Vm, x: i64| eval(vm, &format!("(posn-area (posn-at-x-y {x} {y} (selected-frame)))"));
     assert_eq!(area(&mut vm, right - 2), "tab-line", "just inside the painted pill");
     assert_eq!(area(&mut vm, right + 1), "nil", "just past it");
+}
+
+#[test]
+fn refreshing_a_frame_title_reuses_code_but_reads_the_current_buffer_name() {
+    let mut vm = gnu_session();
+    let root = vm.selected_root_id();
+    eval(&mut vm, r#"(setq noninteractive nil frame-title-format "%b")"#);
+    eval(&mut vm, r#"(rename-buffer "title-first")"#);
+    assert_eq!(vm.frame_title_for(root).unwrap().as_deref(), Some("title-first"));
+    eval(&mut vm, r#"(rename-buffer "title-second")"#);
+    let before = vm.source_cache_stats().compilations;
+    assert_eq!(vm.frame_title_for(root).unwrap().as_deref(), Some("title-second"));
+    assert_eq!(vm.source_cache_stats().compilations, before, "redisplay recompiled the title");
+}
+
+#[test]
+fn default_title_depends_on_the_literal_system_name() {
+    let mut vm = gnu_session();
+    eval(&mut vm, r#"(setq noninteractive nil system-name (copy-sequence "home"))"#);
+    let known = "(if (romacs--title-format-static-p frame-title-format) t)";
+    assert_eq!(eval(&mut vm, known), "t");
+    let root = vm.selected_root_id();
+    let first = vm.frame_title_key().unwrap();
+    assert!(first.0.is_some());
+    assert!(vm.frame_title_for(root).unwrap().unwrap().ends_with("home"));
+    eval(&mut vm, "(aset system-name 0 ?d)");
+    assert_ne!(first.1, vm.frame_title_key().unwrap().1);
+    assert!(vm.frame_title_for(root).unwrap().unwrap().ends_with("dome"));
+    eval(&mut vm, "(setq system-name '(:eval (point)))");
+    assert!(vm.frame_title_key().unwrap().0.is_none());
+    eval(&mut vm, "(setq frame-title-format '(:eval (point)))");
+    assert_eq!(eval(&mut vm, known), "nil");
 }

@@ -125,7 +125,7 @@ runner, which is run by python3: git keeps it not executable)."
 
 (ert-deftest romacs-live-test-takes-the-ledgers-libraries-and-a-real-tree ()
   (let ((romacs-live-ledger '(:entries ((:path "lisp/agents/romacs-agent-ui.el") (:path "/elsewhere/x.el")
-                                        (:path "lisp/session/romacs-live.el")))))
+                                        (:path "lisp/session/live/romacs-live.el")))))
     (should (equal (romacs-live-test-modules) '("romacs-agent-ui" "romacs-live"))))
   (should-error (romacs-live-test-start temporary-file-directory '("x") #'ignore) :type 'user-error))
 

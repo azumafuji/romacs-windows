@@ -469,5 +469,16 @@ Returns (OK . PARSED-OR-ERROR-STRING)."
                 (should (equal (gethash "status" syn) "noop"))))))
       (delete-directory mail-root t))))
 
+(ert-deftest romacs-agent-mail-test-merge-accounts-provider-defaults ()
+  "Provider-backed accounts report `can_send' and `can_sync' via provider defaults."
+  (let ((romacs-mail-root "/tmp/mail")
+        (romacs-mail-accounts
+         '(("Gmail" :address "u@gmail.com" :name "User" :provider gmail
+            :maildir "Gmail" :pass "google/u"))))
+    (let* ((merged (romacs-agent-mail--merge-accounts (make-hash-table :test #'equal)))
+           (acct (aref merged 0)))
+      (should (eq (gethash "can_send" acct) t))
+      (should (eq (gethash "can_sync" acct) t)))))
+
 (provide 'romacs-agent-mail-tests)
 ;;; romacs-agent-mail-tests.el ends here

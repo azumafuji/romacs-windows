@@ -60,24 +60,36 @@ Preserve point and restriction; return nil when no heading or root owns an ID."
       (setq parent (org-element-property :parent parent)))
     (or found root-id)))
 
+(defun gnosis-org--link-target-id (link)
+  "Return the node ID LINK targets: an ID link's, or a citation's source.
+A `gnosis-cite' link parses as fuzzy until its type is registered."
+  (let ((type (org-element-property :type link))
+        (path (org-element-property :path link)))
+    (if (equal type "id")
+        path
+      (let ((raw (if (equal type "fuzzy") path (concat type ":" path))))
+        (when (string-match "\\`gnosis-cite:\\([^:\n]+\\)\\(?:::\\|\\'\\)" raw)
+          (match-string 1 raw))))))
+
 (defun gnosis-org-collect-id-links (&optional parsed-data)
   "Collect ID links as (target-id . source-id) pairs from PARSED-DATA.
 Parse the current buffer when PARSED-DATA is nil.  Each source is the
-nearest enclosing ID at the link's beginning."
+nearest enclosing ID at the link's beginning.  A `gnosis-cite' link
+counts as a link to its library source's ID."
   (let* ((ast (or parsed-data (org-element-parse-buffer)))
          (narrowed (buffer-narrowed-p))
          (root-id (unless narrowed (gnosis-org--root-id ast))))
     (save-excursion
       (org-element-map ast 'link
         (lambda (link)
-          (when (equal (org-element-property :type link) "id")
-            (when-let* ((source-id
-                         (if narrowed
-                             (progn
-                               (goto-char (org-element-property :begin link))
-                               (gnosis-org-get-id))
-                           (gnosis-org--enclosing-id link root-id))))
-              (cons (org-element-property :path link) source-id))))))))
+          (when-let* ((target (gnosis-org--link-target-id link))
+                      (source-id
+                       (if narrowed
+                           (progn
+                             (goto-char (org-element-property :begin link))
+                             (gnosis-org-get-id))
+                         (gnosis-org--enclosing-id link root-id))))
+            (cons target source-id)))))))
 
 (defun gnosis-org--filetag-keywords (&optional parsed-data)
   "Return native FILETAGS keyword elements from PARSED-DATA or the buffer."

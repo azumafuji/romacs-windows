@@ -1,4 +1,8 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
+include!("support/eval.rs");
 
 #[test]
 fn condition_case_preserves_uninterned_handler_identity() {
@@ -15,7 +19,7 @@ fn condition_case_preserves_uninterned_handler_identity() {
     let source = r#"(let ((err 'outer))
         (list (generated-handler (signal 'error '("witness")))
               (generated-handler 42) err))"#;
-    let result = vm.eval_source(source).and_then(|v| v.display());
+    let result = eval_display(&mut vm, source);
     let recorded: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/condition-generated-gnu32.json")).unwrap();
     assert_eq!(
@@ -31,17 +35,17 @@ fn custom_bootstrap_frontier() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")])
+    vm.set_load_path(&load_path(&root))
         .unwrap();
-    for relative in [
-        "lisp/emacs-lisp/byte-run.el",
-        "lisp/subr.el",
-        "lisp/emacs-lisp/macroexp.el",
-        "lisp/emacs-lisp/pcase.el",
-        "lisp/custom.el",
-        "lisp/files.el",
+    for name in [
+        "byte-run.el",
+        "subr.el",
+        "macroexp.el",
+        "pcase.el",
+        "custom.el",
+        "files.el",
     ] {
-        let path = root.join(relative);
+        let path = library(&root, name);
         let result = vm.load_file(&path).map(drop);
         let canonical = path.canonicalize().unwrap().to_string_lossy().into_owned();
         let report = vm.load_report();
@@ -50,14 +54,14 @@ fn custom_bootstrap_frontier() {
             .iter()
             .filter(|s| s["file"] == canonical && s["status"] == "ok")
             .count();
-        eprintln!("CUSTOM_FRONTIER {relative}: completed={completed}; result={result:?}");
+        eprintln!("CUSTOM_FRONTIER {name}: completed={completed}; result={result:?}");
         for step in steps
             .iter()
             .filter(|s| s["file"] == canonical && s["status"] != "ok")
         {
             eprintln!("CUSTOM_FAILURE {step}");
         }
-        if relative == "lisp/custom.el" {
+        if name == "custom.el" {
             let callable = vm
                 .eval_source("(fboundp 'custom--standard-value-p)")
                 .unwrap()

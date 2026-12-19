@@ -7,6 +7,10 @@ use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::library;
+include!("support/eval_ok.rs");
 
 const PINNED: Pinned = Pinned { clock: UNIX_EPOCH, pid: 4242, seed: [1, 2, 3, 4] };
 
@@ -19,7 +23,8 @@ fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("romacs-world-trace-{}-{unique}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    // As the trace names it, by its truename: macOS's temporary directory is under the /var symlink.
+    std::fs::canonicalize(dir).unwrap()
 }
 
 fn write(path: &Path, text: &str) -> PathBuf {
@@ -48,14 +53,10 @@ fn items<'a>(trace: &'a Json, list: &str, kind: &str) -> Vec<&'a Json> {
     trace[list].as_array().unwrap().iter().filter(|r| r["kind"] == kind).collect()
 }
 
-fn uncaptured(trace: &Json) -> Vec<(String, usize)> {
+fn uncaptured(trace: &Json) -> Vec<(String, u64)> {
     trace["uncaptured"].as_array().unwrap().iter()
-        .map(|r| (r["what"].as_str().or(r["kind"].as_str()).unwrap().to_owned(), r["site"]["line"].as_u64().unwrap_or(0) as usize))
+        .map(|r| (r["what"].as_str().or(r["kind"].as_str()).unwrap().to_owned(), r["site"]["line"].as_u64().unwrap_or(0)))
         .collect()
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap()
 }
 
 #[test]
@@ -83,7 +84,7 @@ fn class_is_the_closed_p_set() {
 fn p_reads_outside_startup_are_noted_with_their_site() {
     let dir = scratch("p-reads");
     let file = write(&dir.join("preload.el"), "(defvar x1 (getenv-internal \"TMPDIR\"))\n(defvar x2 (getenv-internal \"PWD\" initial-environment))\n(defvar x3 (emacs-pid))\n(defvar x4 (current-time))\n(defvar x5 (getenv-internal \"HOME\"))\n(defvar x6 (list (num-processors) (num-processors (quote current))))\n");
-    let (mut vm, trace) = build(&[file.clone()]);
+    let (mut vm, trace) = build(std::slice::from_ref(&file));
     let notes = uncaptured(&trace);
     for (what, line) in [("env TMPDIR (process)", 1), ("env PWD (explicit)", 2), ("pid", 3), ("clock", 4), ("processors", 6), ("env OMP_NUM_THREADS (host)", 6)] {
         assert!(notes.contains(&(what.into(), line)), "{what} at line {line}: {notes:?}");
@@ -95,6 +96,20 @@ fn p_reads_outside_startup_are_noted_with_their_site() {
     // The answers are the pinned ones.
     assert_eq!(eval(&mut vm, "x3"), "4242");
     assert_eq!(eval(&mut vm, "(time-convert x4 'integer)"), "0");
+}
+
+/// A buffer the recipe shows, as the batch chain's first window shows
+/// `*scratch*`, is counted shown but stamped with no time: the build host's
+/// clock is no session's, and its read failed `--world-build --batch`.
+#[test]
+fn a_buffer_shown_in_the_recipe_reads_no_clock() {
+    let dir = scratch("shown");
+    let file = write(&dir.join("show.el"), "(setq shown (get-buffer-create \"shown\"))\n(set-window-buffer nil shown)\n");
+    let (mut vm, trace) = build(&[file]);
+    let notes = uncaptured(&trace);
+    assert!(!notes.iter().any(|(what, _)| what == "clock"), "{notes:?}");
+    assert_eq!(eval(&mut vm, "(mapcar (lambda (b) (buffer-local-value 'buffer-display-time b)) (list shown (get-buffer \"*scratch*\")))"), "(nil nil)");
+    assert_eq!(eval(&mut vm, "(buffer-local-value 'buffer-display-count shown)"), "1");
 }
 
 #[test]
@@ -118,9 +133,9 @@ fn startup_reads_p_facts_and_only_the_bootstrap_switches() {
 #[test]
 fn a_reseed_form_reads_its_fact_and_tracks_its_variable() {
     let dir = scratch("reseed");
-    let extra = write(&dir.join("emacs-lisp/cl-extra.el"),
+    let extra = write(&dir.join("elisp/cl-extra.el"),
                       "(defvar cl--random-state (current-time))\n(defvar cl-other (current-time))\n");
-    let find_func = write(&dir.join("emacs-lisp/find-func.el"),
+    let find_func = write(&dir.join("elisp/find-func.el"),
                           "(defvar find-function-C-source-directory (expand-file-name \"p\"))\n");
     let after = write(&dir.join("after.el"), "(defvar seen (car cl--random-state))\n(defvar seen2 find-function-C-source-directory)\n");
     let (_, trace) = build(&[extra, find_func, after]);
@@ -134,21 +149,22 @@ fn a_reseed_form_reads_its_fact_and_tracks_its_variable() {
     assert_eq!(uncaptured(&trace).iter().filter(|(what, _)| what == "clock").count(), 1, "the second clock read is noted: {trace}");
 }
 
-/// Each `romacs--world-reseed' form restates its pinned GNU source.
+/// Each `romacs--world-reseed` form restates its pinned GNU source.
 #[test]
 fn reseed_forms_restate_their_gnu_sources() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bootstrap = std::fs::read_to_string(root.join("lisp/session/romacs-loadup-bootstrap.el")).unwrap();
+    let bootstrap = std::fs::read_to_string(library(&root, "romacs-loadup-bootstrap.el")).unwrap();
     for (file, source, restated) in [
-        ("emacs-lisp/cl-extra.el", "(defvar cl--random-state (cl--make-random-state (cl--random-time)))",
+        ("cl-extra.el", "(defvar cl--random-state (cl--make-random-state (cl--random-time)))",
          "(setq cl--random-state (cl--make-random-state (cl--random-time)))"),
-        ("emacs-lisp/find-func.el",
+        ("find-func.el",
          "(defvar find-function-C-source-directory\n  (let ((dir (expand-file-name \"src\" source-directory)))\n    (if (file-accessible-directory-p dir) dir))",
          "(let ((dir (expand-file-name \"src\" source-directory)))\n             (if (file-accessible-directory-p dir) dir))"),
     ] {
-        let gnu = std::fs::read_to_string(root.join("lisp").join(file)).unwrap();
+        let gnu = std::fs::read_to_string(library(&root, file)).unwrap();
         assert!(gnu.contains(source), "{file} no longer has {source}");
-        assert!(bootstrap.contains(&format!("\"{file}\"")) && bootstrap.contains(restated), "the re-seed of {file}");
+        let named = bootstrap.contains(&format!("\"{file}\"")) || bootstrap.contains(&format!("/{file}\""));
+        assert!(named && bootstrap.contains(restated), "the re-seed of {file}");
     }
 }
 
@@ -332,8 +348,8 @@ fn a_build_reads_any_file_its_user_can_and_keys_it() {
     assert!(reads.contains(&outside.to_string_lossy().into_owned()), "{reads:?}");
 }
 
-/// A SQLite database is a live resource SQLite reads and writes past the
-/// host boundary: a build opens none. `sqlite-open' answers nil there, the
+/// A `SQLite` database is a live resource `SQLite` reads and writes past the
+/// host boundary: a build opens none. `sqlite-open` answers nil there, the
 /// file is not made, and the effect is listed, so the form or its entry
 /// runs in the session instead.
 #[test]
@@ -381,6 +397,8 @@ fn an_input_serves_the_bytes_its_record_describes() {
     assert_eq!(reads[0]["result"], json!({"len": 6, "sha256": "b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41"}), "{trace}");
 }
 
+// Linux's: APFS refuses a file name that is not UTF-8 (EILSEQ).
+#[cfg(target_os = "linux")]
 #[test]
 fn records_keep_names_that_are_not_utf8_distinct() {
     use std::os::unix::ffi::OsStrExt;
@@ -404,8 +422,11 @@ fn records_keep_names_that_are_not_utf8_distinct() {
     assert_eq!(probe[0]["path"], host::encoded(&path), "{probe:?}");
 }
 
+// Linux's: its temporary directory does not fold case; macOS's default volume does.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_case_query_records_the_filesystem_facts_restore_asks_again() {
+    const PER_DIRECTORY: [u64; 3] = [0xef53, 0xf2f5_2010, 0x0102_1994];
     let dir = scratch("case");
     std::fs::create_dir_all(dir.join("d")).unwrap();
     // /dev/shm is a tmpfs, whose directories carry a casefold flag.
@@ -419,9 +440,8 @@ fn a_case_query_records_the_filesystem_facts_restore_asks_again() {
     // Flags are asked only of a filesystem whose folding is per directory
     // (ext4, f2fs, tmpfs). TMPDIR may be any of them, so the trace's own
     // recorded types say which queries asked: /dev/shm, a tmpfs, always does.
-    const PER_DIRECTORY: [u32; 3] = [0xef53, 0xf2f5_2010, 0x0102_1994];
     let expected: Vec<&str> = facts.iter().filter(|r| r["probe"] == "fs-type")
-        .flat_map(|r| match r["result"].as_u64().map(|t| PER_DIRECTORY.contains(&(t as u32))) {
+        .flat_map(|r| match r["result"].as_u64().map(|t| PER_DIRECTORY.contains(&t)) {
             Some(true) => vec!["fs-type", "dir-flags"],
             _ => vec!["fs-type"],
         })

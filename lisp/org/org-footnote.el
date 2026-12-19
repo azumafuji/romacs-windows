@@ -365,49 +365,56 @@ references.  In such cases, LABEL is nil.
 References are sorted according to a deep-reading order."
   (org-with-wide-buffer
    (goto-char (point-min))
-   (let ((regexp (if anonymous org-footnote-re "\\[fn:[-_[:word:]]+[]:]"))
-	 references nested)
-     (save-excursion
-       (while (re-search-forward regexp nil t)
-	 ;; Ignore definitions.
-	 (unless (and (eq (char-before) ?\])
-		      (= (line-beginning-position) (match-beginning 0)))
-	   ;; Ensure point is within the reference before parsing it.
-	   (backward-char)
-	   (let ((object (org-element-context)))
-	     (when (org-element-type-p object 'footnote-reference)
-	       (let* ((label (org-element-property :label object))
-		      (begin (org-element-property :begin object))
-		      (size
-		       (and (eq (org-element-property :type object) 'inline)
-			    (- (org-element-property :contents-end object)
-			       (org-element-property :contents-begin object)))))
-		 (let ((d (org-element-lineage object 'footnote-definition)))
-		   (push (list label (copy-marker begin) (not d) size)
-			 references)
+     (let ((regexp (if anonymous org-footnote-re "\\[fn:[-_[:word:]]+[]:]"))
+	   (nested (make-hash-table :test #'equal))
+	   (ref-by-label (make-hash-table :test #'equal))
+	   references)
+       (save-excursion
+         (while (re-search-forward regexp nil t)
+	   ;; Ignore definitions.
+	   (unless (and (eq (char-before) ?\])
+		        (= (line-beginning-position) (match-beginning 0)))
+	     ;; Ensure point is within the reference before parsing it.
+	     (backward-char)
+	     (let ((object (org-element-context)))
+	       (when (org-element-type-p object 'footnote-reference)
+	         (let* ((label (org-element-property :label object))
+		        (begin (org-element-property :begin object))
+		        (size
+		         (and (eq (org-element-property :type object) 'inline)
+			      (- (org-element-property :contents-end object)
+			         (org-element-property :contents-begin object))))
+		        (d (org-element-lineage object 'footnote-definition))
+		        (ref (list label (copy-marker begin) (not d) size)))
+		   (push ref references)
+		   (puthash label ref ref-by-label)
 		   (when d
-		     ;; Nested references are stored in alist NESTED.
-		     ;; Associations there follow the pattern
-		     ;;
-		     ;;   (DEFINITION-LABEL . REFERENCES)
-		     (let* ((def-label (org-element-property :label d))
-			    (labels (assoc def-label nested)))
-		       (if labels (push label (cdr labels))
-			 (push (list def-label label) nested)))))))))))
-     ;; Sort the list of references.  Nested footnotes have priority
-     ;; over top-level ones.
-     (letrec ((ordered nil)
-	      (add-reference
-	       (lambda (ref allow-nested)
-		 (when (or allow-nested (nth 2 ref))
-		   (push ref ordered)
-		   (dolist (r (mapcar (lambda (l) (assoc l references))
-				      (reverse
-				       (cdr (assoc (nth 0 ref) nested)))))
-                     (unless (member r ordered) ; avoid infinite recursion when references link to each other
-		       (funcall add-reference r t)))))))
-       (dolist (r (reverse references) (nreverse ordered))
-	 (funcall add-reference r nil))))))
+		     ;; Nested references are stored in hash table NESTED
+		     ;; mapping DEFINITION-LABEL -> list of reference labels.
+		     (let ((def-label (org-element-property :label d)))
+		       (puthash def-label
+				(cons label (gethash def-label nested))
+				nested)))))))))
+       ;; Sort the list of references.  Nested footnotes have priority
+       ;; over top-level ones.
+       (if (zerop (hash-table-count nested))
+	   (let (ordered)
+	     (dolist (r (nreverse references) (nreverse ordered))
+	       (when (nth 2 r) (push r ordered))))
+	 (letrec ((ordered nil)
+		  (ordered-set (make-hash-table :test #'equal
+						:size (max 16 (length references))))
+		  (add-reference
+		   (lambda (ref allow-nested)
+		     (when (or allow-nested (nth 2 ref))
+		       (push ref ordered)
+		       (puthash ref t ordered-set)
+		       (dolist (l (reverse (gethash (nth 0 ref) nested)))
+			 (let ((r (gethash l ref-by-label)))
+			   (unless (gethash r ordered-set) ; avoid infinite recursion when references link to each other
+			     (funcall add-reference r t))))))))
+	   (dolist (r (reverse references) (nreverse ordered))
+	     (funcall add-reference r nil)))))))
 
 (defun org-footnote--collect-definitions (&optional delete)
   "Collect all footnote definitions in current buffer.
@@ -423,25 +430,32 @@ When optional argument DELETE is non-nil, delete the definition
 while collecting them."
   (org-with-wide-buffer
    (goto-char (point-min))
-   (let (definitions seen)
+   (let ((seen (make-hash-table :test #'equal))
+	 definitions ranges)
      (while (re-search-forward org-footnote-definition-re nil t)
        (backward-char)
-       (let ((element (org-element-at-point)))
-	 (let ((label (org-element-property :label element)))
-	   (when (and (org-element-type-p element 'footnote-definition)
-		      (not (member label seen)))
-	     (push label seen)
-	     (let* ((beg (progn
-			   (goto-char (org-element-property :begin element))
-			   (skip-chars-backward " \r\t\n")
-			   (if (bobp) (point) (line-beginning-position 2))))
-		    (end (progn
-			   (goto-char (org-element-property :end element))
-			   (skip-chars-backward " \r\t\n")
-			   (line-beginning-position 2)))
-		    (def (org-trim (buffer-substring-no-properties beg end))))
-	       (push (cons label def) definitions)
-	       (when delete (delete-region beg end)))))))
+       (let* ((element (org-element-at-point))
+	      (label (org-element-property :label element)))
+	 (when (and (org-element-type-p element 'footnote-definition)
+		    (not (gethash label seen)))
+	   (puthash label t seen)
+	   (let* ((beg (progn (goto-char (org-element-property :begin element))
+			      (skip-chars-backward " \r\t\n")
+			      (if (bobp) (point) (line-beginning-position 2))))
+		  (end (progn (goto-char (org-element-property :end element))
+			      (skip-chars-backward " \r\t\n")
+			      (line-beginning-position 2)))
+		  (def (org-trim (buffer-substring-no-properties beg end))))
+	     (push (cons label def) definitions)
+	     (when delete (push (cons beg end) ranges))))))
+     (when ranges
+       (let ((cur-beg (caar ranges)) (cur-end (cdar ranges)))
+	 (dolist (r (cdr ranges))
+	   (if (>= (cdr r) cur-beg)
+	       (setq cur-beg (min cur-beg (car r)))
+	     (delete-region cur-beg cur-end)
+	     (setq cur-beg (car r) cur-end (cdr r))))
+	 (delete-region cur-beg cur-end)))
      definitions)))
 
 (defun org-footnote--goto-local-insertion-point ()
@@ -637,14 +651,17 @@ return nil instead."
 This function ignores narrowing, if any."
   (org-with-wide-buffer
    (goto-char (point-min))
-   (let (all)
+   (let ((seen (make-hash-table :test #'equal))
+	 all)
      (while (re-search-forward org-footnote-re nil t)
        (backward-char)
        (let ((context (org-element-context)))
 	 (when (org-element-type-p
                 context '(footnote-definition footnote-reference))
 	   (let ((label (org-element-property :label context)))
-	     (when label (cl-pushnew label all :test #'equal))))))
+	     (when (and label (not (gethash label seen)))
+	       (puthash label t seen)
+	       (push label all))))))
      all)))
 
 (defun org-footnote-unique-label (&optional current)
@@ -654,11 +671,17 @@ The function returns the first numeric label currently unused.
 
 Optional argument CURRENT is the list of labels active in the
 buffer."
-  (let ((current (or current (org-footnote-all-labels))))
-    (let ((count 1))
-      (while (member (number-to-string count) current)
-	(cl-incf count))
-      (number-to-string count))))
+  (let ((current (or current (org-footnote-all-labels)))
+	(count 1))
+    (if (not (nthcdr 24 current))
+	(while (member (number-to-string count) current)
+	  (cl-incf count))
+      (let ((seen (make-hash-table :test #'equal :size (length current))))
+	(dolist (label current)
+	  (puthash label t seen))
+	(while (gethash (number-to-string count) seen)
+	  (cl-incf count))))
+    (number-to-string count)))
 
 
 ;;;; Adding, Deleting Footnotes
@@ -809,6 +832,16 @@ If LABEL is non-nil, delete that footnote instead."
 
 ;;;; Sorting, Renumbering, Normalizing
 
+(defun org-footnote--build-def-table (definitions)
+  "Build a first-definition-wins `equal' hash table from DEFINITIONS alist."
+  (let ((table (make-hash-table :test #'equal
+				:size (max 16 (length definitions))))
+	(missing (make-symbol "missing")))
+    (pcase-dolist (`(,label . ,definition) definitions)
+      (when (eq (gethash label table missing) missing)
+	(puthash label definition table)))
+    table))
+
 (defun org-footnote-renumber-fn:N ()
   "Order numbered footnotes into a sequence in the document."
   (interactive)
@@ -816,17 +849,21 @@ If LABEL is non-nil, delete that footnote instead."
 	 (references (cl-remove-if-not
 		      (lambda (r) (string-match-p "\\`[0-9]+\\'" (car r)))
 		      (org-footnote--collect-references)))
-	 (alist (mapcar (lambda (l) (cons l (number-to-string (cl-incf c))))
-			(delete-dups (mapcar #'car references)))))
+	 (label-map (make-hash-table :test #'equal
+				     :size (max 16 (length references)))))
+    (dolist (ref references)
+      (let ((label (car ref)))
+	(unless (gethash label label-map)
+	  (puthash label (number-to-string (cl-incf c)) label-map))))
     (org-with-wide-buffer
      ;; Re-number references.
      (dolist (ref references)
        (goto-char (nth 1 ref))
-       (org-footnote--set-label (cdr (assoc (nth 0 ref) alist))))
+       (org-footnote--set-label (gethash (nth 0 ref) label-map)))
      ;; Re-number definitions.
      (goto-char (point-min))
      (while (re-search-forward "^\\[fn:\\([0-9]+\\)\\]" nil t)
-       (replace-match (or (cdr (assoc (match-string 1) alist))
+       (replace-match (or (gethash (match-string 1) label-map)
 			  ;; Un-referenced definitions get higher
 			  ;; numbers.
 			  (number-to-string (cl-incf c)))
@@ -840,47 +877,41 @@ relative section or within a single footnote section, according
 to `org-footnote-section'.  Inline definitions are ignored."
   (let ((references (org-footnote--collect-references)))
     (org-preserve-local-variables
-     (let ((definitions (org-footnote--collect-definitions 'delete)))
+     (let* ((definitions (org-footnote--collect-definitions 'delete))
+	    (def-table (org-footnote--build-def-table definitions)))
        (org-with-wide-buffer
 	(org-footnote--clear-footnote-section)
-	;; Insert footnote definitions at the appropriate location,
-	;; separated by a blank line.  Each definition is inserted
-	;; only once throughout the buffer.
-	(let (inserted)
-	  (dolist (cell references)
-	    (let ((label (car cell))
-		  (nested (not (nth 2 cell)))
-		  (inline (nth 3 cell)))
-	      (unless (or (member label inserted) inline)
-		(push label inserted)
-		(unless (or org-footnote-section nested)
-		  ;; If `org-footnote-section' is non-nil, or
-		  ;; reference is nested, point is already at the
-		  ;; correct position.  Otherwise, move at the
-		  ;; appropriate location within the section
-		  ;; containing the reference.
-		  (goto-char (nth 1 cell))
-		  (org-footnote--goto-local-insertion-point))
-		(insert "\n"
-			(or (cdr (assoc label definitions))
-			    (format "[fn:%s] DEFINITION NOT FOUND." label))
-			"\n"))))
-	  ;; Insert un-referenced footnote definitions at the end.
-          ;; Combine all insertions into one to create a single cache
-          ;; update call.
-          (org-combine-change-calls (point) (point)
-	    (pcase-dolist (`(,label . ,definition) definitions)
-	      (unless (member label inserted)
-	        (insert "\n" definition "\n"))))))))))
+	(let* ((inserted (make-hash-table :test #'equal :size (max 16 (length references))))
+	       (insert-refs
+		(lambda ()
+		  (dolist (cell references)
+		    (let ((label (car cell)) (nested (not (nth 2 cell))))
+		      (unless (or (gethash label inserted) (nth 3 cell))
+			(puthash label t inserted)
+			(unless (or org-footnote-section nested)
+			  (goto-char (nth 1 cell))
+			  (org-footnote--goto-local-insertion-point))
+			(insert "\n" (or (gethash label def-table)
+					 (format "[fn:%s] DEFINITION NOT FOUND." label))
+				"\n"))))))
+	       (insert-unref
+		(lambda ()
+		  (pcase-dolist (`(,label . ,definition) definitions)
+		    (unless (gethash label inserted) (insert "\n" definition "\n"))))))
+	  (if org-footnote-section
+	      (org-combine-change-calls (point) (point) (funcall insert-refs) (funcall insert-unref))
+	    (funcall insert-refs)
+	    (org-combine-change-calls (point) (point) (funcall insert-unref)))))))))
 
 (defun org-footnote-normalize ()
   "Turn every footnote in buffer into a numbered one."
   (interactive)
   (org-preserve-local-variables
-   (let ((n 0)
-	 (translations nil)
-	 (definitions nil)
-	 (references (org-footnote--collect-references 'anonymous)))
+   (let* ((n 0)
+	  (definitions nil)
+	  (references (org-footnote--collect-references 'anonymous))
+	  (translations (make-hash-table :test #'equal
+					 :size (max 16 (length references)))))
      (org-with-wide-buffer
       ;; Update label for reference.  We need to do this before
       ;; clearing definitions in order to rename nested footnotes
@@ -894,9 +925,9 @@ to `org-footnote-section'.  Inline definitions are ignored."
 		 ;; from regular ones, set their labels to integers,
 		 ;; not strings.
 		 (anonymous (setcar cell (cl-incf n)))
-		 ((cdr (assoc label translations)))
+		 ((gethash label translations))
 		 (t (let ((l (number-to-string (cl-incf n))))
-		      (push (cons label l) translations)
+		      (puthash label l translations)
 		      l)))))
 	  (goto-char (nth 1 cell))	; Move to reference's start.
 	  (org-footnote--set-label
@@ -916,11 +947,13 @@ to `org-footnote-section'.  Inline definitions are ignored."
 		(push (cons (if anonymous new label) def) definitions)
 		(when org-footnote-fill-after-inline-note-extraction
 		  (org-fill-paragraph)))))))
-      ;; Collect definitions.  Update labels according to ALIST.
-      (let ((definitions
+      ;; Collect definitions.  Update labels according to TRANSLATIONS.
+      (let* ((definitions
 	      (nconc definitions
 		     (org-footnote--collect-definitions 'delete)))
-	    (inserted))
+	     (def-table (org-footnote--build-def-table definitions))
+	     (inserted (make-hash-table :test #'equal
+					:size (max 16 (length references)))))
 	(org-footnote--clear-footnote-section)
 	(dolist (cell references)
 	  (let* ((label (car cell))
@@ -933,13 +966,13 @@ to `org-footnote-section'.  Inline definitions are ignored."
 	      (goto-char pos)
 	      (org-footnote--goto-local-insertion-point))
 	    ;; Insert new definition once label is updated.
-	    (unless (member label inserted)
-	      (push label inserted)
-	      (let ((stored (cdr (assoc label definitions)))
+	    (unless (gethash label inserted)
+	      (puthash label t inserted)
+	      (let ((stored (gethash label def-table))
 		    ;; Anonymous footnotes' label is already
 		    ;; up-to-date.
 		    (new (if anonymous label
-			   (cdr (assoc label translations)))))
+			   (gethash label translations))))
 		(insert "\n"
 			(cond
 			 ((not stored)
@@ -951,7 +984,7 @@ to `org-footnote-section'.  Inline definitions are ignored."
 			"\n")))))
 	;; Insert un-referenced footnote definitions at the end.
 	(pcase-dolist (`(,label . ,definition) definitions)
-	  (unless (member label inserted)
+	  (unless (gethash label inserted)
 	    (insert "\n"
 		    (replace-regexp-in-string org-footnote-definition-re
 					      (format "[fn:%d]" (cl-incf n))

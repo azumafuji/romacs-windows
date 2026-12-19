@@ -1,14 +1,11 @@
 //! VM-owned windows. GNU window.c's prepared-size transactions, not Lisp policy.
 //! Pure ID/dimension geometry lives in `romacs_core::window_geometry`; VM-side
 //! responsibilities are split across submodules under `window/`.
-use crate::{data::Object, prim::Fault, *};
+use crate::{data::Object, prim::Fault, Known, Result, Value, Vm, annotations, coordinates};
 
-#[path = "redisplay.rs"]
 mod redisplay;
 pub(crate) use redisplay::{line_start, newlines, shown_bytes};
-#[path = "window_config.rs"]
 mod config;
-#[path = "window_change.rs"]
 mod change;
 mod frames;
 mod layout;
@@ -17,7 +14,10 @@ mod placement;
 pub(crate) use placement::HeaderPlacement;
 mod primitives;
 mod selection;
+mod shown;
 mod tree;
+mod view;
+use view::{Fringes, Viewport};
 
 pub(crate) use config::WindowConfiguration;
 pub(crate) use metrics::{Place, TextArea};
@@ -27,23 +27,33 @@ pub(crate) const ROOT: &str = "#:vm2-root-window";
 const MINI: &str = "#:vm2-minibuffer-window";
 const SELECTED: &str = "#:vm2-selected-window";
 
+/// A live leaf shows a buffer. An internal window divides its children
+/// along one axis. A deleted window has neither and may be revived by
+/// restoring a configuration. Its minibuffer identity survives deletion.
+#[derive(Clone, Copy, PartialEq, Eq, romacs_snapshot::Snapshot)]
+enum WindowKind {
+    Leaf,
+    Horizontal,
+    Vertical,
+    Deleted,
+}
+
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: window accessors
 pub(super) struct Window {
     pub id: u64,
     pub frame: Value,
-    pub combination_limit: Value,
+    kind: WindowKind,
+    combination_limit: Value,
     // A buffer is stored here only by `show` and `new`, reached through
     // `Vm::show_in_window` and `Vm::allocate_window`, which record it as
-    // named (`BufferState::window_named`); any other write stores nil
+    // named (`KillHints::window_named`); any other write stores nil
     // but `Vm::showing`'s, which a question puts back before Lisp runs.
     pub buffer: Value,
     pub point: Value,
     pub start: Value,
     pub parent: Value,
     pub children: Vec<Value>,
-    pub horizontal: bool,
-    pub dead: bool,
     pub mini: bool,
     pub x: u32,
     pub y: u32,
@@ -52,21 +62,13 @@ pub(super) struct Window {
     pub new_pixel: u32,
     pub left_margin: u32,
     pub right_margin: u32,
-    /// GNU `w->left_fringe_width` and `w->right_fringe_width` in pixels,
-    /// None for the frame's (-1), `w->fringes_outside_margins` and
-    /// `w->fringes_persistent` (window.h), as `set-window-fringes` set them.
-    pub fringes: [Option<u32>; 2],
-    pub fringes_outside_margins: bool,
-    pub fringes_persistent: bool,
+    pub fringes: Fringes,
     /// Per-window vertical scroll in pixels (GNU `w->vscroll`).
     pub vscroll_px: u32,
     /// Deferred scroll, applied after the frozen frame paints (D-ML1).
     pub pending_vscroll: Option<u32>,
-    /// GNU `w->hscroll`, in columns.
-    pub hscroll: i64,
-    pub min_hscroll: i64,
-    /// GNU `w->suspend_auto_hscroll` and `w->old_pointm`.
-    pub suspend_auto_hscroll: bool,
+    pub viewport: Viewport,
+    /// GNU `w->old_pointm`, tracked for automatic horizontal scrolling.
     pub old_point: Value,
     pub parameters: Vec<(Value, Value)>,
     /// GNU `w->display_table` (`set-window-display-table`).
@@ -88,11 +90,8 @@ pub(super) struct Window {
     pub use_time: u64,
     /// GNU `w->cursor_off_p` (dispnew.c `internal-show-cursor`).
     pub cursor_off: bool,
-    pub end_distance: usize,
-    pub end_valid: bool,
     /// How many times the window's buffer changed.
     pub(crate) shows: u64,
-    pub force_start: bool,
 }
 
 impl Window {
@@ -108,6 +107,7 @@ impl Window {
         Self {
             id,
             frame: Value::NIL,
+            kind: WindowKind::Leaf,
             combination_limit: Value::NIL,
             // Named by `Vm::allocate_window`, this function's only caller.
             buffer,
@@ -115,8 +115,6 @@ impl Window {
             start: Value::NIL,
             parent: Value::NIL,
             children: vec![],
-            horizontal: false,
-            dead: false,
             mini: false,
             x: 0,
             y: 0,
@@ -124,14 +122,10 @@ impl Window {
             height: 460,
             new_pixel: 0,
             left_margin: 0,
-            fringes: [None; 2],
-            fringes_outside_margins: false,
-            fringes_persistent: false,
+            fringes: Fringes::default(),
             vscroll_px: 0,
             pending_vscroll: None,
-            hscroll: 0,
-            min_hscroll: 0,
-            suspend_auto_hscroll: false,
+            viewport: Viewport::default(),
             old_point: Value::NIL,
             right_margin: 0,
             parameters: vec![],
@@ -145,10 +139,7 @@ impl Window {
             normal_cols: Value::NIL,
             use_time: 0,
             cursor_off: false,
-            end_distance: 0,
-            end_valid: false,
             shows: 0,
-            force_start: false,
         }
     }
 
@@ -188,13 +179,24 @@ impl Window {
     }
 
     pub fn live(&self) -> bool {
-        !self.dead && self.children.is_empty() && self.buffer != Value::NIL
+        self.kind == WindowKind::Leaf && self.buffer != Value::NIL
+    }
+
+    pub(super) fn dead(&self) -> bool {
+        self.kind == WindowKind::Deleted
+    }
+
+    fn horizontal(&self) -> bool {
+        self.kind == WindowKind::Horizontal
     }
 }
 
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct WindowState {
     next: u64,
+    /// Numeric part of the last window-change signature. Its objects stay
+    /// rooted separately in the `ChangeSeen` slot.
+    change_seen: Vec<u64>,
     /// GNU `window_select_count` (window.c:136).
     select_count: u64,
     /// The canonical character height and width (`FRAME_LINE_HEIGHT`,
@@ -203,17 +205,24 @@ pub(super) struct WindowState {
     pub column: u32,
     /// The last frame identity or stacking rank handed out (`frame.rs`).
     pub next_frame: u64,
-    /// The display's device pixels per logical pixel (a HiDPI output's scale).
-    pub device_scale: f32,
     /// An owner's: its frames are laid out for its master's display, so
-    /// they show fringes with no display open here (`owner/display.rs`).
+    /// they show fringes with no display open here (`display_host.rs`).
     pub laid_for_display: bool,
 }
 
 impl Default for WindowState {
     fn default() -> Self {
-        Self { next: 1, select_count: 0, line: 20, column: 10, next_frame: 1, device_scale: 1.0, laid_for_display: false }
+        Self { next: 1, change_seen: Vec::new(), select_count: 0, line: 20, column: 10, next_frame: 1, laid_for_display: false }
     }
+}
+
+/// What [`Vm::decode_window`] asks of its window: live (showing a buffer),
+/// valid (not deleted), or any window object at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowReq {
+    Live,
+    Valid,
+    Any,
 }
 
 impl Vm {
@@ -247,7 +256,7 @@ impl Vm {
         }
         while let Some(value) = pending.pop() {
             let window = self.window(value)?;
-            if window.dead { continue; }
+            if window.dead() { continue; }
             if window.live() && window.width > 0 && window.height > 0
                 && (window.buffer == buffer || (!family.is_empty() && family.contains(&(window.buffer.index(0)? - 1))))
             {
@@ -332,9 +341,9 @@ impl Vm {
         Ok(v)
     }
 
-    /// A window comes to name BUFFER (`BufferState::window_named`).
+    /// A window comes to name BUFFER (`KillHints::window_named`).
     pub(crate) fn note_window_named(&mut self, buffer: Value) {
-        if let Ok(state) = self.buffer_state_mut(buffer) { state.window_named = true; }
+        if let Ok(state) = self.buffer_state_mut(buffer) { state.kill_hints.set_window_named(); }
     }
 
     /// `note_window_named` for each buffer a window's previous-buffers
@@ -398,7 +407,7 @@ impl Vm {
             return Ok(());
         }
         let scratch = self.create_named_buffer("*scratch*", false)?;
-        let root = self.allocate_window(scratch)?;
+        let root = self.allocate_window_showing(scratch)?;
         let mini_buffer = self.create_named_buffer(" *Minibuf-0*", false)?;
         let mini = self.allocate_window(mini_buffer)?;
         self.allocate_initial_frame(root, mini)?;
@@ -427,11 +436,17 @@ impl Vm {
         Ok(self.window_root_peek(SELECTED))
     }
 
-    pub(super) fn decode_window(&mut self, v: Value, live: bool, dead_ok: bool) -> Result<Value> {
+    /// V as a window meeting REQ; nil is the selected window.
+    pub(super) fn decode_window(&mut self, v: Value, req: WindowReq) -> Result<Value> {
         self.ensure_windows()?;
         let v = if v == Value::NIL { self.window_root_peek(SELECTED) } else { v };
         let w = self.window(v)?;
-        if (live && !w.live()) || (!dead_ok && w.dead) {
+        let ok = match req {
+            WindowReq::Live => w.live(),
+            WindowReq::Valid => !w.dead(),
+            WindowReq::Any => true,
+        };
+        if !ok {
             return Err("live/valid window required".into());
         }
         Ok(v)
@@ -463,7 +478,8 @@ impl Vm {
         let marker = self.window(v)?.point;
         self.set_marker_object(marker, pos, buffer)?;
         let pos = self.marker_position_value(marker)?.as_integer()?;
-        let at = self.text(buffer)?.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?;
+        let offset = coordinates::CharOffset::from_position(pos).ok_or("index out of range")?;
+        let at = self.text(buffer)?.byte_of_char(offset)?;
         self.text_mut(buffer)?.set_point(at);
         Ok(())
     }
@@ -472,10 +488,7 @@ impl Vm {
     /// its end stale, and unless NOFORCE redisplay held to that start.
     pub(crate) fn set_window_start(&mut self, v: Value, position: Value, noforce: bool) -> Result<Value> {
         self.set_marker_object(self.window(v)?.start, position, self.window(v)?.buffer)?;
-        let w = self.window_mut(v)?;
-        w.end_valid = false;
-        // NOFORCE lets redisplay move the start to keep point visible.
-        if !noforce { w.force_start = true; }
+        self.window_mut(v)?.viewport.set_start(!noforce);
         Ok(position)
     }
 }
@@ -531,7 +544,7 @@ impl<'a> Windows<'a> {
         self.vm.ensure_windows().map_err(internal)?;
         let w = if v == Value::NIL { self.vm.window_root_peek(SELECTED) } else { v };
         match self.vm.object_if(w) {
-            Some(Object::Window(x)) if !x.dead => Ok(w),
+            Some(Object::Window(x)) if !x.dead() => Ok(w),
             _ => Err(Fault::Wrong("window-valid-p", v)),
         }
     }
@@ -567,7 +580,7 @@ impl<'a> Windows<'a> {
 
     pub(crate) fn window_valid_p(&mut self, object: Value) -> Value {
         let valid = object != Value::NIL
-            && matches!(self.vm.object_if(object), Some(Object::Window(w)) if !w.dead);
+            && matches!(self.vm.object_if(object), Some(Object::Window(w)) if !w.dead());
         if valid { Value::TRUE } else { Value::NIL }
     }
 
@@ -586,7 +599,7 @@ impl<'a> Windows<'a> {
         let v = self.valid(window)?;
         let w = self.get(v)?;
         Ok(match w.children.first() {
-            Some(&c) if w.horizontal == horizontal => c,
+            Some(&c) if w.horizontal() == horizontal => c,
             _ => Value::NIL,
         })
     }
@@ -627,7 +640,7 @@ impl<'a> Windows<'a> {
         Ok(size)
     }
 
-    /// window.c:5003. VM2 derives a window's total size from its pixel size,
+    /// window.c:5003. Romacs derives a window's total size from its pixel size,
     /// so this validates FRAME and returns t (ledger/divergences VM2-WIN1).
     pub(crate) fn window_resize_apply_total(&mut self, frame: Value) -> Out {
         self.live_frame(frame)?;
@@ -636,7 +649,7 @@ impl<'a> Windows<'a> {
 
     pub(crate) fn window_use_time(&mut self, window: Value) -> Out {
         let w = self.live(window)?;
-        Self::int(self.get(w)?.use_time as i64)
+        Self::int(self.get(w)?.use_time.cast_signed())
     }
 
     /// GNU `CHECK_LIVE_WINDOW`: WINDOW, a live window (nil is none).

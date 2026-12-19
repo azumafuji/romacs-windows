@@ -1,23 +1,24 @@
 //! Tests of the existence DFA (P3.3): the NFA over the rewind view (C2).
 
+use crate::test_utils::Rng;
 use crate::engine::compile::regex_compile;
 use crate::engine::dfa::class::ClassContext;
 use crate::engine::dfa::filter::{
-    COLD_THRESHOLD, DfaLease, DfaMode, DfaSlot, dfa_stats, prime, reset_dfa_stats, with_cold_path,
+    COLD_THRESHOLD, DfaLease, DfaMode, DfaSlot, DfaStats, dfa_stats, prime, reset_dfa_stats, with_cold_path,
     with_dfa_mode, with_first_step,
 };
-use crate::engine::dfa::lazy::{DfaGaveUp, ExistenceDfa, Exists, MATCH, MEMORY_CAP, SLOW, UNKNOWN};
+use crate::engine::dfa::lazy::{DfaGaveUp, ExistenceDfa, Exists, MATCH, MEMORY_CAP, UNKNOWN};
 use crate::engine::dfa::nfa::{ClosureScratch, DfaIneligible, Nfa, Place, Predicate, kernel_item};
 use crate::engine::matcher::fail::{fail_stack_overflow_free_span, fail_stack_push_sites};
 use crate::engine::matcher::route::matcher_entry_count;
-use crate::engine::matcher::step::re_text_char;
-use crate::engine::matcher::{re_match, re_match_internal};
+use crate::engine::matcher::step::{Subject, re_text_char};
+use crate::engine::matcher::re_match;
+use crate::engine::matcher::exec::Budget;
 use crate::engine::opcode::RegexOp;
 use crate::engine::pattern::{CompiledPattern, MatchRegisters};
 use crate::engine::search::re_search;
-use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxCacheKey, SyntaxLookup};
+use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxLookup};
 
-use crate::SyntaxClass;
 use crate::emacs_char;
 
 fn nfa_of(pattern: &str) -> Nfa {
@@ -25,15 +26,8 @@ fn nfa_of(pattern: &str) -> Nfa {
     Nfa::build(&compiled).unwrap_or_else(|why| panic!("{pattern:?} is ineligible: {why:?}"))
 }
 
-fn place<'a>(text: &'a [u8], d: usize) -> Place<'a> {
-    Place {
-        text,
-        d,
-        stop: text.len(),
-        point: 0,
-        target_multibyte: true,
-        syntax: &DefaultSyntaxLookup,
-    }
+fn place(text: &[u8], d: usize) -> Place<'_> {
+    Place { text, d, point: 0 }
 }
 
 /// The predicates of the positions the start closure reaches at `d`.
@@ -61,9 +55,9 @@ fn literal_positions_step_one_pattern_character_at_a_time() {
     // `a` twice: one predicate.
     assert_eq!(nfa.predicates.len(), 3);
     assert_eq!(nfa.positions[0].predicate, nfa.positions[3].predicate);
-    let pc = nfa.positions[0].pc as usize;
+    let pc = nfa.positions[0].pc;
     for (i, position) in nfa.positions.iter().enumerate() {
-        assert_eq!(position.pc as usize, pc);
+        assert_eq!(position.pc, pc);
         assert_eq!(position.lit_off as usize, i);
     }
     assert_eq!(nfa.positions[0].next, kernel_item(pc, 1));
@@ -79,7 +73,7 @@ fn multibyte_literal_positions_follow_character_lengths() {
     let nfa = nfa_of("é中x");
     let offsets: Vec<u8> = nfa.positions.iter().map(|p| p.lit_off).collect();
     assert_eq!(offsets, vec![0, 2, 5]);
-    let pc = nfa.positions[0].pc as usize;
+    let pc = nfa.positions[0].pc;
     assert_eq!(nfa.positions[0].next, kernel_item(pc, 2));
     assert_eq!(nfa.positions[1].next, kernel_item(pc, 5));
     assert_eq!(nfa.positions[2].next, kernel_item(pc + 2 + 6, 0));
@@ -87,7 +81,7 @@ fn multibyte_literal_positions_follow_character_lengths() {
 
 #[test]
 fn every_consuming_opcode_is_one_position_with_its_test() {
-    let nfa = nfa_of(".[a-z][^0-9]\\w\\W\\s-\\cg\\Cg");
+    let nfa = nfa_of(".[a-z][^0-9]");
     let kinds: Vec<Predicate> = nfa
         .positions
         .iter()
@@ -96,32 +90,6 @@ fn every_consuming_opcode_is_one_position_with_its_test() {
     assert!(matches!(kinds[0], Predicate::AnyChar));
     assert!(matches!(kinds[1], Predicate::Charset { .. }));
     assert!(matches!(kinds[2], Predicate::Charset { .. }));
-    assert!(matches!(kinds[3], Predicate::Syntax { negate: false, .. }));
-    assert!(matches!(kinds[4], Predicate::Syntax { negate: true, .. }));
-    assert!(matches!(kinds[5], Predicate::Syntax { negate: false, .. }));
-    assert!(matches!(
-        kinds[6],
-        Predicate::Category {
-            category: b'g',
-            negate: false
-        }
-    ));
-    assert!(matches!(
-        kinds[7],
-        Predicate::Category {
-            category: b'g',
-            negate: true
-        }
-    ));
-    assert!(nfa.uses_categories);
-    // The fused `\w\|\s_` is one position with a mask.
-    let fused = nfa_of("\\(?:\\w\\|\\s_\\)+");
-    assert!(
-        fused
-            .predicates
-            .iter()
-            .any(|p| matches!(p, Predicate::SyntaxSet { .. }))
-    );
 }
 
 #[test]
@@ -152,16 +120,14 @@ fn closure_reads_the_rewind_view_of_keep_string_loops() {
 
 #[test]
 fn closure_evaluates_assertions_at_the_real_position() {
-    let nfa = nfa_of("^a\\|\\bb\\|c$");
+    let nfa = nfa_of("^a\\|\\`b\\|c$");
     let text = b"xa b\nc";
-    // At 0: `^` and `\b` hold (buffer start); `$` is tested after `c` only.
+    // At 0: `^` and `\`` hold (buffer start); `$` is tested after `c` only.
     assert_eq!(start_closure(&nfa, text, 0).0.len(), 3);
-    // At 1 ("x|a"): no line start, no word boundary.
+    // At 1 ("x|a"): no line start, no buffer start.
     assert_eq!(start_closure(&nfa, text, 1).0.len(), 1);
-    // At 3 (" |b"): a word boundary.
-    assert_eq!(start_closure(&nfa, text, 3).0.len(), 2);
-    // At 5 ("\n|c"): a line start and a word boundary.
-    assert_eq!(start_closure(&nfa, text, 5).0.len(), 3);
+    // At 5 ("\n|c"): a line start.
+    assert_eq!(start_closure(&nfa, text, 5).0.len(), 2);
     let empty = nfa_of("x\\|^$");
     assert!(
         start_closure(&empty, b"a\n\nb", 2).1,
@@ -179,12 +145,21 @@ fn eligibility_rejects_what_the_dfa_does_not_model() {
         ("a*", DfaIneligible::MatchesEmptyEverywhere),
         ("\\(?:a\\|\\)", DfaIneligible::MatchesEmptyEverywhere),
         ("", DfaIneligible::MatchesEmptyEverywhere),
+        ("\\w+", DfaIneligible::ReadsLookup),
+        ("a\\W", DfaIneligible::ReadsLookup),
+        ("a\\s-", DfaIneligible::ReadsLookup),
+        ("\\(?:\\w\\|\\s_\\)+", DfaIneligible::ReadsLookup),
+        ("a\\cg", DfaIneligible::ReadsLookup),
+        ("\\bab", DfaIneligible::ReadsLookup),
+        ("ab\\>", DfaIneligible::ReadsLookup),
+        ("\\_<ab", DfaIneligible::ReadsLookup),
+        ("[[:word:]]x", DfaIneligible::ReadsLookup),
     ] {
         let compiled = regex_compile(pattern, false, false).unwrap();
         assert_eq!(Nfa::build(&compiled).err(), Some(why), "{pattern:?}");
     }
     // An empty match behind a test is fine: the test can fail.
-    for pattern in ["^a*", "\\(?:a\\|\\)\\b", "\\=", "x??y", "\\(a*\\)*b"] {
+    for pattern in ["^a*", "\\(?:a\\|\\)$", "\\=", "x??y", "\\(a*\\)*b", "[[:alpha:]]+"] {
         let compiled = regex_compile(pattern, false, false).unwrap();
         assert!(Nfa::build(&compiled).is_ok(), "{pattern:?}");
     }
@@ -209,15 +184,7 @@ fn nfa_counts_the_fail_stack_push_sites() {
 fn an_accepting_start_closure_is_a_match() {
     let syntax = DefaultSyntaxLookup;
     let text = b"ab \n cd\n\nx_y ";
-    for pattern in [
-        "^$",
-        "\\b",
-        "\\_>",
-        "a?$",
-        "\\(?:x\\|\\<\\)",
-        "\\B\\|q",
-        "\\'",
-    ] {
+    for pattern in ["^$", "a?$", "\\(?:x\\|^\\)", "\\`\\|q", "\\'"] {
         let compiled = regex_compile(pattern, false, false).unwrap();
         let nfa = Nfa::build(&compiled).unwrap();
         for p in 0..=text.len() {
@@ -248,20 +215,6 @@ use crate::engine::matcher::fail::{MatchScratch, take_matcher_overflow};
 
 use crate::engine::matcher::route::{take_fail_stack_probe, take_pike_fallback};
 
-struct DfaRng(u64);
-
-impl DfaRng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n.max(1) as u64) as usize
-    }
-
-    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
-        items[self.below(items.len())]
-    }
-}
 
 const GEN_ATOMS: &[&str] = &[
     "a",
@@ -281,35 +234,22 @@ const GEN_ATOMS: &[&str] = &[
     "[a-c]",
     "[^a-c\n]",
     "[[:alpha:]]",
-    "[[:space:]]",
     "[[:upper:]]",
-    "[[:word:]]",
-    "[[:punct:]]",
+    "[[:alnum:]]",
     "[é-ü]",
-    "\\w",
-    "\\W",
-    "\\s-",
-    "\\s_",
-    "\\sw",
-    "\\S-",
-    "\\cg",
-    "\\C|",
-    "\\(?:\\w\\|\\s_\\)",
 ];
-const GEN_ZERO_WIDTH: &[&str] = &[
-    "^", "$", "\\`", "\\'", "\\b", "\\B", "\\<", "\\>", "\\_<", "\\_>", "\\=",
-];
+const GEN_ZERO_WIDTH: &[&str] = &["^", "$", "\\`", "\\'", "\\="];
 const GEN_QUANTIFIERS: &[&str] = &["", "", "", "*", "+", "?", "*?", "+?", "??"];
 
 /// A random pattern over the whole eligible vocabulary, quantifiers nested.
-fn gen_pattern(rng: &mut DfaRng, depth: usize) -> String {
+fn gen_pattern(rng: &mut Rng, depth: usize) -> String {
     let mut out = String::new();
     let arms = 1 + rng.below(3);
     for arm in 0..arms {
         if arm > 0 {
             out.push_str("\\|");
         }
-        for _ in 0..1 + rng.below(4) {
+        for _ in 0..=rng.below(4) {
             let atom = match rng.below(if depth == 0 { 6 } else { 9 }) {
                 0..=3 => rng.pick(GEN_ATOMS).to_string(),
                 4 | 5 => rng.pick(GEN_ZERO_WIDTH).to_string(),
@@ -326,16 +266,16 @@ fn gen_pattern(rng: &mut DfaRng, depth: usize) -> String {
 }
 
 /// A random valid multibyte text (raw bytes encoded as Emacs does).
-fn gen_text(rng: &mut DfaRng, max_len: usize) -> Vec<u8> {
+fn gen_text(rng: &mut Rng, max_len: usize) -> Vec<u8> {
     const PIECES: &[&str] = &[
         "a", "b", "c", "x", "A", "B", " ", " ", "\n", "-", "_", ":", "!", "é", "É", "中", "日",
         "Ж", "α", "K", "ab", "cab",
     ];
     let mut text = Vec::new();
-    for _ in 0..rng.below(max_len) {
+    for _ in 0..rng.below(max_len.max(1)) {
         if rng.below(12) == 0 {
             text.extend(encode(emacs_char::byte8_to_char(
-                0x80 + rng.below(0x80) as u8,
+                0x80 + u8::try_from(rng.below(0x80)).expect("seven bits"),
             )));
         } else {
             text.extend_from_slice(rng.pick(PIECES).as_bytes());
@@ -364,19 +304,17 @@ fn check_dfa_against_matcher(
     syntax: &dyn SyntaxLookup,
     label: &str,
 ) -> (usize, usize, usize) {
-    let context = ClassContext::of_search(compiled, dfa.nfa(), syntax)
-        .expect("test lookups have a class identity");
-    dfa.classes_mut().sync(context);
-    dfa.begin_search(compiled, syntax);
-    let boundaries = char_boundaries(text, compiled.target_multibyte);
+    dfa.classes_mut().sync(ClassContext::of_search(compiled));
+    dfa.begin_search();
+    let boundaries = char_boundaries(text, compiled.target_multibyte());
     let mut tally = (0, 0, 0);
     let stops = [text.len(), boundaries[boundaries.len() / 2]];
     for &stop in &stops {
         for &point in &[0, boundaries[boundaries.len() / 3], text.len()] {
             // One pass over the candidates is one search.
-            dfa.begin_search(compiled, syntax);
+            dfa.begin_search();
             for &p in boundaries.iter().filter(|&&p| p <= stop) {
-                let verdict = dfa.anchored_exists(compiled, text, p, stop, point, syntax);
+                let verdict = dfa.anchored_exists(compiled, text, p, stop, point);
                 let _ = take_matcher_overflow();
                 let matched = re_match(compiled, text, p, stop, syntax, point);
                 if take_matcher_overflow() {
@@ -424,8 +362,7 @@ fn dfa_verdicts_agree_on_org_font_lock_patterns() {
         "^[ \t]*| *\\([#*]\\) *|",
         "^[ \t]*\\(:\\(?: .*\\|$\\)\n?\\)",
         "^\\(\\*+\\)\\(?: +\\(?:DONE\\)\\)\\(?: +\\(.*?\\)\\)?[ \t]*$",
-        "\\(\\[\\[\\([^]]+\\)\\]\\(?:\\[\\([^]]+\\)\\]\\)?\\]\\|<\\(mailto\\|https?\\):\\([^>]+\\)>\\|\\<\\(https?\\|mailto\\):\\([^ \t\n]+\\)\\)",
-        "(\\(\\(?:\\w\\|\\s_\\|\\\\.\\)+\\)\\_>",
+        "\\(\\[\\[\\([^]]+\\)\\]\\(?:\\[\\([^]]+\\)\\]\\)?\\]\\|<\\(mailto\\|https?\\):\\([^>]+\\)>\\)",
     ] {
         for case_fold in [false, true] {
             let compiled = regex_compile(source, false, case_fold).unwrap();
@@ -448,7 +385,7 @@ fn dfa_verdicts_agree_on_org_font_lock_patterns() {
 /// deepest fail stack there stays below `(consumed + 1) * 2 * push sites`.
 #[test]
 fn a_rejected_candidate_stays_within_the_overflow_bound() {
-    let mut rng = DfaRng(0x0B0_0D);
+    let mut rng = Rng(0xB00D);
     let syntax = DefaultSyntaxLookup;
     let mut measured = 0usize;
     for _ in 0..1_500 {
@@ -461,12 +398,10 @@ fn a_rejected_candidate_stays_within_the_overflow_bound() {
         };
         let sites = nfa.push_sites;
         let mut dfa = ExistenceDfa::new(nfa);
-        let context = ClassContext::of_search(&compiled, dfa.nfa(), &syntax).unwrap();
-        dfa.classes_mut().sync(context);
+        dfa.classes_mut().sync(ClassContext::of_search(&compiled));
         let text = gen_text(&mut rng, 24);
         for p in char_boundaries(&text, true) {
-            let Exists::No { consumed } =
-                dfa.anchored_exists(&compiled, &text, p, text.len(), 0, &syntax)
+            let Exists::No { consumed } = dfa.anchored_exists(&compiled, &text, p, text.len(), 0)
             else {
                 continue;
             };
@@ -476,17 +411,9 @@ fn a_rejected_candidate_stays_within_the_overflow_bound() {
             // bound holds at every step of the run, however it ends.
             let mut scratch = MatchScratch::default();
             let mut registers = MatchRegisters::default();
-            let found = re_match_internal(
-                &mut scratch,
-                &compiled,
-                &text,
-                p,
-                text.len(),
-                &syntax,
-                0,
-                true,
-                &mut registers,
-            );
+            let found = Subject {
+                pattern: &compiled, text: &text, stop: text.len(), syntax: &syntax, point: 0,
+            }.run(&mut scratch, p, Budget::Pike, &mut registers);
             let gave_up = take_pike_fallback();
             assert!(gave_up || found.is_none(), "{source:?} at {p}");
             let probe = take_fail_stack_probe();
@@ -510,7 +437,11 @@ fn a_full_cache_is_cleared_and_relearned() {
     let compiled = regex_compile(&source, false, false).unwrap();
     let nfa = Nfa::build(&compiled).unwrap();
     let mut dfa = ExistenceDfa::new(nfa);
-    let text: String = (0..700).map(|i| format!("w{i:03}x ")).collect();
+    let mut text = String::new();
+    for i in 0..700 {
+        use std::fmt::Write;
+        write!(&mut text, "w{i:03}x ").expect("writing to a string");
+    }
     let tally = check_dfa_against_matcher(
         &compiled,
         &mut dfa,
@@ -565,7 +496,7 @@ fn cold_successful_searches_take_no_dfa_lease() {
     let compiled = regex_compile("(defun \\([-a-z0-9]+\\)", false, true).unwrap();
     let text = b"(defun example-name)";
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+        search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
     });
     assert!(expected.0.is_some());
     reset_dfa_stats();
@@ -573,7 +504,7 @@ fn cold_successful_searches_take_no_dfa_lease() {
         with_dfa_mode(DfaMode::On, || {
             for _ in 0..64 {
                 assert_eq!(
-                    search(&compiled, text, 0, text.len() as isize, &syntax, 0),
+                    search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
                     expected
                 );
             }
@@ -582,10 +513,7 @@ fn cold_successful_searches_take_no_dfa_lease() {
     assert!(!compiled.dfa.initialized());
     assert!(matches!(
         *compiled.dfa.slot(),
-        DfaSlot::Cold {
-            failed: 0,
-            keyless: false
-        }
+        DfaSlot::Cold { failed: 0 }
     ));
     let stats = dfa_stats();
     assert_eq!(stats.searches, 0, "{stats:?}");
@@ -612,18 +540,15 @@ fn cold_failure_threshold_filters_the_rest_of_the_same_search() {
             assert!(!compiled.dfa.initialized());
             assert!(matches!(
                 *compiled.dfa.slot(),
-                DfaSlot::Cold {
-                    failed: 0,
-                    keyless: false
-                }
+                DfaSlot::Cold { failed: 0 }
             ));
             assert_eq!(dfa_stats().searches, 0);
             let before = matcher_entry_count();
             assert_eq!(
-                search(&compiled, &dense, 0, dense.len() as isize, &syntax, 0),
+                search(&compiled, &dense, 0, dense.len().cast_signed(), &syntax, 0),
                 (None, false)
             );
-            assert_eq!(matcher_entry_count() - before, COLD_THRESHOLD as u64);
+            assert_eq!(matcher_entry_count() - before, u64::from(COLD_THRESHOLD));
         });
     });
     assert!(compiled.dfa.initialized());
@@ -634,96 +559,40 @@ fn cold_failure_threshold_filters_the_rest_of_the_same_search() {
     assert!(stats.skipped > 100, "{stats:?}");
 }
 
-/// The standard classes with no table identity, as a host lookup whose
-/// tables cannot key a DFA's classes.
-struct KeylessLookup;
-
-impl SyntaxLookup for KeylessLookup {
-    fn char_syntax(&self, c: char) -> SyntaxClass {
-        DefaultSyntaxLookup.char_syntax(c)
-    }
-
-    fn char_has_category(&self, c: char, cat: u8) -> bool {
-        DefaultSyntaxLookup.char_has_category(c, cat)
-    }
-
-    fn cache_key(&self) -> SyntaxCacheKey {
-        SyntaxCacheKey::Standard
-    }
-
-    fn table_write_tick(&self) -> u64 {
-        0
-    }
-}
-
-/// A pattern reading syntax under a lookup with no class identity builds
-/// its DFA once, finds it cannot key the classes, and stops counting
-/// failures under such a lookup; a lookup with an identity builds it.
+/// A pattern that reads the syntax table never takes a lease or counts a
+/// failure toward a build: the matcher alone decides every candidate.
 #[test]
-fn a_keyless_lookup_does_not_rebuild_a_syntax_pattern() {
+fn a_pattern_reading_the_lookup_never_builds_a_dfa() {
     let compiled = regex_compile("\\w[0-9]", false, false).unwrap();
-    // Not a multiple of the threshold: a rebuild after every 16 failures
-    // would leave a count behind.
     let dense = vec![b'z'; 129];
+    let syntax = DefaultSyntaxLookup;
     let before = matcher_entry_count();
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(
-            &compiled,
-            &dense,
-            0,
-            dense.len() as isize,
-            &KeylessLookup,
-            0,
-        )
+        search(&compiled, &dense, 0, dense.len().cast_signed(), &syntax, 0)
     });
     let entries = matcher_entry_count() - before;
     assert_eq!(expected, (None, false));
+    reset_dfa_stats();
     with_cold_path(true, || {
         with_dfa_mode(DfaMode::On, || {
             for _ in 0..4 {
                 let before = matcher_entry_count();
                 assert_eq!(
-                    search(
-                        &compiled,
-                        &dense,
-                        0,
-                        dense.len() as isize,
-                        &KeylessLookup,
-                        0
-                    ),
+                    search(&compiled, &dense, 0, dense.len().cast_signed(), &syntax, 0),
                     expected
                 );
-                // The matcher alone decides every candidate.
                 assert_eq!(matcher_entry_count() - before, entries);
-                assert!(matches!(
-                    *compiled.dfa.slot(),
-                    DfaSlot::Cold {
-                        failed: 0,
-                        keyless: true
-                    }
-                ));
             }
-            assert_eq!(
-                search(
-                    &compiled,
-                    &dense,
-                    0,
-                    dense.len() as isize,
-                    &DefaultSyntaxLookup,
-                    0
-                ),
-                expected
-            );
         });
     });
-    assert!(matches!(*compiled.dfa.slot(), DfaSlot::Live(_)));
+    assert!(matches!(*compiled.dfa.slot(), DfaSlot::Cold { failed: 0 }));
+    assert_eq!(dfa_stats(), DfaStats::default());
 }
 
-/// A bracket class that reads no syntax table (`[:alnum:]', `[:digit:]')
-/// keys the DFA's classes without the lookup's identity, so a keyless
-/// lookup builds it; `[:word:]' reads the table and stays cold there.
+/// A bracket class that reads no syntax table (`[:alnum:]`, `[:digit:]`)
+/// leaves a pattern eligible; `[:word:]` reads the table and stays cold.
 #[test]
-fn table_free_classes_build_under_a_keyless_lookup() {
+fn table_free_classes_build_and_table_classes_stay_cold() {
     for (pattern, live) in [
         ("\\.~[-[:alnum:]]+~[[:digit:]]", true),
         ("\\.~[[:word:]]+~", false),
@@ -731,7 +600,7 @@ fn table_free_classes_build_under_a_keyless_lookup() {
         let compiled = regex_compile(pattern, false, false).unwrap();
         let text = b"file-0001.txt.~a1~ x.y.z.~bb~ q".repeat(4);
         let expected = with_dfa_mode(DfaMode::Off, || {
-            search(&compiled, &text, 0, text.len() as isize, &KeylessLookup, 0)
+            search(&compiled, &text, 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0)
         });
         with_cold_path(true, || {
             with_dfa_mode(DfaMode::On, || {
@@ -741,8 +610,8 @@ fn table_free_classes_build_under_a_keyless_lookup() {
                             &compiled,
                             &text,
                             start,
-                            (text.len() - start) as isize,
-                            &KeylessLookup,
+                            (text.len() - start).cast_signed(),
+                            &DefaultSyntaxLookup,
                             0,
                         )
                     });
@@ -751,8 +620,8 @@ fn table_free_classes_build_under_a_keyless_lookup() {
                             &compiled,
                             &text,
                             start,
-                            (text.len() - start) as isize,
-                            &KeylessLookup,
+                            (text.len() - start).cast_signed(),
+                            &DefaultSyntaxLookup,
                             0
                         ),
                         reference,
@@ -760,7 +629,7 @@ fn table_free_classes_build_under_a_keyless_lookup() {
                     );
                 }
                 assert_eq!(
-                    search(&compiled, &text, 0, text.len() as isize, &KeylessLookup, 0),
+                    search(&compiled, &text, 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0),
                     expected
                 );
             });
@@ -773,11 +642,11 @@ fn table_free_classes_build_under_a_keyless_lookup() {
     }
 }
 
-/// The compression and encryption handlers' `file-name-handler-alist'
-/// patterns over file names, every start: a keyless lookup's DFA (built,
-/// for the bracket classes read no table) answers as the matcher alone.
+/// The compression and encryption handlers' `file-name-handler-alist`
+/// patterns over file names, every start: the DFA (built, for the bracket
+/// classes read no table) answers as the matcher alone.
 #[test]
-fn file_name_handler_patterns_match_as_the_matcher_under_a_keyless_lookup() {
+fn file_name_handler_patterns_match_as_the_matcher() {
     let patterns = [
         r"\(?:\.tzst\|\.zst\|\.dz\|\.txz\|\.xz\|\.lzma\|\.lz\|\.g?z\|\.\(?:tgz\|svgz\|sifz\)\|\.tbz2?\|\.bz2\|\.Z\)\(?:~\|\.~[-[:alnum:]:#@^._]+\(?:~[[:digit:]]+\)?~\)?\'",
         r"\.gpg\(~\|\.~[0-9]+~\)?\'",
@@ -808,12 +677,12 @@ fn file_name_handler_patterns_match_as_the_matcher_under_a_keyless_lookup() {
             for _ in 0..4 {
                 for name in &names {
                     for start in 0..=name.len() {
-                        let range = (name.len() - start) as isize;
+                        let range = (name.len() - start).cast_signed();
                         let reference = with_dfa_mode(DfaMode::Off, || {
-                            search(&compiled, name, start, range, &KeylessLookup, 0)
+                            search(&compiled, name, start, range, &DefaultSyntaxLookup, 0)
                         });
                         let found = with_dfa_mode(DfaMode::On, || {
-                            search(&compiled, name, start, range, &KeylessLookup, 0)
+                            search(&compiled, name, start, range, &DefaultSyntaxLookup, 0)
                         });
                         assert_eq!(
                             found,
@@ -845,7 +714,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
                 &compiled,
                 text,
                 start,
-                (text.len() - start) as isize,
+                (text.len() - start).cast_signed(),
                 &syntax,
                 0,
             );
@@ -853,10 +722,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
     });
     assert!(matches!(
         *compiled.dfa.slot(),
-        DfaSlot::Cold {
-            failed: 0,
-            keyless: false
-        }
+        DfaSlot::Cold { failed: 0 }
     ));
     let reference: Vec<_> = (0..=text.len())
         .map(|start| {
@@ -865,7 +731,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
                     &compiled,
                     text,
                     start,
-                    (text.len() - start) as isize,
+                    (text.len() - start).cast_signed(),
                     &syntax,
                     0,
                 )
@@ -875,18 +741,18 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
     reset_dfa_stats();
     let entries_before = matcher_entry_count();
     for _ in 0..3 {
-        for start in 0..=text.len() {
+        for (start, expected) in reference.iter().enumerate() {
             let got = with_dfa_mode(DfaMode::On, || {
                 search(
                     &compiled,
                     text,
                     start,
-                    (text.len() - start) as isize,
+                    (text.len() - start).cast_signed(),
                     &syntax,
                     0,
                 )
             });
-            assert_eq!(got, reference[start], "from {start}");
+            assert_eq!(&got, expected, "from {start}");
         }
     }
     let entries = matcher_entry_count() - entries_before;
@@ -898,18 +764,13 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
 }
 
 // ---------------------------------------------------------------------------
-// `syntax-table` property runs and the propertize frontier (C7)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Cached first-step rejection (same-binary knob)
 // ---------------------------------------------------------------------------
 
-fn first_step_dfa(pattern: &CompiledPattern, syntax: &dyn SyntaxLookup) -> ExistenceDfa {
+fn first_step_dfa(pattern: &CompiledPattern) -> ExistenceDfa {
     let mut dfa = ExistenceDfa::new(Nfa::build(pattern).unwrap());
-    let context = ClassContext::of_search(pattern, dfa.nfa(), syntax).unwrap();
-    dfa.classes.sync(context);
-    dfa.begin_search(pattern, syntax);
+    dfa.classes.sync(ClassContext::of_search(pattern));
+    dfa.begin_search();
     dfa
 }
 
@@ -918,18 +779,18 @@ fn first_step_dfa(pattern: &CompiledPattern, syntax: &dyn SyntaxLookup) -> Exist
 #[test]
 fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
     let syntax = DefaultSyntaxLookup;
-    let compiled = regex_compile("\\<\\(foo\\)\\([0-9]\\);", false, false).unwrap();
-    let text = b"xfoo7; foo8;";
+    let compiled = regex_compile("\\(?:^\\|x\\)\\(foo\\)\\([0-9]\\);", false, false).unwrap();
+    let text = b"yfoo7;\nfoo8;";
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+        search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
     });
     assert!(expected.0.is_some());
-    prime(&compiled, &syntax).unwrap();
+    prime(&compiled).unwrap();
     // Warm an actual DEAD start transition and the successful continuation.
     with_first_step(false, || {
         with_dfa_mode(DfaMode::On, || {
             assert_eq!(
-                search(&compiled, text, 0, text.len() as isize, &syntax, 0),
+                search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
                 expected
             );
         });
@@ -937,14 +798,14 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
     reset_dfa_stats();
     with_first_step(true, || {
         with_dfa_mode(DfaMode::On, || {
-            let mut lease = DfaLease::acquire(&compiled, &syntax, text.len()).unwrap();
+            let mut lease = DfaLease::acquire(&compiled).unwrap();
             assert!(lease.inline_first_step_enabled());
             let (before_no, before_decisions) = match &*lease.slot {
                 DfaSlot::Live(live) => (live.dfa.counters.no, live.decisions),
                 _ => panic!("primed slot should be live"),
             };
             let entries = matcher_entry_count();
-            assert!(lease.try_inline_first_step_skip(&compiled, text, 1, text.len(), 0));
+            assert!(lease.try_inline_first_step_skip(text, 1, text.len(), 0));
             assert_eq!(matcher_entry_count(), entries);
             let DfaSlot::Live(live) = &*lease.slot else {
                 panic!("a cached rejection keeps the slot live");
@@ -953,17 +814,13 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
             assert_eq!(live.decisions, before_decisions + 1);
             assert_eq!(lease.skipped, 1);
             // The real match falls through exactly once, with full registers.
-            assert!(!lease.try_inline_first_step_skip(&compiled, text, 7, text.len(), 0));
+            assert!(!lease.try_inline_first_step_skip(text, 7, text.len(), 0));
             let mut scratch = MatchScratch::default();
             let mut registers = MatchRegisters::default();
             let end = lease.candidate::<false>(
                 &mut scratch,
-                &compiled,
-                text,
+                &Subject { pattern: &compiled, text, stop: text.len(), syntax: &syntax, point: 0 },
                 7,
-                text.len(),
-                &syntax,
-                0,
                 &mut registers,
             );
             assert_eq!(end, Some(text.len()));
@@ -976,21 +833,21 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
         assert_eq!(dfa_stats().skipped, 1);
         assert_eq!(dfa_stats().no, 1);
         assert_eq!(dfa_stats().yes, 1);
-        // Exercise the actual re_search macro, then the verify-only path.
+        // Exercise the actual re_search loop, then the verify-only path.
         reset_dfa_stats();
         let entries = matcher_entry_count();
         let on = with_dfa_mode(DfaMode::On, || {
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(on, expected);
         assert_eq!(matcher_entry_count() - entries, 1);
         assert_eq!(dfa_stats().skipped, 1);
         let entries = matcher_entry_count();
         let verified = with_dfa_mode(DfaMode::Verify, || {
-            let lease = DfaLease::acquire(&compiled, &syntax, text.len()).unwrap();
+            let lease = DfaLease::acquire(&compiled).unwrap();
             assert!(!lease.inline_first_step_enabled());
             drop(lease);
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(verified, expected);
         assert_eq!(matcher_entry_count() - entries, 2);
@@ -1002,23 +859,23 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
 #[test]
 fn cached_first_step_rejections_equal_the_matcher() {
     let syntax = DefaultSyntaxLookup;
-    for source in ["\\<foo", "^foo", "\\`foo", "\\(?:bar\\|baz\\)"] {
+    for source in ["\\(?:^\\|y\\)foo", "^foo", "\\`foo", "\\(?:bar\\|baz\\)"] {
         let compiled = regex_compile(source, false, false).unwrap();
-        let mut dfa = first_step_dfa(&compiled, &syntax);
+        let mut dfa = first_step_dfa(&compiled);
         let text = b"xfoo";
         let p = 1;
         assert_eq!(
             with_first_step(false, || {
-                dfa.anchored_exists(&compiled, text, p, text.len(), 0, &syntax)
+                dfa.anchored_exists(&compiled, text, p, text.len(), 0)
             }),
             Exists::No { consumed: 0 },
             "{source}"
         );
-        assert!(dfa.cached_first_step_dead(&compiled, text, p, text.len(), 0));
+        assert!(dfa.cached_first_step_dead(text, p, text.len(), 0));
         let before = dfa.counters;
         assert_eq!(
             with_first_step(true, || {
-                dfa.anchored_exists(&compiled, text, p, text.len(), 0, &syntax)
+                dfa.anchored_exists(&compiled, text, p, text.len(), 0)
             }),
             Exists::No { consumed: 0 }
         );
@@ -1033,59 +890,58 @@ fn cached_first_step_rejections_equal_the_matcher() {
 fn cached_first_step_respects_point_stop_and_unknown_entries() {
     let syntax = DefaultSyntaxLookup;
     let compiled = regex_compile("\\=foo", false, false).unwrap();
-    let mut dfa = first_step_dfa(&compiled, &syntax);
+    let mut dfa = first_step_dfa(&compiled);
     let text = b"xfoo";
     with_first_step(false, || {
         assert_eq!(
-            dfa.anchored_exists(&compiled, text, 1, text.len(), 0, &syntax),
+            dfa.anchored_exists(&compiled, text, 1, text.len(), 0),
             Exists::No { consumed: 0 }
         );
     });
-    assert!(dfa.cached_first_step_dead(&compiled, text, 1, text.len(), 0));
+    assert!(dfa.cached_first_step_dead(text, 1, text.len(), 0));
     // The same candidate now satisfies point: the cached failure is invalid.
-    assert!(!dfa.cached_first_step_dead(&compiled, text, 1, text.len(), 1));
+    assert!(!dfa.cached_first_step_dead(text, 1, text.len(), 1));
     assert_eq!(
         with_first_step(true, || {
-            dfa.anchored_exists(&compiled, text, 1, text.len(), 1, &syntax)
+            dfa.anchored_exists(&compiled, text, 1, text.len(), 1)
         }),
         Exists::Yes
     );
     assert!(re_match(&compiled, text, 1, text.len(), &syntax, 1).is_some());
-    assert!(!dfa.cached_first_step_dead(&compiled, text, 1, 1, 0));
-    assert!(!dfa.cached_first_step_dead(&compiled, text, text.len(), text.len(), 0));
+    assert!(!dfa.cached_first_step_dead(text, 1, 1, 0));
+    assert!(!dfa.cached_first_step_dead(text, text.len(), text.len(), 0));
     // A byte that has never been classified must use the normal loop.
-    assert!(!dfa.cached_first_step_dead(&compiled, b"xqoo", 1, text.len(), 0));
+    assert!(!dfa.cached_first_step_dead(b"xqoo", 1, text.len(), 0));
     let class = dfa.classes.byte_class[b'f' as usize];
     let start = dfa.start[0] << dfa.stride_shift;
     let at = start as usize + class as usize;
     let original = dfa.trans[at];
-    for unresolved in [UNKNOWN, SLOW, MATCH, start] {
+    for unresolved in [UNKNOWN, MATCH, start] {
         dfa.trans[at] = unresolved;
-        assert!(!dfa.cached_first_step_dead(&compiled, text, 1, text.len(), 0));
+        assert!(!dfa.cached_first_step_dead(text, 1, text.len(), 0));
     }
     dfa.trans[at] = original;
     dfa.clear_states();
-    assert!(!dfa.cached_first_step_dead(&compiled, text, 1, text.len(), 0));
+    assert!(!dfa.cached_first_step_dead(text, 1, text.len(), 0));
 }
 
 #[test]
 fn cached_first_step_keeps_memory_and_give_up_guards() {
-    let syntax = DefaultSyntaxLookup;
     let compiled = regex_compile("z[0-9]", false, false).unwrap();
-    let mut dfa = first_step_dfa(&compiled, &syntax);
+    let mut dfa = first_step_dfa(&compiled);
     let text = b"y";
     with_first_step(false, || {
         assert_eq!(
-            dfa.anchored_exists(&compiled, text, 0, text.len(), 0, &syntax),
+            dfa.anchored_exists(&compiled, text, 0, text.len(), 0),
             Exists::No { consumed: 0 }
         );
     });
-    assert!(dfa.cached_first_step_dead(&compiled, text, 0, text.len(), 0));
+    assert!(dfa.cached_first_step_dead(text, 0, text.len(), 0));
     dfa.memory = MEMORY_CAP + 1;
     let clears = dfa.counters.clears;
     assert_eq!(
         with_first_step(true, || {
-            dfa.anchored_exists(&compiled, text, 0, text.len(), 0, &syntax)
+            dfa.anchored_exists(&compiled, text, 0, text.len(), 0)
         }),
         Exists::No { consumed: 0 }
     );
@@ -1093,7 +949,7 @@ fn cached_first_step_keeps_memory_and_give_up_guards() {
     dfa.gave_up = Some(DfaGaveUp::StateExplosion);
     assert_eq!(
         with_first_step(true, || {
-            dfa.anchored_exists(&compiled, text, 0, text.len(), 0, &syntax)
+            dfa.anchored_exists(&compiled, text, 0, text.len(), 0)
         }),
         Exists::Unknown
     );
@@ -1158,10 +1014,10 @@ fn a_rejection_that_could_overflow_runs_the_matcher() {
     with_dfa_mode(DfaMode::On, || {
         // Warm the slot: 16 failed entries build the DFA.
         for _ in 0..3 {
-            let _ = search(&compiled, short, 0, short.len() as isize, &syntax, 0);
+            let _ = search(&compiled, short, 0, short.len().cast_signed(), &syntax, 0);
         }
         assert!(matches!(*compiled.dfa.slot(), DfaSlot::Live(_)));
-        let (found, overflow) = search(&compiled, &long, 0, long.len() as isize, &syntax, 0);
+        let (found, overflow) = search(&compiled, &long, 0, long.len().cast_signed(), &syntax, 0);
         assert_eq!(found, None);
         assert!(overflow, "GNU's fail-stack overflow");
     });
@@ -1185,7 +1041,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
                 &failing_pattern,
                 failing,
                 0,
-                failing.len() as isize,
+                failing.len().cast_signed(),
                 &syntax,
                 0,
             );
@@ -1198,7 +1054,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
                     &compiled,
                     matching,
                     start,
-                    (matching.len() - start) as isize,
+                    (matching.len() - start).cast_signed(),
                     &syntax,
                     0,
                 );
@@ -1208,10 +1064,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
     // `[a-z]+` never fails, so it never builds: no holiday needed.
     assert!(matches!(
         *compiled.dfa.slot(),
-        DfaSlot::Cold {
-            failed: 0,
-            keyless: false
-        }
+        DfaSlot::Cold { failed: 0 }
     ));
     // A pattern that fails enough to build, then matches: holiday.
     let compiled = regex_compile("[a-z]+;", false, false).unwrap();
@@ -1222,7 +1075,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
             &compiled,
             mixed_fail,
             0,
-            mixed_fail.len() as isize,
+            mixed_fail.len().cast_signed(),
             &syntax,
             0,
         );
@@ -1233,7 +1086,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
                     &compiled,
                     mixed_match,
                     start,
-                    (mixed_match.len() - start) as isize,
+                    (mixed_match.len() - start).cast_signed(),
                     &syntax,
                     0,
                 );
@@ -1256,8 +1109,8 @@ fn cold_successful_passes_with_eof_failures_never_build() {
     let text = b"z1 z2";
     let pass = || {
         [
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0),
-            search(&compiled, text, 2, (text.len() - 2) as isize, &syntax, 0),
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
+            search(&compiled, text, 2, (text.len() - 2).cast_signed(), &syntax, 0),
             search(&compiled, text, text.len(), 0, &syntax, 0),
         ]
     };
@@ -1281,10 +1134,7 @@ fn cold_successful_passes_with_eof_failures_never_build() {
     assert!(!compiled.dfa.initialized());
     assert!(matches!(
         *compiled.dfa.slot(),
-        DfaSlot::Cold {
-            failed: 0,
-            keyless: false
-        }
+        DfaSlot::Cold { failed: 0 }
     ));
     let stats = dfa_stats();
     assert_eq!(stats.searches, 0, "{stats:?}");
@@ -1309,11 +1159,11 @@ fn cold_isolated_literal_failures_never_build() {
                     &compiled,
                     &text,
                     start,
-                    (text.len() - start) as isize,
+                    (text.len() - start).cast_signed(),
                     &syntax,
                     start,
                 );
-                let next = result.0.as_ref().map(|(_, _, ends)| ends[0] as usize);
+                let next = result.0.as_ref().map(|(_, _, ends)| usize::try_from(ends[0]).expect("matched group zero"));
                 results.push(result);
                 let Some(end) = next else {
                     break;
@@ -1347,10 +1197,7 @@ fn cold_isolated_literal_failures_never_build() {
         assert!(!compiled.dfa.initialized());
         assert!(matches!(
             *compiled.dfa.slot(),
-            DfaSlot::Cold {
-                failed: 0,
-                keyless: false
-            }
+            DfaSlot::Cold { failed: 0 }
         ));
         let stats = dfa_stats();
         assert_eq!(stats.searches, 0, "{stats:?}");
@@ -1367,34 +1214,34 @@ fn inline_cached_prefix_keeps_consumed_accounting_and_captures() {
     let compiled = regex_compile("\\(zz\\)[0-9]", false, false).unwrap();
     let text = b"zzz zz7";
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+        search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
     });
     assert!(expected.0.is_some());
-    prime(&compiled, &syntax).unwrap();
+    prime(&compiled).unwrap();
     with_first_step(false, || {
         with_dfa_mode(DfaMode::On, || {
             assert_eq!(
-                search(&compiled, text, 0, text.len() as isize, &syntax, 0),
+                search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
                 expected
             );
         });
     });
     with_first_step(true, || {
         with_dfa_mode(DfaMode::On, || {
-            let mut lease = DfaLease::acquire(&compiled, &syntax, text.len()).unwrap();
+            let mut lease = DfaLease::acquire(&compiled).unwrap();
             let DfaSlot::Live(live) = &mut *lease.slot else {
                 panic!("primed slot should be live");
             };
             let safe_span = live.overflow_free_span;
             live.overflow_free_span = 2;
-            assert!(!lease.try_inline_first_step_skip(&compiled, text, 0, text.len(), 0));
+            assert!(!lease.try_inline_first_step_skip(text, 0, text.len(), 0));
             let DfaSlot::Live(live) = &mut *lease.slot else {
                 panic!("guarded rejection should stay live");
             };
             live.overflow_free_span = safe_span;
             let before = live.dfa.counters;
             let entries = matcher_entry_count();
-            assert!(lease.try_inline_first_step_skip(&compiled, text, 0, text.len(), 0));
+            assert!(lease.try_inline_first_step_skip(text, 0, text.len(), 0));
             assert_eq!(matcher_entry_count(), entries);
             let DfaSlot::Live(live) = &*lease.slot else {
                 panic!("cached rejection should stay live");
@@ -1405,13 +1252,13 @@ fn inline_cached_prefix_keeps_consumed_accounting_and_captures() {
         });
         let entries = matcher_entry_count();
         let on = with_dfa_mode(DfaMode::On, || {
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(on, expected);
         assert_eq!(matcher_entry_count() - entries, 1);
         let entries = matcher_entry_count();
         let verified = with_dfa_mode(DfaMode::Verify, || {
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(verified, expected);
         assert_eq!(matcher_entry_count() - entries, 4);
@@ -1430,9 +1277,9 @@ fn end_verdict(
     point: usize,
 ) -> (Exists, bool) {
     let syntax = DefaultSyntaxLookup;
-    dfa.begin_search(compiled, &syntax);
+    dfa.begin_search();
     let verdict = with_first_step(false, || {
-        dfa.anchored_exists(compiled, text, 0, stop, point, &syntax)
+        dfa.anchored_exists(compiled, text, 0, stop, point)
     });
     let matched = re_match(compiled, text, 0, stop, &syntax, point).is_some();
     (verdict, matched)
@@ -1440,18 +1287,14 @@ fn end_verdict(
 
 /// The answer at the text's end is kept per state, and a state is its
 /// kernel plus its previous character's facts: the same kernel reached after
-/// a word character and after punctuation (or a newline) answers each end
-/// assertion afresh, in either order.
+/// a newline and after another character answers each end assertion afresh,
+/// in either order.
 #[test]
 fn end_answers_follow_the_previous_characters_facts() {
-    for (source, yes, no) in [
-        ("[^z]\\>\\'", "a", "."),
-        ("[^z]\\_>\\'", "_", " "),
-        ("[^z]\\(?:^\\)\\'", "\n", "a"),
-    ] {
+    for (source, yes, no) in [("[^z]\\(?:^\\)\\'", "\n", "a")] {
         for order in [[yes, no], [no, yes]] {
             let compiled = regex_compile(source, false, false).unwrap();
-            let mut dfa = first_step_dfa(&compiled, &DefaultSyntaxLookup);
+            let mut dfa = first_step_dfa(&compiled);
             for _ in 0..2 {
                 for text in order {
                     let (verdict, matched) =
@@ -1470,11 +1313,11 @@ fn end_answers_follow_the_previous_characters_facts() {
 }
 
 /// A stop short of the text's end is not answered from the kept end answer:
-/// `\>` there reads the character after the stop.
+/// `$` there reads the character after the stop.
 #[test]
 fn a_bounded_stop_is_not_answered_from_the_end() {
-    let compiled = regex_compile("[^z]\\>", false, false).unwrap();
-    let mut dfa = first_step_dfa(&compiled, &DefaultSyntaxLookup);
+    let compiled = regex_compile("[^z]$", false, false).unwrap();
+    let mut dfa = first_step_dfa(&compiled);
     assert_eq!(end_verdict(&mut dfa, &compiled, b"a", 1, 0), (Exists::Yes, true));
     let (verdict, matched) = end_verdict(&mut dfa, &compiled, b"ab", 1, 0);
     assert!(!matched);
@@ -1485,7 +1328,7 @@ fn a_bounded_stop_is_not_answered_from_the_end() {
 #[test]
 fn a_point_test_at_the_end_follows_point() {
     let compiled = regex_compile("[^z]\\=", false, false).unwrap();
-    let mut dfa = first_step_dfa(&compiled, &DefaultSyntaxLookup);
+    let mut dfa = first_step_dfa(&compiled);
     for (point, yes) in [(1, true), (0, false), (1, true)] {
         let (verdict, matched) = end_verdict(&mut dfa, &compiled, b"a", 1, point);
         assert_eq!(matched, yes, "point {point}");

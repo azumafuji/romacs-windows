@@ -6,14 +6,12 @@
 //! `executing-kbd-macro' t (ert-x.el `ert-simulate-keys'); the same sources
 //! are probes in the recorded corpus.
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 /// The printed value, or the VM's error, so a missing primitive fails at the
 /// assertion that names the expected GNU answer.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 fn keys(events: &str, body: &str) -> String {
@@ -55,7 +53,7 @@ fn prompt_shape_matches_gnu() {
 /// bytes must survive. The same request with a command that does not allocate
 /// counts the request-boundary collections, so a larger count proves at least
 /// one collection happened inside the prompt (`garbage-collect' itself does
-/// not collect mid-request in VM2, so the churn allocates instead).
+/// not collect mid-request in Romacs, so the churn allocates instead).
 #[test]
 fn collection_during_prompt_keeps_arguments_and_bytes() {
     let source = keys(
@@ -65,7 +63,7 @@ fn collection_during_prompt_keeps_arguments_and_bytes() {
                  (r2 (let ((minibuffer-local-map romacs-map)) (read-string p nil nil d)))) \
              (list r1 p i d (eq r2 d) r2)))",
     );
-    let mut run = |command: &str| {
+    let run = |command: &str| {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
         eval(&mut vm, &format!("(defun romacs-churn () (interactive) {command})"));
@@ -85,7 +83,7 @@ fn collection_during_prompt_keeps_arguments_and_bytes() {
 
 /// While the prompt is active the minibuffer window is selected and shows a
 /// buffer holding PROMPT then INITIAL; afterwards the caller's buffer and
-/// window are back and the minibuffer is empty again (read_minibuf_unwind).
+/// window are back and the minibuffer is empty again (`read_minibuf_unwind`).
 #[test]
 fn prompt_is_displayed_in_the_minibuffer_window() {
     let mut vm = Vm::new();
@@ -104,9 +102,9 @@ fn prompt_is_displayed_in_the_minibuffer_window() {
 /// Review finding (Sol, 1bcb3487): a command at the prompt that deletes the
 /// calling window made the unwind signal before the active level was reset,
 /// so every later prompt was refused as recursive. GNU 32.0.50, same keys
-/// with `split-window'/`delete-window': the prompt returns "", the default is
-/// unbound again and the next prompt works: ("" nil ""). VM2's
-/// `delete-window-internal' is used because GNU's window.el is not loaded.
+/// with `split-window`/`delete-window`: the prompt returns "", the default is
+/// unbound again and the next prompt works: ("" nil ""). Romacs's
+/// `delete-window-internal` is used because GNU's window.el is not loaded.
 #[test]
 fn deleting_the_calling_window_does_not_poison_later_prompts() {
     let mut vm = Vm::new();

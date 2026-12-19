@@ -74,7 +74,7 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
     }
     let notify = if read { Known::RomacsFileNotifyDispatch } else { Known::RomacsFileNotifyIdle };
     if m.leaf(read, move |vm, _| {
-        if vm.file_watch_pending() {
+        if vm.file_watch.has_deliveries() {
             let _ = Leaf::new(vm).file_watch_drain_to_special();
         }
         (var(vm, Known::RomacsSpecialEvents) != Value::NIL || var(vm, Known::RomacsInotifyWatchList) != Value::NIL)
@@ -83,7 +83,7 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
         call_quiet(m, gc.by_ref(), own, notify, read)?;
         dispatched |= answered(m, own);
     }
-    if processes && m.leaf((), |vm, ()| has_processes(vm) && fboundp_at(vm, Known::RomacsProcessIdle)) {
+    if processes && m.leaf(read, |vm, read| (read || !vm.host_parks()) && process_idle(vm)) {
         call_quiet(m, gc.by_ref(), own, Known::RomacsProcessIdle, read)?;
         dispatched |= answered(m, own);
     }
@@ -92,18 +92,19 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
         call_quiet(m, gc.by_ref(), own, Known::RomacsIsolateIdle, read)?;
         dispatched |= answered(m, own);
     }
-    // Page events (browser_host.rs): one atomic load when none wait.
-    if m.leaf((), |vm, ()| vm.browser_events_pending() && fboundp_at(vm, Known::RomacsBrowserDispatch)) {
+    // Like timers, page hooks run as turns in the outer GUI loop. A
+    // recursive read has to deliver them here while that loop is stopped.
+    if m.leaf(read, |vm, read| (read || !vm.host_parks()) && vm.browser_events_pending() && fboundp_at(vm, Known::RomacsBrowserDispatch)) {
         call_quiet(m, gc.by_ref(), own, Known::RomacsBrowserDispatch, read)?;
         dispatched |= answered(m, own);
     }
     Ok(Output { dispatched })
 }
 
-/// Whether any process exists, as a non-empty `process-list` says.
-fn has_processes(vm: &mut Vm) -> bool {
+/// Only enter the process pass with a non-empty list and its Lisp installed.
+pub(crate) fn process_idle(vm: &mut Vm) -> bool {
     let slot = vm.known_slot(Known::ProcessAlist);
-    !matches!(vm.var(slot), Value::NIL | Value::UNBOUND)
+    !matches!(vm.var(slot), Value::NIL | Value::UNBOUND) && fboundp_at(vm, Known::RomacsProcessIdle)
 }
 
 /// Completed background commands' callbacks run while the command loop
@@ -124,7 +125,7 @@ fn input_waits(vm: &mut Vm) -> bool {
 
 /// The current idle time in seconds, while the command loop idles.
 fn idle_seconds(vm: &Vm) -> Option<f64> {
-    vm.idle_since.map(|since| since.elapsed().as_secs_f64())
+    vm.ui.idle_since.map(|since| since.elapsed().as_secs_f64())
 }
 
 /// VALUE, a number, as float seconds; None for anything else.
@@ -264,7 +265,7 @@ fn start_idle<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()
 /// aftermath (finalizers, `post-gc-hook`), a quit or an interrupt, or an
 /// inspection.
 fn safepoint_due(vm: &Vm) -> bool {
-    vm.collection_due() || vm.aftermath_flagged() || vm.process_safepoint_pending() || vm.quit_poll_due()
+    vm.collection_due() || vm.aftermath.flagged() || vm.process_safepoint_pending() || vm.quit_poll_due()
         || crate::host::inspect_pending()
 }
 
@@ -394,8 +395,8 @@ fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &Roo
 fn pointer_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, sit: Option<f64>) -> Done<()> {
     // Under a host that parks turns, a read that waits is a fallback block:
     // a timed one is `sit-for''s (`read-event' with SECONDS).
-    m.leaf(seconds, |vm, seconds| if seconds.is_none_or(|seconds| seconds > 0.0) && !input_waits(vm) {
-        vm.count_turn_block(if seconds.is_some() { "read-timed" } else { "read" });
+    m.leaf(seconds, |vm, seconds| if seconds.is_none_or(|seconds| seconds > 0.0) && !input_waits(vm) && !vm.reads.peer_suffix() {
+        vm.owner_turns.count_block(vm.turn_claims.running(), if seconds.is_some() { "read-timed" } else { "read" });
     });
     let end = seconds.map(|seconds| crate::host::monotonic() + duration(seconds));
     loop {
@@ -440,13 +441,24 @@ fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds
     let idle = timers && seconds.is_none();
     if idle { start_idle(m, gc.by_ref(), own)?; }
     let outcome = wait(m, gc, own, seconds, auto_save, timers);
-    // keyboard.c `timer_stop_idle`, however the wait ended.
-    if idle { m.leaf((), |vm, ()| Leaf::new(vm).set_idle_since(None)); }
+    // A handoff continues the same idle interval. Only the end stops it.
+    if idle { m.leaf(outcome.is_err(), |vm, failed| {
+        if failed || !vm.reads.handing_off(0) { Leaf::new(vm).set_idle_since(None); }
+    }); }
     outcome
 }
 
 fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()> {
     timers(m, gc, own, TimerPass::ReadWait).map(|_| ())
+}
+
+/// Yield only between keys, never partway through decoding an event.
+fn hand_off_prompt(vm: &mut Vm) -> bool {
+    if !vm.reads.peer_suffix() && (!vm.reads.first_prompt_key() || !vm.prompt_peer_ready() || input_waits(vm)) {
+        return false;
+    }
+    vm.reads.prompt = super::stream::Prompt::HandOff;
+    true
 }
 
 /// The rounds of `host_char`, `inhibit-quit` bound to t.
@@ -458,6 +470,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
     let mut shown: Option<i64> = None;
     let mut collect_ok = true;
     loop {
+        if seconds.is_none() && m.leaf((), |vm, ()| hand_off_prompt(vm)) { return Ok(()); }
         // Each round, as wait_reading_process_output's: completed background
         // commands' callbacks, special events, the processes' ready output,
         // the workers' messages, then one timer_check pass, which runs each
@@ -480,14 +493,13 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // from the timers as they are now: one a callback or timer added and
         // ripe already gives 0 and another round, so a timer that keeps
         // rescheduling itself never starves the keyboard or the limit.
-        let (ran, delay, collect) = m.leaf((timers, end.is_none() && collect_ok), |vm, (timers, may_collect)| {
+        let (ran, mut delay, collect) = m.leaf((timers, end.is_none() && collect_ok), |vm, (timers, may_collect)| {
             let ran = if timers { var(vm, Known::RomacsTimersRun).integer_value().unwrap_or(0) } else { 0 };
             let delay = if timers { vm.next_timer_deadline().ok().flatten().map(|d| d.as_secs_f64()) } else { None };
             let collect = if may_collect { collect_due(vm, true) } else { None };
             (ran, delay, collect)
         });
         let current = shown == Some(ran) && !output.dispatched;
-        let mut delay = delay;
         if let Some(at) = save_at {
             let to_save = at.saturating_duration_since(now).as_secs_f64();
             delay = Some(delay.map_or(to_save, |delay| delay.min(to_save)));
@@ -657,10 +669,9 @@ pub(crate) fn idle_round(call: crate::prim::ReadCall<'_, '_, '_, '_>) -> bool {
     let outcome = pass(m, gc, auto_save).map(|p| (p.ran, p.message, p.delay, p.collect));
     m.leaf((out, outcome), |vm, (out, outcome)| {
         let value = outcome.map(|(ran, message, delay, collect)| {
-            let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
             #[expect(clippy::cast_possible_truncation, reason = "microseconds of a delay, saturated")]
             let micros = delay.map_or(Value::NIL, |delay| Value::integer((delay * 1e6).ceil() as i64).unwrap_or(Value::NIL));
-            vm.list_value(&[flag(ran), flag(message), micros, flag(collect)])
+            vm.list_value(&[Value::from_bool(ran), Value::from_bool(message), micros, Value::from_bool(collect)])
         });
         super::landed(vm, out, value)
     })

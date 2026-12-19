@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import time
 
+import lisp_layout
+
 DEFAULT_TOOLS = '/nix/store/klrgwbvpwd7napzdhacw1nhj8xmpbpdc-romacs-gate-headless-tools/bin'
 DEFAULT_SIZE = (1400, 900)
 DEFAULT_TTL = 1800
@@ -198,6 +200,23 @@ def read_build_commit(binary: Path) -> str | None:
     return None
 
 
+def installed_bin(env: dict[str, str]) -> Path:
+    """Locate the installed editor through a launcher symlink or shell wrapper."""
+    home = Path(env.get('HOME') or Path.home())
+    launcher = Path(shutil.which('romacs', path=env.get('PATH', '')) or home / '.local/bin/romacs')
+    directory = launcher.resolve().parent
+    if not (directory / 'romacs-vm-gui').is_file() and os.access(launcher, os.X_OK):
+        try:
+            path = subprocess.check_output(
+                [launcher, '-Q', '--batch', '--eval', '(princ invocation-directory)'],
+                env=env, text=True, timeout=30).strip()
+            if Path(path).is_absolute() and (Path(path) / 'romacs-vm-gui').is_file():
+                return Path(path)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return directory
+
+
 def resolve_binary(explicit: str | None, env: dict[str, str], repo_root: Path | None) -> tuple[Path, str | None]:
     if explicit:
         path = Path(explicit).expanduser().resolve()
@@ -209,8 +228,7 @@ def resolve_binary(explicit: str | None, env: dict[str, str], repo_root: Path | 
         if not path.is_file():
             raise FileNotFoundError(f'ROMACS_HEADLESS_BINARY not found: {path}')
         return path, read_build_commit(path)
-    home = Path(env.get('HOME') or str(Path.home()))
-    candidates = [home / '.local/state/romacs/current/romacs-vm-gui']
+    candidates = [installed_bin(env) / 'romacs-vm-gui']
     if repo_root is not None:
         candidates += [repo_root / 'target/release/romacs-vm-gui', repo_root / 'target/gate/romacs-vm-gui']
     for candidate in candidates:
@@ -224,15 +242,15 @@ def resolve_runtime_root(binary: Path, worktree: Path | None) -> tuple[Path | No
     warnings: list[str] = []
     if worktree is not None:
         root = worktree.expanduser().resolve()
-        if not (root / 'lisp/loadup.el').is_file():
-            raise FileNotFoundError(f'worktree has no lisp/loadup.el: {root}')
+        if not (root / lisp_layout.LAYOUT).is_file():
+            raise FileNotFoundError(f'worktree has no {lisp_layout.LAYOUT}: {root}')
         if _worktree_touches_vm_lisp(root):
             warnings.append('worktree modifies lisp/vm/; installed binary may diverge from VM primitives')
         return root, tuple(warnings)
     for base in (binary.parent, binary.parent.parent):
-        if (base / 'share/romacs/lisp/loadup.el').is_file():
+        if (base / 'share/romacs' / lisp_layout.LAYOUT).is_file():
             return base / 'share/romacs', ()
-        if (base / 'lisp/loadup.el').is_file():
+        if (base / lisp_layout.LAYOUT).is_file():
             return base, ()
     # Local Cargo builds (e.g. target/gate/romacs-vm-gui) resolve their own checkout natively.
     return None, ()

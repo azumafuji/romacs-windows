@@ -15,7 +15,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use romacs_record::{Error, Handle, HandleAllocator, Reader, Writer};
 
 use crate::proto::{count, Row};
-use crate::spawn::Status;
+use crate::spawn::{Pidfd, Status};
 
 pub const TABLE_MAGIC: &[u8; 8] = b"ROMACSKT";
 pub const TABLE_VERSION: u16 = 1;
@@ -23,7 +23,7 @@ pub const TABLE_VERSION: u16 = 1;
 /// A child the keeper is the parent of.
 pub struct Child {
     pub pid: i32,
-    pub pidfd: OwnedFd,
+    pub pidfd: Pidfd,
     pub status: Status,
     /// Whether it leads a session, so signals may go to its group.
     pub leader: bool,
@@ -46,12 +46,22 @@ pub struct Entry {
     pub closing: bool,
 }
 
+impl Entry {
+    /// The common prefix of a spawn, a store and a saved entry.
+    pub(crate) fn read_head(r: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            tag: r.str()?.into(), version: r.u16()?, metadata: r.bytes()?.to_vec(), kept: r.u8()? != 0,
+            deadline: 0, slots: Vec::new(), child: None, owner: 0, closing: false,
+        })
+    }
+}
+
 /// A session process that attached. It is the session while its process
 /// lives, whatever happens to its connection.
 pub struct Attachment {
     pub pid: i32,
     /// `None` once the process has exited.
-    pub pidfd: Option<OwnedFd>,
+    pub pidfd: Option<Pidfd>,
     /// How many handles name it as owner.
     pub owned: usize,
 }
@@ -87,9 +97,17 @@ impl Table {
 
     #[must_use]
     pub fn row(&self, handle: Handle) -> Option<Row> {
-        let entry = self.handles.get(&handle)?;
+        self.handles.get(&handle).map(|entry| self.row_for(handle, entry))
+    }
+
+    pub(crate) fn list(&self) -> Writer {
+        let head = Writer::default().u32(count(self.handles.len()));
+        self.handles.iter().fold(head, |w, (&handle, entry)| self.row_for(handle, entry).write(w))
+    }
+
+    fn row_for(&self, handle: Handle, entry: &Entry) -> Row {
         let owner = self.attachments.get(&entry.owner);
-        Some(Row {
+        Row {
             handle,
             tag: entry.tag.clone(),
             version: entry.version,
@@ -101,7 +119,38 @@ impl Table {
             owner: owner.map_or(0, |a| a.pid.cast_unsigned()),
             owner_alive: owner.is_some_and(|a| a.pidfd.is_some()),
             open: entry.slots.iter().enumerate().fold(0, |bits, (i, slot)| bits | u64::from(slot.is_some() && i < 64) << i),
-        })
+        }
+    }
+
+    pub(crate) fn insert(&mut self, handle: Handle, owner: u64, mut entry: Entry, fds: impl IntoIterator<Item = OwnedFd>) {
+        entry.slots = fds.into_iter().map(Some).collect();
+        if let Some(child) = &entry.child { self.pids.insert(child.pid, handle); }
+        self.handles.insert(handle, entry);
+        self.set_owner(handle, owner);
+    }
+
+    pub(crate) fn close_slot(&mut self, handle: Handle, slot: usize) -> Result<(), &'static str> {
+        let slot = self.handles.get_mut(&handle).and_then(|e| e.slots.get_mut(slot)).ok_or("no such slot")?;
+        slot.take();
+        Ok(())
+    }
+
+    pub(crate) fn set_field(&mut self, handle: Handle, r: &mut Reader<'_>) -> Result<(), Error> {
+        let entry = self.handles.get_mut(&handle).expect("checked");
+        match r.u8()? {
+            0 => entry.metadata = r.bytes()?.to_vec(),
+            1 => entry.kept = r.u8()? != 0,
+            _ => {
+                self.timers.remove(&(entry.deadline, handle));
+                entry.deadline = r.u64()?;
+                if entry.deadline != 0 { self.timers.insert((entry.deadline, handle)); }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release(&mut self, handle: Handle, owner: u64) {
+        if self.handles[&handle].owner == owner { self.set_owner(handle, 0); }
     }
 
     /// Make ATTACHMENT (or nobody, 0) the owner of HANDLE.
@@ -134,7 +183,7 @@ impl Table {
             .u64(self.last_attachment).u64(self.idle_ms).i64(number(self.listener.as_ref())).bytes(&self.socket_path).i64(number(self.lock.as_ref()))
             .u32(count(self.attachments.len()));
         for (id, a) in &self.attachments {
-            w = w.bytes(&Writer::default().u64(*id).u32(a.pid.cast_unsigned()).i64(number(a.pidfd.as_ref())).finish());
+            w = w.bytes(&Writer::default().u64(*id).u32(a.pid.cast_unsigned()).i64(number(a.pidfd.as_ref().map(Pidfd::descriptor))).finish());
         }
         w = w.u32(count(self.handles.len()));
         for (handle, entry) in &self.handles {
@@ -143,7 +192,7 @@ impl Table {
             for slot in &entry.slots { e = e.i64(number(slot.as_ref())); }
             e = match &entry.child {
                 None => e.u8(0),
-                Some(c) => c.status.write(e.u8(1).u32(c.pid.cast_unsigned()).i64(number(Some(&c.pidfd)))).u8(u8::from(c.leader)).u8(u8::from(c.unreported)),
+                Some(c) => c.status.write(e.u8(1).u32(c.pid.cast_unsigned()).i64(number(Some(c.pidfd.descriptor())))).u8(u8::from(c.leader)).u8(u8::from(c.unreported)),
             };
             // What a later version adds goes here, after all a version-1 reader takes.
             if extra { e = e.u64(0x6e65_7874); }
@@ -208,13 +257,13 @@ impl Table {
         for _ in 0..r.u32()? {
             let mut a = Reader(r.bytes()?);
             let (id, pid) = (a.u64()?, a.u32()?.cast_signed());
-            table.attachments.insert(id, Attachment { pid, pidfd: fd(a.i64()?), owned: 0 });
+            table.attachments.insert(id, Attachment { pid, pidfd: fd(a.i64()?).map(|fd| Pidfd::adopt(pid, fd)), owned: 0 });
         }
         for _ in 0..r.u32()? {
             let mut e = Reader(r.bytes()?);
             let handle = Handle::from_raw(e.u64()?).ok_or(Error::Truncated)?;
-            let mut entry = Entry { tag: e.str()?.into(), version: e.u16()?, metadata: e.bytes()?.to_vec(), kept: e.u8()? != 0,
-                                    deadline: e.u64()?, owner: e.u64()?, closing: e.u8()? != 0, slots: Vec::new(), child: None };
+            let mut entry = Entry::read_head(&mut e)?;
+            (entry.deadline, entry.owner, entry.closing) = (e.u64()?, e.u64()?, e.u8()? != 0);
             for _ in 0..e.u32()? { entry.slots.push(fd(e.i64()?)); }
             if e.u8()? != 0 {
                 let (pid, number) = (e.u32()?.cast_signed(), e.i64()?);
@@ -223,7 +272,7 @@ impl Table {
                 let (status, leader, unreported) = (Status::read(&mut e)?, e.u8()? != 0, e.u8()? != 0);
                 // A reaped child's pid may name another process by now.
                 if !status.ended() { table.pids.insert(pid, handle); }
-                entry.child = pidfd.map(|pidfd| Child { pid, pidfd, status, leader, unreported });
+                entry.child = pidfd.map(|pidfd| Child { pid, pidfd: Pidfd::adopt(pid, pidfd), status, leader, unreported });
             }
             if let Some(a) = table.attachments.get_mut(&entry.owner) { a.owned += 1; }
             table.handles.insert(handle, entry);

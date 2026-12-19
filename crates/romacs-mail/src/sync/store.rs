@@ -3,6 +3,7 @@
 
 use super::flags::Flags;
 use super::plan::{FolderState, Pair};
+use crate::db::files::{only_in_archive_export_folders, only_in_spam_folders};
 use crate::db::index::{index_files, indexed_message_of};
 use crate::db::tag::apply_tags_to;
 use crate::maildir::{StagedDelivery, apply_flag_rename, plan_flag_rename};
@@ -149,10 +150,16 @@ fn index_commit_files(
     }
     let mut files: Vec<(String, PathBuf)> = Vec::with_capacity(all_new.len());
     let mut known = Vec::new();
+    let mut rescued = Vec::new();
     for path in all_new {
         let path = match indexed_message_of(conn, path)? {
+            Some(msg) if only_in_archive_export_folders(conn, msg.0)? => path.clone(),
             Some(msg) => {
-                known.push(msg);
+                if is_inbox_folder(local_folder) && only_in_spam_folders(conn, msg.0)? {
+                    rescued.push(msg);
+                } else {
+                    known.push(msg);
+                }
                 match_message_flags(conn, path, msg.0)?
             }
             None => path.clone(),
@@ -160,10 +167,17 @@ fn index_commit_files(
         files.push((local_folder.to_owned(), path));
     }
     out.changed_threads = index_files(conn, config, &files, sync_tags)?.changed_threads;
-    if is_inbox_folder(local_folder) && !known.is_empty() {
+    if is_inbox_folder(local_folder) && (!known.is_empty() || !rescued.is_empty()) {
         let inbox = ["inbox".to_owned()];
-        out.changed_threads
-            .extend(apply_tags_to(conn, known, &inbox, &[], false)?.changed_threads);
+        if !known.is_empty() {
+            out.changed_threads
+                .extend(apply_tags_to(conn, known, &inbox, &[], false)?.changed_threads);
+        }
+        if !rescued.is_empty() {
+            let spam = ["spam".to_owned()];
+            out.changed_threads
+                .extend(apply_tags_to(conn, rescued, &inbox, &spam, false)?.changed_threads);
+        }
         out.changed_threads.sort_unstable();
         out.changed_threads.dedup();
     }

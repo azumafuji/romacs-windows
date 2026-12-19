@@ -7,11 +7,6 @@
    "file": "spleen-2.2.0.tar.gz"
   },
   {
-   "url": "https://github.com/Yikai-Liao/LxgwWenKaiNerdFont/releases/download/v1.522/lxgw-wenkai-nerd-1.522.tar.gz",
-   "sha256": "a09a5f9b31ba87f7da06fef1b8174934c9db57c3c50e0c830f0572f19ef9972f",
-   "file": "lxgw-wenkai-nerd-1.522.tar.gz"
-  },
-  {
    "url": "https://github.com/yuru7/PlemolJP/releases/download/v3.1.0/PlemolJP_NF_v3.1.0.zip",
    "sha256": "015142b7ce4fb497ea6eb14567c435b69450eb5028fb7d29c032d1ffb3854abb",
    "file": "PlemolJP_NF_v3.1.0.zip"
@@ -78,11 +73,6 @@
    "url": "https://raw.githubusercontent.com/coz-m/MPLUS_FONTS/9e2b62ba986047127eb0a73b3ca70d75a50114bd/fonts/MPLUS1Code/ttf/MPLUS1Code-Thin.ttf"
   },
   {
-   "file": "SymbolsNerdFontMono-Regular-v3.4.0.ttf",
-   "sha256": "f0f624d9b474bea1662cf7e862d44aebe1ae1f6c7f9cb7a0ca5d0e5ac9561c60",
-   "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/fa7b859994228a9c8759f99c55a8d31ee92a1b5e/patched-fonts/NerdFontsSymbolsOnly/SymbolsNerdFontMono-Regular.ttf"
-  },
-  {
    "file": "JetBrainsMonoNerdFont-Regular-v3.4.0.ttf",
    "sha256": "0ec29a68b539ece7078fc714cebff0c0accb2f4948f8f7963d9f5e86633b12d9",
    "url": "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/fa7b859994228a9c8759f99c55a8d31ee92a1b5e/patched-fonts/JetBrainsMono/Ligatures/Regular/JetBrainsMonoNerdFont-Regular.ttf"
@@ -91,12 +81,6 @@
    "file": "NotoSansMono-wdth-wght.ttf",
    "sha256": "2cb2adb378a8f574213e23df697050b83c54c27df465a2015552740b2769a081",
    "url": "https://raw.githubusercontent.com/google/fonts/097bc1b8c04c3224087c2ae95f7a923859b778cf/ofl/notosansmono/NotoSansMono%5Bwdth,wght%5D.ttf"
-  },
-  {
-   "file": "lxgw-wenkai-nerd-1.522/LXGWWenKaiNerdFont-Regular.ttf",
-   "sha256": "5d07bc2b306b8fb8da5eb47dc9394e93ab63cd945bba305b9605e3c442408b1a",
-   "archive": "lxgw-wenkai-nerd-1.522.tar.gz",
-   "member": "lxgw-wenkai-nerd-1.522/LXGWWenKaiNerdFont-Regular.ttf"
   },
   {
    "file": "PlemolJPConsoleNF-Regular-v3.1.0.ttf",

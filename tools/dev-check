@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Check a branch before landing: what would fail, cheapest first.
 
+  --quick     edit loop only: selected Python files, runtime Lisp lint, Rust
+              unit targets in changed crates and directly reached integration
+              tests. No landing verdict. Unmapped changes need an explicit check.
   forecast    the merge with the trunk, made in memory. A conflicting file is
               `additive` (both sides add at the same place: keep both), an
               `overlap` (both rewrote the same lines) or `whole` (one side
@@ -28,27 +31,28 @@
   tests       the Rust tests the change can reach, by tools/lib/impact.py (the
               packages and test files it selects, and the structural rules when
               any Rust test is reached), run on this tree into CARGO_TARGET_DIR.
-              Codegen-sensitive tests use a non-incremental build in a persistent
-              sibling target.  When no Rust test is reached, nothing builds.
+              The gate profile is non-incremental. Only an explicit incremental
+              build needs a sibling target for codegen-sensitive tests.
+              Python tools with dedicated suites run those files directly.
               The rules that run the compiler (SLOW_RULES) and the live
               harnesses are left to tools/gate, and the summary names them.
               A change the map cannot place reaches everything: the stage runs
               the structural and non-incremental tests here and leaves the full
               check to tools/gate.
+              --gate-run DIR uses a verified full run for the Rust stage only.
               --no-tests leaves the stage out.
 
 One line a stage and one a finding, each with its fix. Exit 1 when a stage
-fails, 2 when one could not run.
+fails, 2 when a check is incomplete.
 
 cargo and cargo-nextest are looked for on PATH, then in the host's pins
-ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN, which an agent's shell has even
-where its PATH lacks the toolchain. Found there, they are put on PATH for what
-this check runs.
+ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN. If an agent shell lacks the pins,
+tools/gate reads the host defaults in environment.d/40-romacs-pins.conf.
 """
 import argparse
+import json
 from collections import Counter
-import importlib.machinery
-import importlib.util
+import functools
 import os
 from pathlib import Path
 import re
@@ -62,6 +66,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 import agents_md  # noqa: E402
 import gap_callers  # noqa: E402
+from gate_loader import load_gate
+import git_changes  # noqa: E402
 import lisp_layout  # noqa: E402
 import generated_files  # noqa: E402
 import impact  # noqa: E402
@@ -73,14 +79,6 @@ LANDINGS = 150
 ADVICE = {'additive': 'both sides add at the same place; fix: merge the trunk in and keep both sides\' lines',
           'overlap': 'both sides rewrote the same lines; fix: merge the trunk in and resolve it',
           'whole': 'one side deleted or moved it; fix: merge the trunk in and carry the change to where it went'}
-
-
-def load_gate(root=ROOT):
-    """tools/gate as a module: the trunk and the paths a branch changes are its to name."""
-    loader = importlib.machinery.SourceFileLoader('romacs_gate', str(root / 'tools/gate'))
-    gate = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(gate)
-    return gate
 
 
 # The forecast.
@@ -236,13 +234,8 @@ def functions(root, trunk):
         found = smells.functions_held_to_base(root, trunk)
     except (ValueError, subprocess.CalledProcessError) as exc:
         return 'SKIP', 'the functions were not measured', [f'{exc}; fix: merge the trunk in, or name it with --trunk']
-    lisp = smells.lisp_functions
-    failing, warned = lisp.held(found)
-    warnings = [f'warning until {lisp.ENFORCED_FROM}: {finding}' for finding in warned]
-    if failing:
-        return 'FAIL', f'{len(failing)} failing function finding(s), {len(warned)} warning(s)', failing + warnings
-    if warned:
-        return 'ok', (f'{len(warned)} function finding(s), warned until {lisp.ENFORCED_FROM}, then failing'), warnings
+    if found:
+        return 'FAIL', f'{len(found)} failing function finding(s)', found
     return 'ok', 'no long Lisp or Rust function added or grown, no Rust floor risen', []
 
 
@@ -283,13 +276,13 @@ def lint_command(root, files, base, binary):
     return [sys.executable, '-B', str(root / 'tools/romacs-lint'), '--base', base, *(['--binary', binary] if binary else []), *files]
 
 
-def lint(root, names, trunk, binary):
+def lint(root, names, trunk, binary, *, required=False):
     """(STATUS, SUMMARY, FINDINGS) of the lint on the Lisp among the changed paths NAMES:
     what the branch adds since its merge-base with TRUNK, the base the paths were taken from."""
     base = git(root, 'merge-base', 'HEAD', trunk).stdout.strip()
     files = lisp_files(names, root, moved_unchanged(root, base))
     if not files:
-        return 'ok', 'no runtime Lisp file changed', []
+        return 'SKIP' if required else 'ok', 'no runtime Lisp file changed', []
     done = subprocess.run(lint_command(root, files, base, binary), cwd=root, capture_output=True, text=True,
                           errors='replace', stdin=subprocess.DEVNULL)
     return lint_stage(done.returncode, done.stdout, done.stderr)
@@ -382,9 +375,9 @@ def log_path(root):
     return cache / (re.sub(r'[^A-Za-z0-9_.-]', '-', str(root).strip('/')) + '-tests.log')
 
 
-def tests(root, names, threads):
+def tests(root, names, threads, *, focused=False):
     """(STATUS, SUMMARY, FINDINGS) of the tests the change can reach."""
-    if all(impact.QUIET.search(name) for name in names):
+    if not impact.rust_needed(names):
         return 'ok', 'no Rust test reached', []
     path = toolchain_path(os.environ)
     if path is None:
@@ -394,7 +387,7 @@ def tests(root, names, threads):
     before = os.environ.get('PATH')
     os.environ['PATH'] = path
     try:
-        return run_tests(root, names, threads)
+        return (quick_rust if focused else run_tests)(root, names, threads)
     finally:
         if before is None:
             del os.environ['PATH']
@@ -402,11 +395,17 @@ def tests(root, names, threads):
             os.environ['PATH'] = before
 
 
+@functools.cache
+def gate():
+    """Load the checkout's gate once for this invocation."""
+    return load_gate()
+
+
 def test_environment(scratch, environ=os.environ):
     """The tests' environment: ENVIRON less the gate's EDITOR_LAUNCH (a
     running editor's own launch variables and a desktop session's, which
     no test may see), its TMPDIR SCRATCH."""
-    launch = load_gate().EDITOR_LAUNCH
+    launch = gate().EDITOR_LAUNCH
     return {k: v for k, v in environ.items() if k not in launch} | {'TMPDIR': scratch}
 
 
@@ -433,11 +432,12 @@ def companion_build(runs):
 
 
 def commands(runs, threads):
-    """The commands the tests stage runs for RUNS, in order."""
+    """Run each display package serially and give other packages THREADS workers."""
     build = companion_build(runs)
+    display = gate().DISPLAY_PACKAGES
     return ([build] if build else []) + [
         ['cargo', 'nextest', 'run', '--cargo-profile', 'gate', '--locked', '--offline', '-p', package, *flags,
-         '--test-threads', str(threads), '--no-fail-fast', '--retries', '0', '--no-tests=fail',
+         '--test-threads', str(1 if package in display else threads), '--no-fail-fast', '--retries', '0', '--no-tests=fail',
          '--message-format', 'human', '--color', 'never',
          '--status-level', 'fail', '--final-status-level', 'fail', '-E', rule]
         for package, flags, rule in runs]
@@ -486,12 +486,15 @@ def run_tests(root, names, threads):
     return 'ok', f'{reached} hold ({spent}); {gate_runs(answer)}', []
 
 
-def execute(root, runs, threads, separate, target):
-    """Run both builds: (FAILED, LOG, SPENT)."""
+def execute(root, runs, threads, separate, target, *, nonincremental=False):
+    """Run each selection, sharing builds with the same codegen. Return (FAILED, LOG, SPENT)."""
     log, started = log_path(root), time.monotonic()
     with log.open('w', encoding='utf-8', errors='replace') as sink, \
          tempfile.TemporaryDirectory(prefix='rdc-', dir=log.parent) as scratch:
         env = test_environment(scratch)
+        if nonincremental or (separate and env.get('CARGO_INCREMENTAL') != '1'):
+            env['CARGO_INCREMENTAL'] = '0'
+            runs, separate = runs + separate, []
         codes = run_commands(root, commands(runs, threads), env, sink)
         if separate:
             sibling = Path(target).with_name(Path(target).name + '-nonincremental')
@@ -528,6 +531,67 @@ def failed_runs(log, spent):
     return 'FAIL', f'{len(failed)} test(s) failed of what the change reaches{built} ({spent})', findings
 
 
+def python_stage(root, files):
+    command = [sys.executable, '-B', 'tools/lib/python_tests.py', *files]
+    done = subprocess.run(command, cwd=root, capture_output=True, text=True)
+    status = {0: 'ok', 1: 'FAIL'}.get(done.returncode, 'SKIP')
+    return status, done.stdout.strip() or 'Python runner did not finish', done.stderr.splitlines()
+
+
+def quick_rust(root, names, threads):
+    metadata = impact.metadata_of(root)
+    runs = impact.quick_runs(names, root, metadata)
+    if not runs:
+        return 'SKIP', 'no focused target for this change', ['fix: select a test with tools/dev-loop or run make gate-small']
+    for package, flags, rule in runs:
+        print('quick:', package, *flags, '-E', rule, flush=True)
+    failed, log, spent = execute(root, runs, threads, [], metadata['target_directory'], nonincremental=True)
+    if failed:
+        return failed_runs(log.read_text(errors='replace'), spent)
+    return 'ok', f'{len(runs)} package(s) ({spent})', []
+
+
+def quick_ert(root, paths, binary):
+    """Run the edit loop on this exact set of Lisp inputs."""
+    command = [sys.executable, '-B', str(root / 'tools/test-ert')]
+    if binary:
+        command.extend(['--binary', binary])
+    for path in sorted(paths):
+        command.extend(['--related', path])
+    env = {k: v for k, v in os.environ.items() if k not in ('MODULE', 'TEST_FILES', 'SELECTOR')}
+    code = subprocess.run(command, cwd=root, env=env).returncode
+    if code == 2:
+        return 'SKIP', 'ERT selection or setup incomplete', []
+    if code:
+        return 'FAIL', f'ERT exited {code}', []
+    return 'ok', 'focused suites', []
+
+
+def quick(root, names, trunk, binary, threads):
+    """Report only checks actually run. Never turn an empty selection into a pass."""
+    stages = []
+    names = impact.quick_paths(names)
+    files = impact.python_files(names, quick=True)
+    if files:
+        print('quick:', *files, flush=True)
+        stages.append(('python', *python_stage(root, files)))
+    ert = impact.quick_ert(names)
+    if ert:
+        if lisp_files(ert, root):
+            stages.append(('lint', *lint(root, ert, trunk, binary, required=True)))
+        stages.append(('ert', *quick_ert(root, ert, binary)))
+    other = set(names) - ert - impact.QUICK_TOOLS.keys()
+    if impact.rust_needed(other):
+        stages.append(('tests', *tests(root, other, threads, focused=True)))
+    if not stages:
+        print('quick: no focused checks selected')
+        return 2
+    lines, status = report(stages)
+    print('\n'.join(lines[:-1]))
+    print('quick: ' + ('FAIL' if status == 1 else 'INCOMPLETE' if status else 'ok') + ' (focused checks only)')
+    return status
+
+
 def report(stages):
     """The lines for STAGES, (NAME, STATUS, SUMMARY, FINDINGS): failures first, and the verdict."""
     order = {'FAIL': 0, 'SKIP': 1, 'ok': 2}
@@ -535,28 +599,89 @@ def report(stages):
     for name, status, summary, findings in sorted(stages, key=lambda stage: order[stage[1]]):
         lines.append(f'{name}: {status} {summary}')
         lines.extend(f'  {finding}' for finding in findings)
-    failed = [name for name, status, _, _ in stages if status == 'FAIL']
-    skipped = [name for name, status, _, _ in stages if status == 'SKIP']
-    verdict = f'FAIL ({", ".join(failed)})' if failed else f'INCOMPLETE ({", ".join(skipped)} did not run)' if skipped else 'ok'
-    return lines + [f'dev-check: {verdict}'], 1 if failed else 2 if skipped else 0
+    for status, verdict, code in (('FAIL', 'FAIL', 1), ('SKIP', 'INCOMPLETE', 2)):
+        names = [name for name, result, _, _ in stages if result == status]
+        if names:
+            return lines + [f'dev-check: {verdict} ({", ".join(names)})'], code
+    return lines + ['dev-check: ok'], 0
+
+
+def verified_receipt(root, args):
+    """Ask the gate to check exactly the bytes we use for coverage."""
+    data = (args.gate_run / 'receipt.json').read_bytes()
+    command = [sys.executable, '-B', 'tools/gate']
+    if args.gate_group is not None:
+        command.extend(['--group', args.gate_group])
+    if args.oracle is not None:
+        command.extend(['--oracle', args.oracle])
+    with tempfile.TemporaryDirectory() as snapshot:
+        (Path(snapshot) / 'receipt.json').write_bytes(data)
+        done = subprocess.run([*command, 'reuse', snapshot, 'full'], cwd=root,
+                              capture_output=True, text=True)
+    if done.returncode or done.stdout.strip() != 'gate: reuse GREEN':
+        why = (done.stdout.strip() or done.stderr.strip() or 'gate gave no verdict').splitlines()[-1]
+        raise ValueError(why)
+    return json.loads(data)
+
+
+def receipt_tests(root, names, args, head):
+    """Substitute only a complete full run.  Never launch a build on refusal."""
+    import gate_evidence
+    try:
+        receipt = verified_receipt(root, args)
+        metadata = impact.metadata_of(root)
+        answer = impact.select(names, root, metadata)
+        gate_evidence.validate(root, receipt, metadata, answer)
+        if git(root, 'rev-parse', 'HEAD').stdout != head or git(root, 'status', '--porcelain').stdout:
+            raise ValueError('checkout changed during verification')
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        return 'SKIP', 'full gate reuse refused', [
+            f'{error}; fix: supply a matching full gate run on a clean checkout or omit --gate-run']
+    live = ', '.join(sorted(answer['harnesses'])) or 'none'
+    return 'ok', (f"reused full Rust gate {receipt['tree'][:12]} from {args.gate_run}; "
+                  f"live harnesses separate: {live}"), []
+
+
+def positive(text):
+    """TEXT as a positive count."""
+    count = int(text)
+    if count < 1:
+        raise argparse.ArgumentTypeError(f'must be positive: {text}')
+    return count
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--trunk', default=os.environ.get('ROMACS_BASE', 'beta'), help='the branch this one lands on (default beta)')
-    parser.add_argument('--no-tests', action='store_true', help='leave the tests out: they build test targets')
-    parser.add_argument('--threads', type=int, default=8, help='test workers of the tests stage')
-    parser.add_argument('--binary', help='the Romacs the lint runs; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--quick', action='store_true', help='run focused checks only')
+    mode.add_argument('--no-tests', action='store_true', help='leave the tests out: they build test targets')
+    parser.add_argument('--threads', type=positive, default=8, help='test workers of the tests stage, one for a display package')
+    mode.add_argument('--gate-run', type=Path, metavar='DIR', help='reuse a complete full gate on clean HEAD')
+    parser.add_argument('--gate-group', help='group used by --gate-run (default: current branch)')
+    parser.add_argument('--oracle', help='explicit oracle used by --gate-run (default: gate pin)')
+    parser.add_argument('--binary', help='the Romacs for lint and focused ERT; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
     args = parser.parse_args()
-    gate = load_gate()
-    trunk = gate.trunk(ROOT, args.trunk)
-    names = gate.changed_names(ROOT, trunk)
+    if '' in (args.gate_group, args.oracle):
+        parser.error('--gate-group and --oracle cannot be empty')
+    if (args.gate_group or args.oracle) and not args.gate_run:
+        parser.error('--gate-group and --oracle require --gate-run')
+    gate().prepare_shell()
+    head = git(ROOT, 'rev-parse', 'HEAD').stdout if args.gate_run else None
+    trunk = git_changes.trunk(ROOT, args.trunk)
+    names = git_changes.changed(ROOT, trunk)
+    if args.quick:
+        return quick(ROOT, names, trunk, args.binary, args.threads)
     stages = [('forecast', *forecast(ROOT, trunk)), ('generated', *generated(ROOT)), ('agents', *agents(ROOT)),
               ('gaps', *gaps(ROOT)), ('git-tests', *gate_git_roots(ROOT)),
               ('functions', *functions(ROOT, trunk)), ('epoch', *epoch(ROOT)),
               ('lint', *lint(ROOT, names, trunk, args.binary)), ('loaddefs', *loaddefs(ROOT, names))]
     if not args.no_tests:
-        stages.append(('tests', *tests(ROOT, names, args.threads)))
+        files = impact.python_files(names)
+        if files:
+            stages.append(('python', *python_stage(ROOT, files)))
+        result = receipt_tests(ROOT, names, args, head) if args.gate_run else tests(ROOT, names, args.threads)
+        stages.append(('tests', *result))
     lines, status = report(stages)
     print('\n'.join(lines))
     return status

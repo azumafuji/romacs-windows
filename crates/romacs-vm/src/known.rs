@@ -2,10 +2,9 @@
 //! symbol interned in the initial obarray once, on first use, and found by
 //! its handle, a `Known`, afterwards. A call through a handle looks no name
 //! up.
-use super::*;
+use super::{Value, Vm};
 
 #[cfg(test)]
-#[path = "known_tests.rs"]
 mod known_tests;
 
 macro_rules! known {
@@ -54,10 +53,13 @@ known! {
     SpecialForm = "special-form",
     PrimitiveFunction = "primitive-function",
     InterpretedFunction = "interpreted-function",
+    CompiledClosure = "compiled-closure",
     // The list heads `functionp` and the hook walk test for.
     Lambda = "lambda",
+    // A macro's function cell head (`Vm::define_function`).
+    Macro = "macro",
     Autoload = "autoload",
-    // What window queries and window-change read (window.rs, window_change.rs).
+    // What window queries and window-change read (window.rs, window/change.rs).
     ModeLineFormat = "mode-line-format",
     HeaderLineFormat = "header-line-format",
     None = "none",
@@ -87,6 +89,9 @@ known! {
     RealThisCommand = "real-this-command",
     ThisOriginalCommand = "this-original-command",
     ThisCommandKeysShiftTranslated = "this-command-keys-shift-translated",
+    CompositionBreakAtPoint = "composition-break-at-point",
+    DisablePointAdjustment = "disable-point-adjustment",
+    GlobalDisablePointAdjustment = "global-disable-point-adjustment",
     DeactivateMark = "deactivate-mark",
     NumInputKeys = "num-input-keys",
     LastCommandEvent = "last-command-event",
@@ -162,6 +167,7 @@ known! {
     Remap = "remap",
     EventKind = "event-kind",
     MouseClick = "mouse-click",
+    MouseMovement = "mouse-movement",
     SwitchFrame = "switch-frame",
     SelectWindow = "select-window",
     Message = "message",
@@ -200,6 +206,7 @@ known! {
     RomacsCommandLoopLevel = "romacs--command-loop-level",
     RomacsMinibufLevel = "romacs--minibuf-level",
     RomacsFiltering = "romacs--filtering",
+    RomacsProcessTurn = "romacs--process-turn",
     BufferLockCycle = "buffer-lock-cycle",
     RomacsLastAutoSave = "romacs--last-auto-save",
     RomacsLastNonMinibufferSize = "romacs--last-non-minibuffer-size",
@@ -476,6 +483,7 @@ known! {
     DisplayTable = "display-table",
     // What laying a window's rows out reads (display.rs, motion.rs, fringe.rs).
     TruncateLines = "truncate-lines",
+    CaseFoldSearch = "case-fold-search",
     TruncatePartialWidthWindows = "truncate-partial-width-windows",
     WordWrap = "word-wrap",
     SelectiveDisplay = "selective-display",
@@ -489,6 +497,7 @@ known! {
     UseDefaultFontForSymbols = "use-default-font-for-symbols",
     RomacsPaneChrome = "romacs-pane-chrome",
     Display = "display",
+    BufferInvisibilitySpec = "buffer-invisibility-spec",
     Invisible = "invisible",
     Category = "category",
     BeforeString = "before-string",
@@ -539,6 +548,37 @@ known! {
     KmacroKeyboardQuit = "kmacro-keyboard-quit",
     CompletionInRegionMode = "completion-in-region-mode",
     DebugOnQuit = "debug-on-quit",
+    // What every key's redisplay and its frame and pane walks read
+    // (frame.rs, host_input.rs, window/layout.rs, display/mini_window.rs, display/).
+    FrameList = crate::frame::FRAME_LIST,
+    PaneHeader = "romacs-pane-header",
+    PaneHeaderDerived = "romacs-pane-header--derived",
+    PreRedisplayFunction = "pre-redisplay-function",
+    PreRedisplayFunctions = "pre-redisplay-functions",
+    RunPreRedisplayFunctions = "redisplay--pre-redisplay-functions",
+    UpdateRegionHighlight = "redisplay--update-region-highlight",
+    HighlightRegionFunction = "redisplay-highlight-region-function",
+    NativeRegion = "romacs--native-region",
+    InternalRegionOverlay = "internal-region-overlay",
+    NativeRegionToken = "romacs-native-region",
+    InhibitRedisplay = "inhibit-redisplay",
+    ResizeMiniWindows = "resize-mini-windows",
+    AdhocScrollInResizeMiniWindows = "redisplay-adhoc-scroll-in-resize-mini-windows",
+    MaxMiniWindowHeight = "max-mini-window-height",
+    GrowOnly = "grow-only",
+    Priority = "priority",
+    UnderlineMinimumOffset = "underline-minimum-offset",
+    UnderlineAtDescentLine = "x-underline-at-descent-line",
+    UseUnderlinePositionProperties = "x-use-underline-position-properties",
+    FringeIndicatorAlist = "fringe-indicator-alist",
+    DisplayCheck = "romacs-display-check",
+    FrameTitleFormat = "frame-title-format",
+    SystemName = "system-name",
+    MultipleFrames = "multiple-frames",
+    AnimateElements = "romacs-animate--elements",
+    FontifyAfterFrame = "romacs-fontify-after-frame",
+    FontificationFunctions = "fontification-functions",
+    SelfInsertCommand = "self-insert-command",
     // Startup-captured core slots (previously ad-hoc `*_slot` fields on `Vm`).
     CurrentBuffer = "#:vm2-current-buffer",
     ChangeHold = crate::change_hold::HOLD,
@@ -558,7 +598,41 @@ known! {
     // the VM starts, so an `unintern' leaves them the original symbols.
     KeyNull = ":null",
     KeyFalse = ":false",
+    // Org element cache AVL tree primitives (prim/leaf/org_tree.rs).
+    AvlTree = "avl-tree-",
+    StandardProperties = ":standard-properties",
+    OrgElementAstNil = "org-element-ast--nil",
+    OrgBegin = ":begin",
+    OrgPostAffiliated = ":post-affiliated",
+    OrgContentsBegin = ":contents-begin",
+    OrgContentsEnd = ":contents-end",
+    OrgEnd = ":end",
+    OrgCached = ":cached",
+    OrgCacheSyncKey = ":org-element--cache-sync-key",
+    OrgRobustBegin = ":robust-begin",
+    OrgRobustEnd = ":robust-end",
+    OrgStructure = ":structure",
+    OrgParent = ":parent",
+    OrgFragileCache = ":fragile-cache",
+    OrgItem = "item",
+    OrgTableRow = "table-row",
+    OrgSection = "section",
+    OrgData = "org-data",
+    OrgPlainList = "plain-list",
+    OrgHeadline = "headline",
+    OrgBoth = "both",
+    OrgDone = "done",
+    OrgNextRequest = "next-request",
+    OrgThreshold = "threshold",
+    OrgBudget = "budget",
+    OrgObsolete = "obsolete",
+    OrgBadOrgDataParent = "bad-org-data-parent",
 }
+
+/// The built-ins GNU keeps per buffer, local once set, that the VM makes
+/// automatically local at their first lookup (`Vm::binding`), so cold VM
+/// and code-image construction declare none.
+pub(crate) const LAZY_AUTOMATIC: [Known; 3] = [Known::TruncateLines, Known::CaseSymbolsAsWords, Known::CaseFoldSearch];
 
 impl Known {
     /// The symbol's name.
@@ -569,24 +643,24 @@ impl Vm {
     /// K's slot, resolved on first use.
     #[inline]
     pub(crate) fn known_slot(&mut self, k: Known) -> usize {
-        let slot = self.known_slots[k as usize];
+        let slot = self.slots.known[k as usize];
         if slot != usize::MAX { return slot; }
         let slot = self.slot(k.name());
-        self.known_slots[k as usize] = slot;
+        self.slots.known[k as usize] = slot;
         slot
     }
     /// K's slot, for a reader that cannot resolve it: one of the names
     /// `capture_symbol_slots` resolves as the VM starts.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn known_captured(&self, k: Known) -> usize {
-        let slot = self.known_slots[k as usize];
+        let slot = self.slots.known[k as usize];
         debug_assert!(slot != usize::MAX, "{} is resolved at startup", k.name());
         slot
     }
     /// K's slot if resolved or made, for a reader that makes nothing.
     #[inline]
     pub(crate) fn known_slot_peek(&self, k: Known) -> Option<usize> {
-        match self.known_slots[k as usize] {
+        match self.slots.known[k as usize] {
             usize::MAX => self.names.get(k.name()).copied(),
             slot => Some(slot),
         }

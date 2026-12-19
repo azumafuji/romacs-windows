@@ -6,7 +6,7 @@ use super::{Leaf, Next, Step, Value};
 // Fmaphash over DOHASH_SAFE: FUNCTION on each used slot's key and value,
 // the next slot read once the call returns.
 defsubr! { name = "maphash", gnu = "fns.c:5960", effect = Global,
-fn maphash(cx, function: Value, table: Value) -> Step {
+fn maphash(cx, function: Value, table: Value) -> Next {
     maphash_from(cx, function, table, 0)
 }}
 
@@ -18,5 +18,5 @@ fn maphash_from(cx: &mut Leaf<'_>, function: Value, table: Value, from: usize) -
 
 fn maphash_called(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let &[function, table, next] = saved else { unreachable!("maphash saves three registers") };
-    maphash_from(cx, function, table, next.integer_value().and_then(|n| usize::try_from(n).ok()).expect("a saved slot index"))
+    maphash_from(cx, function, table, next.index_value().expect("a saved slot index"))
 }

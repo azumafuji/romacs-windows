@@ -1,38 +1,65 @@
 //! Isolates from a leaf (`crate::isolate`).
-use super::*;
-
-type Out = std::result::Result<Value, Fault>;
+use super::{Fault, Leaf, Out, Value, natural_number};
+use crate::prim::{Next, Step};
+use std::time::Duration;
 
 impl Leaf<'_> {
-    fn freeze_error(&mut self, error: crate::frozen::FreezeError) -> Fault {
-        self.vm.freeze_fault(error)
-    }
-
     pub(crate) fn isolate_start(&mut self, program: Value, args: Value) -> Out {
+        // Worker VMs are Linux's (`host::workers_possible`): elsewhere the start
+        // is refused as an isolate error, which the callers that then run
+        // the job here catch.
+        if !crate::host::workers_possible() {
+            let text = self.string("worker VMs are not available on this system yet");
+            let data = self.cons(text, Value::NIL);
+            return Err(Fault::Signal(self.intern("isolate-refused"), data));
+        }
         let program = std::path::PathBuf::from(String::from_utf8_lossy(self.string_view(program)?.bytes()).into_owned());
         let mut strings = Vec::new();
         for arg in self.vm.list_values(args).map_err(Fault::Error)? {
             strings.push(std::ffi::OsString::from(String::from_utf8_lossy(self.string_view(arg)?.bytes()).into_owned()));
         }
-        let id = self.vm.isolate_start(&program, &strings).map_err(Fault::Error)?;
-        Value::integer(id as i64).map_err(Fault::Error)
+        let id = self.vm.isolates.start(&program, &strings).map_err(Fault::Error)?;
+        Value::integer(id.cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_post(&mut self, id: u64, kind: Value, generation: Value, value: Value) -> std::result::Result<(), Fault> {
         let name = self.symbol_name(kind)?;
         let kind = crate::isolate::Kind::parse(&name).ok_or_else(|| Fault::Wrong("isolate-frame-kind", kind))?;
-        let generation = generation.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", generation))?;
-        self.vm.isolate_post(id, kind, generation, value).map_err(|e| self.freeze_error(e))
+        let generation = natural_number(generation)?;
+        self.vm.isolate_post(id, kind, generation, value).map_err(|e| self.vm.freeze_fault(e))
     }
 
     /// With PROCESSES, a process's descriptor ready ends the wait too (an
-    /// owner's loop: `romacs--isolate-serve`).
-    pub(crate) fn isolate_wait(&mut self, timeout: Option<std::time::Duration>, processes: bool) -> Out {
+    /// owner's loop: `romacs--isolate-serve`). With PARK, the main VM's
+    /// wait that can block, for its workers alone, parks its turn
+    /// after a look finds nothing, so other turns run
+    /// while the workers compute.
+    pub(crate) fn isolate_wait(&mut self, timeout: Option<Duration>, processes: bool, park: bool) -> Next {
         // A C-g the last round's timers held under `inhibit-quit' quits
         // now, as at the top of a process wait's round (`process_select').
         self.vm.quit_fault()?;
-        let extra = if processes { self.vm.process_fds() } else { Vec::new() };
-        Ok(if self.vm.isolate_wait(timeout, &extra).map_err(Fault::Error)? { Value::TRUE } else { Value::NIL })
+        if !park || processes || timeout.is_some_and(|t| t.is_zero()) || self.vm.isolate_has_parent()
+            || !self.vm.may_park() || !self.vm.mutator.quit.busy() || self.vm.turn_blocks_at().is_some() {
+            let extra = if processes { self.vm.process_fds() } else { Vec::new() };
+            return self.isolate_wait_here(timeout, &extra).map(Step::Done);
+        }
+        if self.isolate_wait_here(Some(Duration::ZERO), &[])? != Value::NIL { return Ok(Step::Done(Value::TRUE)); }
+        self.vm.stop_at_wait()?;
+        let wait = self.vm.isolates.parked_wait(timeout).map_err(Fault::Error)?;
+        Ok(Step::Park { wait: Box::new(wait), then: isolate_polled, saved: Vec::new() })
+    }
+
+    /// The wait made here, t if it read news, which wakes the parked waits
+    /// (`isolate::wait`): it may have read what one waits for.
+    fn isolate_wait_here(&mut self, timeout: Option<Duration>, extra: &[(crate::subprocess::endpoint::WaitSource, i16)]) -> Out {
+        let news = self.vm.isolate_wait(timeout, extra).map_err(Fault::Error)?;
+        if news { self.vm.isolates.wake_waits(); }
+        Ok(if news { Value::TRUE } else { Value::NIL })
+    }
+
+    /// Wake the parked isolate waits (`isolate::wait`).
+    pub(crate) fn isolate_wake(&mut self) {
+        self.vm.isolates.wake_waits();
     }
 
     /// Worker ID's next frame, or nil.
@@ -40,14 +67,14 @@ impl Leaf<'_> {
         self.vm.isolate_take(id).map_err(Fault::Error)
     }
 
-    pub(crate) fn isolate_signal(&mut self, id: u64, signal: i64) -> Out {
-        self.vm.isolate_signal(id, signal as i32).map_err(Fault::Error)?;
+    pub(crate) fn isolate_signal(&mut self, id: u64, signal: i32) -> Out {
+        self.vm.isolates.signal(id, signal).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
     pub(crate) fn isolate_reap(&mut self, id: u64) -> Out {
-        match self.vm.isolate_reap(id).map_err(Fault::Error)? {
-            Some(crate::isolate::Exit::Status(status)) => Value::integer(i64::from(status)).map_err(Fault::Error),
+        match self.vm.isolates.reap(id).map_err(Fault::Error)? {
+            Some(crate::isolate::Exit::Status(status)) => Value::integer(status).map_err(Fault::Error),
             // Dead, its status known to its zygote alone.
             Some(crate::isolate::Exit::Unknown) => Ok(Value::TRUE),
             None => Ok(Value::NIL),
@@ -58,26 +85,20 @@ impl Leaf<'_> {
         self.vm.isolate_signal_children(id).map_err(Fault::Error)
     }
 
-    pub(crate) fn isolate_children(&mut self, id: u64) -> Out {
-        let pids: Vec<Value> = self.vm.isolate_children(id).into_iter().map(|p| Value::integer(i64::from(p)).expect("pid fits")).collect();
-        Ok(self.vm.list_value(&pids))
+    pub(crate) fn isolate_children(&mut self, id: u64) -> Value {
+        self.vm.isolate_children(id)
     }
 
     pub(crate) fn isolate_close(&mut self, id: u64) -> bool {
-        self.vm.isolate_close(id)
+        self.vm.isolates.close(id)
     }
 
-    pub(crate) fn isolate_pid(&mut self, id: u64) -> Out {
-        Ok(self.vm.isolate_pid(id).map_or(Value::NIL, |p| Value::integer(i64::from(p)).expect("pid fits")))
+    pub(crate) fn isolate_pid(&self, id: u64) -> Value {
+        self.vm.isolates.pid(id).map_or(Value::NIL, Value::expect_fixnum)
     }
 
     pub(crate) fn isolate_frames(&self, id: u64) -> usize {
-        self.vm.isolate_inbox_len(id)
-    }
-
-    pub(crate) fn isolate_ids(&mut self) -> Out {
-        let ids: Vec<Value> = self.vm.isolate_ids().into_iter().map(|i| Value::integer(i as i64).expect("id fits")).collect();
-        Ok(self.vm.list_value(&ids))
+        self.vm.isolates.inbox_len(id)
     }
 
     pub(crate) fn isolate_has_parent(&self) -> bool {
@@ -85,7 +106,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_parent_closed(&self) -> bool {
-        self.vm.isolate_parent_closed()
+        self.vm.isolates.parent_closed()
     }
 
     pub(crate) fn isolate_claim_job(&mut self, generation: u64) -> crate::Result<()> {
@@ -125,27 +146,24 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_fork_request(&mut self, zygote: u64) -> Out {
-        let id = self.vm.isolate_fork_request(zygote).map_err(Fault::Error)?;
-        Value::integer(id as i64).map_err(Fault::Error)
+        let id = self.vm.isolates.fork_request(zygote).map_err(Fault::Error)?;
+        Value::integer(id.cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_fork(&mut self, generation: u64) -> Out {
         match self.vm.isolate_fork(generation).map_err(Fault::Error)? {
-            Some(pid) => Value::integer(i64::from(pid)).map_err(Fault::Error),
+            Some(pid) => Value::integer(pid).map_err(Fault::Error),
             None => Ok(Value::NIL),
         }
     }
 
     pub(crate) fn isolate_release(&mut self, generation: u64) -> Out {
-        self.vm.isolate_release(generation).map_err(Fault::Error)?;
+        self.vm.isolates.release(generation).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
-    pub(crate) fn isolate_fork_refusal(&mut self) -> Out {
-        Ok(match self.vm.isolate_fork_refusal() {
-            Some(reason) => self.vm.make_lisp_string(reason.into_bytes(), true),
-            None => Value::NIL,
-        })
+    pub(crate) fn isolate_fork_refusal(&mut self) -> Value {
+        crate::isolate::fork_refusal().map_or(Value::NIL, |reason| self.vm.make_lisp_string(reason.into_bytes(), true))
     }
 
     pub(crate) fn isolate_reserve(&mut self, needed: usize) {
@@ -170,7 +188,7 @@ impl Leaf<'_> {
             (name, stamp).hash(&mut hasher);
         }
         // A fixnum: the digest's top bits dropped.
-        Value::integer((hasher.finish() >> 3) as i64).map_err(Fault::Error)
+        Value::integer((hasher.finish() >> 3).cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_name_process(&mut self, name: Value) -> Out {
@@ -180,27 +198,36 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn isolate_forked(&self) -> usize {
-        self.vm.isolate_forked()
+        self.vm.isolates.forked()
     }
 
     pub(crate) fn isolate_job_budget(&mut self, bytes: usize) {
-        self.vm.isolate_job_budget(bytes);
+        self.vm.gc.set_job_budget(bytes);
     }
 
     pub(crate) fn isolate_affinity(&mut self, tid: i32) -> Out {
         let Some((count, digest)) = crate::host::thread_affinity(tid) else { return Ok(Value::NIL) };
-        let count = Value::integer(i64::from(count)).map_err(Fault::Error)?;
+        let count = Value::integer(count).map_err(Fault::Error)?;
         // A fixnum: the digest's top bits dropped.
-        let digest = Value::integer((digest >> 3) as i64).map_err(Fault::Error)?;
+        let digest = Value::integer((digest >> 3).cast_signed()).map_err(Fault::Error)?;
         Ok(self.vm.keymap_cons(count, digest))
     }
 
     pub(crate) fn isolate_pss(&mut self, id: Option<u64>) -> Out {
-        let kilobytes = self.vm.isolate_pss(id).map_err(Fault::Error)?;
-        Value::integer(kilobytes as i64).map_err(Fault::Error)
+        let kilobytes = self.vm.isolates.pss(id).map_err(Fault::Error)?;
+        Value::integer(kilobytes.cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_pool_memory(&mut self) -> u64 {
-        self.vm.isolate_pool_memory()
+        self.vm.isolates.pool_memory()
     }
+}
+
+/// A descriptor may have closed or been drained while the command was
+/// parked. Check the current workers without blocking. The Lisp await
+/// loop dispatches results and rechecks the future and its deadline.
+fn isolate_polled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    cx.vm.stop_at_wait()?;
+    cx.vm.quit_fault()?;
+    cx.isolate_wait_here(Some(Duration::ZERO), &[]).map(Step::Done)
 }

@@ -185,7 +185,7 @@ PREV-ATTENTION or OLD-STATE) into `blocked', `done' or `error'."
        (with-current-buffer buffer
          (or romacs-term-session (derived-mode-p 'romacs-term-mode)))))
 
-(defun romacs-term-attention--safe-state (session)
+(defun romacs-term-attention-safe-state (session)
   "Return `romacs--term-state' plist for SESSION, or nil when unavailable."
   (when (and session (fboundp 'romacs--term-state))
     (ignore-errors (romacs--term-state session))))
@@ -194,7 +194,7 @@ PREV-ATTENTION or OLD-STATE) into `blocked', `done' or `error'."
   "Build a structured attention entry plist for terminal BUFFER."
   (with-current-buffer buffer
     (let* ((session romacs-term-session)
-           (term-state (romacs-term-attention--safe-state session))
+           (term-state (romacs-term-attention-safe-state session))
            (status romacs-term-program-status)
            (progress romacs-term-progress)
            (state (romacs-term-attention-effective-state romacs-term-attention-state status progress))
@@ -437,12 +437,12 @@ session, also invoke `notifications-notify'."
   (romacs-term-attention--redraw t))
 
 (defun romacs-term-attention-kill ()
-  "Kill the terminal buffer on the current line and refresh the list."
+  "Kill the terminal buffer on the current line and refresh the list.
+Honors the terminal buffer's kill confirmation when its process is running."
   (interactive nil romacs-term-attention-mode)
   (let ((buf (romacs-term-attention--current-buffer)))
-    (let ((romacs-term--closing t))
-      (kill-buffer buf))
-    (romacs-term-attention--redraw t)))
+    (when (kill-buffer buf)
+      (romacs-term-attention--redraw t))))
 
 (defvar-keymap romacs-term-attention-mode-map
   :doc "Keymap for `romacs-term-attention-mode'."

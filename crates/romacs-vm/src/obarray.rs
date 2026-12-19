@@ -1,10 +1,9 @@
 //! First-class obarrays over the VM's stable symbol-slot arena.
 //! The initial name table remains authoritative; its Lisp wrapper is lazy.
-use super::*;
+use super::{HashMap, HashSet, Slot, Value, Vm, expand, prim};
 use crate::data::Object;
 use crate::slots::Home;
 #[cfg(test)]
-#[path = "obarray_tests.rs"]
 mod tests;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -36,7 +35,7 @@ impl Obarray {
         for entry in self.entries.values_mut().filter(|e| e.present) { visit(&mut entry.symbol); }
     }
     pub(super) fn reclaim_removed(&mut self, live: &HashSet<usize>) {
-        self.entries.retain(|_, e| e.present || live.contains(&(e.symbol.payload() as usize - 1)));
+        self.entries.retain(|_, e| e.present || live.contains(&(e.symbol.payload() - 1)));
         self.entries.shrink_to_fit();
     }
     fn lookup(&self, bytes: &[u8], chars: usize) -> Option<Value> {
@@ -100,23 +99,44 @@ pub(super) const DEFAULT_BITS: u32 = 3;
 fn bucket(bytes: &[u8], size: usize) -> usize {
     let mut hash = bytes.len() as u64;
     let combine = |x: u64, y: u64| x.rotate_left(4).wrapping_add(y);
-    if bytes.len() >= 8 {
-        let mut i = 0;
-        while i + 8 <= bytes.len() {
-            hash = combine(hash, u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap()));
-            i += 8.max(bytes.len() >> 3);
+    if let Some(last) = bytes.last_chunk::<8>() {
+        // GNU always mixes the last word, even if the stride just visited it.
+        let stride = 8.max(bytes.len() >> 3);
+        let mut at = 0;
+        while let Some(word) = bytes.get(at..at + 8).and_then(|word| word.try_into().ok()) {
+            hash = combine(hash, u64::from_le_bytes(word));
+            at += stride;
         }
-        hash = combine(hash, u64::from_le_bytes(bytes[bytes.len() - 8..].try_into().unwrap()));
+        hash = combine(hash, u64::from_le_bytes(*last));
     } else {
-        let mut tail = 0u64;
-        let mut i = 0;
-        if bytes.len() >= 4 { tail = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64; i = 4; }
-        if bytes.len() - i >= 2 { tail = (tail << 16) + u16::from_le_bytes(bytes[i..i+2].try_into().unwrap()) as u64; i += 2; }
-        if i < bytes.len() { tail = (tail << 8) + bytes[i] as u64; }
-        hash = combine(hash, tail);
+        hash = combine(hash, short_name(bytes));
     }
-    let reduced = (hash ^ (hash >> 32)) as u32;
-    ((reduced.wrapping_mul(2654435769) as u64) >> (32 - size.trailing_zeros())) as usize
+    let reduced = crate::repr::low_word(hash ^ (hash >> 32));
+    let mixed = reduced.wrapping_mul(2_654_435_769);
+    // A one-bucket obarray takes no hash bits.
+    mixed.checked_shr(32 - size.trailing_zeros()).unwrap_or(0) as usize
+}
+
+fn short_name(mut bytes: &[u8]) -> u64 {
+    let mut tail = 0;
+    if let Some((word, rest)) = bytes.split_first_chunk::<4>() {
+        tail = u64::from(u32::from_le_bytes(*word));
+        bytes = rest;
+    }
+    if let Some((word, rest)) = bytes.split_first_chunk::<2>() {
+        tail = (tail << 16) + u64::from(u16::from_le_bytes(*word));
+        bytes = rest;
+    }
+    if let [byte] = bytes { tail = (tail << 8) + u64::from(*byte); }
+    tail
+}
+
+/// An initial-obarray miss settles `intern-soft`. Other tables and
+/// non-string names still need resolution and argument checks.
+pub(crate) enum InitialName {
+    General,
+    Missing,
+    Found(Value),
 }
 
 impl Vm {
@@ -125,6 +145,18 @@ impl Vm {
     pub(super) fn initial_obarray(&mut self) -> Value {
         let slot = self.known_slot(crate::known::Known::Obarray);
         self.var(slot)
+    }
+    /// The obarray a read interns into while `obarray` holds other than
+    /// the initial one (lread.c reads into `Vobarray`); None for the
+    /// initial one, whose symbols the reader interns by name.
+    pub(crate) fn reading_obarray(&self) -> Option<Value> {
+        let slot = self.slots.known[crate::known::Known::Obarray as usize];
+        if slot == usize::MAX { return None; }
+        let table = self.var(slot);
+        match self.object_if(table) {
+            Some(Object::Obarray(table)) if table.initial => None,
+            _ => Some(table),
+        }
     }
     pub(super) fn resolve_obarray(&mut self, mut value: Value) -> std::result::Result<Value, prim::Fault> {
         if value == Value::NIL { value = self.initial_obarray(); }
@@ -136,8 +168,7 @@ impl Vm {
                 let table = self.allocate_object(Object::Obarray(Box::new(Obarray::new(0, false))));
                 if Self::image_value(value) { return Err(self.read_only_fault(value)); }
                 let i = self.writable_object(value).map_err(prim::Fault::Error)?;
-                // Through the slot-write seam (a big vector's slot 0).
-                self.update_element(i, 0, table).map_err(|_| prim::Fault::Wrong("obarrayp", value))?;
+                self.objects.update_element(i, 0, table).map_err(|_| prim::Fault::Wrong("obarrayp", value))?;
                 return Ok(table);
             }
         }
@@ -147,36 +178,34 @@ impl Vm {
         let Object::Obarray(table) = self.object_if(table)? else { return None };
         if table.initial { self.initial_lookup(bytes, multibyte) } else { table.lookup(bytes, chars) }
     }
-    /// `intern' and `intern-soft''s common case, NAME a string looked up in
-    /// the initial obarray (OBARRAY nil while `obarray' holds it, or that
-    /// obarray itself): Some of what the obarray holds by NAME, with no
-    /// resolve, fault or text. None sends any other case the general way.
+    /// The common string lookup shared by `intern` and `intern-soft`.
     #[inline]
-    pub(super) fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
-        let obarray_slot = self.known_slots[crate::known::Known::Obarray as usize];
-        let table = match obarray {
-            Value::NIL if obarray_slot != usize::MAX => self.var(obarray_slot),
-            Value::NIL => return None,
-            table => table,
+    pub(super) fn initial_name_lookup(&self, name: Value, obarray: Value) -> InitialName {
+        let table = if obarray == Value::NIL {
+            let slot = self.slots.known[crate::known::Known::Obarray as usize];
+            if slot == usize::MAX { return InitialName::General; }
+            self.var(slot)
+        } else {
+            obarray
         };
-        let Some(Object::Obarray(table)) = self.object_if(table) else { return None };
-        if !table.initial { return None; }
-        let view = self.str_view(name)?;
-        Some(self.initial_lookup(view.bytes, view.multibyte))
+        let Some(Object::Obarray(table)) = self.object_if(table) else { return InitialName::General };
+        if !table.initial { return InitialName::General; }
+        let Some(view) = self.str_view(name) else { return InitialName::General };
+        self.initial_lookup(view.bytes, view.multibyte).map_or(InitialName::Missing, InitialName::Found)
     }
     /// The symbol the initial obarray holds by the name of BYTES, by the
     /// name's own bytes: no text is made for a lookup.
     /// A name that is its own key, the common case, makes no key at all.
-    #[inline(always)]
+    #[inline]
     fn initial_lookup(&self, bytes: &[u8], multibyte: bool) -> Option<Value> {
         if multibyte { self.initial_key_lookup(bytes) } else { self.initial_unibyte_lookup(bytes) }
     }
-    /// `initial_lookup' of a unibyte name: its key once its bytes are scanned.
+    /// `initial_lookup` of a unibyte name: its key once its bytes are scanned.
     fn initial_unibyte_lookup(&self, bytes: &[u8]) -> Option<Value> {
         self.initial_key_lookup(&crate::names::key_of(bytes, false))
     }
     /// The symbol the initial obarray holds by KEY: nil and t are no names'.
-    #[inline(always)]
+    #[inline]
     fn initial_key_lookup(&self, key: &[u8]) -> Option<Value> {
         if key.len() <= 3 {
             match key {
@@ -191,25 +220,25 @@ impl Vm {
     /// including across a minor GC.
     pub(super) fn keep_symbol_name(&mut self, symbol: Value, name: Value) {
         match symbol {
-            Value::NIL => self.constant_names[0] = name,
-            Value::TRUE => self.constant_names[1] = name,
+            Value::NIL => self.slots.constant_names[0] = name,
+            Value::TRUE => self.slots.constant_names[1] = name,
             _ => if let Some(slot) = symbol.index_if(7).and_then(|n| n.checked_sub(1)) { self.slots.set_name(slot, name) },
         }
     }
-    /// The name SYMBOL was made with, or `keep_symbol_name' kept.
+    /// The name SYMBOL was made with, or `keep_symbol_name` kept.
     pub(super) fn kept_symbol_name(&self, symbol: Value) -> Option<Value> {
         match symbol {
-            Value::NIL => Some(self.constant_names[0]).filter(|&name| name != Value::UNBOUND),
-            Value::TRUE => Some(self.constant_names[1]).filter(|&name| name != Value::UNBOUND),
+            Value::NIL => Some(self.slots.constant_names[0]).filter(|&name| name != Value::UNBOUND),
+            Value::TRUE => Some(self.slots.constant_names[1]).filter(|&name| name != Value::UNBOUND),
             _ => self.slots.name(symbol.index_if(7)?.checked_sub(1)?),
         }
     }
-    /// Whether SLOT's symbol is in no obarray of its own (SYMBOL_INTERNED_P
+    /// Whether SLOT's symbol is in no obarray of its own (`SYMBOL_INTERNED_P`
     /// with the initial obarray asked apart).
     pub(crate) fn in_no_obarray(&self, slot: usize) -> bool {
         self.slots.get(slot).is_none_or(|s| s.home != Home::Custom)
     }
-    /// A fresh symbol in no obarray (GNU Fmake_symbol), named NAME, TEXT
+    /// A fresh symbol in no obarray (GNU `Fmake_symbol`), named NAME, TEXT
     /// its key: reclaimed, with its name, once nothing reaches it.
     pub(crate) fn uninterned_named(&mut self, text: String, name: Value) -> Value {
         self.new_own_symbol(text, name, Home::Uninterned)
@@ -226,25 +255,23 @@ impl Vm {
     #[inline(never)]
     fn obarray_add(&mut self, table: Value, name: Value) -> std::result::Result<Value, prim::Fault> {
         let view = self.str_view(name).ok_or_else(|| prim::Fault::Wrong("stringp", name))?;
-        let text = crate::symkey::from_name(view);
+        let text = crate::symkey::from_name(view).into_owned();
         if matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial) {
             let key = crate::names::key_of(view.bytes, view.multibyte).into_owned().into_boxed_slice();
-            let slot = self.new_slot(&text.into_owned(), key);
+            let slot = self.new_slot(&text, key);
             let symbol = Value::reference(slot + 1, 7);
             self.keep_symbol_name(symbol, name);
             return Ok(symbol);
         }
         if Self::image_value(table) { return Err(self.read_only_fault(table)); }
         let (bytes, chars) = (view.bytes.to_vec(), view.chars);
-        let symbol = self.new_own_symbol(text.into_owned(), name, Home::Custom);
+        let symbol = self.new_own_symbol(text, name, Home::Custom);
         if let Object::Obarray(t) = self.object_mut(table).map_err(prim::Fault::Error)? { t.insert(bytes, chars, symbol); }
         Ok(symbol)
     }
     fn new_own_symbol(&mut self, text: String, name: Value, home: Home) -> Value {
-        let id = expand::generated_id();
-        let slot = if let Some(slot) = self.obarray_free_slots.pop() {
+        let slot = if let Some(slot) = self.slots.reuse(home) {
             self.allocation.consed.reused_symbols += 1;
-            self.slots.set_home(slot, home);
             slot
         } else {
             let slot = self.slots.len();
@@ -252,8 +279,7 @@ impl Vm {
             self.symbol_names.push(String::new());
             slot
         };
-        self.generated_slots.insert(slot, id);
-        self.generated_symbols.insert(id, slot);
+        self.slots.assign_identity(slot, expand::generated_id());
         self.symbol_names[slot] = text;
         self.slots.set_name(slot, name);
         Value::reference(slot + 1, 7)
@@ -261,11 +287,12 @@ impl Vm {
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         if initial {
-            let name = if symbol == Value::NIL { "nil".to_owned() } else if symbol == Value::TRUE { "t".to_owned() } else { self.symbol_names[symbol.payload() as usize - 1].clone() };
-            if let Some(&slot) = self.names.get(&name).filter(|&&slot| Value::reference(slot + 1, 7) == symbol) {
+            let name = if symbol == Value::NIL { "nil".to_owned() } else if symbol == Value::TRUE { "t".to_owned() } else { self.symbol_names[symbol.payload() - 1].clone() };
+            // A VM symbol of its own is in no obarray (names.rs).
+            if let Some(&slot) = self.names.get(&name).filter(|&&slot| Value::reference(slot + 1, 7) == symbol && self.in_initial_obarray(slot)) {
                 self.names.remove(&name);
-                self.special_changes += 1;
-                self.set_initial_obarray(slot, false);
+                self.specials.changed();
+                self.detach_initial_symbol(slot);
                 return true;
             }
             return false;
@@ -282,7 +309,7 @@ impl Vm {
             // through `Vm::slot`), so the variable keeps its obarray.
             self.known_slot(crate::known::Known::Obarray);
             let slots = self.names.take_slots();
-            for slot in slots { self.set_initial_obarray(slot, false); }
+            for slot in slots { self.detach_initial_symbol(slot); }
             return Ok(());
         }
         if let Object::Obarray(t) = self.object_mut(table).map_err(prim::Fault::Error)? { t.clear(); }
@@ -294,7 +321,7 @@ impl Vm {
     /// walked).
     pub(super) fn obarray_count(&self, table: &Obarray) -> usize {
         if !table.initial { return table.len(); }
-        2 + self.names.len() - ["nil", "t"].iter().filter(|name| self.names.contains_key(**name)).count()
+        2 + self.names.len() - ["nil", "t"].iter().filter(|name| self.names.contains_key(name)).count()
     }
     pub(super) fn obarray_next(&self, table: Value, bucket_index: usize, current: Value) -> Option<(usize, Value)> {
         let Object::Obarray(t) = self.object_if(table)? else { return None };
@@ -309,9 +336,8 @@ impl Vm {
             }
             return None;
         }
-        if current != Value::UNBOUND {
-            if let Some(symbol) = t.entries.get(&current.0).and_then(|e| e.next).and_then(|id| t.entries.get(&id)).map(|e| e.symbol) { return Some((bucket_index, symbol)); }
-        }
+        if current != Value::UNBOUND
+            && let Some(symbol) = t.entries.get(&current.0).and_then(|e| e.next).and_then(|id| t.entries.get(&id)).map(|e| e.symbol) { return Some((bucket_index, symbol)); }
         for i in bucket_index..t.buckets.len() {
             if let Some(id) = t.buckets[i] { return Some((i + 1, t.entries[&id].symbol)); }
         }

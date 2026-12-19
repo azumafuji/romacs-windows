@@ -1,8 +1,8 @@
 //! Complete user-facing visual configuration snapshot.
 
 /// How the cursor is drawn (`CursorLookStyle`), with its light: a glow
-/// GLOW_REACH pixels around the selected cursor at GLOW_OPACITY, and an
-/// unselected or unfocused cursor at GHOST_OPACITY.
+/// `GLOW_REACH` pixels around the selected cursor at `GLOW_OPACITY`, and an
+/// unselected or unfocused cursor at `GHOST_OPACITY`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CursorLookConfig {
     pub style: crate::CursorLookStyle,
@@ -22,10 +22,29 @@ impl Default for CursorLookConfig {
     }
 }
 
-/// Motion preference published when the Lisp options change.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Motion preference published when the Lisp options change: whether
+/// motion is reduced, and how long, in milliseconds, text that changes face
+/// in place takes to settle into its new colour (0 for at once).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionConfig {
     pub reduced: bool,
+    #[serde(default = "MotionConfig::default_face_transition_ms")]
+    pub face_transition_ms: u32,
+}
+
+impl MotionConfig {
+    /// The longest face transition the registry accepts, in milliseconds.
+    pub const MAX_FACE_TRANSITION_MS: u32 = 500;
+
+    const fn default_face_transition_ms() -> u32 {
+        90
+    }
+}
+
+impl Default for MotionConfig {
+    fn default() -> Self {
+        Self { reduced: false, face_transition_ms: Self::default_face_transition_ms() }
+    }
 }
 
 /// Desired visual configuration owned by the evaluator and published as one
@@ -47,4 +66,4 @@ crate::effect_schema!(CursorLookConfig {
     glow_opacity: f32,
     ghost_opacity: f32,
 });
-crate::effect_schema!(MotionConfig { reduced: bool });
+crate::effect_schema!(MotionConfig { reduced: bool, face_transition_ms: u32 });

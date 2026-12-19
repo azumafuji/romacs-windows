@@ -2,19 +2,12 @@
 //! an image a worker adopts in place of the world (`world::save`). Not in
 //! GNU. The policy, when a pass is asked for and which image a zygote
 //! adopts, is Lisp's (lisp/vm/live-image.el).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 /// KEY, 64 hexadecimal digits, as bytes.
 fn key_of(cx: &Leaf<'_>, key: Value) -> std::result::Result<[u8; 32], Fault> {
-    let text = cx.string_view(key)?;
-    let hex = text.bytes();
-    let mut bytes = [0u8; 32];
-    if hex.len() != 64 { return Err(Fault::Wrong("stringp", key)); }
-    for (at, byte) in bytes.iter_mut().enumerate() {
-        let pair = std::str::from_utf8(&hex[2 * at..2 * at + 2]).map_err(|_| Fault::Wrong("stringp", key))?;
-        *byte = u8::from_str_radix(pair, 16).map_err(|_| Fault::Wrong("stringp", key))?;
-    }
-    Ok(bytes)
+    cx.string_ref(key).and_then(|view| crate::digest::parse_sha256(view.bytes()))
+        .ok_or_else(|| Fault::Wrong("stringp", key))
 }
 
 // Ask for a live image of this session in DIR, derived from the world whose
@@ -34,13 +27,13 @@ fn live_image_start(cx, dir: Value, world_key: Value) {
 // :at, :generation and :pass, the pass's :steps and their CPU time's
 // :cpu-p50-us, :cpu-p99-us and :cpu-max-us.
 defsubr! { name = "romacs--live-image-state", gnu = "romacs:live-image", effect = Reads,
-fn live_image_state(cx) {
+fn live_image_state(cx) -> Value {
     cx.live_image_state()
 }}
 
 // The last live image's generation, or nil before the first: what a spawn
 // asks to choose its zygote, reading no file and making no list.
 defsubr! { name = "romacs--live-image-generation", gnu = "romacs:live-image", effect = Reads,
-fn live_image_generation(cx) {
-    Ok(cx.live_image_generation())
+fn live_image_generation(cx) -> Value {
+    cx.live_image_generation()
 }}

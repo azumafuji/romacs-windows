@@ -14,7 +14,7 @@
 //! `SnapshotSafe` listing names as at rest (`world::safe`).
 use super::arena::{self, ImageFields};
 use super::safe::Schema;
-use crate::{LocalZone, Value, Vm};
+use crate::{Value, Vm};
 use std::sync::atomic::Ordering;
 
 /// A VM a capture may write. Only `Vm::at_rest_for_image` makes one, and the
@@ -34,7 +34,7 @@ impl Vm {
     /// the process that restores the image all of it is old. A world's
     /// slots start the image's write history clear; a live image's keep it
     /// (WORLD false): a symbol written since its world's restore stays so,
-    /// which the typing path and `romacs--written-p' read.
+    /// which the typing path and `romacs--written-p` read.
     fn at_rest_for_image(mut self, world: bool) -> Result<AtRest, String> {
         // A live image's copy is at rest by its making (`world::save`).
         if world {
@@ -43,15 +43,23 @@ impl Vm {
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
+        // The layout reader borrows identities from this process only.
+        *self.ui.face_inputs.get_mut() = romacs_store::runs::Samples::default();
+        // Keep the current charge until the first collection after restore.
+        // Its first minor counts only promotions made in the new process.
+        self.gc.reset_promotions();
         if world {
             self.slots.clear_written_since_restore();
         }
         // A leaf read kept for a list scan's rerun belongs to one live
         // stop for Lisp, whose id means nothing after a restore.
-        self.forget_kept_reads();
+        self.objects.forget_kept_reads();
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.
+    ///
+    /// # Errors
+    /// Names the first VM field still in use, including process state and caches.
     pub fn world_quiescent(&self) -> Result<(), String> {
         let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
@@ -69,26 +77,26 @@ impl Vm {
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
             ("reads", self.reads.idle()), // no key read in progress (command_loop)
-            ("ui_key", self.ui_key.is_none()),
+            ("ui_key", self.ui.detached()),
             // Restored as the renderer's default, which the options in the
             // image must then also hold (lisp/ui/romacs-effects.el).
-            ("visual", *self.visual == romacs_display_protocol::VisualConfig::default()),
+            ("visual", *self.ui.visual == romacs_display_protocol::VisualConfig::default()),
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
             // A frozen region is a mapping or a descriptor of this process.
-            ("regions", self.regions_empty()),
+            ("regions", self.regions.none_attached()),
             ("isolates", self.isolates.is_empty()),
             ("keeper", self.keeper.is_none()),
             ("inotify", self.inotify.is_none()),
             ("file_watch", self.file_watch.is_empty()),
-            ("local_zone", matches!(self.local_zone, LocalZone::Process)),
+            ("local_zone", self.time_zone.is_process()),
             ("tracking", self.tracking.is_none()),
             ("rooted", self.rooted.is_empty()),
             ("execution", self.mutator_rest.execution.holds_nothing()),
             ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
             ("pane_headers", self.pane_headers.is_empty()),
-            ("idle_since", self.idle_since.is_none()),
+            ("idle_since", self.ui.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.
             ("treesit_early", crate::treesit::early_idle() && !self.objects.iter().any(|o| matches!(o, crate::data::Object::Buffer(b) if b.treesit.early.is_some()))),
@@ -143,13 +151,21 @@ impl Vm {
         // environment after restore, as Vm::new builds them
         self.initialize_environment_slot("process-environment");
         self.reseed_environment_variables();
-        // GNU init_buffer: every buffer starts in the startup directory.
+        // Every live buffer starts in the startup directory, multibyte and
+        // unibyte alike: a world's buffers belong to the process that
+        // restores it. GNU's init_buffer re-homes only *scratch* and the
+        // minibuffer, the few buffers its dump holds (VM2-WORLD3).
         let directory = self.startup_directory_value();
         for buffer in 0..self.objects.len() {
-            if matches!(&self.objects[buffer], crate::data::Object::Buffer(b) if b.state.live) {
-                self.set_directory_of(buffer, directory);
-            }
+            let live = match &self.objects[buffer] {
+                crate::data::Object::Buffer(b) => b.state.live,
+                crate::data::Object::ByteBuffer(b) => b.state.live,
+                _ => false,
+            };
+            if live { self.set_directory_of(buffer, directory); }
         }
+        // A world whose windows cannot be read keeps their buffers unstamped.
+        let _ = self.stamp_restored_showings();
         self.process_reinit();
     }
 
@@ -184,7 +200,6 @@ impl Vm {
     /// (`#[snapshot(fresh)]`): a live process is one that ended there. Its tables are coloured here, off the
     /// session's thread (`Table::color_copied`).
     pub(crate) fn rest_copy(&mut self) {
-        self.local_zone = LocalZone::Process;
         self.closures.color_copied();
         self.cells.color_copied();
         self.conses.color_copied();
@@ -210,6 +225,9 @@ impl Vm {
 /// the process exits after it. CARRY travels as it is, unencoded: the image
 /// records its type's tag and name, and `restore` checks both beside the
 /// key.
+///
+/// # Errors
+/// Fails if the VM cannot settle into a dense image or the file cannot hold it.
 pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
     let fields = settled_root(vm.at_rest_for_image(true)?, carry, key)?;
     // UNSAFE(write_image's root is a promise only this caller can keep)
@@ -264,6 +282,10 @@ pub(crate) fn prepare_live(mut vm: Vm, key: [u8; 32]) -> Result<ImageFields, Str
 #[cfg(unix)]
 const TMPFS_MAGIC: u32 = 0x0102_1994;
 
+/// Whether statfs's `f_type`, a signed word on Linux and a u32 on macOS, is tmpfs's.
+#[cfg(unix)]
+fn is_tmpfs(f_type: impl TryInto<u32>) -> bool { f_type.try_into().ok() == Some(TMPFS_MAGIC) }
+
 /// The image FILE of LEN bytes, its holes filled where it lies in memory
 /// (tmpfs). There a hole is a page the filesystem makes on first touch,
 /// and a process that maps the image and touches one while the
@@ -274,7 +296,7 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
     // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;
-    if u32::try_from(in_memory).ok() != Some(TMPFS_MAGIC) {
+    if !is_tmpfs(in_memory) {
         return Ok(());
     }
     // HOST(thread, escape): fills the image file's holes, in a world capture, which consumes its VM: no turn follows
@@ -405,6 +427,31 @@ pub fn restore<T: super::safe::SnapshotSafe + 'static>(key: &[u8; 32]) -> Result
 mod tests {
     use crate::{Value, Vm};
 
+    #[test]
+    fn capturing_a_world_discards_the_warm_layout_reader() {
+        use crate::properties::Key;
+        use crate::store_val::store_key;
+
+        let mut vm = Vm::new();
+        let window = vm.selected_window_value().unwrap();
+        let buffer = vm.window(window).unwrap().buffer;
+        vm.eval_source(r"(progn (insert (make-string 128 ?x))
+          (let ((i 0)) (while (< i 128)
+            (put-text-property (1+ i) (+ i 2) 'face (if (= (% i 2) 0) 'bold 'italic))
+            (setq i (1+ i)))))").unwrap();
+        let sample = |vm: &Vm, mut cold| {
+            let props = vm.shown_text(buffer).unwrap().store().props();
+            let keys = [Key::FACE, Key::FONT_LOCK_FACE].map(store_key);
+            vm.ui.face_inputs.borrow_mut().in_range(props, 0..128, keys, &mut cold).map(|s| s.len())
+        };
+        assert_eq!(sample(&vm, 128), Some(2));
+        assert_eq!(sample(&vm, 0), Some(2));
+        vm.world_normalize();
+        let captured = vm.at_rest_for_image(true).unwrap().0;
+        assert_eq!(sample(&captured, 0), None);
+        assert_eq!(sample(&captured, 128), Some(2));
+    }
+
     /// A sparse image in memory (tmpfs) comes out whole, every page its
     /// own, so no later touch of it needs the filesystem's room; on another
     /// filesystem its holes stay. Each is tried where one is at hand.
@@ -417,7 +464,7 @@ mod tests {
         let tried = |dir: &std::path::Path| {
             let path = dir.join(format!("romacs-image-holes-{}", std::process::id()));
             let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).ok()?;
-            let in_memory = rustix::fs::fstatfs(&file).is_ok_and(|fs| u32::try_from(fs.f_type).ok() == Some(super::TMPFS_MAGIC));
+            let in_memory = rustix::fs::fstatfs(&file).is_ok_and(|fs| super::is_tmpfs(fs.f_type));
             let filled = file.set_len(len as u64).map_err(|e| e.to_string()).and_then(|()| super::whole_in_memory(&file, len));
             let allocated = std::fs::metadata(&path).map(|m| m.blocks() * 512);
             let _ = std::fs::remove_file(&path);
@@ -459,6 +506,26 @@ mod tests {
             assert!(!vm.generations_settled());
             vm = vm.at_rest_for_image(true).expect("a VM at rest").0;
             assert!(vm.generations_settled());
+        }
+    }
+
+    #[test]
+    fn the_first_minor_after_restore_charges_only_new_payload() {
+        use super::Schema;
+        for world in [true, false] {
+            let mut vm = Vm::new();
+            vm.collect(&mut []);
+            let old = vm.make_lisp_string(vec![b'x'; 64], false);
+            assert!(vm.collect_minor(&[old]));
+            vm.make_lisp_string(vec![b'y'; 32], false);
+            let mut vm = vm.at_rest_for_image(world).unwrap().0;
+            if world { super::settle(&mut vm, &mut ()).unwrap(); }
+            vm.renew();
+            vm.make_image_permanent();
+            assert_eq!(vm.collection_budget().0.to_bits(), 8.0_f64.to_bits(), "two entries and six conses of payload");
+            let young = vm.make_lisp_string(vec![b'z'; 16], false);
+            assert!(vm.collect_minor(&[young]));
+            assert_eq!(vm.collection_budget().0.to_bits(), 4.0_f64.to_bits(), "three entries and one cons of payload");
         }
     }
 

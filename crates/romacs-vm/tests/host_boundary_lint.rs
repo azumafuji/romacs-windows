@@ -37,6 +37,8 @@
 //! Host classes (L1-0): each host access names one of `CLASSES` in the same
 //! comment, `// HOST(API, ..., CLASS): REASON` outside host.rs, `// HOST(CLASS):
 //! REASON` above a host.rs function or a `DESCRIPTOR` operation; `host_classes`.
+#[path = "support/source_files.rs"]
+mod source_files;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -88,7 +90,7 @@ macro_rules! api {
     ($name:literal, $($needle:literal),+) => { apis($name, &[$($needle),+]) };
 }
 /// A Path method: called on a value, or named through `Path`/`PathBuf`.
-/// Metadata and FileType answer `is_file`/`is_dir`/`is_symlink` from data
+/// Metadata and `FileType` answer `is_file`/`is_dir`/`is_symlink` from data
 /// already read; spelled through `file_type()`, they are not a path probe.
 macro_rules! path_method {
     ($name:literal, $method:literal) => {
@@ -185,9 +187,9 @@ const APIS: &[Api] = &[
          "rustix::fs::link*", "rustix::fs::symlink*", "rustix::fs::readlink*", "rustix::fs::stat*", "rustix::fs::fstat*",
          "rustix::fs::lstat*", "rustix::fs::truncate", "rustix::fs::ftruncate", "rustix::fs::utimensat", "rustix::fs::futimens",
          "rustix::fs::copy_file_range", "rustix::fs::sendfile", "rustix::fs::memfd_create", "rustix::fs::mknod*",
-         "rustix::fs::Dir", "rustix::fs::RawDir", "rustix::fs::getxattr", "rustix::fs::fgetxattr", "rustix::fs::lgetxattr",
-         "rustix::fs::setxattr", "rustix::fs::fsetxattr", "rustix::fs::lsetxattr", "rustix::fs::listxattr",
-         "rustix::fs::flistxattr", "rustix::fs::llistxattr", "rustix::fs::removexattr", "rustix::fs::fremovexattr",
+         "rustix::fs::Dir", "rustix::fs::RawDir", "rustix::fs::getxattr*", "rustix::fs::fgetxattr*", "rustix::fs::lgetxattr*",
+         "rustix::fs::setxattr", "rustix::fs::fsetxattr", "rustix::fs::lsetxattr", "rustix::fs::listxattr*",
+         "rustix::fs::flistxattr*", "rustix::fs::llistxattr*", "rustix::fs::removexattr", "rustix::fs::fremovexattr",
          "rustix::fs::lremovexattr", "rustix::fs::sync", "rustix::fs::inotify", "rustix::fs::ioctl_ficlone"),
     api!("rustix::process", "rustix::process::kill*", "rustix::process::test_kill*", "rustix::process::pidfd_*",
          "rustix::process::set*", "rustix::process::chdir", "rustix::process::fchdir"),
@@ -395,7 +397,7 @@ fn outline(v: &Views) -> Outline {
         match tok {
             Tok::Punct(b'#') => {
                 let inner = toks.get(i + 1).is_some_and(|t| t.1 == Tok::Punct(b'!'));
-                let open = i + 1 + inner as usize;
+                let open = i + 1 + usize::from(inner);
                 if toks.get(open).map(|t| t.1) != Some(Tok::Punct(b'[')) {
                     i += 1;
                     continue;
@@ -440,9 +442,8 @@ fn outline(v: &Views) -> Outline {
             }
             _ => (),
         }
-        if !matches!(tok, Tok::Ident(..)) || !matches!(word(tok), "pub" | "crate" | "super" | "in" | "mod") {
-            if !matches!(tok, Tok::Punct(b'(' | b')')) { path_attr = None; }
-        }
+        if (!matches!(tok, Tok::Ident(..)) || !matches!(word(tok), "pub" | "crate" | "super" | "in" | "mod"))
+            && !matches!(tok, Tok::Punct(b'(' | b')')) { path_attr = None; }
         i += 1;
     }
     out
@@ -566,28 +567,20 @@ fn tags(rel: &str, src: &str, views: &Views) -> Vec<Tag> {
     }).collect()
 }
 
-/// The `.rs` files under DIR, recursively.
-fn rust_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
-    for path in entries.map(|e| e.unwrap().path()) {
-        if path.is_dir() { out.extend(rust_files(&path)); }
-        else if path.extension().is_some_and(|x| x == "rs") { out.push(path); }
-    }
-    out
-}
-
 /// Every crate root under CRATE, as cargo discovers them, plus the
 /// romacs-vm primitive modules that build.rs declares: each `src/prims` file
-/// but `mod.rs` and the test-only ones (build.rs's `source_gate` under
+/// but `mod.rs` and the test-only ones (`source_gate` in build/registry.rs under
 /// `test`; `*_test_hooks.rs` are scanned like shipped code).
 fn roots(krate: &Path) -> Vec<PathBuf> {
     let src = krate.join("src");
     let mut roots: Vec<PathBuf> = ["lib.rs", "main.rs"].iter().map(|f| src.join(f)).filter(|p| p.is_file()).collect();
-    roots.extend(rust_files(&src.join("bin")));
+    let bin = src.join("bin");
+    if bin.try_exists().unwrap() {
+        roots.extend(source_files::under(&bin, Some("rs")));
+    }
     if krate.ends_with("crates/romacs-vm") {
         let test = |s: &str| s.contains("/tests/") || s.ends_with("/tests.rs") || s.ends_with("_test.rs") || s.ends_with("_tests.rs");
-        roots.extend(rust_files(&src.join("prims")).into_iter().filter(|p| {
+        roots.extend(source_files::under(&src.join("prims"), Some("rs")).into_iter().filter(|p| {
             let s = p.to_string_lossy();
             !s.ends_with("src/prims/mod.rs") && !test(&s)
         }));
@@ -818,7 +811,7 @@ fn type_aliases(code: &[u8], toks: &[(usize, Tok)]) -> Vec<usize> {
         .map(|i| toks[i].0).collect()
 }
 
-/// Whether PATH is one of HOST_PATHS, under one, or a module above one. A
+/// Whether PATH is one of `HOST_PATHS`, under one, or a module above one. A
 /// pure fs item or extension trait under one names no host API; renaming
 /// one of them that is in TYPES (`File`) is a `use-alias`.
 fn host_import(path: &[String]) -> bool {
@@ -835,7 +828,7 @@ fn violations(rel: &str, v: &Views) -> Vec<Violation> {
         sites.extend(spellings(api, &view.text).into_iter().map(|i| (view.at[i], api.name)));
     }
     for import in imports(&v.code, &toks) {
-        let root = import.path.first().map(String::as_str).unwrap_or("");
+        let root = import.path.first().map_or("", String::as_str);
         let reaches = ROOTS.contains(&root) || import.path.iter().any(|s| s == "libc");
         let typed = import.path.last().is_some_and(|s| TYPES.contains(&s.as_str()));
         if host_import(&import.path) {
@@ -1182,16 +1175,11 @@ fn lint_flags_each_planted_violation() {
     let found: BTreeSet<(String, usize, String)> = scan(&base, vec![base.join("src/lib.rs")]).0.into_iter()
         .map(|v| (v.path, v.line, v.api.to_owned())).collect();
     let mut expected = BTreeSet::new();
-    let mut walk = vec![base.join("src")];
-    while let Some(dir) = walk.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() { walk.push(path); continue; }
-            let rel = path.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
-            for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
-                if let Some((_, apis)) = line.split_once("// expect: ") {
-                    expected.extend(apis.split_whitespace().map(|a| (rel.clone(), n + 1, a.to_owned())));
-                }
+    for path in source_files::under(&base.join("src"), None) {
+        let rel = path.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
+        for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            if let Some((_, apis)) = line.split_once("// expect: ") {
+                expected.extend(apis.split_whitespace().map(|a| (rel.clone(), n + 1, a.to_owned())));
             }
         }
     }

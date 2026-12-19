@@ -4,84 +4,20 @@
 //! however its bytes came out. Two builds of one commit differ in their code
 //! sections (romacs#277), so the executable cannot stand for its inputs.
 //!
-//! It hashes the workspace's crates as a build reads them (every file under
-//! `crates/` but tests, harnesses, fixtures, benches, examples and notes,
-//! and every file a source compiles in with `include_str!` or
-//! `include_bytes!`, and every workspace file a build script names, such as
-//! `etc/rgb.txt`),
-//! `Cargo.lock` and the root `Cargo.toml`, and the configuration a build
+//! It hashes the workspace's files a build reads (`build_id::sources`: the
+//! crates, what they compile in, what their build scripts name, such as
+//! `etc/rgb.txt` and `assets/icons`, `Cargo.lock` and the root
+//! `Cargo.toml`, path dependencies outside `crates/`), and the configuration a build
 //! takes from cargo: profile, target, features, cfg, `RUSTFLAGS`, the
 //! compiler's version and the environment native builds read (`CC`,
 //! `CFLAGS`, the bundled `SQLite`'s `SQLITE_*`). The libraries the process loads are not known here:
 //! the embedder hashes them at run time, as the world store does.
 use sha2::Digest;
-use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::path::PathBuf;
+use std::env;
 
-/// Whether PATH (relative to the workspace) is no input of the executable.
-fn skipped(path: &Path) -> bool {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.components().any(|c| {
-        matches!(c.as_os_str().to_str(), Some("tests" | "harness" | "fixtures" | "benches" | "examples" | "target"))
-    }) || name.ends_with("_tests.rs")
-        || name.ends_with("_test.rs")
-        || name == "tests.rs"
-        || path.extension().is_some_and(|e| e == "md")
-}
-
-fn files(workspace: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut paths: Vec<PathBuf> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
-    paths.sort();
-    for path in paths {
-        let relative = path.strip_prefix(workspace).unwrap().to_path_buf();
-        if skipped(&relative) {
-            continue;
-        }
-        if path.is_dir() {
-            // A crate's sources are found by listing them, so a file added
-            // there (a new primitive module) changes the id: Cargo watches a
-            // directory's whole tree, not only the files listed last time.
-            if path.file_name().is_some_and(|n| n == "src") {
-                println!("cargo:rerun-if-changed={}", path.display());
-            }
-            files(workspace, &path, out);
-        } else {
-            out.push(relative);
-        }
-    }
-}
-
-/// The files SOURCE (a Rust file under WORKSPACE) compiles in with
-/// `include_str!` or `include_bytes!` and a literal path: inputs of the
-/// executable wherever they lie (`lisp/` among them).
-fn included(workspace: &Path, source: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(text) = fs::read_to_string(workspace.join(source)) else { return };
-    for marker in ["include_str!(\"", "include_bytes!(\""] {
-        for (at, _) in text.match_indices(marker) {
-            let rest = &text[at + marker.len()..];
-            let Some(end) = rest.find('"') else { continue };
-            let target = workspace.join(source).parent().unwrap().join(&rest[..end]);
-            if let Ok(target) = target.canonicalize()
-                && let Ok(relative) = target.strip_prefix(workspace)
-                && target.is_file()
-            {
-                out.push(relative.to_path_buf());
-            }
-        }
-    }
-}
-
-/// The workspace files a build script SOURCE names by a literal path from
-/// the workspace's root (`etc/rgb.txt`): what it generates code from.
-fn named_by_build_script(workspace: &Path, source: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(text) = fs::read_to_string(workspace.join(source)) else { return };
-    for literal in text.split('"').skip(1).step_by(2) {
-        let candidate = workspace.join(literal);
-        if !literal.is_empty() && !literal.contains("..") && candidate.is_file() {
-            out.push(PathBuf::from(literal));
-        }
-    }
-}
+#[path = "build_id.rs"]
+mod build_id;
 
 /// Environment variables the native parts of a build read (cc, pkg-config,
 /// the bundled `SQLite`'s compile-time settings): what changes the code they
@@ -120,33 +56,24 @@ fn cc_variants(target: &str, host: &str) -> Vec<String> {
 #[path = "../romacs-vm/runtime_epoch_build.rs"]
 mod runtime_epoch_build;
 
-fn main() {
-    let workspace = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
-    let workspace = workspace.canonicalize().unwrap();
-    let mut inputs = Vec::new();
-    files(&workspace, &workspace.join("crates"), &mut inputs);
-    let mut extra = Vec::new();
-    for source in inputs.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
-        included(&workspace, source, &mut extra);
-        if source.file_name().is_some_and(|n| n == "build.rs") {
-            named_by_build_script(&workspace, source, &mut extra);
-        }
-    }
-    inputs.extend(extra);
-    inputs.sort();
-    inputs.dedup();
-    inputs.push(PathBuf::from("Cargo.lock"));
-    inputs.push(PathBuf::from("Cargo.toml"));
-    let mut hash = runtime_epoch_build::build_hash(&workspace);
-    for relative in &inputs {
-        let path = workspace.join(relative);
+/// Hash the workspace's files into HASH, each a rerun trigger.
+fn hash_sources(workspace: &std::path::Path, hash: &mut sha2::Sha256) {
+    println!("cargo:rerun-if-env-changed=CARGO_HOME");
+    let cargo_home = build_id::cargo_home(|name| env::var_os(name));
+    let sources = build_id::sources(workspace, cargo_home.as_deref()).unwrap_or_else(|error| panic!("ROMACS_BUILD_ID: {error}"));
+    for path in sources.watched.iter().chain(sources.files.iter().map(|(_, path)| path)) {
         println!("cargo:rerun-if-changed={}", path.display());
-        let bytes = fs::read(&path).unwrap();
-        hash.update(relative.to_string_lossy().as_bytes());
-        hash.update([0]);
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
     }
+    for name in &sources.unseen {
+        println!("cargo:warning=ROMACS_BUILD_ID does not hash path package {name}'s sources: \
+                  name its path in a manifest or a Cargo configuration file");
+    }
+    build_id::feed(&sources, &mut |bytes| hash.update(bytes)).unwrap_or_else(|error| panic!("ROMACS_BUILD_ID: {error}"));
+}
+
+/// Hash the configuration a build takes from cargo and the environment
+/// into HASH, and watch the variables it reads.
+fn hash_configuration(hash: &mut sha2::Sha256) {
     let cc = cc_variants(&env::var("TARGET").unwrap(), &env::var("HOST").unwrap());
     let mut config: Vec<(String, String)> = env::vars()
         .filter(|(name, _)| {
@@ -172,10 +99,14 @@ fn main() {
     let rustc = std::process::Command::new(env::var_os("RUSTC").unwrap()).arg("-vV").output().unwrap();
     assert!(rustc.status.success());
     hash.update(rustc.stdout);
-    let id = hash.finalize().iter().fold(String::new(), |mut id, b| {
-        use std::fmt::Write;
-        let _ = write!(id, "{b:02x}");
-        id
-    });
+}
+
+fn main() {
+    let workspace = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
+    let workspace = workspace.canonicalize().unwrap();
+    let mut hash = runtime_epoch_build::build_hash(&workspace);
+    hash_sources(&workspace, &mut hash);
+    hash_configuration(&mut hash);
+    let id = data_encoding::HEXLOWER.encode(&hash.finalize());
     println!("cargo:rustc-env=ROMACS_BUILD_ID={id}");
 }

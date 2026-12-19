@@ -5,9 +5,6 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use winit::event_loop::OwnedDisplayHandle;
 
-#[cfg(target_os = "linux")]
-use arboard::{ClearExtLinux, GetExtLinux, LinuxClipboardKind, SetExtLinux};
-
 mod text_policy;
 
 #[cfg(target_os = "linux")]
@@ -66,7 +63,7 @@ impl ClipboardService {
         let worker_answers = answers.clone();
         let worker = std::thread::Builder::new()
             .name("romacs-clipboard".to_owned())
-            .spawn(move || run_worker(Box::new(backend), receiver, &worker_answers))
+            .spawn(move || run_worker(Box::new(backend), &receiver, &worker_answers))
             .map_err(|err| format!("failed to start clipboard worker: {err}"))?;
         Ok(Self {
             commands,
@@ -84,12 +81,12 @@ impl ClipboardService {
         match self.commands.try_send(ServiceCommand::Request(command)) {
             Ok(()) => {}
             Err(crossbeam_channel::TrySendError::Full(ServiceCommand::Request(command))) => {
-                self.answers.send(reject_command(command, "clipboard worker queue is full".to_owned()));
+                self.answers.send(reject_command(&command, "clipboard worker queue is full".to_owned()));
             }
             Err(crossbeam_channel::TrySendError::Disconnected(ServiceCommand::Request(
                 command,
             ))) => {
-                self.answers.send(reject_command(command, "clipboard worker is unavailable".to_owned()));
+                self.answers.send(reject_command(&command, "clipboard worker is unavailable".to_owned()));
             }
             Err(_) => unreachable!("submit only sends clipboard requests"),
         }
@@ -140,12 +137,12 @@ impl Drop for ClipboardService {
     }
 }
 
-fn run_worker(mut backend: Box<dyn ClipboardBackend>, commands: Receiver<ServiceCommand>, answers: &Answers) {
+fn run_worker(mut backend: Box<dyn ClipboardBackend>, commands: &Receiver<ServiceCommand>, answers: &Answers) {
     while let Ok(command) = commands.recv() {
         match command {
             ServiceCommand::Request(command) if command.is_expired() => {
                 answers.send(reject_command(
-                    command,
+                    &command,
                     "clipboard request expired before execution".to_owned(),
                 ));
             }
@@ -189,11 +186,11 @@ fn execute_command(backend: &mut dyn ClipboardBackend, command: ClipboardCommand
 }
 
 /// COMMAND refused for ERROR: its request and its answer.
-pub(crate) fn reject_command(command: ClipboardCommand, error: String) -> (u64, crate::thread_comm::Reply) {
+pub(crate) fn reject_command(command: &ClipboardCommand, error: String) -> (u64, crate::thread_comm::Reply) {
     use crate::thread_comm::Reply;
     match command {
-        ClipboardCommand::SetText { request, .. } => (request, Reply::Done(Err(error))),
-        ClipboardCommand::GetText { request, .. } => (request, Reply::Text(Err(error))),
+        ClipboardCommand::SetText { request, .. } => (*request, Reply::Done(Err(error))),
+        ClipboardCommand::GetText { request, .. } => (*request, Reply::Text(Err(error))),
     }
 }
 
@@ -239,53 +236,21 @@ impl ArboardClipboard {
     }
 }
 
+/// arboard's portable calls address the system clipboard, which is
+/// `LinuxClipboardKind::Clipboard` on Linux.
 impl ClipboardBackend for ArboardClipboard {
-    fn set_text(
-        &mut self,
-        selection: ClipboardSelection,
-        text: Option<&str>,
-    ) -> Result<(), String> {
-        std::cfg_select! {
-            target_os = "linux" => {
-                let selection = match selection {
-                    ClipboardSelection::Clipboard => LinuxClipboardKind::Clipboard,
-                };
-                match text {
-                    Some(text) => self
-                        .clipboard
-                        .set()
-                        .clipboard(selection)
-                        .text(text.to_owned()),
-                    None => self.clipboard.clear_with().clipboard(selection),
-                }
-                .map_err(|err| err.to_string())
-            }
-            _ => {
-                match selection {
-                    ClipboardSelection::Clipboard => match text {
-                        Some(text) => self.clipboard.set_text(text.to_owned()),
-                        None => self.clipboard.clear(),
-                    }
-                    .map_err(|err| err.to_string()),
-                }
-            }
+    fn set_text(&mut self, selection: ClipboardSelection, text: Option<&str>) -> Result<(), String> {
+        let ClipboardSelection::Clipboard = selection;
+        match text {
+            Some(text) => self.clipboard.set_text(text.to_owned()),
+            None => self.clipboard.clear(),
         }
+        .map_err(|err| err.to_string())
     }
 
     fn text(&mut self, selection: ClipboardSelection) -> Result<text_policy::TextRead, String> {
-        std::cfg_select! {
-            target_os = "linux" => {
-                let selection = match selection {
-                    ClipboardSelection::Clipboard => LinuxClipboardKind::Clipboard,
-                };
-                Self::text_result(self.clipboard.get().clipboard(selection).text())
-            }
-            _ => {
-                match selection {
-                    ClipboardSelection::Clipboard => Self::text_result(self.clipboard.get_text()),
-                }
-            }
-        }
+        let ClipboardSelection::Clipboard = selection;
+        Self::text_result(self.clipboard.get_text())
     }
 }
 

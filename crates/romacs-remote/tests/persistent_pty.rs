@@ -116,11 +116,28 @@ fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn pid_alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// Whether PID names a process, a zombie included, as /proc/PID says on
+/// Linux: macOS has no /proc, so a null signal asks.
+#[cfg(target_os = "macos")]
+fn pid_alive(pid: u32) -> bool {
+    rustix::process::Pid::from_raw(pid.cast_signed()).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// Make DIR, a test's temporary directory, private as the daemon holds its
+/// socket's directory on macOS: mode 0700.
+fn private(dir: &Path) {
+    if cfg!(target_os = "macos") {
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("chmod");
+    }
+}
+
 fn start_daemon(dir: &Path) -> PathBuf {
+    private(dir);
     let socket = dir.join("remote.sock");
     let path = socket.clone();
     thread::spawn(move || daemon::run_daemon(&path));
@@ -327,10 +344,17 @@ fn fs_read_pid(path: &Path) -> u32 {
 #[test]
 fn verifies_socket_directory_and_peer() {
     let tmp = tempfile::tempdir().expect("tempdir");
+    private(tmp.path());
     assert!(daemon::verify_private_dir(tmp.path()).is_ok());
     let link = tmp.path().join("link");
     std::os::unix::fs::symlink(tmp.path(), &link).expect("symlink");
     assert!(daemon::verify_private_dir(&link).is_err());
+    if cfg!(target_os = "macos") {
+        let open = tmp.path().join("open");
+        std::fs::create_dir(&open).expect("mkdir");
+        std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
+        assert!(daemon::verify_private_dir(&open).is_err(), "a directory others may enter is refused");
+    }
     let err = daemon::connect_or_start(&link.join("remote.sock")).expect_err("symlinked dir refused");
     assert!(err.contains("not a private directory"), "{err}");
     let (one, _two) = UnixStream::pair().expect("pair");
@@ -443,6 +467,7 @@ fn pty_bridge_binary_reattaches_and_closes() {
     let bridge = |extra: &[&str]| {
         let mut cmd = Command::new(exe);
         cmd.env("XDG_RUNTIME_DIR", &runtime).env("ROMACS_REMOTE_EXE", exe);
+        cmd.env("HOME", &runtime).env("HISTFILE", "/dev/null").env_remove("ENV");
         cmd.args(["pty-bridge", &remote, "--name", "e2e", "--shell", "/bin/sh"]).args(extra);
         cmd
     };
@@ -463,7 +488,10 @@ fn pty_bridge_binary_reattaches_and_closes() {
 
     let mut second = Running::spawn(&mut bridge(&[]));
     second.expect("first-2");
-    second.send("echo second-$((2+1))\n");
+    // Keep the reattached pid, but give it the default hangup action
+    // before it announces readiness. An interactive login shell catches
+    // HUP itself and can survive long enough for the KILL fallback.
+    second.send("trap - HUP; exec /bin/sh -c 'echo second-$((2+1)); read line'\n");
     second.expect("second-3");
 
     let closed = Command::new(exe).env("XDG_RUNTIME_DIR", &runtime).args(["pty-close", &remote, "e2e"]).status().expect("pty-close");

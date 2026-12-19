@@ -1,12 +1,13 @@
 //! Lisp-facing display primitives, window options, and layout queries.
 use super::{Graph, Laid, ShownText, TableRef, laid, shown_byte, shown_end};
-use crate::{Primitive, Result, Value, Vm, data::Object};
+use crate::{Primitive, Result, Value, Vm, coordinates::CharOffset, data::Object};
+use romacs_display_protocol::px;
 use romacs_face::{LispGraph, NodeView};
-use romacs_layout_input::{BandStretches, FaceHandle, TextSlice, WindowSnapshot};
+use romacs_layout_input::{BandStretches, CursorKinds, FaceHandle, FrameChrome, Hscroll, Row, TextSlice, UnderlineRules, WindowSnapshot};
 
 impl Vm {
     /// BUFFER's text as display reads it, a unibyte buffer's through its
-    /// mirror (`mirror_shown' brings that up to date).
+    /// mirror (`mirror_shown` brings that up to date).
     pub(crate) fn shown_text(&self, buffer: Value) -> Result<&crate::annotations::AnnotatedBuffer> {
         match self.object(buffer)? {
             Object::Buffer(b) => Ok(b),
@@ -20,9 +21,6 @@ impl Vm {
             Object::ByteBuffer(b) => b.mirror_now(),
             _ => Ok(()),
         }
-    }
-    pub(crate) fn display_symbol(&mut self, name: &str) -> Value {
-        Value::reference(self.slot(name) + 1, 7)
     }
     pub(crate) fn display_buffer(&mut self, v: Value) -> Result<Value> {
         let v = if let Some(view) = self.str_view(v) {
@@ -44,46 +42,30 @@ impl Vm {
         start: usize,
         n: usize,
     ) -> Result<Value> {
-        use Primitive::*;
-        if matches!(p, SelectedWindow | WindowBuffer | WindowPoint | WindowStart)
-            || (p as usize >= DeleteWindowInternal as usize && p as usize <= WindowTotalWidth as usize)
-        {
-            return self.window_primitive(p, start, n);
-        }
-        let valid = match p {
-            DisplayDefineFace => n == 2,
-            SelectedFrame => n == 0,
-            WindowVscroll => n <= 2,
-            SetWindowVscroll => (2..=4).contains(&n),
-            DisplayError => n >= 1,
-            _ => n <= 1,
-        };
-        if !valid { return Err("wrong primitive arity".into()); }
-        if p == DisplayError {
+        use Primitive as Op;
+        if !p.accepts(n) { return Err("wrong primitive arity".into()); }
+        if p == Op::DisplayError {
             let message = self.format_string(start, n)?;
             return Err(self.source_string(message)?.to_owned());
         }
-        if p == DisplayDefineFace { return self.display_define_face(start); }
-        let frame = matches!(p, SelectedFrame | FramePixelWidth | FramePixelHeight);
+        if p == Op::DisplayDefineFace { return self.display_define_face(start); }
+        let frame = matches!(p, Op::SelectedFrame | Op::FramePixelWidth | Op::FramePixelHeight);
         let identity = if frame { self.selected_frame_value()? } else { self.selected_window_value()? };
         let argument = if n > 0 && self.mutator.stack[start] != Value::NIL { self.mutator.stack[start] } else { identity };
         if frame && !self.frame(argument).is_ok_and(|f| f.live) {
             return Err("unknown frame/window".into());
         }
         match p {
-            SelectedFrame => Ok(identity),
+            Op::SelectedFrame => Ok(identity),
             // window.c Fwindow_vscroll: pixels, else canonical lines, a float when not whole.
-            WindowVscroll => {
-                let window = self.decode_window(if n > 0 { self.mutator.stack[start] } else { Value::NIL }, true, false)?;
+            Op::WindowVscroll => {
+                let window = self.decode_window(if n > 0 { self.mutator.stack[start] } else { Value::NIL }, crate::window::WindowReq::Live)?;
                 let pixels = n > 1 && self.mutator.stack[start + 1] != Value::NIL;
                 self.window_vscroll(window, pixels)
             }
-            SetWindowVscroll => self.set_window_vscroll_primitive(start, n),
-            // The top-level frame's is the size it was last displayed at; a child frame's its own.
-            FramePixelWidth | FramePixelHeight if self.frame(argument)?.parent == Value::NIL => Value::integer(i64::from(
-                if p == FramePixelWidth { self.display_state.width } else { self.display_state.height })),
-            FramePixelWidth => Value::integer(i64::from(self.frame_native(argument)?.0)),
-            FramePixelHeight => Value::integer(i64::from(self.frame_native(argument)?.1)),
+            Op::SetWindowVscroll => self.set_window_vscroll_primitive(start, n),
+            Op::FramePixelWidth => Value::integer(self.frame_native(argument)?.0),
+            Op::FramePixelHeight => Value::integer(self.frame_native(argument)?.1),
             _ => Err("unknown display primitive".into()),
         }
     }
@@ -93,7 +75,9 @@ impl Vm {
             return Err("face symbol required".into());
         }
         let spec = self.mutator.stack[start + 1];
-        self.declare_face(name, spec)?;
+        crate::prim::prims::face_spec::declare(&mut crate::prim::Leaf::new(self), name, spec)
+            .map_err(|_| "cannot declare face".to_owned())?;
+        self.display_state.faces_changed();
         self.display_state.version += 1;
         // A new face can name text whose face no snapshot resolved yet.
         self.display_state.shown.clear();
@@ -103,18 +87,14 @@ impl Vm {
     // pixels, truncated, never negative; the value is the vscroll.
     fn set_window_vscroll_primitive(&mut self, start: usize, n: usize) -> Result<Value> {
         let value = self.mutator.stack[start + 1];
-        let amount = match (value.integer_value(), self.object_if(value)) {
-            (Some(i), _) => i as f64,
-            (None, Some(Object::Float(f))) => *f,
-            _ => {
-                let predicate = self.intern("numberp");
-                return Err(self.signal_error("wrong-type-argument", &[predicate, value], "Wrong type argument: numberp".into()));
-            }
+        let Some(amount) = crate::prim::Leaf::new(self).number_value(value) else {
+            let predicate = self.intern("numberp");
+            return Err(self.signal_error("wrong-type-argument", &[predicate, value], "Wrong type argument: numberp".into()));
         };
         let pixels = n > 2 && self.mutator.stack[start + 2] != Value::NIL;
         let line = f64::from(self.window_state.line.max(1));
-        let next = (if pixels { amount } else { line * amount }).trunc().clamp(0.0, f64::from(u32::MAX)) as u32;
-        let window = self.decode_window(self.mutator.stack[start], true, false)?;
+        let next = px::extent64(if pixels { amount } else { line * amount });
+        let window = self.decode_window(self.mutator.stack[start], crate::window::WindowReq::Live)?;
         let building_band = self.display_state.building_band;
         let (deferred, changed) = {
             let w = self.window_mut(window)?;
@@ -141,17 +121,17 @@ impl Vm {
         }
         self.window_vscroll_of(next, pixels)
     }
-    /// WINDOW's vertical scroll, as `window-vscroll' answers it.
+    /// WINDOW's vertical scroll, as `window-vscroll` answers it.
     fn window_vscroll(&mut self, window: Value, pixels: bool) -> Result<Value> {
         // The committed scroll: one set while a band is built applies after.
         let px = self.window(window)?.vscroll_px;
         self.window_vscroll_of(px, pixels)
     }
     /// PX pixels of vertical scroll, or with PIXELS nil in canonical lines
-    /// (FRAME_CANON_Y_FROM_PIXEL_Y: a float unless whole).
+    /// (`FRAME_CANON_Y_FROM_PIXEL_Y`: a float unless whole).
     fn window_vscroll_of(&mut self, px: u32, pixels: bool) -> Result<Value> {
         let line = self.window_state.line.max(1);
-        if pixels || px % line == 0 { return Value::integer(i64::from(if pixels { px } else { px / line })); }
+        if pixels || px.is_multiple_of(line) { return Value::integer(if pixels { px } else { px / line }); }
         Ok(self.allocate_object(crate::data::Object::Float(f64::from(px) / f64::from(line))))
     }
     /// Copy the selected window into Seam L. No heap handle or borrowed storage escapes.
@@ -187,13 +167,13 @@ impl Vm {
             .map(|placed| &placed.snapshot).find(|snapshot| snapshot.id == id)?;
         if self.display_state.previous.get(&id)?.buffer_version != snapshot.buffer_version { return None; }
         let shown = self.display_state.shown.get(&id)?;
-        let clips = snapshot.wrap == romacs_layout_input::LineWrap::Truncate || snapshot.hscroll != romacs_layout_input::Hscroll::default();
+        let clips = snapshot.wrap == romacs_layout_input::LineWrap::Truncate || snapshot.hscroll != Hscroll::default();
         let mapping = (self.published_base(id), self.display_state.segments(id).unwrap_or_default().to_vec());
         let point = (snapshot.point_byte, self.published_buffer_byte(id, snapshot.point_byte));
         Some(crate::TypingPicture::new((id, shown.view_generation, shown.text_revision?), mapping, point, clips))
     }
     /// How many times a mode-line expansion entered the evaluator: its
-    /// `:eval' elements and the `%@' and `%s' specs, since the VM started.
+    /// `:eval` elements and the `%@` and `%s` specs, since the VM started.
     pub fn mode_line_evals(&self) -> u64 {
         self.display_state.mode_line_evals
     }
@@ -202,12 +182,28 @@ impl Vm {
         self.display_state.version
     }
     /// The selected window's id, on whichever frame it is.
+    ///
+    /// # Errors
+    /// Returns an error when the selected window cannot be resolved.
     pub fn selected_window_id(&mut self) -> Result<u64> {
         let window = self.selected_window_value()?;
         Ok(self.window(window)?.id)
     }
+    /// Snapshot the selected viewport. An existing window body already
+    /// excludes the minibuffer. Only a new standalone surface resizes the frame.
+    ///
+    /// # Errors
+    /// Returns an error if sizing or converting the selected window fails.
     pub fn display_snapshot(&mut self, width: u32, height: u32) -> Result<WindowSnapshot> {
+        let frame = self.selected_frame_value()?;
         let window = self.selected_window_value()?;
+        if self.frame(frame)?.parent == Value::NIL
+            && self.frame_native(frame)? != (width, height)
+            && self.window_body_size(window)? != (width, height)
+        {
+            let (line, column) = self.canonical_cell();
+            self.set_frame_geometry(width, height, line, column)?;
+        }
         self.snapshot_window(window, width, height)
     }
     pub(crate) fn snapshot_window(
@@ -225,7 +221,7 @@ impl Vm {
         self.set_var(slot, Value::UNBOUND);
         outcome
     }
-    /// init_iterator's line wrap in the current buffer, for a window
+    /// `init_iterator`'s line wrap in the current buffer, for a window
     /// COLUMNS wide that is or is not as wide as its frame.
     pub(crate) fn line_wrap(&mut self, full_width: bool, columns: i64) -> Result<romacs_layout_input::LineWrap> {
         use romacs_layout_input::LineWrap;
@@ -239,7 +235,7 @@ impl Vm {
     /// WINDOW's line wrap for BUFFER: a horizontally scrolled window
     /// truncates its lines (`init_iterator`).
     pub(crate) fn window_line_wrap(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::LineWrap> {
-        if self.window(window)?.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
+        if self.window(window)?.viewport.hscroll != 0 { return Ok(romacs_layout_input::LineWrap::Truncate); }
         self.window_options_wrap(window, buffer)
     }
     /// How BUFFER's options wrap lines in WINDOW, before a horizontal
@@ -257,22 +253,22 @@ impl Vm {
         self.set_buffer_cell(saved);
         wrap
     }
-    /// BUFFER's `tab-width' as GNU's SANE_TAB_WIDTH: 1 to 1000, else 8.
+    /// BUFFER's `tab-width` as GNU's `SANE_TAB_WIDTH`: 1 to 1000, else 8.
     pub(crate) fn buffer_tab_width(&mut self, buffer: Value) -> Result<u32> {
         let width = self.buffer_known(buffer, crate::known::Known::TabWidth)?;
-        Ok(width.integer_value().filter(|w| (1..=1000).contains(w)).unwrap_or(8) as u32)
+        Ok(width.integer_value().and_then(|n| u32::try_from(n).ok()).filter(|w| (1..=1000).contains(w)).unwrap_or(8))
     }
-    /// Where BUFFER's underlines go (xterm.c x_draw_glyph_string): GNU's C
-    /// variables `underline-minimum-offset' (1), `x-underline-at-descent-line'
-    /// (nil) and `x-use-underline-position-properties' (t), their buffer's
+    /// Where BUFFER's underlines go (xterm.c `x_draw_glyph_string`): GNU's C
+    /// variables `underline-minimum-offset` (1), `x-underline-at-descent-line`
+    /// (nil) and `x-use-underline-position-properties` (t), their buffer's
     /// values, each its C default while unbound.
-    pub(super) fn buffer_underline_rules(&mut self, buffer: Value) -> romacs_layout_input::UnderlineRules {
-        let mut value = |name: &str| self.buffer_variable(buffer, name).ok().filter(|v| *v != Value::UNBOUND);
-        let minimum = value("underline-minimum-offset");
-        let at_descent = value("x-underline-at-descent-line");
-        let position = value("x-use-underline-position-properties");
-        romacs_layout_input::UnderlineRules {
-            minimum_offset: minimum.and_then(|v| v.integer_value()).map_or(1, |v| v.clamp(0, i64::from(u32::MAX)) as u32),
+    pub(super) fn buffer_underline_rules(&mut self, buffer: Value) -> UnderlineRules {
+        use crate::known::Known;
+        let mut value = |k: Known| self.buffer_known(buffer, k).ok().filter(|v| *v != Value::UNBOUND);
+        let (minimum, at_descent) = (value(Known::UnderlineMinimumOffset), value(Known::UnderlineAtDescentLine));
+        let position = value(Known::UseUnderlinePositionProperties);
+        UnderlineRules {
+            minimum_offset: minimum.and_then(Value::integer_value).map_or(1, |v| u32::try_from(v.max(0)).unwrap_or(u32::MAX)),
             at_descent_line: at_descent.is_some_and(|v| v != Value::NIL),
             use_position: position.is_none_or(|v| v != Value::NIL),
         }
@@ -286,7 +282,7 @@ impl Vm {
         self.set_buffer_cell(saved);
         value
     }
-    /// The value of variable NAME in BUFFER (`buffer-local-value').
+    /// The value of variable NAME in BUFFER (`buffer-local-value`).
     pub(crate) fn buffer_variable(&mut self, buffer: Value, name: &str) -> Result<Value> {
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
@@ -297,35 +293,35 @@ impl Vm {
     }
     /// WINDOW's horizontal scroll in pixels for its BUFFER's rows: its
     /// columns times the frame's column width, limited as
-    /// window_hscroll_limited limits them; under `auto-hscroll-mode'
-    /// `current-line' rows but point's keep `min_hscroll' (init_iterator).
-    pub(crate) fn window_hscroll_px(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::Hscroll> {
+    /// `window_hscroll_limited` limits them; under `auto-hscroll-mode`
+    /// `current-line` rows but point's keep `min_hscroll` (`init_iterator`).
+    pub(crate) fn window_hscroll_px(&mut self, window: Value, buffer: Value) -> Result<Hscroll> {
         let w = self.window(window)?;
-        let (hscroll, min) = (w.hscroll, w.min_hscroll);
-        if hscroll == 0 && min == 0 { return Ok(Default::default()); }
+        let (hscroll, min) = (w.viewport.hscroll, w.viewport.min_hscroll);
+        if hscroll == 0 && min == 0 { return Ok(Hscroll::default()); }
         let column = i64::from(self.window_state.column.max(1));
         let px = |n: i64| u32::try_from(n.saturating_mul(column).clamp(0, i64::from(i32::MAX) / 2)).unwrap_or(0);
         let rows = if self.hscrolls_current_line(window, buffer)? { min } else { hscroll };
-        Ok(romacs_layout_input::Hscroll { rows: px(rows), point_row: px(hscroll) })
+        Ok(Hscroll { rows: px(rows), point_row: px(hscroll) })
     }
-    /// GNU's hscrolling_current_line_p: WINDOW's BUFFER has
-    /// `auto-hscroll-mode' `current-line' and no explicit scroll holds it.
+    /// GNU's `hscrolling_current_line_p`: WINDOW's BUFFER has
+    /// `auto-hscroll-mode` `current-line` and no explicit scroll holds it.
     pub(crate) fn hscrolls_current_line(&mut self, window: Value, buffer: Value) -> Result<bool> {
-        if self.window(window)?.suspend_auto_hscroll { return Ok(false); }
+        if self.window(window)?.viewport.suspended { return Ok(false); }
         let mode = self.buffer_known(buffer, crate::known::Known::AutoHscrollMode)?;
         Ok(mode == self.known_symbol(crate::known::Known::CurrentLine))
     }
-    /// Whether `redisplay-highlight-region-function' leaves WINDOW's region
-    /// to the native highlight: it is `romacs--native-region' itself, which
-    /// runs no Lisp (`pre_redisplay_has_work'), or the window's last answer,
-    /// kept as its `internal-region-overlay', was `romacs--native-region''s,
+    /// Whether `redisplay-highlight-region-function` leaves WINDOW's region
+    /// to the native highlight: it is `romacs--native-region` itself, which
+    /// runs no Lisp (`pre_redisplay_has_work`), or the window's last answer,
+    /// kept as its `internal-region-overlay`, was `romacs--native-region`'s,
     /// or no highlight Lisp has answered for the window (a session that
     /// runs none). A wrapper that answered otherwise (rect.el's rectangle,
     /// nil while it shows none) drew the region itself.
     pub(super) fn native_region_asked(&mut self, window: Value) -> Result<bool> {
-        let highlight = self.slot("redisplay-highlight-region-function");
-        if self.variable_value(highlight)? == self.display_symbol("romacs--native-region") { return Ok(true); }
-        let (key, token) = (self.display_symbol("internal-region-overlay"), self.display_symbol("romacs-native-region"));
+        let highlight = self.known_slot(crate::known::Known::HighlightRegionFunction);
+        if self.variable_value(highlight)? == self.known_symbol(crate::known::Known::NativeRegion) { return Ok(true); }
+        let (key, token) = (self.known_symbol(crate::known::Known::InternalRegionOverlay), self.known_symbol(crate::known::Known::NativeRegionToken));
         Ok(self.window(window)?.parameters.iter().find(|&&(k, _)| k == key).is_none_or(|&(_, v)| v == token))
     }
     pub(super) fn snapshot_region(&mut self, window: Value, buffer: Value, point: i64) -> Result<Option<std::ops::Range<usize>>> {
@@ -345,10 +341,11 @@ impl Vm {
         let Some(mark) = self.marker_position_value(marker)?.integer_value() else { return Ok(None); };
         let Ok(b) = self.shown_text(buffer) else { return Ok(None); };
         let accessible = b.accessible();
-        let mark = b.byte_of_char(crate::coordinates::CharOffset((mark - 1).max(0) as usize))?.0
-            .clamp(accessible.start.0, accessible.end.0);
-        let point = b.byte_of_char(crate::coordinates::CharOffset((point - 1).max(0) as usize))?.0
-            .clamp(accessible.start.0, accessible.end.0);
+        let byte = |position: i64| {
+            let at = CharOffset::from_position(position.max(1)).ok_or("index out of range")?;
+            b.byte_of_char(at).map(|p| p.0.clamp(accessible.start.0, accessible.end.0))
+        };
+        let (mark, point) = (byte(mark)?, byte(point)?);
         Ok(Some(mark.min(point)..mark.max(point)))
     }
     /// WINDOW laid out from its start as painting will, with the bands it
@@ -379,27 +376,27 @@ impl Vm {
         if !self.may_lay_out(window)? { return Ok(None); }
         let header = if self.painted_band(window, true)?.0.is_some() { self.host_band_height(window, true)? } else { 0 };
         let mode = if self.painted_band(window, false)?.0.is_some() { self.host_band_height(window, false)? } else { 0 };
-        Ok(Some((height as f32 - header as f32 - mode as f32).max(0.0)))
+        Ok(Some((px::of(height) - px::of(header) - px::of(mode)).max(0.0)))
     }
-    /// Whether the end recorded for WINDOW still holds (GNU's Fwindow_end
-    /// asks `window_end_valid', `clip_changed' and `window_outdated'):
-    /// nothing it showed has changed since, and no `force-window-update'
+    /// Whether the end recorded for WINDOW still holds (GNU's `Fwindow_end`
+    /// asks `window_end_valid`, `clip_changed` and `window_outdated`):
+    /// nothing it showed has changed since, and no `force-window-update`
     /// waits. Point may have moved.
     pub(crate) fn window_end_current(&mut self, window: Value) -> Result<bool> {
         let (width, height) = self.window_body_size(window)?;
         let key = self.shown_key(window, width, height)?;
         let w = self.window(window)?;
-        Ok(w.end_valid && self.display_state.previous.contains_key(&w.id)
+        Ok(w.viewport.current && self.display_state.previous.contains_key(&w.id)
             && self.display_state.shown.get(&w.id).is_some_and(|shown| shown.ended.as_ref().unwrap_or(&shown.key).same_display(&key)))
     }
-    /// Redisplay recorded WINDOW's end from `window_layout' before any
+    /// Redisplay recorded WINDOW's end from `window_layout` before any
     /// paint: it holds for what the window shows now.
     pub(crate) fn record_end_laid(&mut self, window: Value) -> Result<()> {
         let (width, height) = self.window_body_size(window)?;
         let key = self.shown_key(window, width, height)?;
         let id = self.window(window)?.id;
         if let Some(shown) = self.display_state.shown.get_mut(&id) { shown.ended = Some(key); }
-        self.window_mut(window)?.end_valid = true;
+        self.window_mut(window)?.viewport.current = true;
         Ok(())
     }
     /// Lay out WINDOW as it paints itself (with its bands and vertical scroll),
@@ -420,12 +417,12 @@ impl Vm {
         let faces = shown.faces.published(self.face_table(&shown.table));
         let empty = TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] };
         let snapshot = WindowSnapshot {
-            underline_rules: Default::default(),
+            underline_rules: UnderlineRules::default(),
             band_stretches: BandStretches { header_line: header_stretches, mode_line: mode_stretches }, header_line_rule,
             id, width, height, start_byte: shown.start_byte, point_byte: shown.point_byte, buffer_version: 0,
             text: std::mem::replace(&mut shown.text, empty), mode_line, mode_line_face, header_line, header_line_face,
             vscroll_px, hscroll: self.window_hscroll_px(window, buffer)?, faces, tab_width, wrap,
-            cursor_off: false, cursor: Default::default(),
+            cursor_off: false, cursor: CursorKinds::default(),
             stretches: std::mem::take(&mut shown.stretches), images: std::mem::take(&mut shown.images),
             wrap_flips: std::mem::take(&mut shown.wrap_flips), line_numbers: shown.line_numbers.clone(), chrome,
         };
@@ -434,7 +431,8 @@ impl Vm {
             font_selection: self.display_state.font_selection_order,
             font_alternatives: self.display_state.font_alternatives.clone(),
             fontsets: self.fontset_state(), width, height, background_alpha: 1.0,
-            children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None,
+            id: { let frame = self.window(window)?.frame; self.frame(frame)?.id },
+            children: vec![], tab_bar: None, chrome: FrameChrome::default(), pane_headers: None,
             windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
             no_font: self.no_font_display(),
         };
@@ -449,11 +447,11 @@ impl Vm {
         let (id, mini) = (w.id, w.mini);
         let painted = || self.display_state.previous.contains_key(&id)
             && self.display_state.shown.get(&id).is_some_and(|shown| shown.key.faces == self.display_state.face_revision);
-        Ok(self.display_state.hosted && self.has_layout_host() && (!mini || painted()))
+        Ok(self.display_state.hosted && self.ui.has_layout() && (!mini || painted()))
     }
-    /// GNU's Fwindow_line_height (window.c:2048) for live WINDOW over the
+    /// GNU's `Fwindow_line_height` (window.c:2048) for live WINDOW over the
     /// rows painting lays out from its start: LINE nil is point's row,
-    /// `header-line' and `mode-line' the bands, an integer the row counted
+    /// `header-line` and `mode-line` the bands, an integer the row counted
     /// from the top (from the bottom when negative): (HEIGHT VPOS YPOS
     /// OFFBOT). Nil in batch, before a layout, or with no such row, which
     /// GNU's callers read as "use pos-visible-in-window-p".
@@ -483,36 +481,25 @@ impl Vm {
         if line == self.intern("mode-line") {
             if !bands.1 { return Ok(Value::NIL); }
             let height = self.host_band_height(window, false)?;
-            return list(self, [i64::from(height), 0, i64::from(header) + body as i64, 0]);
+            return list(self, [i64::from(height), 0, i64::from(header) + px::truncate(body), 0]);
         }
-        // Rows past the text's end are empty rows of the default face's
-        // height, down to the text area's bottom, as GNU's matrix has them.
-        let mut rows: Vec<_> = end.rows.iter().filter(|r| r.y < body).copied().collect();
-        // Point's row is a text row, never the filler below the text.
-        let cursor = rows.iter().rposition(|r| r.start <= shown.point_byte);
-        if shown.at_zv && end.end >= shown.text.utf8.len() {
-            // The default face's own height, remapped (text-scale), not the floor.
-            let table = self.window_faces(window)?;
-            let line = self.face_row_height(vec![self.face_table(&table).face(FaceHandle(0))], vec![0]).unwrap_or_else(|_| self.min_row_height()) as f32;
-            let mut y = rows.last().map_or(0.0, |r| r.y + r.height);
-            while y < body { rows.push(romacs_layout_input::Row { start: shown.text.utf8.len(), y, height: line }); y += line; }
-        }
-        let at = if line == Value::NIL {
-            match cursor { Some(at) => at, None => return Ok(Value::NIL) }
-        } else {
-            let Some(n) = line.integer_value() else { return Ok(Value::NIL) };
-            let mut i = 0usize;
-            while (n < 0 || (i as i64) < n) && i < rows.len() && rows[i].y + rows[i].height < body { i += 1; }
-            if i >= rows.len() { return Ok(Value::NIL); }
-            match i64::try_from(i).unwrap_or(i64::MAX).checked_add(n + 1) {
-                _ if n + 1 >= 0 => i,
-                Some(back) if back >= 0 => back as usize,
-                _ => return Ok(Value::NIL),
-            }
-        };
-        let row = rows[at];
-        let crop = (row.y + row.height - body).max(0.0);
-        list(self, [(row.height + row.y.min(0.0) - crop) as i64, at as i64, row.y as i64, crop as i64])
+        let mut rows = end.rows;
+        rows.retain(|row| row.y < body);
+        let selected = if line == Value::NIL {
+            // Point stays on a text row, never on a filler below it.
+            rows.iter().enumerate().rfind(|(_, row)| row.start <= shown.point_byte).map(|(i, row)| (i, row.y, row.height))
+        } else if let Some(n) = line.integer_value() {
+            let filler = if shown.at_zv && end.end >= shown.text.utf8.len() {
+                let table = self.window_faces(window)?;
+                let default = self.face_table(&table).face(FaceHandle(0));
+                Some(self.face_row_height(vec![default], vec![FaceHandle(0)]).unwrap_or_else(|_| self.min_row_height()))
+            } else { None };
+            numbered_row(&rows, body, filler, n)
+        } else { None };
+        let Some((at, y, height)) = selected else { return Ok(Value::NIL) };
+        let crop = (y + height - body).max(0.0);
+        let at = i64::try_from(at).map_err(|_| "row index out of range")?;
+        list(self, [px::truncate(height + y.min(0.0) - crop), at, px::truncate(y), px::truncate(crop)])
     }
     /// Effective `scroll-margin` in rows for WINDOW, whose text area is BODY
     /// pixels tall: capped at a quarter of the window (and less than half).
@@ -527,11 +514,11 @@ impl Vm {
     /// Where point shows on its line in WINDOW via `Query::XOf`.
     /// None without a layout host.
     pub(crate) fn point_place(&mut self, window: Value, point_byte: usize) -> Result<Option<romacs_layout_input::PointPlace>> {
-        if !self.has_layout_host() { return Ok(None); }
+        if !self.ui.has_layout() { return Ok(None); }
         let buffer = self.window(window)?.buffer;
         let opts = crate::layout_view::QueryOpts { vscroll_px: Some(0), point_byte: Some(point_byte), ..Default::default() };
-        if self.is_plain_for_query(window, buffer)? {
-            let Some(romacs_layout_input::Reply::XOf(place)) = self.query_plain(window, buffer, opts, romacs_layout_input::Query::XOf { pos: point_byte })? else { return Ok(None) };
+        let q = romacs_layout_input::Query::XOf { pos: point_byte };
+        if let Some(romacs_layout_input::Reply::XOf(place)) = self.query_redisplay(window, buffer, opts, q)? {
             return Ok(Some(place));
         }
         let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
@@ -556,19 +543,19 @@ impl Vm {
         }
     }
     /// The least height a row in TABLE's faces can have: its default face's
-    /// row height, as `min_row_height'.  Kept per table and face revision.
+    /// row height, as `min_row_height`.  Kept per table and face revision.
     pub(crate) fn row_floor_of(&mut self, table: &TableRef) -> u32 {
         let line = self.window_state.line.max(1);
-        if !self.has_layout_host() { return line; }
+        if !self.ui.has_layout() { return line; }
         let revision = self.display_state.face_revision;
         if let Some((known, height)) = self.face_table(table).floor.get() && known == revision { return height; }
         let default = self.face_table(table).face(FaceHandle(0));
-        let height = self.face_row_height(vec![default], vec![0]).map_or(line, |height| height.clamp(1, line));
+        let height = self.face_row_height(vec![default], vec![FaceHandle(0)]).map_or(line, |height| height.clamp(1, line));
         self.face_table(table).floor.set(Some((revision, height)));
         height
     }
     /// WINDOW's chrome for its text from buffer byte BASE, which reaches
-    /// the accessible end when AT_ZV: the boundary indicators' marks.
+    /// the accessible end when `AT_ZV`: the boundary indicators' marks.
     pub(super) fn text_chrome(&mut self, window: Value, table: &TableRef, base: usize, at_zv: bool) -> Result<romacs_layout_input::WindowChrome> {
         let mut chrome = self.window_chrome(window, table, true)?;
         let begv = match self.shown_text(self.window(window)?.buffer) { Ok(b) => b.accessible().start.0, _ => 0 };
@@ -577,7 +564,7 @@ impl Vm {
     }
     /// WINDOW's text width less its margins, fringes and right divider,
     /// and its height less its bottom divider, as a frame's snapshot gives
-    /// them (`snapshot_leaves').
+    /// them (`snapshot_leaves`).
     pub(crate) fn window_text_width(&mut self, window: Value) -> Result<u32> {
         Ok(self.window_body_size(window)?.0)
     }
@@ -587,5 +574,50 @@ impl Vm {
         let tab = self.window_tab_line_height(window)?;
         let w = self.window(window)?;
         Ok((w.width.saturating_sub(left + right), w.height.saturating_sub(below + tab)))
+    }
+}
+
+/// The index, top and height of a numbered display row. Empty rows below
+/// the text use the remapped default height. Count them arithmetically
+/// so even a very tall viewport never needs an allocated row per line.
+fn numbered_row(rows: &[Row], body: f32, filler: Option<u32>, line: i64) -> Option<(usize, f32, f32)> {
+    let end = rows.last().map_or(0.0, |row| row.y + row.height);
+    let fill = filler.map(|height| px::of(height.max(1)));
+    let extra = fill.map_or(0, |height| px::cells(((body - end) / height).ceil()));
+    let count = rows.len().checked_add(extra)?;
+    let index = if end < body && extra == 0 {
+        // The text ran out before the bottom and no empty rows are shown.
+        usize::try_from(line).ok().filter(|&n| n < count)?
+    } else if line < 0 {
+        count.checked_sub(usize::try_from(line.unsigned_abs()).ok()?)?
+    } else {
+        usize::try_from(line).unwrap_or(usize::MAX).min(count.checked_sub(1)?)
+    };
+    if let Some(row) = rows.get(index) { return Some((index, row.y, row.height)); }
+    let height = fill?;
+    Some((index, end + px::count(index - rows.len()) * height, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Row, numbered_row, px};
+
+    #[test]
+    fn numbered_rows_include_partial_filler_and_count_from_either_end() {
+        let rows = [Row { start: 0, y: -3.0, height: 13.0 }];
+        let row = |line| numbered_row(&rows, 25.0, Some(10), line).map(|(i, y, h)| (i, px::truncate(y), px::truncate(h)));
+        assert_eq!(row(0), Some((0, -3, 13)));
+        assert_eq!(row(1), Some((1, 10, 10)));
+        assert_eq!(row(-1), Some((2, 20, 10)));
+        assert_eq!(row(-3), row(0));
+        assert_eq!(row(-4), None);
+        assert_eq!(row(i64::MAX), row(-1));
+        assert_eq!(row(i64::MIN), None);
+        assert_eq!(numbered_row(&rows, 25.0, None, -1), None);
+    }
+
+    #[test]
+    fn a_tall_viewport_does_not_step_through_every_empty_row() {
+        assert_eq!(numbered_row(&[], 33_554_432.0, Some(1), -1).map(|r| r.0), Some(33_554_431));
     }
 }

@@ -1,0 +1,18 @@
+--- a/build.rs
++++ b/build.rs
+@@ -115,6 +115,15 @@
+         if file_type.is_file() || fs::metadata(&src_path)?.is_file() {
+             fs::copy(&src_path, &dst_path)
+                 .map_err(|e| format!("Couldn't copy {src_path:?} to {dst_path:?}: {e}"))?;
++            // fs::copy keeps a read-only source's mode (0444 in the Nix
++            // store), but patch_mupdf_sources rewrites the copies.
++            #[cfg(unix)]
++            {
++                use std::os::unix::fs::PermissionsExt;
++                let mut permissions = fs::metadata(&dst_path)?.permissions();
++                permissions.set_mode(permissions.mode() | 0o200);
++                fs::set_permissions(&dst_path, permissions)?;
++            }
+         } else {
+             copy_recursive(&src_path, &dst_path, ignore)?;
+         }

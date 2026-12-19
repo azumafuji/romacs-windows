@@ -129,6 +129,7 @@ Binds `e2e-toasts' and `e2e-changed-events'."
            (delete-process daemon-proc))
          (dolist (b (buffer-list))
            (when (or (string-prefix-p "*romacs-mail" (buffer-name b))
+                     (string-prefix-p "*Mail HTML: " (buffer-name b))
                      (string-prefix-p "*unsent mail" (buffer-name b)))
              (let ((kill-buffer-query-functions nil))
                (kill-buffer b))))
@@ -300,6 +301,102 @@ Binds `e2e-toasts' and `e2e-changed-events'."
                                              (or (buffer-local-value 'header-line-format b) ""))))
                                      (buffer-list))))
                      5.0))))
+      (delete-directory mail-root t))))
+
+(ert-deftest romacs-mail-e2e-html-open-and-toggle ()
+  "End-to-end HTML extraction via real `romacs-mail' daemon and Lisp viewer."
+  (let ((mail-root (make-temp-file "rmail-e2e-html-" t)))
+    (unwind-protect
+        (progn
+          (romacs-mail-e2e--write-msg
+           mail-root "Work/Inbox/cur" "1010.1:2,S"
+           (concat "Message-ID: <e2e-html@example.org>\r\n"
+                   "From: Shop <shop@example.org>\r\n"
+                   "To: Me <me@example.org>\r\n"
+                   "Subject: Order Receipt\r\n"
+                   "Date: Fri, 04 Dec 2026 12:00:00 +0000\r\n"
+                   "MIME-Version: 1.0\r\n"
+                   "Content-Type: multipart/related; boundary=\"rel\"\r\n\r\n"
+                   "--rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+                   "<html><head><meta http-equiv=\"refresh\" content=\"0;url=https://evil.test\">"
+                   "<script>alert(1)</script></head>"
+                   "<body><p>Receipt</p><img src=\"cid:logo@shop\">"
+                   "<img src=\"https://track.example/p.gif\"></body></html>\r\n"
+                   "--rel\r\nContent-Type: image/png\r\nContent-ID: <logo@shop>\r\n"
+                   "Content-Disposition: inline\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                   "iVBORw0KGgo=\r\n--rel--\r\n"))
+          (romacs-mail-e2e--with-daemon mail-root "allowed@example.org"
+            (save-window-excursion
+              (romacs-mail-connect)
+              (should (romacs-mail-e2e--wait #'romacs-mail-connected-p 5.0))
+              (should (romacs-mail-e2e--wait
+                       (lambda ()
+                         (let ((done nil))
+                           (romacs-mail-request
+                            "status" (romacs-agent-rpc-object)
+                            (lambda (res _err)
+                              (when (and (hash-table-p res)
+                                         (eql (gethash "messages" (gethash "index" res)) 1)
+                                         (eq (gethash "indexing" (gethash "index" res)) :null))
+                                (setq done t))))
+                           (romacs-mail-e2e--wait (lambda () done) 0.3)))
+                       5.0))
+              (romacs-mail-search "tag:inbox")
+              (let ((search-buf (get-buffer "*romacs-mail-search: tag:inbox*")))
+                (should (romacs-mail-e2e--wait
+                         (lambda ()
+                           (with-current-buffer search-buf
+                             (and romacs-mail-search--source
+                                  (= (length (romacs-list-shown-rows)) 1))))
+                         5.0))
+                (let* ((tid (with-current-buffer search-buf (plist-get (romacs-list-row) :id)))
+                       (romacs-mail-thread-view 'flat)
+                       (romacs-mail-html-display 'on-demand)
+                       (romacs-mail-html-allow-scripts nil)
+                       (romacs-mail-html-allow-remote-media nil)
+                       (romacs-mail-html-block-forms t)
+                       (opened-urls nil)
+                       (fake-browser-buf nil))
+                  (romacs-mail-show tid)
+                  (let ((show-buf (get-buffer (format "*romacs-mail-thread: %s*" tid))))
+                    (should (romacs-mail-e2e--wait
+                             (lambda ()
+                               (with-current-buffer show-buf
+                                 (= (length romacs-mail-show--messages) 1)))
+                             5.0))
+                    (with-current-buffer show-buf
+                      (should (eq (gethash "has_html" (car romacs-mail-show--messages)) t))
+                      (should (string-match-p "HTML view" (buffer-string)))
+                      (cl-letf (((symbol-function 'romacs-browser-cef-runtime) (lambda () "/usr/lib/cef"))
+                                ((symbol-function 'romacs-browser-open-url)
+                                 (lambda (url &optional new-buffer)
+                                   (push url opened-urls)
+                                   (if new-buffer
+                                       (setq fake-browser-buf (generate-new-buffer "*web*"))
+                                     fake-browser-buf))))
+                        (romacs-mail-html-open)
+                        (should (romacs-mail-e2e--wait (lambda () (= (length opened-urls) 1)) 5.0))
+                        (let ((path1 (buffer-local-value 'romacs-mail-html--temp-file fake-browser-buf)))
+                          (should (file-exists-p path1))
+                          (should (eql (logand (file-modes path1) #o777) #o600))
+                          (let ((html1 (with-temp-buffer (insert-file-contents path1) (buffer-string))))
+                            (should (string-match-p "data:image/png;base64,iVBORw0KGgo=" html1))
+                            (should (string-match-p "img-src data:;" html1))
+                            (should (string-match-p "script-src 'none'" html1))
+                            (should (string-match-p "form-action 'none'" html1))
+                            (should-not (string-match-p "alert(1)" html1))
+                            (should-not (string-match-p "refresh" html1)))
+                          (with-current-buffer fake-browser-buf
+                            (romacs-mail-html-toggle-remote-media))
+                          (should (romacs-mail-e2e--wait (lambda () (= (length opened-urls) 2)) 5.0))
+                          (let ((path2 (buffer-local-value 'romacs-mail-html--temp-file fake-browser-buf)))
+                            (should (file-exists-p path2))
+                            (should-not (file-exists-p path1))
+                            (let ((html2 (with-temp-buffer (insert-file-contents path2) (buffer-string))))
+                              (should (string-match-p "img-src data: https: http:" html2))
+                              (should (string-match-p "script-src 'none'" html2)))
+                            (kill-buffer fake-browser-buf)
+                            (should-not (file-exists-p path2))))))))))))
       (delete-directory mail-root t))))
 
 (provide 'romacs-mail-e2e-tests)

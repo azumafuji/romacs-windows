@@ -3,13 +3,12 @@
 #
 #   tools/package-release NAME BIN_DIR OUT_DIR
 #
-# BIN_DIR holds builds of romacs-vm-gui, romacs-keeper, romacs-mcp, romacs-agent-host,
-# romacs-browser, romacs-mail and romacs-remote. Writes OUT_DIR/NAME.tar.gz, which unpacks to NAME/:
+# BIN_DIR holds the output of tools/build-release. Writes OUT_DIR/NAME.tar.gz:
 #
-#   bin/romacs-vm-gui  bin/romacs-keeper  bin/romacs-mcp  bin/romacs-agent-host  bin/romacs-browser  bin/romacs-mail  bin/romacs-remote
+#   bin/ programs from tools/lib/release-binaries (Cargo package, then executables)
 #   bin/romacs, which runs romacs-vm-gui with GNU's Lisp unless told otherwise
 #   share/romacs/{lisp,etc,assets/fonts}  share/applications  share/icons
-#   COPYING
+#   COPYING  NOTICE
 #
 # The binary finds share/romacs beside its bin/ (host::runtime_root), so the
 # tree works wherever it is unpacked. tools/ci/smoke-release checks the
@@ -32,14 +31,11 @@ if [ -e "$stage" ] || [ -e "$stage.tar.gz" ]; then
     exit 1
 fi
 
-install -D -m 0755 "$bin_dir/romacs-vm-gui" "$stage/bin/romacs-vm-gui"
-# Beside romacs-vm-gui, where a session looks for its keeper (romacs-keeper.el).
-install -D -m 0755 "$bin_dir/romacs-keeper" "$stage/bin/romacs-keeper"
-install -D -m 0755 "$bin_dir/romacs-mcp" "$stage/bin/romacs-mcp"
-install -D -m 0755 "$bin_dir/romacs-agent-host" "$stage/bin/romacs-agent-host"
-install -D -m 0755 "$bin_dir/romacs-browser" "$stage/bin/romacs-browser"
-install -D -m 0755 "$bin_dir/romacs-mail" "$stage/bin/romacs-mail"
-install -D -m 0755 "$bin_dir/romacs-remote" "$stage/bin/romacs-remote"
+while read -ra binaries; do
+    for binary in "${binaries[@]:1}"; do
+        install -D -m 0755 "$bin_dir/$binary" "$stage/bin/$binary"
+    done
+done < "$repo/tools/lib/release-binaries"
 # A later mode argument overrides this one.
 cat >"$stage/bin/romacs" <<'EOF'
 #!/bin/sh
@@ -51,7 +47,7 @@ cp -r "$repo/lisp" "$repo/etc" "$stage/share/romacs/"
 mkdir -p "$stage/share/romacs/assets"
 cp -r "$repo/assets/fonts" "$stage/share/romacs/assets/"
 bash "$repo/tools/install-linux-desktop-assets.sh" "$stage"
-cp "$repo/COPYING" "$stage/"
+cp "$repo/COPYING" "$repo/NOTICE" "$stage/"
 
 tar -C "$out_dir" --sort=name --owner=0 --group=0 --numeric-owner \
     -czf "$stage.tar.gz" "$name"

@@ -16,7 +16,7 @@ fn main() {
     vm.install_lisp_prelude().unwrap();
     for name in &args[1..] {
         if let Some(source) = name.strip_prefix("--eval=") {
-            let result = vm.eval_source(source).and_then(|v| v.display());
+            let result = vm.eval_source(source).and_then(romacs_vm::Local::display);
             println!("{}", serde_json::json!({"eval": source, "result": result}));
             std::io::stdout().flush().unwrap();
             if result.is_err() {
@@ -43,7 +43,7 @@ fn main() {
     ] {
         let result = vm
             .eval_source(&format!("(fboundp '{symbol})"))
-            .and_then(|v| v.display());
+            .and_then(romacs_vm::Local::display);
         println!(
             "{}",
             serde_json::json!({"symbol": symbol, "fboundp": result})

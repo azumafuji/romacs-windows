@@ -1,23 +1,39 @@
 //! GNU fns.c sequence callbacks. All state crossing Lisp calls is traced.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value, leaf};
 use std::cmp::Ordering;
+use romacs_core::timsort::{Need, Register, REGISTERS, Slices, TimSort};
 
-fn number(n: usize) -> Value {
-    Value::integer(n as i64).expect("sequence index")
+// The sort's state, saved across each call to Lisp: the input, the
+// predicate, the key function, :reverse, :in-place, the work vector, the
+// input's length, and the key being made. The work vector holds the
+// machine's registers (`TimSort::save`) and merge stack (`TimSort::stack`),
+// as fixnums, then a key and an item for each element, then the merges'
+// scratch (`TimSort::scratch`).
+const WORK: usize = 5;
+const STATE: usize = 7;
+
+impl Register for Value {
+    #[inline]
+    fn get(self) -> usize {
+        self.index_value().unwrap_or(0)
+    }
+    #[inline]
+    fn of(value: usize) -> Self {
+        Value::expect_fixnum(value)
+    }
 }
-fn index(v: Value) -> usize {
-    v.integer_value().expect("saved index") as usize
+/// Where the work vector's elements start, for N of them.
+fn sort_elements(n: usize) -> usize {
+    REGISTERS + TimSort::stack(n)
 }
 
-// State: original, lessp, key, reverse, inplace, items, keys, i, j. Small
-// inputs append phase, descending, binary low/high; larger ones sort_merge's.
 defsubr! { name = "sort", gnu = "fns.c:2447", effect = Global,
-fn sort(cx, sequence: Value; rest options) -> Step {
+fn sort(cx, sequence: Value; rest options) -> Next {
     let (mut lessp, mut key, mut reverse, mut inplace) = (Value::NIL, Value::NIL, Value::NIL, Value::NIL);
     if options.len() == 1 {
         lessp = options[0];
         inplace = Value::TRUE;
-    } else if options.len() % 2 != 0 {
+    } else if !options.len().is_multiple_of(2) {
         return Err(Fault::Error("Invalid argument list".into()));
     } else {
         for pair in options.chunks_exact(2) {
@@ -38,65 +54,105 @@ fn sort(cx, sequence: Value; rest options) -> Step {
         }
     }
     if sequence == Value::NIL { return Ok(Step::Done(sequence)); }
-    let values = if cx.pair(sequence).is_some() {
-        let mut values = Vec::new();
-        let mut seen = HashSet::default();
-        let mut tail = sequence;
-        // Nothing is written yet: polled anywhere.
-        let mut steps = crate::quit::Steps::default();
-        while let Some((car, cdr)) = cx.pair(tail) {
-            if steps.tick() { cx.quittable(Leaf::native_poll)?; }
-            if !seen.insert(tail.0) { return Err(Fault::Circular(sequence)); }
-            values.push(car);
-            tail = cdr;
-        }
-        if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
-        values
+    let mut values = if cx.pair(sequence).is_some() {
+        sort_list_values(cx, sequence)?
     } else { cx.vector_values(sequence).map_err(|_| Fault::Wrong("list-or-vector-p", sequence))? };
     if values.is_empty() { return Ok(Step::Done(sequence)); }
     // GNU sort.c reverses the input before computing keys, then reverses
     // the sorted result, which keeps a reversed sort stable.
-    let mut values = values;
     if reverse != Value::NIL { values.reverse(); }
-    let items = cx.vector(&values);
-    let keys = cx.vector(&values);
+    let n = values.len();
+    let mut work = vec![Value::expect_fixnum(0); sort_elements(n)];
+    work.extend(values.iter().flat_map(|&v| [v, v]));
+    work.resize(sort_elements(n) + 2 * (n + TimSort::scratch(n)), Value::NIL);
+    let work = cx.vector_from(work);
     if lessp == Value::NIL { lessp = cx.intern("value<"); }
-    let state = vec![sequence, lessp, key, reverse, inplace, items, keys, number(0), number(0)];
-    if values.len() < 2 { return sort_finish(cx, &state); }
+    let state = vec![sequence, lessp, key, reverse, inplace, work, Value::expect_fixnum(n), Value::expect_fixnum(0)];
+    if n < 2 { return sort_finish(cx, &state, values); }
     sort_key(cx, state)
 }}
-fn sort_key(cx: &mut Leaf<'_>, mut state: Vec<Value>) -> Next {
-    let n = cx.vector_len(state[5])?;
-    let i = index(state[7]);
-    if state[2] == Value::NIL || state[2] == cx.intern("identity") || i == n {
-        // Its sort stops consistently: the input is written only at the end.
-        if cx.quittable(|cx| sort_native(cx, &state))? { return sort_finish(cx, &state); }
-        state[7] = number(1);
-        state[8] = number(1);
-        if n < 64 {
-            // phase (initial pair/run/binary), descending, binary low/high.
-            state.extend([number(0), Value::NIL, number(0), number(0)]);
-            return sort_small_compare(cx, state);
-        }
-        let destination = [cx.vector(&vec![Value::NIL; n]), cx.vector(&vec![Value::NIL; n])];
-        state[8] = number(0);
-        state.extend([number(1), number(0)]);
-        state.extend(destination);
-        return sort_merge(cx, state);
+/// The elements of the list SEQUENCE, a circular one signalled (Brent's
+/// cycle detection, as GNU's `FOR_EACH_TAIL`). Nothing is written yet:
+/// polled anywhere.
+fn sort_list_values(cx: &mut Leaf<'_>, sequence: Value) -> std::result::Result<Vec<Value>, Fault> {
+    let mut values = Vec::new();
+    let (mut tail, mut tortoise, mut power, mut walked) = (sequence, sequence, 1_usize, 0_usize);
+    let mut steps = crate::quit::Steps::default();
+    while let Some((car, cdr)) = cx.pair(tail) {
+        if steps.tick() { cx.quittable(Leaf::native_poll)?; }
+        values.push(car);
+        tail = cdr;
+        if tail == tortoise { return Err(Fault::Circular(sequence)); }
+        walked += 1;
+        if walked == power { (tortoise, power, walked) = (tail, power << 1, 0); }
     }
-    let element = cx.vector_get(state[5], number(i))?;
-    Ok(Step::Call {
-        f: state[2],
-        args: vec![element],
-        then: sort_keyed,
-        saved: state,
-    })
+    if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
+    Ok(values)
+}
+fn sort_key(cx: &mut Leaf<'_>, state: Vec<Value>) -> Next {
+    let (n, i) = (state[6].saved_index(), state[STATE].saved_index());
+    if state[2] == Value::NIL || state[2] == cx.intern("identity") || i == n {
+        return sort_keys_made(cx, &state);
+    }
+    let element = cx.vector_get(state[WORK], Value::expect_fixnum(sort_elements(n) + 2 * i + 1))?;
+    Ok(Step::Call { f: state[2], args: vec![element], then: sort_keyed, saved: state })
 }
 fn sort_keyed(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let mut state = saved.to_vec();
-    cx.vector_set(state[6], state[7], value)?;
-    state[7] = number(index(state[7]) + 1);
+    let i = state[STATE].saved_index();
+    cx.vector_set(state[WORK], Value::expect_fixnum(sort_elements(state[6].saved_index()) + 2 * i), value)?;
+    state[STATE] = Value::expect_fixnum(i + 1);
     sort_key(cx, state)
+}
+/// The keys made: sorted natively where the predicate allows, else by
+/// GNU's timsort, calling the predicate.
+fn sort_keys_made(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
+    // Its sort stops consistently: the input is written only at the end.
+    if let Some(values) = cx.quittable(|cx| sort_native(cx, state))? {
+        return sort_finish(cx, state, values);
+    }
+    sort_step(cx, state, None)
+}
+fn sort_compared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
+    sort_step(cx, saved, Some(before != Value::NIL))
+}
+/// The machine started, or resumed with the predicate's ANSWER: the
+/// predicate called on the two keys it compares next, or the sort finished.
+fn sort_step(cx: &mut Leaf<'_>, state: &[Value], answer: Option<bool>) -> Next {
+    let work = cx.vector_slots_mut(state[WORK])?;
+    match sort_turn(work, state[6].saved_index(), answer)? {
+        Ok(keys) => {
+            let (args, saved) = (cx.step_vec(&keys), cx.step_vec(state));
+            Ok(Step::Call { f: state[1], args, then: sort_compared, saved })
+        }
+        Err(values) => sort_finish(cx, state, values),
+    }
+}
+/// One turn of the machine in WORK, for N elements: the keys it compares
+/// next, its registers saved, or the items in order.
+fn sort_turn(work: &mut [Value], n: usize, answer: Option<bool>) -> std::result::Result<std::result::Result<[Value; 2], Vec<Value>>, Fault> {
+    let (registers, elements) = work.split_at_mut(sort_elements(n));
+    let (registers, stack) = registers.split_first_chunk_mut::<REGISTERS>().ok_or_else(|| Fault::Error("sort: no machine to resume".into()))?;
+    let (machine, need) = match answer {
+        None => TimSort::start(n),
+        Some(answer) => {
+            let mut saved = [0; REGISTERS];
+            for k in 0..REGISTERS {
+                saved[k] = registers[k].get();
+            }
+            let mut machine = TimSort::load(&saved).ok_or_else(|| Fault::Error("sort: no machine to resume".into()))?;
+            let need = machine.resume(&mut Slices { v: elements.as_chunks_mut::<2>().0, stack }, answer);
+            (machine, need)
+        }
+    };
+    let Need::Compare(x, y) = need else {
+        return Ok(Err(elements[..2 * n].iter().skip(1).step_by(2).copied().collect()));
+    };
+    let saved = machine.save();
+    for k in 0..REGISTERS {
+        registers[k] = Value::of(saved[k]);
+    }
+    Ok(Ok([elements[2 * x], elements[2 * y]]))
 }
 /// A stable sort of ORDER by COMPARE that polls as it goes: runs of RUN
 /// elements sorted alone, then coalesced or merged pairwise. Nothing
@@ -215,6 +271,9 @@ const SORT_RUN: usize = 1 << 18;
 /// Strings a run holds: a comparison reads both strings' text, about six
 /// times a fixnum's, so about 15 ms.
 const STRING_RUN: usize = 1 << 14;
+/// The bytes of its longest key a string run may hold: [`STRING_RUN`]
+/// keys of 16 bytes.
+const STRING_BYTES: usize = STRING_RUN * 16;
 
 /// The orders `sort_native` takes natively: by string, or by fixnum
 /// ascending (`<`, `value<`) or descending (`>`).
@@ -222,23 +281,24 @@ enum Native { Strings, Ascending, Descending }
 
 /// The native order of a predicate that resolves to a builtin subr, when
 /// every key is of a type it compares without signaling. GNU sort.c marks
-/// this point as where keys would be checked for faster comparison.
-fn sort_native(cx: &mut Leaf<'_>, state: &[Value]) -> std::result::Result<bool, Fault> {
-    // The predicate resolved as a call would: aliases followed; a macro
-    // (`(macro . F)`, rebuilt from the slot's flag) or an autoload ends the
-    // walk, and the general path calls it, signalling as GNU does. `nil`
-    // and `t` end it too: the general path's dispatcher does not read their
-    // cells (romacs#309), and the two paths must agree. This fallback goes
-    // when #309 is fixed.
+/// this point as where keys would be checked for faster comparison. The
+/// items in order, or None for the general path.
+fn sort_native(cx: &mut Leaf<'_>, state: &[Value]) -> std::result::Result<Option<Vec<Value>>, Fault> {
+    // The predicate resolved as a call would: aliases followed, `t`'s cell
+    // too; a macro (`(macro . F)`, rebuilt from the slot's flag), an
+    // autoload or a void cell ends the walk, and the general path calls
+    // it, signalling as GNU does.
     let mut f = state[1];
     let mut name = None;
     for _ in 0..64 {
-        if f == Value::NIL || f == Value::TRUE { return Ok(false); }
         if let Some(found) = crate::prim::name(f) { name = Some(found); break; }
-        if !matches!(cx.kind(f), leaf::Kind::Symbol) { return Ok(false); }
-        match cx.symbol_definition(f) { Ok(next) if next != Value::NIL => f = next, _ => return Ok(false) }
+        if !matches!(cx.kind(f), leaf::Kind::Symbol) { return Ok(None); }
+        match cx.symbol_definition(f) { Ok(next) if next != Value::NIL => f = next, _ => return Ok(None) }
     }
-    let keys = cx.vector_values(state[6])?;
+    let n = state[6].saved_index();
+    let work = cx.vector_slots(state[WORK]).ok_or_else(|| Fault::Wrong("vectorp", state[WORK]))?;
+    let elements = &work[sort_elements(n)..sort_elements(n) + 2 * n];
+    let (keys, items): (Vec<Value>, Vec<Value>) = elements.chunks_exact(2).map(|pair| (pair[0], pair[1])).unzip();
     let fixnums = || keys.iter().all(|k| k.integer_value().is_some());
     let strings = |symbols: bool| keys.iter().all(|&k| {
         matches!(cx.kind(k), leaf::Kind::String | leaf::Kind::Bytes)
@@ -249,7 +309,7 @@ fn sort_native(cx: &mut Leaf<'_>, state: &[Value]) -> std::result::Result<bool, 
         Some("value<") if strings(false) => Native::Strings,
         Some("<" | "value<") if fixnums() => Native::Ascending,
         Some(">") if fixnums() => Native::Descending,
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
     // The keys' order, sorted with no Lisp to poll: polled between runs
     // (`sort_polled`), nothing written to the input before it ends.
@@ -260,148 +320,32 @@ fn sort_native(cx: &mut Leaf<'_>, state: &[Value]) -> std::result::Result<bool, 
     // as GNU's stable sort keeps them for any predicate.
     match native {
         // Validated above, so the comparison cannot fail.
-        Native::Strings => sort_polled(cx, &mut order, STRING_RUN, |cx, a, b| cx.string_order(keys[*a], keys[*b]).unwrap_or(std::cmp::Ordering::Equal))?,
+        Native::Strings => { let run = string_run(cx, &keys); sort_polled(cx, &mut order, run, |cx, a, b| cx.string_order(keys[*a], keys[*b]).unwrap_or(std::cmp::Ordering::Equal))?; }
         Native::Ascending => { let ints = ints(); sort_polled(cx, &mut order, SORT_RUN, |_, a, b| ints[*a].cmp(&ints[*b]))?; }
         Native::Descending => { let ints = ints(); sort_polled(cx, &mut order, SORT_RUN, |_, a, b| ints[*b].cmp(&ints[*a]))?; }
     }
-    let items = cx.vector_values(state[5])?;
-    // Into the sort's own vectors: polled anywhere.
+    // The items in that order: a random read of each, polled as it goes.
+    let mut sorted = Vec::with_capacity(order.len());
     let mut steps = crate::quit::Steps::default();
-    for (to, &from) in order.iter().enumerate() {
+    for from in order {
         if steps.tick() { cx.native_poll()?; }
-        cx.vector_set(state[5], number(to), items[from])?;
-        cx.vector_set(state[6], number(to), keys[from])?;
+        sorted.push(items[from]);
     }
-    Ok(true)
+    Ok(Some(sorted))
 }
-// A stable bottom-up merge sort for Lisp predicates on inputs past GNU's
-// single minrun: O(n log n) calls, where GNU's timsort also gallops.
-// State 7..12: width, left cursor, right cursor, output cursor, and the
-// destination items and keys, swapped with the source after each pass.
-fn sort_merge(cx: &mut Leaf<'_>, mut state: Vec<Value>) -> Next {
-    let n = cx.vector_len(state[5])?;
-    loop {
-        let width = index(state[7]);
-        if width >= n { return sort_finish(cx, &state); }
-        let out = index(state[10]);
-        if out == n {
-            state.swap(5, 11);
-            state.swap(6, 12);
-            state[7] = number(2 * width);
-            state[8] = number(0);
-            state[9] = number((2 * width).min(n));
-            state[10] = number(0);
-            continue;
-        }
-        let low = out - out % (2 * width);
-        let (mid, high) = ((low + width).min(n), (low + 2 * width).min(n));
-        let (left, right) = (index(state[8]), index(state[9]));
-        if left < mid && right < high {
-            let args = vec![cx.vector_get(state[6], number(right))?, cx.vector_get(state[6], number(left))?];
-            return Ok(Step::Call { f: state[1], args, then: sort_merged, saved: state });
-        }
-        let (from, to) = if left < mid { (left, mid) } else { (right, high) };
-        for (at, i) in (out..).zip(from..to) { sort_move(cx, &state, i, at)?; }
-        state[8] = number(high);
-        state[9] = number((high + width).min(n));
-        state[10] = number(high);
-    }
+/// The strings a sort's run holds between two polls: [`STRING_RUN`] for
+/// short keys, fewer as the longest key grows, since a comparison reads up
+/// to the shorter key and a run may gather the longest ones, down to one
+/// for keys of megabytes (romacs#345). A single comparison is not polled.
+fn string_run(cx: &Leaf<'_>, keys: &[Value]) -> usize {
+    let longest = keys.iter().map(|&k| cx.with_text(k, |text| text.bytes.len()).unwrap_or(0)).max().unwrap_or(0);
+    (STRING_BYTES / longest.max(1)).clamp(1, STRING_RUN)
 }
-fn sort_merged(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
-    let mut state = saved.to_vec();
-    // Only a strictly earlier right element moves first, keeping ties stable.
-    let side = if before != Value::NIL { 9 } else { 8 };
-    let (from, at) = (index(state[side]), index(state[10]));
-    sort_move(cx, &state, from, at)?;
-    state[side] = number(from + 1);
-    state[10] = number(at + 1);
-    sort_merge(cx, state)
-}
-fn sort_move(cx: &mut Leaf<'_>, state: &[Value], from: usize, at: usize) -> std::result::Result<(), Fault> {
-    for (source, destination) in [(5, 11), (6, 12)] {
-        let value = cx.vector_get(state[source], number(from))?;
-        cx.vector_set(state[destination], number(at), value)?;
-    }
-    Ok(())
-}
-// GNU sort.c count_run + binarysort, restricted to one-minrun inputs.
-// All callback-visible values remain in traced state; no heap indices are
-// retained in Rust across calls.
-fn sort_small_compare(cx: &mut Leaf<'_>, state: Vec<Value>) -> Next {
-    let i = index(state[7]);
-    let other = if index(state[9]) < 2 {
-        i - 1
-    } else {
-        index(state[11]) + ((index(state[12]) - index(state[11])) >> 1)
-    };
-    let args = vec![
-        cx.vector_get(state[6], number(i))?,
-        cx.vector_get(state[6], number(other))?,
-    ];
-    Ok(Step::Call { f: state[1], args, then: sort_small_compared, saved: state })
-}
-fn sort_reverse_run(cx: &mut Leaf<'_>, state: &[Value], end: usize) -> std::result::Result<(), Fault> {
-    for slot in [5, 6] {
-        for i in 0..end / 2 {
-            let j = end - i - 1;
-            let a = cx.vector_get(state[slot], number(i))?;
-            let b = cx.vector_get(state[slot], number(j))?;
-            cx.vector_set(state[slot], number(i), b)?;
-            cx.vector_set(state[slot], number(j), a)?;
-        }
-    }
-    Ok(())
-}
-fn sort_small_compared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
-    let mut state = saved.to_vec();
-    let n = cx.vector_len(state[5])?;
-    let i = index(state[7]);
-    let phase = index(state[9]);
-    if phase < 2 {
-        if phase == 0 { state[10] = before; }
-        if phase == 0 || (before != Value::NIL) == (state[10] != Value::NIL) {
-            state[9] = number(1);
-            state[7] = number(i + 1);
-            if i + 1 < n { return sort_small_compare(cx, state); }
-            if state[10] != Value::NIL { sort_reverse_run(cx, &state, n)?; }
-            return sort_finish(cx, &state);
-        }
-        // GNU restarts comparisons at binarysort's midpoint, without reusing
-        // the failed run result; callbacks can observe both comparisons.
-        if state[10] != Value::NIL { sort_reverse_run(cx, &state, i)?; }
-        state[9] = number(2);
-        state[11] = number(0);
-        state[12] = number(i);
-        return sort_small_compare(cx, state);
-    }
-    let low = index(state[11]);
-    let high = index(state[12]);
-    let mid = low + ((high - low) >> 1);
-    if before != Value::NIL { state[12] = number(mid); }
-    else { state[11] = number(mid + 1); }
-    if state[11] != state[12] { return sort_small_compare(cx, state); }
-    let at = index(state[11]);
-    for slot in [5, 6] {
-        let pivot = cx.vector_get(state[slot], number(i))?;
-        for j in (at + 1..=i).rev() {
-            let value = cx.vector_get(state[slot], number(j - 1))?;
-            cx.vector_set(state[slot], number(j), value)?;
-        }
-        cx.vector_set(state[slot], number(at), pivot)?;
-    }
-    if i + 1 == n { return sort_finish(cx, &state); }
-    state[7] = number(i + 1);
-    state[11] = number(0);
-    state[12] = number(i + 1);
-    sort_small_compare(cx, state)
-}
-fn sort_finish(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
-    let mut values = cx.vector_values(state[5])?;
+/// The input sorted as VALUES, its items in order: written in place, or
+/// a new list or vector.
+fn sort_finish(cx: &mut Leaf<'_>, state: &[Value], mut values: Vec<Value>) -> Next {
     if state[3] != Value::NIL {
         values.reverse();
-        for (i, &value) in values.iter().enumerate() {
-            cx.vector_set(state[5], number(i), value)?;
-        }
     }
     let original = state[0];
     let result = if state[4] != Value::NIL {
@@ -416,7 +360,7 @@ fn sort_finish(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
             }
         } else {
             for (i, value) in values.into_iter().enumerate() {
-                cx.vector_set(original, number(i), value)?;
+                cx.vector_set(original, Value::expect_fixnum(i), value)?;
             }
         }
         original
@@ -426,7 +370,7 @@ fn sort_finish(cx: &mut Leaf<'_>, state: &[Value]) -> Next {
             .rev()
             .fold(Value::NIL, |tail, car| cx.cons(car, tail))
     } else {
-        state[5]
+        cx.vector_from(values)
     };
     Ok(Step::Done(result))
 }

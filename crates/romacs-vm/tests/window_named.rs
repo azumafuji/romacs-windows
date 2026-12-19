@@ -1,16 +1,14 @@
-//! A buffer records that a window named it (`BufferState::window_named`),
+//! A buffer records that a window named it (`KillHints::window_named`),
 //! through every Rust path that puts a buffer in a window: its buffer, its
 //! previous and next buffers, and its `quit-restore` parameters. A kill reads
 //! the record (`romacs--windows-may-name-p`) to skip
 //! `replace-buffer-in-windows` for a buffer no window named, while
 //! window.el's definition stands.
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 fn printed(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("VM-ERROR {error}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 /// Each way a window comes to name a buffer, one fresh buffer each; a
@@ -83,6 +81,6 @@ fn circular_window_lists_are_recorded_and_return() {
               (setcdr (nthcdr 3 x) x) (set-window-parameter w 'quit-restore-prev x) (set-window-parameter w 'quit-restore-prev nil)
               (funcall named b))))"#)).ok();
     }).unwrap();
-    let printed = received.recv_timeout(std::time::Duration::from_secs(60)).expect("a circular window list hangs the record's walk");
+    let printed = received.recv_timeout(std::time::Duration::from_mins(1)).expect("a circular window list hangs the record's walk");
     assert_eq!(printed, "(t t t t t)");
 }

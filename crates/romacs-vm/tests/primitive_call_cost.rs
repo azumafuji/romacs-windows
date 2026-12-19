@@ -7,7 +7,12 @@
 //! (`all/standalone.txt`): a syntax table's flat view keys on the
 //! char-table writes of the whole process, so another test's write renews
 //! it in the middle of a measurement.
+
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#![cfg(target_os = "linux")]
+
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
@@ -17,10 +22,6 @@ mod gnu_lisp;
 fn alone() -> std::sync::MutexGuard<'static, ()> {
     static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
 }
 
 /// Instructions one evaluation of BODY costs over one of `i`, in a loop
@@ -219,7 +220,7 @@ fn a_search_reads_its_variables_not_their_names() {
 
 /// `proper-list-p` walks a list reading each cons once, with the cycle
 /// check `safe-length` has: the guard a mapping loop in place pays per
-/// element (lisp/emacs-lisp/romacs-compile.el).
+/// element (lisp/elisp/compiler/romacs-compile.el).
 #[test]
 fn proper_list_p_reads_each_cons_once() {
     let _alone = alone();
@@ -350,7 +351,7 @@ fn bare_symbol_eval_stays_close_to_quoted_eval() {
 }
 
 /// A read of a process's output costs what it reads, not its limit
-/// (`read-process-output-max'), and makes one string: the text. The buffer
+/// (`read-process-output-max`), and makes one string: the text. The buffer
 /// it read into was zeroed to the limit, and the text decoded from a string
 /// made only for that.
 #[test]
@@ -385,4 +386,31 @@ fn a_process_read_costs_its_bytes_and_makes_one_string() {
         assert!(large < small + 400.0, "{coding}: a read costs {large:.0} instructions at a limit of 65536, {small:.0} at 512");
         assert!(strings < 1.01, "{coding}: a read makes {strings} strings");
     }
+}
+
+/// `sort` of a reversed list of 1,000 conses by a Lisp predicate, a cost
+/// per element less the list's making. Pinned GNU's byte code costs 242
+/// (perf stat of the same forms byte-compiled: 1,929 with the sort, 1,687
+/// without). Both call the predicate 999 times; here each call is a T2
+/// primitive's `Step::Call`, about 960 instructions with the lambda, so this
+/// pins a ceiling, not parity.
+#[test]
+fn sorting_a_reversed_list_by_a_lisp_predicate_stays_cheap() {
+    let _alone = alone();
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    eval(&mut vm, "(defun sort-pin (k sort)
+                     (dotimes (_ k)
+                       (let ((l nil))
+                         (dotimes (j 1000) (push (list j) l))
+                         (if sort (sort l (lambda (a b) (< (car a) (car b)))) l))))");
+    let run = |vm: &mut Vm, k: usize, sort: &str| -> f64 {
+        let text = eval(vm, &format!("(let ((a (romacs-instructions))) (sort-pin {k} {sort}) (and a (- (romacs-instructions) a)))"));
+        text.parse().unwrap_or_else(|_| panic!("no instruction counter (romacs-instructions gave {text})"))
+    };
+    run(&mut vm, 10, "t");
+    let each = |vm: &mut Vm, sort| (run(vm, 300, sort) - run(vm, 100, sort)) / 200.0 / 1000.0;
+    let cost = each(&mut vm, "t") - each(&mut vm, "nil");
+    println!("sort of a reversed list: {cost:.0} instructions an element, pinned GNU 242");
+    assert!(cost <= 2400.0, "sorting a reversed list costs {cost:.0} instructions an element");
 }

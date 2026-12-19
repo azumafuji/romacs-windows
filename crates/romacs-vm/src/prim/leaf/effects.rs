@@ -1,34 +1,34 @@
 //! Renderer effects (lisp/ui/romacs-effects.el): the properties the renderer
 //! defines, published to Lisp and set from it. The evaluator keeps the
 //! requested snapshot; the open display receives each change.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Out;
-use romacs_display_protocol::{EffectOperation, EffectValue, PropertyKind, VisualConfig, schema_for};
+use romacs_display_protocol::{EffectOperation, EffectValue, PropertyKind, schema_for};
 
 impl Leaf<'_> {
-    /// `romacs--effect-set': EFFECT's PROPERTIES, keyword and value pairs,
+    /// `romacs--effect-set`: EFFECT's PROPERTIES, keyword and value pairs,
     /// over its current ones. The whole change validates before any of it
     /// applies.
     pub(crate) fn effect_set(&mut self, effect: Value, properties: &[Value]) -> Out {
         let effect = self.symbol_name(effect)?;
-        if properties.len() % 2 != 0 {
+        if !properties.len().is_multiple_of(2) {
             return Err(Fault::Error(format!("romacs--effect-set: `{effect}' needs a value for each property")));
         }
         let properties = properties
             .chunks(2)
             .map(|pair| Ok((self.symbol_name(pair[0])?.trim_start_matches(':').to_owned(), self.effect_value(pair[1])?)))
             .collect::<std::result::Result<Vec<_>, Fault>>()?;
-        let next = self.vm.visual
+        let next = self.vm.ui.visual
             .apply_effects(&[EffectOperation::set(effect.as_str(), properties)])
             .map_err(|error| Fault::Error(error.to_string()))?;
-        self.vm.set_visual_config(next);
+        self.vm.ui.set_visual(next);
         Ok(Value::NIL)
     }
 
-    /// `romacs-effect-get': EFFECT's requested properties as a plist.
+    /// `romacs-effect-get`: EFFECT's requested properties as a plist.
     pub(crate) fn effect_get(&mut self, effect: Value) -> Out {
         let effect = self.symbol_name(effect)?;
-        let values = self.vm.visual.effect_values(&effect).map_err(|error| Fault::Error(error.to_string()))?;
+        let values = self.vm.ui.visual.effect_values(&effect).map_err(|error| Fault::Error(error.to_string()))?;
         let mut items = Vec::with_capacity(values.len() * 2);
         for (property, value) in values {
             items.push(self.intern(&format!(":{property}")));
@@ -37,11 +37,11 @@ impl Leaf<'_> {
         Ok(self.list(&items))
     }
 
-    /// `romacs-effect-names': every effect.
-    pub(crate) fn effect_names(&mut self) -> Out {
-        let names = self.vm.visual.effect_names();
+    /// `romacs-effect-names`: every effect.
+    pub(crate) fn effect_names(&mut self) -> Value {
+        let names = self.vm.ui.visual.effect_names();
         let names: Vec<Value> = names.iter().map(|name| self.intern(name)).collect();
-        Ok(self.list(&names))
+        self.list(&names)
     }
 
     /// `romacs-effect-schema': EFFECT's properties, each (KEYWORD KIND
@@ -82,16 +82,5 @@ impl Leaf<'_> {
             EffectValue::Number(n) => self.float(*n),
             EffectValue::Symbol(name) => self.intern(name),
         })
-    }
-}
-
-impl Vm {
-    /// Adopt CONFIG as the requested visual configuration, and show it on
-    /// the open display.
-    pub(crate) fn set_visual_config(&mut self, config: VisualConfig) {
-        if *self.visual == config { return; }
-        *self.visual = config;
-        let visual = (*self.visual).clone();
-        self.with_window_system_host(|host| host.set_visual_config(&visual));
     }
 }

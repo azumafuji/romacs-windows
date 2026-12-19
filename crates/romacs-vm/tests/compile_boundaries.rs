@@ -58,7 +58,6 @@ fn listed_data_is_snapshot_safe() {
     pub struct Report { name: String, rows: Vec<(u32, f64)>, note: Option<Box<str>> }
     #[derive(romacs_snapshot::Snapshot)]
     pub struct Pair(u8, Box<str>);
-    #[expect(dead_code, reason = "listed for its type, and never built")]
     #[derive(romacs_snapshot::Snapshot)]
     pub enum Shape { Dot, Line(u32), Area { width: u32, height: u32 } }
 

@@ -74,7 +74,8 @@
         (romacs-fontify-isolate-delay 60))
     (with-temp-buffer
       (insert "(defun f () t)")
-      (emacs-lisp-mode)
+      (let ((emacs-lisp-mode-hook (remq #'ert--activate-font-lock-keywords emacs-lisp-mode-hook)))
+        (emacs-lisp-mode))
       (font-lock-set-defaults)
       (cl-letf (((symbol-function 'romacs-fontify--wanted-p) (lambda () t)))
         (unwind-protect
@@ -92,7 +93,11 @@
                 (let ((future (aref romacs-fontify--state 2)))
                   (should (eq worker (isolate-future-isolate future)))
                   (isolate-await future 20)
-                  (should (isolate-future-done-p future)))))
+                  (should (isolate-future-done-p future)))
+                (should-not romacs-fontify--refused)
+                (romacs-fontify--region (lambda (&rest _) (ert-fail "No worker block"))
+                                        (point-min) (point-max))
+                (should (text-property-any (point-min) (point-max) 'face 'font-lock-function-name-face))))
           (romacs-fontify--drop)
           (romacs-fontify-tests--stop-workers))))))
 
@@ -111,6 +116,37 @@
               (should (= (float-time (timer--time romacs-fontify--timer)) 2.0))
               (should (eq (timer--function romacs-fontify--timer) #'romacs-fontify--start)))
           (when (timerp romacs-fontify--timer) (cancel-timer romacs-fontify--timer)))))))
+
+(ert-deftest romacs-fontify-an-edit-gets-a-new-delay-during-an-idle-spell ()
+  ;; A timer or a process can edit a buffer after a long idle spell.
+  ;; The next input should still get its own full delay.
+  (with-temp-buffer
+    (let ((romacs-fontify-isolate-delay 2.0))
+      (unwind-protect
+          (progn
+            (cl-letf (((symbol-function 'current-idle-time) (lambda () (seconds-to-time 7200))))
+              (let ((before (current-time)))
+                (romacs-fontify--drop t)
+                (let ((timer romacs-fontify--timer))
+                  (should-not (timer--idle-delay timer))
+                  (should (time-less-p (time-add before 1) (timer--time timer)))
+                  (cancel-timer timer)
+                  (apply (timer--function timer) (timer--args timer)))))
+            (should (timer--idle-delay romacs-fontify--timer))
+            (should (= (float-time (timer--time romacs-fontify--timer)) 2.0))
+            (should (eq (timer--function romacs-fontify--timer) #'romacs-fontify--start)))
+        (romacs-fontify--drop)))))
+
+(ert-deftest romacs-fontify-a-key-needs-only-the-idle-timer ()
+  (with-temp-buffer
+    (let ((romacs-fontify-isolate-delay 2.0))
+      (unwind-protect
+          (cl-letf (((symbol-function 'current-idle-time) (lambda () nil)))
+            (romacs-fontify--drop t)
+            (should (timer--idle-delay romacs-fontify--timer))
+            (should (= (float-time (timer--time romacs-fontify--timer)) 2.0))
+            (should (eq (timer--function romacs-fontify--timer) #'romacs-fontify--start)))
+        (romacs-fontify--drop)))))
 
 (defun romacs-fontify-tests--as-session (function)
   "Call FUNCTION with Font Lock turned on in each new major mode, as a

@@ -11,15 +11,18 @@
   (require 'romacs-agent-claude)
   (require 'romacs-agent-log)
   (require 'romacs-agent-menu))
-(require 'romacs-agent-test-attached)
-(require 'romacs-agent-test-stored)
+(dolist (helper '(romacs-agent-test-attached romacs-agent-test-stored))
+  (require helper (expand-file-name (symbol-name helper) (file-name-directory (or (macroexp-file-name) buffer-file-name)))))
 
 ;; These tests start no supervisor or harness.
 (advice-add 'romacs-agent--check-companions :override #'ignore)
 
 ;; What runs before a redisplay: a batch session has no host to run it.
 (unless (fboundp 'romacs--run-window-change-functions)
-  (load (expand-file-name "../vm/window-change.el" (file-name-directory (locate-library "romacs-agent.el"))) nil t))
+  (let* ((agent (locate-library "romacs-agent.el"))
+         (lisp (or (locate-dominating-file (file-name-directory agent) "bundled.json")
+                   (error "No bundled.json above %s" agent))))
+    (load (expand-file-name "vm/window-change.el" lisp) nil t)))
 
 ;; A test session's write: each message line caught, from the first.
 (defmacro romacs-agent-log-queue-tests--writing (sent &rest body)
@@ -84,6 +87,60 @@
   "Point to the Nth queued row, by n from the transcript's end."
   (goto-char romacs-agent-log--end)
   (dotimes (_ n) (romacs-agent-log-queue-tests--key romacs-agent-log-queue-map "n")))
+
+(ert-deftest romacs-agent-log-queue-motion-respects-narrowing ()
+  (romacs-agent-test-with-store
+    (let ((session (romacs-agent-test-attach
+                    (romacs-agent--make :id "abcdabcd-0000-4000-8000-000000000000"
+                                        :harness 'claude :state 'running) t))
+          sent)
+      (romacs-agent-log-queue-tests--writing sent
+        (romacs-agent-log-queue-tests--chat session
+          (dolist (text '("first" "second" "third"))
+            (romacs-agent-log-queue-tests--queue text))
+          (romacs-agent-log-queue-tests--row 2)
+          (let ((here (point)))
+            (save-restriction
+              (narrow-to-region here (point-max))
+              (should-error (romacs-agent-log-queue-previous) :type 'user-error)
+              (should (= (point) here (point-min)))
+              (romacs-agent-log-queue-next)
+              (should (> (point) here))
+              (romacs-agent-log-queue-previous)
+              (should (= (point) here))
+              (romacs-agent-log--separator t)
+              (should (buffer-narrowed-p))))
+          (should (equal (romacs-agent-log-queue-tests--rows) '("first" "second" "third")))
+          (should-not sent))))))
+
+(ert-deftest romacs-agent-log-queue-failed-changes-stay-pending ()
+  (romacs-agent-test-with-store
+    (make-directory (file-name-directory (romacs-agent-store--file)) t)
+    (let* ((id "abcdabcd-0000-4000-8000-000000000000")
+           (session (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'running) t))
+           (sent nil))
+      (romacs-agent-log-queue-tests--writing sent
+        (romacs-agent-log-queue-tests--chat session
+          (romacs-agent-log-queue-tests--queue "first")
+          (romacs-agent-log-queue-tests--queue "second")
+          (romacs-agent-log-queue-tests--row 1)
+          (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file) (lambda (&rest _) (error "disk full"))))
+            (dolist (command '(romacs-agent-log-queue-drop romacs-agent-log-queue-later))
+              (should (string-match-p "disk full" (error-message-string (should-error (funcall command))))))
+            (romacs-agent-log-queue-edit)
+            (romacs-agent-log-queue-tests--compose "edited")
+            (should (string-match-p "disk full" (error-message-string (should-error (romacs-agent-log-queue-put-back))))))
+          (should (equal (romacs-agent-log--draft-raw) "edited"))
+          (should (eq romacs-agent-log-queue--editing (car (romacs-agent-queue session))))
+          (should (romacs-agent-item-held romacs-agent-log-queue--editing))
+          (should (equal (mapcar #'car (romacs-agent-queue session)) '("first" "second")))
+          (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("first" "second")))
+          (romacs-agent-log-queue-put-back)
+          (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("edited" "second")))
+          (should-not sent))
+        (let ((fresh (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'idle) t)))
+          (romacs-agent--restore-queue fresh nil)
+          (should (equal sent '("edited"))))))))
 
 (ert-deftest romacs-agent-log-queue-acceptance ()
   ;; Three queued as the user does; the second edited in the composer, the
@@ -333,6 +390,91 @@
     ;; Ten times the rows, well under a hundred times the time.
     (let ((small (max (funcall time 200) 1e-4)) (large (funcall time 2000)))
       (should (< large (* 40 small))))))
+
+;; romacs#313: messages left waiting by a harness's exit say, under the
+;; queue, that they go once it is resumed: as long as it holds, once
+;; however many exits or replays say it.
+
+(defun romacs-agent-log-queue-tests--resume-lines ()
+  "How many lines under the queue say its messages wait for a resume."
+  (let ((text (buffer-substring-no-properties romacs-agent-log--end romacs-agent-log--input)))
+    (cl-count-if (lambda (line) (string-search "delivery waits for a resume" line)) (split-string text "\n"))))
+
+(ert-deftest romacs-agent-log-queue-an-exit-says-delivery-waits-for-a-resume ()
+  (let* ((session (romacs-agent-test-attach
+                   (romacs-agent--make :id "c3c3c3c3-0000-4000-8000-000000000000" :harness 'claude
+                                       :state 'running :title "q" :dir (make-temp-file "q-" t))
+                   t)))
+    (unwind-protect
+        (romacs-agent-log-queue-tests--chat session
+          (romacs-agent-send-later session "after the turn")
+          (romacs-agent-log--separator)
+          (should (equal (romacs-agent-log-queue-tests--rows) '("after the turn")))
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 0))
+          ;; Its harness exits live, its attachment goes: nothing resumes it.
+          (romacs-agent--raise session '(:type exit :status 0 :seq 7))
+          (delete-process (romacs-agent-connection session))
+          (setf (romacs-agent-connection session) nil)
+          (romacs-agent-log--separator)
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 1))
+          ;; Its face is named, and the command says itself by its key.
+          (let ((line (romacs-agent-log-queue--resume-line session)))
+            (should (eq (get-text-property 4 'face line) 'romacs-agent-log-queued-resume))
+            (should (string-search (key-description (where-is-internal 'romacs-agent-chat-resume nil t)) line)))
+          ;; The same exit replayed, and another: said once still.
+          (romacs-agent--raise session '(:type exit :status 0 :seq 7))
+          (romacs-agent--raise session '(:type exit :status 1 :seq 9))
+          (romacs-agent-log--separator)
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 1))
+          ;; Resumed (starting), it is said no more.
+          (setf (romacs-agent-state session) 'starting)
+          (romacs-agent-log--separator)
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 0)))
+      (delete-directory (romacs-agent-dir session) t))))
+
+(ert-deftest romacs-agent-log-queue-a-replayed-exit-says-delivery-waits ()
+  ;; Records read back with no attachment (a restart's), ending in an exit.
+  (let ((session (romacs-agent--make :id "c4c4c4c4-0000-4000-8000-000000000000" :harness 'claude
+                                     :state 'idle :title "q" :dir (make-temp-file "q-" t))))
+    (unwind-protect
+        (romacs-agent-log-queue-tests--chat session
+          (romacs-agent--enqueue session (romacs-agent-item "kept" :kind 'next))
+          (romacs-agent--raise session '(:type exit :status 0 :seq 3))
+          (romacs-agent-log--separator)
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 1))
+          ;; Nothing waiting: nothing said.
+          (romacs-agent--dequeue session (car (romacs-agent-queue session)))
+          (romacs-agent-log--separator)
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 0)))
+      (delete-directory (romacs-agent-dir session) t))))
+
+(ert-deftest romacs-agent-log-queue-a-stopped-session-promises-its-resume ()
+  ;; Stopped here, it resumes for them: no line says they wait.
+  (let ((session (romacs-agent--make :id "c5c5c5c5-0000-4000-8000-000000000000" :harness 'claude
+                                     :state 'idle :title "q" :dir (make-temp-file "q-" t))))
+    (unwind-protect
+        (romacs-agent-log-queue-tests--chat session
+          (romacs-agent--set-stopped session t)
+          (romacs-agent--enqueue session (romacs-agent-item "kept" :kind 'next))
+          (romacs-agent--raise session '(:type exit :status 0 :seq 3))
+          (romacs-agent-log--separator)
+          (should (= (romacs-agent-log-queue-tests--resume-lines) 0)))
+      (delete-directory (romacs-agent-dir session) t))))
+
+(ert-deftest romacs-agent-log-queue-the-resume-line-names-the-chat-s-own-key ()
+  ;; The key the chat's active maps bind now, a local one too: never its
+  ;; mode's map alone.
+  (let ((session (romacs-agent--make :id "c6c6c6c6-0000-4000-8000-000000000000" :harness 'claude
+                                     :state 'idle :title "q" :dir (make-temp-file "q-" t))))
+    (unwind-protect
+        (romacs-agent-log-queue-tests--chat session
+          (romacs-agent--enqueue session (romacs-agent-item "kept" :kind 'next))
+          (romacs-agent--raise session '(:type exit :status 0 :seq 3))
+          (let ((map (make-sparse-keymap)))
+            (define-key map (kbd "C-c z") #'romacs-agent-chat-resume)
+            (use-local-map map))
+          (should (string-search "C-c z" (romacs-agent-log-queue--resume-line session))))
+      (delete-directory (romacs-agent-dir session) t))))
 
 (provide 'romacs-agent-log-queue-tests)
 ;;; romacs-agent-log-queue-tests.el ends here

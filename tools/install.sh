@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Install Romacs for the current user on x86_64 Linux.
+# Install Romacs for the current user on x86_64 or aarch64 Linux.
 #
-#   curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
+#   curl -fsSL https://romacs.org/install.sh | bash
 #
 # Arguments, after `bash -s --' when piped:
 #
-#   --nightly     the rolling build of beta, not the latest stable release
 #   --with-cef    install the CEF browser runtime if missing
 #   --no-cef      skip CEF browser runtime setup
 #   --yes, -y     accept prompts non-interactively (installs CEF unless --no-cef)
@@ -36,11 +35,11 @@
 set -euo pipefail
 
 releases=${ROMACS_RELEASES:-https://github.com/romacs-org/romacs/releases}
-name=romacs-x86_64-linux
+arch=''
+name=''
 opt=$HOME/.local/opt
-prefix=$opt/$name
+prefix=''
 bin=$HOME/.local/bin
-share=$HOME/.local/share
 # XDG: a relative XDG_DATA_HOME is invalid and ignored.
 case ${XDG_DATA_HOME:-} in
     /*) data_home=$XDG_DATA_HOME ;;
@@ -49,11 +48,15 @@ esac
 cef_dir=$data_home/romacs/cef
 cef_marker=.romacs-installer-managed
 launcher=$bin/romacs
+companions=(romacs-mcp romacs-relay)
 install_lock=$HOME/.local/.romacs-install.lock
-desktop_file=$share/applications/romacs.desktop
-icon_file=$share/icons/hicolor/scalable/apps/romacs.svg
+desktop_path=applications/romacs.desktop
+icon_path=icons/hicolor/scalable/apps/romacs.svg
+desktop_file=$data_home/$desktop_path
+icon_file=$data_home/$icon_path
 # The files outside $prefix a release writes; a rollback puts each back.
 integration=("$launcher" "$desktop_file" "$icon_file")
+legacy_desktop=()
 staging=''
 icon_tmp=''
 desktop_tmp=''
@@ -64,10 +67,14 @@ cef_old=''
 work=''
 min_glibc=2.39
 
-# Pinned stable CEF minimal Linux64 build (API >= 15100; matches Arch's CEF 158).
+# Pinned stable CEF minimal Linux builds (API >= 15100; matches Arch's CEF 158).
 default_cef_version='158.0.7+g8900448+chromium-158.0.8127.108'
-default_cef_url='https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_linux64_minimal.tar.bz2'
-default_cef_sha256='c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085'
+default_cef_url=''
+default_cef_sha256=''
+default_cef_url_x86_64='https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_linux64_minimal.tar.bz2'
+default_cef_sha256_x86_64='c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085'
+default_cef_url_aarch64='https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_linuxarm64_minimal.tar.bz2'
+default_cef_sha256_aarch64='db98ffce22dc76d5cadc4a5ca3df0b861a17515d597d05112c7966511352e405'
 
 libraries=(libfontconfig.so.1 libfreetype.so.6 libz.so.1 libwayland-client.so.0
            libxkbcommon.so.0 libvulkan.so.1 libX11.so.6 libX11-xcb.so.1
@@ -114,10 +121,9 @@ usage() {
     cat <<'EOF'
 Usage: install.sh [OPTIONS]
 
-Install Romacs for the current user on x86_64 Linux.
+Install Romacs for the current user on x86_64 or aarch64 Linux.
 
 Options:
-  --nightly     Install the rolling build of beta instead of latest stable
   --with-cef    Install the CEF browser runtime if missing
   --no-cef      Skip CEF browser runtime setup
   --yes, -y     Accept prompts non-interactively (installs CEF unless --no-cef)
@@ -140,12 +146,9 @@ EOF
         "$c_reset" "$c_dim" "$c_reset"
 }
 
-# The release URL of CHANNEL (stable or nightly).
+# The latest stable release download URL.
 release_url() {
-    case $1 in
-        nightly) printf '%s/download/nightly\n' "$releases" ;;
-        *) printf '%s/latest/download\n' "$releases" ;;
-    esac
+    printf '%s/latest/download\n' "$releases"
 }
 
 # True when dotted version $1 is at least $2.
@@ -208,9 +211,28 @@ detect_distro() {
     fi
 }
 
+init_platform() {
+    arch=$(uname -m)
+    name=romacs-$arch-linux
+    prefix=$opt/$name
+    case $arch in
+        x86_64)
+            default_cef_url=$default_cef_url_x86_64
+            default_cef_sha256=$default_cef_sha256_x86_64
+            ;;
+        aarch64)
+            default_cef_url=$default_cef_url_aarch64
+            default_cef_sha256=$default_cef_sha256_aarch64
+            ;;
+    esac
+}
+
 check_platform() {
     [ "$(uname -s)" = Linux ] || die "Romacs needs Linux; this is $(uname -s)."
-    [ "$(uname -m)" = x86_64 ] || die "releases are x86_64 only; this is $(uname -m). See README.md to build from source."
+    case $arch in
+        x86_64 | aarch64) ;;
+        *) die "releases are x86_64 and aarch64 only; this is $arch. See README.md to build from source." ;;
+    esac
     detected_glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}') || true
     [ -n "$detected_glibc" ] || die "releases need glibc; this system has another C library. See README.md to build from source."
     version_at_least "$detected_glibc" "$min_glibc" ||
@@ -422,12 +444,13 @@ install_libraries() {
 check_tools() {
     local tool command
     local -a missing=() pkgs=()
-    for tool in curl tar gzip sha256sum mktemp flock; do
+    for tool in curl tar gzip sha256sum mktemp flock cmp; do
         command -v "$tool" >/dev/null 2>&1 && continue
         missing+=("$tool")
         case $tool in
             sha256sum | mktemp) pkgs+=(coreutils) ;;
             flock)     pkgs+=(util-linux) ;;
+            cmp)       pkgs+=(diffutils) ;;
             *)         pkgs+=("$tool") ;;
         esac
     done
@@ -505,30 +528,36 @@ tilde() {
     esac
 }
 
-# Download the release to directory $2 and verify it.
+# Verify FILE in DIR against its single entry in DIR/SHA256SUMS.
+verify_release_checksum() {
+    local dir=$1 file=$2 entry
+    entry=$(awk -v f="$file" 'NF == 2 && ($2 == f || $2 == "*" f) { print; n++ } END { exit (n == 1 ? 0 : 1) }' "$dir/SHA256SUMS") || return 1
+    (cd "$dir" && printf '%s\n' "$entry" | sha256sum --check --quiet - >/dev/null 2>&1)
+}
+
+# Download the latest release to directory $1 and verify it.
 fetch_release() {
     local url size
-    url=$(release_url "$1")
-    say "Downloading Romacs ($1)"
-    curl_download "$2/$name.tar.gz" "$url/$name.tar.gz" ||
+    url=$(release_url)
+    say "Downloading Romacs"
+    curl_download "$1/$name.tar.gz" "$url/$name.tar.gz" ||
         die "couldn't download $url/$name.tar.gz; check your connection and run this again."
-    curl -fsSL -o "$2/SHA256SUMS" "$url/SHA256SUMS" ||
+    curl -fsSL -o "$1/SHA256SUMS" "$url/SHA256SUMS" ||
         die "couldn't download $url/SHA256SUMS; check your connection and run this again."
-    (cd "$2" && sha256sum --check --quiet SHA256SUMS >/dev/null 2>&1) ||
+    verify_release_checksum "$1" "$name.tar.gz" ||
         die "the download doesn't match its SHA256SUMS; nothing was installed."
-    size=$(du -h --apparent-size "$2/$name.tar.gz" | cut -f1)
+    size=$(du -h --apparent-size "$1/$name.tar.gz" | cut -f1)
     ok "Verified $name.tar.gz ($size) against SHA256SUMS"
 }
 
-# True when the launcher path is this installer's link.
-launcher_is_ours() {
-    [ -L "$launcher" ] && [ "$(readlink "$launcher")" = "$prefix/bin/romacs" ]
+link_is_ours() {
+    [ -L "$bin/$1" ] && [ "$(readlink "$bin/$1")" = "$prefix/bin/$1" ]
 }
 
-# Refuse to replace a `romacs' this installer didn't put there.
-check_launcher() {
-    [ ! -e "$launcher" ] && [ ! -L "$launcher" ] && return 0
-    launcher_is_ours || die "$(tilde "$launcher") already exists and isn't this installer's; move it and run this again."
+check_link() {
+    local path=$bin/$1
+    [ ! -e "$path" ] && [ ! -L "$path" ] && return 0
+    link_is_ours "$1" || die "$(tilde "$path") already exists and isn't this installer's; move it and run this again."
 }
 
 # LAUNCHER as one Exec argument of a desktop entry (Desktop Entry spec, "The
@@ -559,7 +588,54 @@ write_desktop_entry() {
             'Exec=romacs' | 'Exec=romacs '*) line="Exec=$exec${line#Exec=romacs}" ;;
         esac
         printf '%s\n' "$line"
-    done <"$prefix/share/applications/romacs.desktop"
+    done <"$prefix/share/$desktop_path"
+}
+
+# An older installer always wrote both files in ~/.local/share. Compare
+# them to the installed release before moving or removing them.
+desktop_asset_is_ours() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -f "$prefix/share/$2" ] || return 1
+    command -v cmp >/dev/null 2>&1 || die 'comparing desktop files requires cmp (diffutils).'
+    case $2 in
+        *.desktop) write_desktop_entry | cmp -s - "$1" ;;
+        *) cmp -s "$prefix/share/$2" "$1" ;;
+    esac && return 0
+    [ "$?" -eq 1 ] || die "cmp failed while checking $(tilde "$1")."
+    return 1
+}
+
+# GNOME watches the theme root in whole seconds. A second touch in the
+# same second would leave its cache valid.
+refresh_icon_themes() {
+    local file theme
+    for file in "$@"; do
+        [[ $file == */"$icon_path" ]] || continue
+        theme=${file%/scalable/apps/*}
+        if [[ $(stat -Lc %Y -- "$theme") == "$(date +%s)" ]]; then sleep 1; fi
+        touch -cm -- "$theme" || warn "could not refresh the icon theme for $(tilde "$file")."
+    done
+}
+
+remove_desktop_assets() {
+    rm -f -- "$@"
+    refresh_icon_themes "$@"
+}
+
+prepare_desktop_move() {
+    local path old new
+    [ "$data_home" != "$HOME/.local/share" ] || return 0
+    for path in "$desktop_path" "$icon_path"; do
+        new=$data_home/$path
+        old=$HOME/.local/share/$path
+        if [ -e "$new" ] || [ -L "$new" ]; then
+            desktop_asset_is_ours "$new" "$path" ||
+                die "$(tilde "$new") already exists and isn't this installer's; move it and run this again."
+        fi
+        if [[ ! "${old%/*}" -ef "${new%/*}" ]] && desktop_asset_is_ours "$old" "$path"; then
+            legacy_desktop+=("$old")
+        fi
+    done
+    integration+=("${legacy_desktop[@]}")
 }
 
 # Hold the install lock until this installer exits, so that two installs,
@@ -576,12 +652,20 @@ lock_install() {
 # older release remains.  Nothing counts until `release_committed': a
 # failure or Ctrl-C before it rolls back (`rollback_release').
 place_release() {
-    local i
+    local i helper
     lock_install
+    check_link romacs
+    prepare_desktop_move
     mkdir -p -- "$opt" "$bin" "${desktop_file%/*}" "${icon_file%/*}"
     staging=$(mktemp -d "$opt/.romacs-new.XXXXXX")
     tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
     [ -x "$staging/$name/bin/romacs" ] || die "the archive holds no bin/romacs; nothing was installed."
+    for helper in "${companions[@]}"; do
+        if [ -x "$staging/$name/bin/$helper" ] || link_is_ours "$helper"; then
+            check_link "$helper"
+            integration+=("$bin/$helper")
+        fi
+    done
     for i in "${!integration[@]}"; do
         if [ -e "${integration[i]}" ] || [ -L "${integration[i]}" ]; then
             cp -P -- "${integration[i]}" "$staging/saved.$i"
@@ -591,18 +675,27 @@ place_release() {
     placing=1
     mv -T -- "$staging/$name" "$prefix" || die "couldn't place the new release."
     ln -sfn -- "$prefix/bin/romacs" "$launcher"
+    for helper in "${companions[@]}"; do
+        if [ -x "$prefix/bin/$helper" ]; then
+            ln -sfn -- "$prefix/bin/$helper" "$bin/$helper"
+        elif link_is_ours "$helper"; then
+            rm -f -- "$bin/$helper"
+        fi
+    done
     # Each is written beside its destination and renamed into place: one
     # that is a symlink is replaced, never written through.
     icon_tmp=$(mktemp "${icon_file%/*}/.romacs-install.XXXXXX")
-    cp -- "$prefix/share/icons/hicolor/scalable/apps/romacs.svg" "$icon_tmp"
+    cp -- "$prefix/share/$icon_path" "$icon_tmp"
     chmod 0644 -- "$icon_tmp"
     mv -T -- "$icon_tmp" "$icon_file"
     icon_tmp=''
+    refresh_icon_themes "$icon_file"
     desktop_tmp=$(mktemp "${desktop_file%/*}/.romacs-install.XXXXXX")
     write_desktop_entry >"$desktop_tmp"
     chmod 0644 -- "$desktop_tmp"
     mv -T -- "$desktop_tmp" "$desktop_file"
     desktop_tmp=''
+    if [ "${#legacy_desktop[@]}" -gt 0 ]; then remove_desktop_assets "${legacy_desktop[@]}"; fi
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q "${desktop_file%/*}" || true
     fi
@@ -633,6 +726,7 @@ rollback_release() {
                 rm -f -- "${integration[i]}" || ok=0
             fi
         done
+        refresh_icon_themes "${integration[@]}"
     fi
     if [ "$ok" -eq 0 ]; then
         warn "couldn't roll the install back fully."
@@ -878,7 +972,7 @@ gpu_vulkan_advice() {
 print_summary() {
     local cef_found=''
     say "System summary"
-    printf '    %sPlatform:%s x86_64 Linux (glibc %s)\n' "$c_bold" "$c_reset" "$detected_glibc"
+    printf '    %sPlatform:%s %s Linux (glibc %s)\n' "$c_bold" "$c_reset" "$arch" "$detected_glibc"
     printf '    %sDistro:%s   %s\n' "$c_bold" "$c_reset" "$distro_name"
     if gpu_vulkan_driver; then
         printf '    %sGPU:%s      %s✓%s Vulkan GPU driver installed\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
@@ -931,22 +1025,55 @@ print_cheatsheet() {
     printf '  %sC-x C-a%s   open the Romacs agent\n' "$c_bold" "$c_reset"
 }
 
+# True when another architecture's Romacs installation exists in $opt.
+other_arch_installed() {
+    local candidate
+    for candidate in "$opt"/romacs-*-linux; do
+        [ -e "$candidate" ] || continue
+        [ "$candidate" = "$prefix" ] && continue
+        return 0
+    done
+    return 1
+}
+
+remove_desktop_files() {
+    local dir path
+    local -a dirs=("$data_home") files=()
+    if [ "$data_home" != "$HOME/.local/share" ]; then dirs+=("$HOME/.local/share"); fi
+    # Finish all comparisons before removing anything, so a failed read is retryable.
+    for dir in "${dirs[@]}"; do
+        for path in "$desktop_path" "$icon_path"; do
+            if desktop_asset_is_ours "$dir/$path" "$path"; then files+=("$dir/$path"); fi
+        done
+    done
+    if [ "${#files[@]}" -gt 0 ]; then remove_desktop_assets "${files[@]}"; fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        for dir in "${dirs[@]}"; do
+            update-desktop-database -q "$dir/applications" 2>/dev/null || true
+        done
+    fi
+}
+
 uninstall() {
     lock_install
-    if ! launcher_is_ours && [ ! -e "$prefix" ] && [ ! -f "$cef_dir/$cef_marker" ]; then
-        ok "Romacs isn't installed in $(tilde "$opt"); nothing to remove."
-        return 0
+    local helper
+    if ! link_is_ours romacs && [ ! -e "$prefix" ]; then
+        if other_arch_installed || [ ! -f "$cef_dir/$cef_marker" ]; then
+            ok "Romacs isn't installed in $(tilde "$opt"); nothing to remove."
+            return 0
+        fi
     fi
-    if launcher_is_ours; then rm -f -- "$launcher"; fi
+    if ! other_arch_installed; then
+        remove_desktop_files
+        # Only a CEF runtime this installer placed; never a hand-installed one.
+        if [ -f "$cef_dir/$cef_marker" ]; then
+            rm -rf -- "$cef_dir"
+        fi
+    fi
+    for helper in romacs "${companions[@]}"; do
+        if link_is_ours "$helper"; then rm -f -- "$bin/$helper"; fi
+    done
     rm -rf -- "$prefix"
-    rm -f -- "$desktop_file" "$icon_file"
-    if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database -q "${desktop_file%/*}" 2>/dev/null || true
-    fi
-    # Only a CEF runtime this installer placed; never a hand-installed one.
-    if [ -f "$cef_dir/$cef_marker" ]; then
-        rm -rf -- "$cef_dir"
-    fi
     ok 'Removed Romacs; your init and data stay where they were.'
 }
 
@@ -965,12 +1092,11 @@ interrupted() {
 }
 
 main() {
-    local channel=stable cef_mode=auto do_uninstall=0
+    local cef_mode=auto do_uninstall=0
     trap cleanup EXIT
     trap interrupted INT TERM HUP
     while [ $# -gt 0 ]; do
         case $1 in
-            --nightly)    channel=nightly ;;
             --with-cef)   cef_mode=install ;;
             --no-cef)     cef_mode=skip ;;
             --yes | -y)   auto_yes=1 ;;
@@ -982,6 +1108,7 @@ main() {
         shift
     done
     init_style
+    init_platform
     if [ "$do_uninstall" -eq 1 ]; then
         uninstall
         return 0
@@ -991,13 +1118,14 @@ main() {
     fi
     check_platform
     detect_distro
-    check_launcher
+    local program
+    for program in romacs "${companions[@]}"; do check_link "$program"; done
     print_banner
     print_summary
     check_tools
     install_libraries
     work=$(mktemp -d)
-    fetch_release "$channel" "$work"
+    fetch_release "$work"
     place_release "$work/$name.tar.gz"
     setup_cef "$work" "$cef_mode"
     report_session

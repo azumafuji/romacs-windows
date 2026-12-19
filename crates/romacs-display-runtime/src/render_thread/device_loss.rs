@@ -51,7 +51,7 @@ pub(super) fn fault(error: &wgpu::Error) -> Fault {
 
 /// Whether DESCRIPTION is new to SEEN, which keeps a bounded few.
 fn first_seen(seen: &std::sync::Mutex<Vec<String>>, description: &str) -> bool {
-    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if seen.len() >= 32 || seen.iter().any(|known| known == description) { return false; }
     seen.push(description.to_owned());
     true
@@ -81,9 +81,16 @@ impl DeviceLossDetector {
         }
     }
 
-    /// Clone of the shared flag for the wgpu device-lost callback.
-    pub(super) fn shared_flag(&self) -> Arc<AtomicBool> {
-        self.flag.clone()
+    /// Intentional teardown during shutdown or recovery isn't a new loss.
+    pub(super) fn lost_callback(&self) -> impl Fn(wgpu::DeviceLostReason, String) + Send + 'static {
+        let flag = self.flag.clone();
+        move |reason, message| {
+            if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+                return;
+            }
+            tracing::error!(?reason, message, "wgpu device lost");
+            flag.store(true, Ordering::SeqCst);
+        }
     }
 
     /// wgpu's uncaptured-error handler for this detector's device. It may

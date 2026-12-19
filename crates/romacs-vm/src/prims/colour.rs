@@ -1,36 +1,24 @@
-//! Colour arithmetic for lisp/ui/romacs-theme.el, which keeps the rules: sRGB,
+//! Colour arithmetic for lisp/ui/themes/romacs-theme.el, which keeps the rules: sRGB,
 //! CIE XYZ and Oklab as GNU's lisp/color.el computes them, in its order of
 //! operations, and WCAG 2's relative luminance.  A theme's contrast floors
 //! ask for thousands of these when it loads.
 //!
 //! Portions Copyright (C) 2010-2026 Free Software Foundation, Inc.
 use super::leaf_scalars::number;
-use super::orderless::{elements, list};
-use super::*;
+use super::orderless::elements;
+use super::{Fault, Leaf, Value};
 
 type Triple = [f64; 3];
 
-/// Decode a single ASCII hex digit, or None.
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// Decode two ASCII hex digits into a byte, defaulting to 0 on invalid digits.
-fn hex_byte(hi: u8, lo: u8) -> u8 {
-    match (hex_nibble(hi), hex_nibble(lo)) {
-        (Some(h), Some(l)) => (h << 4) | l,
-        _ => 0,
-    }
-}
-
-/// Decode `bytes[1..7]` of `"#rrggbb"` into `[R, G, B]`.
-fn decode_rgb(bytes: &[u8]) -> [u8; 3] {
-    [hex_byte(bytes[1], bytes[2]), hex_byte(bytes[3], bytes[4]), hex_byte(bytes[5], bytes[6])]
+/// Decode `bytes[1..7]` of `"#rrggbb"`, zeroing each invalid component.
+fn decode_rgb(bytes: &[u8]) -> Option<[u8; 3]> {
+    let digits = bytes.get(1..7)?;
+    let channel = |i: usize| {
+        let hi = char::from(digits[i]).to_digit(16)?;
+        let lo = char::from(digits[i + 1]).to_digit(16)?;
+        u8::try_from((hi << 4) | lo).ok()
+    };
+    Some([0, 2, 4].map(|i| channel(i).unwrap_or_default()))
 }
 
 /// HEX, "#rrggbb", as 8-bit sRGB channels [R, G, B].
@@ -38,25 +26,25 @@ fn rgb_bytes(cx: &mut Leaf<'_>, hex: Value) -> std::result::Result<[u8; 3], Faul
     let Some(view) = cx.string_ref(hex) else {
         return Err(Fault::Wrong("stringp", hex));
     };
-    if view.bytes.len() < 7 {
-        let data = list(cx, &[hex]);
+    let Some(rgb) = decode_rgb(view.bytes) else {
+        let data = cx.list(&[hex]);
         return Err(Fault::Signal(cx.intern("args-out-of-range"), data));
-    }
-    Ok(decode_rgb(view.bytes))
+    };
+    Ok(rgb)
 }
 
 /// 8-bit sRGB [R, G, B] as Oklab [L, A, B], through CIE XYZ as color.el's `color-srgb-to-oklab`.
-fn oklab_of([r, g, b]: [u8; 3]) -> Triple {
-    let [r, g, b] = [r, g, b].map(|c| linear(f64::from(c) / 255.0));
-    let x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
-    let y = 0.21266729 * r + 0.7151522 * g + 0.0721750 * b;
-    let z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b;
-    let l = cbrt(x * 0.8189330101 + y * 0.3618667424 + z * -0.1288597137);
-    let m = cbrt(x * 0.0329845436 + y * 0.9293118715 + z * 0.0361456387);
-    let s = cbrt(x * 0.0482003018 + y * 0.2643662691 + z * 0.6338517070);
-    [l * 0.2104542553 + m * 0.7936177850 + s * -0.0040720468,
-     l * 1.9779984951 + m * -2.4285922050 + s * 0.4505937099,
-     l * 0.0259040371 + m * 0.7827717662 + s * -0.8086757660]
+fn oklab_of([red, green, blue]: [u8; 3]) -> Triple {
+    let [red, green, blue] = [red, green, blue].map(|c| linear(f64::from(c) / 255.0));
+    let x = 0.412_456_4 * red + 0.357_576_1 * green + 0.180_437_5 * blue;
+    let y = 0.212_667_29 * red + 0.715_152_2 * green + 0.072_175_0 * blue;
+    let z = 0.019_333_9 * red + 0.119_192_0 * green + 0.950_304_1 * blue;
+    let long = cbrt(x * 0.818_933_010_1 + y * 0.361_866_742_4 + z * -0.128_859_713_7);
+    let medium = cbrt(x * 0.032_984_543_6 + y * 0.929_311_871_5 + z * 0.036_145_638_7);
+    let short = cbrt(x * 0.048_200_301_8 + y * 0.264_366_269_1 + z * 0.633_851_707_0);
+    [long * 0.210_454_255_3 + medium * 0.793_617_785_0 + short * -0.004_072_046_8,
+     long * 1.977_998_495_1 + medium * -2.428_592_205_0 + short * 0.450_593_709_9,
+     long * 0.025_904_037_1 + medium * 0.782_771_766_2 + short * -0.808_675_766_0]
 }
 
 /// Oklab [L, A, B] clamped and rounded to 8-bit sRGB [R, G, B].
@@ -188,7 +176,7 @@ fn linear(c: f64) -> f64 {
 
 /// Linear channel C as sRGB, as color.el's `color-xyz-to-srgb`.
 fn gamma(c: f64) -> f64 {
-    if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
 }
 
 /// The real cube root of F.
@@ -198,17 +186,17 @@ fn cbrt(f: f64) -> f64 {
 
 /// LAB as linear sRGB (R G B), not clamped, as color.el's
 /// `color-oklab-to-xyz` and `color-xyz-to-srgb` before the transfer curve.
-fn oklab_linear([big_l, a, b]: Triple) -> Triple {
-    let lc = 1.0 * big_l + 0.39633779 * a + 0.21580376 * b;
-    let mc = 1.00000001 * big_l + -0.10556134 * a + -0.06385417 * b;
-    let sc = 1.00000005 * big_l + -0.08948418 * a + -1.29148554 * b;
-    let (l, m, s) = (lc * lc * lc, mc * mc * mc, sc * sc * sc);
-    let x = l * 1.22701385 + m * -0.55779998 + s * 0.28125615;
-    let y = l * -0.04058018 + m * 1.11225687 + s * -0.07167668;
-    let z = l * -0.07638128 + m * -0.42148198 + s * 1.58616322;
-    [3.2404542 * x + -1.5371385 * y + -0.4985314 * z,
-     -0.9692660 * x + 1.8760108 * y + 0.0415560 * z,
-     0.0556434 * x + -0.2040259 * y + 1.0572252 * z]
+fn oklab_linear([lightness, red_green, yellow_blue]: Triple) -> Triple {
+    let lc = 1.0 * lightness + 0.396_337_79 * red_green + 0.215_803_76 * yellow_blue;
+    let mc = 1.000_000_01 * lightness + -0.105_561_34 * red_green + -0.063_854_17 * yellow_blue;
+    let sc = 1.000_000_05 * lightness + -0.089_484_18 * red_green + -1.291_485_54 * yellow_blue;
+    let (long, medium, short) = (lc * lc * lc, mc * mc * mc, sc * sc * sc);
+    let x = long * 1.227_013_85 + medium * -0.557_799_98 + short * 0.281_256_15;
+    let y = long * -0.040_580_18 + medium * 1.112_256_87 + short * -0.071_676_68;
+    let z = long * -0.076_381_28 + medium * -0.421_481_98 + short * 1.586_163_22;
+    [3.240_454_2 * x + -1.537_138_5 * y + -0.498_531_4 * z,
+     -0.969_266_0 * x + 1.876_010_8 * y + 0.041_556_0 * z,
+     0.055_643_4 * x + -0.204_025_9 * y + 1.057_225_2 * z]
 }
 
 fn in_gamut(lab: Triple) -> bool {
@@ -217,7 +205,7 @@ fn in_gamut(lab: Triple) -> bool {
 
 fn triple(cx: &mut Leaf<'_>, values: Triple) -> Value {
     let floats = values.map(|v| cx.float(v));
-    list(cx, &floats)
+    cx.list(&floats)
 }
 
 fn lab_of(cx: &mut Leaf<'_>, lab: Value) -> std::result::Result<Triple, Fault> {
@@ -327,12 +315,9 @@ type HexColour = (Value, [u8; 3], [u8; 7]);
 
 /// Parse a 7-byte "#rrggbb" Lisp string into (VALUE, [R, G, B], raw bytes), zero allocation.
 fn hex_colour(cx: &Leaf<'_>, v: Value) -> Option<HexColour> {
-    let view = cx.string_ref(v)?;
-    let bytes = view.bytes;
-    if bytes.len() != 7 || bytes[0] != b'#' { return None; }
-    let mut raw = [0u8; 7];
-    raw.copy_from_slice(bytes);
-    Some((v, decode_rgb(&raw), raw))
+    let raw: [u8; 7] = cx.string_ref(v)?.bytes.try_into().ok()?;
+    if raw[0] != b'#' { return None; }
+    Some((v, decode_rgb(&raw)?, raw))
 }
 
 const FACE_HAS_FG: u8 = 1;
@@ -610,7 +595,7 @@ fn compute_floor_moves(
         });
         if let Some(moved_val) = moved {
             let min_val = cx.float(minimum);
-            out.push(list(cx, &[face, fg_val, moved_val, bg_val, min_val]));
+            out.push(cx.list(&[face, fg_val, moved_val, bg_val, min_val]));
         }
     }
     Ok(out)
@@ -638,7 +623,7 @@ fn romacs_color_floor_faces(cx, rows: Value, canvas: Value, dim_colours: Value, 
         };
         let (index, candidates) = index_floor_candidates(cx, rows, &policy)?;
         let out = compute_floor_moves(cx, &index, &candidates, &policy)?;
-        Ok(list(cx, &out))
+        Ok(cx.list(&out))
     })
 }}
 
@@ -658,8 +643,8 @@ fn rgb16(cx: &mut Leaf<'_>, color: Value) -> std::result::Result<Option<[u16; 3]
 defsubr! { name = "xw-color-values", gnu = "xfns.c", effect = Pure,
 fn xw_color_values(cx, color: Value; optional _frame: Value) {
     let Some(rgb) = rgb16(cx, color)? else { return Ok(Value::NIL) };
-    let values = rgb.map(|c| Value::integer(i64::from(c)).unwrap());
-    Ok(list(cx, &values))
+    let values = rgb.map(|c| Value::integer(c).unwrap());
+    Ok(cx.list(&values))
 }}
 
 // Whether COLOR names a colour.
@@ -670,13 +655,19 @@ fn xw_color_defined_p(cx, color: Value; optional _frame: Value) {
 
 // The names of the X11 colour database.
 defsubr! { name = "xw-defined-colors", gnu = "xfns.c", effect = Pure,
-fn xw_defined_colors(cx; optional _frame: Value) {
+fn xw_defined_colors(cx; optional _frame: Value) -> Value {
     let names: Vec<Value> = romacs_display_protocol::X11_COLOR_NAMES.iter().map(|n| cx.string(n)).collect();
-    Ok(list(cx, &names))
+    cx.list(&names)
 }}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_hex_zeroes_only_its_own_channel() {
+        assert_eq!(super::decode_rgb(b"#aF+1C2"), Some([0xaf, 0, 0xc2]));
+        assert_eq!(super::decode_rgb(b"#a+Bb\xff9"), Some([0, 0xbb, 0]));
+    }
+
     #[test]
     fn a_short_colour_signals() {
         let mut vm = crate::Vm::new();
@@ -684,9 +675,10 @@ mod tests {
                                                (condition-case e (romacs-color-luminance "") (error (car e)))
                                                (condition-case e (romacs-color-from-oklab nil) (error (car e)))
                                                (condition-case e (romacs-color--in-gamut '(0.5 0.1)) (error (car e)))
-                                               (romacs-color-from-oklab (romacs-color-oklab "#50269a")))"##).unwrap();
+                                               (romacs-color-from-oklab (romacs-color-oklab "#50269a"))
+                                               (romacs-color-from-oklab (romacs-color-oklab "#50269aff")))"##).unwrap();
         assert_eq!(vm.display(got).unwrap(),
-                   r##"(args-out-of-range args-out-of-range wrong-type-argument wrong-type-argument "#50269a")"##);
+                   r##"(args-out-of-range args-out-of-range wrong-type-argument wrong-type-argument "#50269a" "#50269a")"##);
     }
 
     #[test]

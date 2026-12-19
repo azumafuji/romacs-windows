@@ -1,7 +1,7 @@
 //! What a failed decode says about itself.
 //!
-//! The decode chain answers `Option` and each of its fallbacks — banded attempt,
-//! whole-image decode, XPM, XBM, SVG — collapses the reason, so by the time
+//! The decode chain answers `Option` and each of its fallbacks — raster
+//! decode, XPM, XBM, SVG — collapses the reason, so by the time
 //! nothing is left the only surviving facts are the source and its bytes. These
 //! are the sentences GNU's own loaders produce for the same four failures, as
 //! observed from GNU 31.1 under Xvfb; GNU 32 (master at 45b0f7699df) emits
@@ -50,7 +50,7 @@ fn diagnostic_for_file(path: &str) -> ImageDiagnostic {
     source.diagnostic(&png_file_identity(path))
 }
 
-/// GNU 31.1: `Cannot find image file `PATH'`.
+/// GNU 31.1: ``Cannot find image file `PATH'``.
 #[test]
 fn a_file_that_cannot_be_read_names_the_file() {
     let path = fixture("does-not-exist.png");
@@ -60,7 +60,7 @@ fn a_file_that_cannot_be_read_names_the_file() {
     );
 }
 
-/// GNU 31.1: `Not a PNG file: `PATH'` — the file was found and opened, and its
+/// GNU 31.1: ``Not a PNG file: `PATH'`` — the file was found and opened, and its
 /// signature was not PNG's. The declared type is what names the sentence, not
 /// what the bytes happen to be.
 #[test]

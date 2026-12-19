@@ -4,17 +4,19 @@
 //! leaves (lisp/ui/romacs-frame.el): a change of a frame's ASCII font goes
 //! through its default face.
 use super::font;
-use super::*;
+use super::str::{char_code, character};
+use super::{Fault, Kind, Leaf, Out, Value};
 use romacs_layout_input::{FontDef, FontsetMode, FontsetTarget};
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 const SCRIPT_TABLE: &str = "#:vm2-script-table";
 const STAGED_ALIASES: &str = "#:vm2-staged-fontset-aliases";
-/// `fontset-alias-alist' as these primitives last left it: while it stands,
+/// `fontset-alias-alist` as these primitives last left it: while it stands,
 /// the registry's name index knows every alias.
 const INDEXED_ALIASES: &str = "#:vm2-indexed-fontset-aliases";
 
-/// `fontset-alias-alist' set to ALIASES, which the name index matches.
+/// `fontset-alias-alist` set to ALIASES, which the name index matches.
 fn set_aliases(cx: &mut Leaf<'_>, aliases: Value) -> std::result::Result<(), Fault> {
     cx.set_hidden_value(INDEXED_ALIASES, aliases);
     cx.store_variable_named("fontset-alias-alist", aliases)
@@ -29,7 +31,7 @@ fn downcased(cx: &Leaf<'_>, name: Value) -> std::result::Result<String, Fault> {
     Ok(cx.string_text(name)?.to_lowercase())
 }
 
-/// fontset_pattern_regexp: PATTERN's regular expression, when it has a
+/// `fontset_pattern_regexp`: PATTERN's regular expression, when it has a
 /// wildcard.
 fn pattern_regexp(pattern: &str) -> Option<String> {
     if !pattern.contains(['*', '?']) { return None; }
@@ -47,20 +49,18 @@ fn pattern_regexp(pattern: &str) -> Option<String> {
     Some(regexp)
 }
 
-/// How fs_query_fontset takes NAME.
+/// How `fs_query_fontset` takes NAME.
 #[derive(Clone, Copy, PartialEq)]
 enum Pattern { Wildcard, Regexp, Literal }
 
-/// fs_query_fontset: the base fontset NAME names. A literal name or alias
-/// is one lookup; `fontset-alias-alist', which Lisp may have changed, and
+/// `fs_query_fontset`: the base fontset NAME names. A literal name or alias
+/// is one lookup; `fontset-alias-alist`, which Lisp may have changed, and
 /// patterns walk what they must.
 fn query(cx: &mut Leaf<'_>, name: Value, how: Pattern) -> std::result::Result<Option<usize>, Fault> {
     let lower = downcased(cx, name)?;
-    if how != Pattern::Regexp {
-        if let Some(id) = cx.fontsets().named(&lower) { return Ok(Some(id)); }
-    }
+    if how != Pattern::Regexp && let Some(id) = cx.fontsets().named(&lower) { return Ok(Some(id)); }
     let mut full = None;
-    let aliases = super::fileio::var(cx, "fontset-alias-alist")?;
+    let aliases = cx.variable_or_nil("fontset-alias-alist")?;
     if how != Pattern::Regexp && aliases != cx.hidden_value(INDEXED_ALIASES) {
         let mut tail = aliases;
         while let Some((pair, rest)) = cx.pair(tail) {
@@ -90,7 +90,7 @@ fn query(cx: &mut Leaf<'_>, name: Value, how: Pattern) -> std::result::Result<Op
     Ok(None)
 }
 
-/// check_fontset_name: the fontset NAME and FRAME name.
+/// `check_fontset_name`: the fontset NAME and FRAME name.
 fn check_name(cx: &mut Leaf<'_>, name: Value, frame: Value) -> std::result::Result<usize, Fault> {
     cx.face_frame(frame, true)?;
     if name == Value::TRUE { return Ok(0); }
@@ -104,10 +104,10 @@ fn check_name(cx: &mut Leaf<'_>, name: Value, frame: Value) -> std::result::Resu
     Err(Fault::Error(format!("Fontset \u{2018}{}\u{2019} does not exist", cx.string_text(name)?)))
 }
 
-/// find_font_encoding's answer for NAME: the encoding charset's id, ascii
+/// `find_font_encoding`'s answer for NAME: the encoding charset's id, ascii
 /// for no match.
 fn font_encoding(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<u32, Fault> {
-    let mut tail = super::fileio::var(cx, "font-encoding-alist")?;
+    let mut tail = cx.variable_or_nil("font-encoding-alist")?;
     let text = cx.string(name);
     while let Some((element, rest)) = cx.pair(tail) {
         tail = rest;
@@ -123,13 +123,14 @@ fn font_encoding(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<u32, Faul
 }
 
 fn charset_id(cx: &mut Leaf<'_>, charset: Value) -> std::result::Result<u32, Fault> {
-    Ok(cx.charset_id_internal(charset)?.integer_value().unwrap_or(0) as u32)
+    let id = cx.charset_id_internal(charset)?.integer_value().unwrap_or(0);
+    Ok(crate::repr::low_word(id.cast_unsigned()))
 }
 
 /// The encodings found during one call, whose specs often repeat a registry.
-type Encodings = std::collections::HashMap<String, u32>;
+type Encodings = HashMap<String, u32>;
 
-/// An Fset_fontset_font FONT-SPEC argument as a font-def, None for nil, and
+/// An `Fset_fontset_font` FONT-SPEC argument as a font-def, None for nil, and
 /// the font's name.
 fn font_def(cx: &mut Leaf<'_>, spec: Value, encodings: &mut Encodings) -> std::result::Result<Option<FontDef>, Fault> {
     let spec = if spec == Value::NIL { return Ok(None) } else if let Some((family, registry)) = cx.pair(spec) {
@@ -142,36 +143,36 @@ fn font_def(cx: &mut Leaf<'_>, spec: Value, encodings: &mut Encodings) -> std::r
         // Fsignal (Qfont, ...), which is no error symbol.
         let message = cx.string("Invalid error symbol");
         let symbol = cx.intern("font");
-        let data = cx.coding_list(&[message, symbol]);
+        let data = cx.list(&[message, symbol]);
         return Err(Fault::Signal(cx.intern("error"), data));
     };
     let mut def = font::font_def_of(cx, spec)?;
     let name = format!("{}-{}", def.family.as_deref().unwrap_or(""), def.registry.as_deref().unwrap_or(""));
-    def.encoding = match encodings.get(&name) {
-        Some(&encoding) => encoding,
-        None => {
-            let encoding = font_encoding(cx, &name)?;
-            encodings.insert(name, encoding);
-            encoding
+    def.encoding = match encodings.entry(name) {
+        Entry::Occupied(entry) => *entry.get(),
+        Entry::Vacant(entry) => {
+            let encoding = font_encoding(cx, entry.key())?;
+            *entry.insert(encoding)
         }
     };
     Ok(Some(def))
 }
 
-/// `char-script-table''s ranges of SCRIPT: one walk of the table serves
+/// `char-script-table`'s ranges of SCRIPT: one walk of the table serves
 /// every script until the table changes.
 fn script_ranges(cx: &mut Leaf<'_>, script: Value) -> std::result::Result<Arc<Vec<(u32, u32)>>, Fault> {
-    let table = super::fileio::var(cx, "char-script-table")?;
+    let table = cx.variable_or_nil("char-script-table")?;
     if table != cx.hidden_value(SCRIPT_TABLE) {
         cx.set_hidden_value(SCRIPT_TABLE, table);
         cx.fontsets_mut().script(0, u64::MAX);
     }
     let edits = cx.char_table_edits(table)?;
     if let Some(ranges) = cx.fontsets_mut().script(script.0, edits) { return Ok(ranges); }
-    let mut scripts: std::collections::HashMap<u64, Vec<(u32, u32)>> = Default::default();
+    let mut scripts: HashMap<u64, Vec<(u32, u32)>> = HashMap::new();
     for (from, to, value) in cx.char_table_runs(table)? { scripts.entry(value.0).or_default().push((from, to)); }
-    let ranges = Arc::new(scripts.get(&script.0).cloned().unwrap_or_default());
-    cx.fontsets_mut().set_scripts(scripts.into_iter().map(|(key, runs)| (key, Arc::new(runs))).collect());
+    let scripts: HashMap<_, _> = scripts.into_iter().map(|(key, runs)| (key, Arc::new(runs))).collect();
+    let ranges = scripts.get(&script.0).cloned().unwrap_or_default();
+    cx.fontsets_mut().set_scripts(scripts);
     Ok(ranges)
 }
 
@@ -183,19 +184,14 @@ fn listed(cx: &Leaf<'_>, mut list: Value, item: Value) -> bool {
     false
 }
 
-fn character(cx: &Leaf<'_>, value: Value) -> std::result::Result<u32, Fault> {
-    let _ = cx;
-    value.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)).map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", value))
-}
-
-/// TARGETS with overlapping ranges joined, as set_fontset_font folds a
+/// TARGETS with overlapping ranges joined, as `set_fontset_font` folds a
 /// script's ranges into a charset's: a character gets each font once.
 fn merged_targets(targets: Vec<FontsetTarget>) -> Vec<FontsetTarget> {
     let (mut ranges, mut others) = (Vec::new(), Vec::new());
     for target in targets {
         match target {
             FontsetTarget::Range(from, to) => ranges.push((from.min(to), from.max(to))),
-            other => others.push(other),
+            FontsetTarget::Fallback => others.push(target),
         }
     }
     ranges.sort_unstable();
@@ -210,46 +206,60 @@ fn merged_targets(targets: Vec<FontsetTarget>) -> Vec<FontsetTarget> {
     others
 }
 
-/// set_fontset_font's work on ID: ADD's mode, what CHARACTERS and SPEC name.
-fn add_font(cx: &mut Leaf<'_>, id: usize, characters: Value, spec: Value, add: Value, encodings: &mut Encodings) -> std::result::Result<bool, Fault> {
-    let def = font_def(cx, spec, encodings)?;
-    let mut ascii_changed = false;
-    let mut targets: Vec<FontsetTarget> = Vec::new();
+/// The ranges named by CHARACTERS and whether to set the ASCII font.
+fn font_targets(cx: &mut Leaf<'_>, characters: Value) -> std::result::Result<(Vec<FontsetTarget>, bool), Fault> {
     if characters == Value::NIL {
-        targets.push(FontsetTarget::Fallback);
-    } else if characters.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)) {
-        let c = character(cx, characters)?;
-        if c < 0x80 { return Err(Fault::Error("Can\u{2019}t set a font for partial ASCII range".into())); }
-        targets.push(FontsetTarget::Range(c, c));
+        return Ok((vec![FontsetTarget::Fallback], false));
+    }
+    let range = if let Some(c) = char_code(characters) {
+        Some((c, c))
     } else if let Some((from, to)) = cx.pair(characters) {
-        let (from, to) = (character(cx, from)?, character(cx, to)?);
-        if from < 0x80 {
-            if from != 0 || to < 0x7F { return Err(Fault::Error("Can\u{2019}t set a font for partial ASCII range".into())); }
-            ascii_changed = true;
-        }
-        targets.push(FontsetTarget::Range(from, to));
-    } else if cx.kind(characters) == Kind::Symbol {
-        let table = super::fileio::var(cx, "char-script-table")?;
-        let zero = Value::integer(0).unwrap();
-        let scripts = cx.char_table_extra(table, zero, None)?;
-        let script = listed(cx, scripts, characters);
-        if script {
-            if cx.symbol_name(characters)? == "latin" { ascii_changed = true; }
-            targets.extend(script_ranges(cx, characters)?.iter().map(|&(from, to)| FontsetTarget::Range(from, to)));
-        }
-        if cx.is_charset(characters) {
-            if cx.charset_ascii_compatible(characters)? { ascii_changed = true; }
-            // Set_fontset_font: the charset's ranges and the script's, with
-            // ASCII only when the charset changes the ASCII font.
-            let runs = cx.charset_map_calls(characters, Value::NIL, Value::NIL)?;
-            targets.extend(runs.into_iter().map(|run| FontsetTarget::Range(run.start as u32, run.end as u32)));
-        } else if !script {
-            return Err(Fault::Error(format!("Invalid script or charset name: {}", cx.symbol_name(characters)?)));
-        }
+        Some((character(from)?, character(to)?))
     } else {
+        None
+    };
+    if let Some((from, to)) = range {
+        if from < 0x80 && (from != 0 || to < 0x7F) {
+            return Err(Fault::Error("Can\u{2019}t set a font for partial ASCII range".into()));
+        }
+        return Ok((vec![FontsetTarget::Range(from, to)], from == 0));
+    }
+    if cx.kind(characters) != Kind::Symbol {
         return Err(Fault::Error("Invalid second argument for setting a font in a fontset".into()));
     }
-    let mode = if add == Value::NIL { FontsetMode::Overwrite } else if cx.symbol_name(add).is_ok_and(|name| name == "prepend") { FontsetMode::Prepend } else { FontsetMode::Append };
+    // A symbol can name both a script and a charset.
+    let table = cx.variable_or_nil("char-script-table")?;
+    let scripts = cx.char_table_extra(table, Value::integer(0).unwrap(), None)?;
+    let script = listed(cx, scripts, characters);
+    let mut targets = Vec::new();
+    let mut ascii_changed = false;
+    if script {
+        ascii_changed = cx.symbol_name(characters)? == "latin";
+        targets.extend(script_ranges(cx, characters)?.iter().map(|&(from, to)| FontsetTarget::Range(from, to)));
+    }
+    if cx.is_charset(characters) {
+        ascii_changed |= cx.charset_ascii_compatible(characters)?;
+        let runs = cx.charset_map_calls(characters, Value::NIL, Value::NIL)?;
+        // The fontset stores the low 32 bits of each signed charset endpoint.
+        let code = |n: i64| crate::repr::low_word(n.cast_unsigned());
+        targets.extend(runs.into_iter().map(|run| FontsetTarget::Range(code(run.start), code(run.end))));
+    } else if !script {
+        return Err(Fault::Error(format!("Invalid script or charset name: {}", cx.symbol_name(characters)?)));
+    }
+    Ok((targets, ascii_changed))
+}
+
+/// Apply SPEC to the selected ranges of ID, respecting ADD's mode.
+fn add_font(cx: &mut Leaf<'_>, id: usize, characters: Value, spec: Value, add: Value, encodings: &mut Encodings) -> std::result::Result<bool, Fault> {
+    let def = font_def(cx, spec, encodings)?;
+    let (mut targets, mut ascii_changed) = font_targets(cx, characters)?;
+    let mode = if add == Value::NIL {
+        FontsetMode::Overwrite
+    } else if cx.symbol_name(add).is_ok_and(|name| name == "prepend") {
+        FontsetMode::Prepend
+    } else {
+        FontsetMode::Append
+    };
     if ascii_changed {
         if spec == Value::NIL { return Err(Fault::Error("Can\u{2019}t set ASCII font to nil".into())); }
         let has_ascii = cx.fontsets().get(id).get(0).is_some();
@@ -284,20 +294,20 @@ fn new_fontset(cx, name: Value, fontlist: Value) {
     if !matches!(cx.kind(name), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", name)); }
     let lower = downcased(cx, name)?;
     let name = cx.string(&lower);
-    let id = match query(cx, name, Pattern::Wildcard)? {
-        Some(id) => { cx.fontsets_mut().edit(id).clear_rules(); id }
-        None => {
-            let (short, ascii) = font::fontset_name_parts(cx, &lower)?;
-            let id = cx.fontsets_mut().make(&lower);
-            cx.fontsets_mut().alias(&short, id);
-            let short = cx.string(&short);
-            let pair = cx.cons(name, short);
-            let aliases = super::fileio::var(cx, "fontset-alias-alist")?;
-            let aliases = cx.cons(pair, aliases);
-            set_aliases(cx, aliases)?;
-            cx.fontsets_mut().edit(id).ascii = Some(ascii);
-            id
-        }
+    let id = if let Some(id) = query(cx, name, Pattern::Wildcard)? {
+        cx.fontsets_mut().edit(id).clear_rules();
+        id
+    } else {
+        let (short, ascii) = font::fontset_name_parts(cx, &lower)?;
+        let id = cx.fontsets_mut().make(&lower);
+        cx.fontsets_mut().alias(&short, id);
+        let short = cx.string(&short);
+        let pair = cx.cons(name, short);
+        let aliases = cx.variable_or_nil("fontset-alias-alist")?;
+        let aliases = cx.cons(pair, aliases);
+        set_aliases(cx, aliases)?;
+        cx.fontsets_mut().edit(id).ascii = Some(ascii);
+        id
     };
     let append = cx.intern("append");
     let mut encodings = Encodings::new();
@@ -335,10 +345,10 @@ fn query_fontset(cx, pattern: Value; optional regexpp: Value) {
 }}
 
 defsubr! { name = "fontset-list", gnu = "fontset.c:2083", effect = Reads,
-fn fontset_list(cx) {
+fn fontset_list(cx) -> Value {
     let names: Vec<String> = cx.fontsets().iter().map(|(_, set)| set.name.clone()).collect();
     let values: Vec<Value> = names.iter().rev().map(|name| cx.string(name)).collect();
-    Ok(cx.coding_list(&values))
+    cx.list(&values)
 }}
 
 // Ffontset_font: the first (FAMILY . REGISTRY) for CH, or with ALL each one,
@@ -348,7 +358,7 @@ fn fontset_list(cx) {
 defsubr! { name = "fontset-font", gnu = "fontset.c:2013", effect = Reads,
 fn fontset_font(cx, name: Value, ch: Value; optional all: Value) {
     let id = check_name(cx, name, Value::NIL)?;
-    let c = character(cx, ch)?;
+    let c = character(ch)?;
     let mut list = Vec::new();
     let mut set = id;
     loop {
@@ -371,14 +381,14 @@ fn fontset_font(cx, name: Value, ch: Value; optional all: Value) {
         if set == 0 { break; }
         set = 0;
     }
-    Ok(cx.coding_list(&list))
+    Ok(cx.list(&list))
 }}
 
 /// The names of the fonts defs were realized to, looked up once per call:
 /// a def recurs in many runs.
-type OpenedNames = std::collections::HashMap<romacs_layout_input::OpenedDefFont, Option<String>>;
+type OpenedNames = HashMap<romacs_layout_input::OpenedDefFont, Option<String>>;
 
-/// The alternatives of a group as `fontset-info' lists them: (FONT
+/// The alternatives of a group as `fontset-info` lists them: (FONT
 /// OPENED-FONT ...), the nils left out.
 fn info_alist(cx: &mut Leaf<'_>, group: &romacs_layout_input::Alternatives, names: &mut OpenedNames) -> Out {
     let state = cx.fontset_state();
@@ -386,19 +396,18 @@ fn info_alist(cx: &mut Leaf<'_>, group: &romacs_layout_input::Alternatives, name
     for def in group.to_vec().into_iter().flatten() {
         let mut item = vec![cx.string(&def.name)];
         for opened in state.opened(&def) {
-            let name = match names.get(&opened) {
-                Some(name) => name.clone(),
-                None => {
-                    let name = font::opened_name(cx, &opened)?;
-                    names.insert(opened, name.clone());
-                    name
+            let name = match names.entry(opened) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let name = font::opened_name(cx, entry.key())?;
+                    entry.insert(name)
                 }
             };
-            if let Some(name) = name { item.push(cx.string(&name)); }
+            if let Some(name) = name { item.push(cx.string(name)); }
         }
-        items.push(cx.coding_list(&item));
+        items.push(cx.list(&item));
     }
-    Ok(cx.coding_list(&items))
+    Ok(cx.list(&items))
 }
 
 /// (FALLBACK (FROM TO . ALIST) ...) for a fontset's table.
@@ -410,10 +419,10 @@ fn info_table(cx: &mut Leaf<'_>, id: usize, names: &mut OpenedNames) -> Out {
     let mut items = vec![fallback];
     for (from, to, group) in runs {
         let alist = info_alist(cx, &group, names)?;
-        let tail = cx.cons(Value::integer(i64::from(to)).unwrap(), alist);
-        items.push(cx.cons(Value::integer(i64::from(from)).unwrap(), tail));
+        let tail = cx.cons(Value::integer(to).unwrap(), alist);
+        items.push(cx.cons(Value::integer(from).unwrap(), tail));
     }
-    Ok(cx.coding_list(&items))
+    Ok(cx.list(&items))
 }
 
 // What `fontset-info' tabulates: FONTSET's table and, unless it is the
@@ -431,7 +440,7 @@ fn romacs_fontset_info(cx, fontset: Value; optional frame: Value) {
 // find_font_encoding: what `font-encoding-alist' gives NAME, nil for no match.
 defsubr! { name = "romacs--font-encoding", gnu = "font.c:497", effect = Reads,
 fn romacs_font_encoding(cx, name: Value) {
-    let mut tail = super::fileio::var(cx, "font-encoding-alist")?;
+    let mut tail = cx.variable_or_nil("font-encoding-alist")?;
     while let Some((element, rest)) = cx.pair(tail) {
         tail = rest;
         let Some((regexp, value)) = cx.pair(element) else { continue };
@@ -447,7 +456,7 @@ defsubr! { name = "romacs--make-frame-fontset", gnu = "fontset.c:1790", effect =
 fn romacs_make_frame_fontset(cx, name: Value, aliases: Value, font_name: Value) {
     let text = cx.string_text(name)?;
     let id = match cx.fontsets().named(&text) { Some(id) => id, None => cx.fontsets_mut().make(&text) };
-    let mut alist = super::fileio::var(cx, "fontset-alias-alist")?;
+    let mut alist = cx.variable_or_nil("fontset-alias-alist")?;
     let mut tail = aliases;
     while let Some((alias, rest)) = cx.pair(tail) {
         let alias_text = cx.string_text(alias)?;
@@ -469,13 +478,13 @@ fn romacs_make_frame_fontset(cx, name: Value, aliases: Value, font_name: Value) 
 // rules once, and a batch session starts without them, as GNU's.
 defsubr! { name = "romacs--stage-fontsets", gnu = "romacs:fontset", effect = Global,
 fn romacs_stage_fontsets(cx) {
-    let aliases = super::fileio::var(cx, "fontset-alias-alist")?;
+    let aliases = cx.variable_or_nil("fontset-alias-alist")?;
     cx.set_hidden_value(STAGED_ALIASES, aliases);
     cx.fontsets_mut().stage();
     let default = cx.string(crate::fontsets::DEFAULT_NAME);
     let short = cx.string("fontset-default");
     let pair = cx.cons(default, short);
-    let list = cx.coding_list(&[pair]);
+    let list = cx.list(&[pair]);
     set_aliases(cx, list)?;
     Ok(Value::NIL)
 }}

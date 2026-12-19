@@ -1,93 +1,17 @@
-//! Media methods for WgpuRenderer.
+//! Media methods for `WgpuRenderer`.
 
 use super::WgpuRenderer;
-use romacs_display_protocol::{
-    ImageAnimationPolicy, ImageColorContext, ImageFrameIndex, ImageId, ImageLoadToken,
-    ImageMaskPolicy, ImageRealization, ImageRotation, ImageSequenceId, ImageSizeSpec,
-};
+use romacs_display_protocol::{ImageId, ImageLoadToken};
 
 impl WgpuRenderer {
     pub fn upload_semantic_image(
         &mut self,
         load: ImageLoadToken,
         decoded: &crate::image_cache::SemanticImageDecoded,
-    ) -> crate::image_cache::ImageCacheEvent {
-        self.caches
-            .image
-            .upload_semantic_image(&self.device, &self.queue, load, decoded)
-    }
-
-    /// Retire completed timestamp queries and reserve one bounded slot for a
-    /// frame-content pass that can actually draw video.
-    ///
-    /// Root and child frames use different renderers, so this shared seam is
-    /// the only place allowed to begin the opt-in GPU timing transaction.
-
-    /// Resolve and submit one timed video-bearing frame-content pass.
-    ///
-    /// Keeping queue submission and presentation accounting together prevents
-    /// a render path from reporting submitted frames while silently omitting
-    /// the timestamp query that describes the same GPU work.
-
-    /// Exact image texture and decoded animation-sequence bytes currently
-    /// retained by the renderer.
-    pub fn image_cache_usage(&self) -> romacs_display_protocol::ImageCacheUsage {
-        self.caches.image.memory_usage()
-    }
-
-    /// Load image from data with pre-allocated ID (for threaded mode)
-    #[allow(clippy::too_many_arguments)]
-    pub fn load_image_data_with_id(
-        &mut self,
-        load: ImageLoadToken,
-        data: romacs_display_protocol::image::EncodedBytes,
-        size: ImageSizeSpec,
-        rotation: ImageRotation,
-        realization: ImageRealization,
-        colors: ImageColorContext,
-        mask: ImageMaskPolicy,
-        animation: ImageAnimationPolicy,
-        frame: ImageFrameIndex,
-        sequence: ImageSequenceId,
-        resources: crate::SvgResourceContext,
-        identity: romacs_display_protocol::image_diagnostic::ImageLoadIdentity,
-    ) {
-        self.caches.image.load_data_with_id(
-            load,
-            data,
-            size,
-            rotation,
-            realization,
-            colors,
-            mask,
-            animation,
-            frame,
-            sequence,
-            resources,
-            identity,
-        )
-    }
-
-    /// Load image from raw ARGB32 pixel data with pre-allocated ID (for threaded mode)
-    pub fn load_image_argb32_with_id(
-        &mut self,
-        load: ImageLoadToken,
-        data: &[u8],
-        width: u32,
-        height: u32,
-        stride: u32,
     ) {
         self.caches
             .image
-            .load_raw_argb32_with_id(load, data, width, height, stride)
-    }
-
-    /// Get image dimensions (works for pending and loaded images)
-    pub fn get_image_size(&self, image: ImageId) -> Option<(u32, u32)> {
-        self.caches
-            .image
-            .get_dimensions(image)
-            .map(|extent| extent.dimensions())
+            .upload_semantic_image(&self.device, &self.queue, load, decoded);
     }
 
     /// Check if image is ready for rendering
@@ -95,13 +19,9 @@ impl WgpuRenderer {
         self.caches.image.is_ready(image)
     }
 
-    pub fn has_pending_images(&self) -> bool {
-        self.caches.image.has_pending()
-    }
-
     /// Begin presentation-safe retirement of an image texture.
     pub fn retire_image(&mut self, image: ImageId) {
-        self.caches.image.retire(image)
+        self.caches.image.retire(image);
     }
 
     /// Replace the complete set of image identities retained by render
@@ -113,52 +33,11 @@ impl WgpuRenderer {
         self.caches.image.synchronize_retained_images(retained);
     }
 
-    /// Process pending decoded images (call each frame before rendering)
-    pub fn process_pending_images(&mut self) -> Vec<crate::ImageCacheEvent> {
-        self.caches.image.process_pending(&self.device, &self.queue)
+    /// Evict least-recently-used image textures no presentation retains
+    /// while the image cache is over its memory limit, returning them.
+    pub fn evict_images(&mut self) -> Vec<ImageId> {
+        self.caches.image.evict_over_budget()
     }
-
-    /// Load video from file path (async - returns immediately)
-    /// Returns video ID, frames decode in background
-
-    /// Load video from file path with a pre-allocated ID.
-
-    /// Load video from URI with a pre-allocated ID.
-
-    /// Open one stable editor video session from a fully typed request.
-
-    /// Apply one typed playback transition to an existing video session.
-
-    /// Close one stable editor video session.
-
-    /// Snapshot the native video pipeline without exposing renderer handles.
-
-    /// Acknowledge a new native-video diagnostics measurement epoch.
-
-    /// Begin evidence collection for one swapchain-bound render transaction.
-
-    /// Discard pending submission evidence when the swapchain render did not finish.
-
-    /// Record surface handoff after queue.present returns for these video draws.
-
-    /// Get video dimensions
-
-    /// Get video state
-
-    /// Play video
-
-    /// Pause video
-
-    /// Stop video
-
-    /// Set video loop count (-1 for infinite)
-
-    /// Free a video from cache
-
-
-
-
-    /// Get cached video for rendering
 
     // =========== Shader surfaces (docs/display-engine/SHADER_SURFACES.md) ===========
 
@@ -166,7 +45,9 @@ impl WgpuRenderer {
     /// the image cache's layout/sampler so the inline-media phase can draw it
     /// with the shared image pipeline. Texture is allocated at physical
     /// resolution (logical size x current scale factor).
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Errors
+    /// Returns the shader validation, pipeline creation or size error.
     pub fn create_shader_surface(
         &mut self,
         id: u32,
@@ -214,47 +95,26 @@ impl WgpuRenderer {
         height_px: u32,
         recreatable: bool,
     ) {
-        use crate::media_budget::MediaType;
         let bytes = width_px as usize * height_px as usize * 4;
-        self.media_budget.register(MediaType::Surface, id, bytes);
-        self.surface_recreatable.insert(id, recreatable);
-        while self.media_budget.is_over_budget() {
-            let victim = self
-                .media_budget
-                .get_eviction_candidates(0)
-                .into_iter()
-                .find(|(kind, victim_id)| {
-                    *kind == MediaType::Surface
-                        && *victim_id != id
-                        && self.surface_recreatable.get(victim_id) == Some(&true)
-                });
-            let Some((_, victim_id)) = victim else {
-                tracing::debug!(
-                    "media budget over limit ({} / {} bytes) with no \
-                     recreatable shader surface to evict",
-                    self.media_budget.current_usage(),
-                    self.media_budget.max_limit()
-                );
-                break;
-            };
-            self.caches.surface.free(victim_id);
-            self.media_budget.unregister(MediaType::Surface, victim_id);
-            self.surface_recreatable.remove(&victim_id);
-            tracing::info!("evicting shader surface {victim_id} (over media budget)");
+        self.caches.surface.charges.charge(id, bytes, recreatable);
+        let images = self.caches.image.texture_bytes();
+        while let Some(victim) = self.caches.surface.charges.victim(images, self.media_limit, id) {
+            self.caches.surface.free(victim);
+            tracing::info!("evicting shader surface {victim} (over media budget)");
+        }
+        let used = images + self.caches.surface.charges.total();
+        if used > self.media_limit {
+            tracing::debug!(
+                "media budget over limit ({used} / {} bytes) with no \
+                 recreatable shader surface to evict",
+                self.media_limit
+            );
         }
     }
 
-    /// Set the unified media budget limit (bytes).
+    /// Set the media budget limit (bytes).
     pub fn set_media_budget_limit(&mut self, max_bytes: usize) {
-        self.media_budget = crate::media_budget::MediaBudget::with_max_bytes(max_bytes);
-    }
-
-    /// Drain the caches' accounting events into the budget. Runs once per
-    /// frame from `process_shader_surfaces`.
-    fn reconcile_media_budget(&mut self) {
-        for event in self.caches.image.drain_accounting() {
-            self.media_budget.apply(event);
-        }
+        self.media_limit = max_bytes;
     }
 
     /// Update one named uniform on a shader surface.
@@ -277,9 +137,7 @@ impl WgpuRenderer {
             height,
         );
         if let Some((width_px, height_px)) = resized {
-            let recreatable = self.surface_recreatable.get(&id).copied().unwrap_or(false);
-            self.media_budget
-                .unregister(crate::media_budget::MediaType::Surface, id);
+            let recreatable = self.caches.surface.charges.is_recreatable(id);
             self.register_surface_bytes(id, width_px, height_px, recreatable);
         }
         resized.is_some()
@@ -297,6 +155,14 @@ impl WgpuRenderer {
     #[must_use]
     pub fn has_shader_surfaces(&self) -> bool {
         !self.caches.surface.is_empty()
+    }
+
+    /// Surface ID's default fit and texture size in device pixels, which
+    /// placement reads (`romacs_display_protocol::surface_fit`): the hit test
+    /// asks the very values the draw used. None for a surface not held.
+    #[must_use]
+    pub fn surface_geometry(&self, id: u32) -> Option<(romacs_display_protocol::SurfaceFit, (u32, u32))> {
+        self.caches.surface.get(id).map(crate::shader_surface_cache::CachedShaderSurface::geometry)
     }
 
     /// Route the pointer's hover position over a surface glyph into its
@@ -325,6 +191,12 @@ impl WgpuRenderer {
         self.caches.surface.set_mouse_release();
     }
 
+    /// Surface ID's `iMouse`, as its shader reads it.
+    #[must_use]
+    pub fn surface_mouse(&self, id: u32) -> Option<[f32; 4]> {
+        self.caches.surface.mouse(id)
+    }
+
     /// The surfaces composited since the last call, or `None` when no
     /// glyph composite ran (a retained frame), so the caller can tell "the
     /// frame lacks it" from "the frame was not recomposited".
@@ -346,13 +218,6 @@ impl WgpuRenderer {
         self.caches.surface.take_referenced()
     }
 
-    /// The surfaces referenced so far in the frame's collection, which
-    /// goes on: what a retained build within the frame reached.
-    #[must_use]
-    pub fn referenced_surfaces(&self) -> &std::collections::HashSet<u32> {
-        self.caches.surface.referenced()
-    }
-
     /// Surface `id`'s content revision, stamped whenever its texture is
     /// installed or written outside the glyph pass; `None` when it has
     /// none (never written, or freed).
@@ -370,104 +235,32 @@ impl WgpuRenderer {
     /// Free a shader surface's GPU objects.
     pub fn free_surface(&mut self, id: u32) {
         self.caches.surface.free(id);
-        self.media_budget
-            .unregister(crate::media_budget::MediaType::Surface, id);
-        self.surface_recreatable.remove(&id);
     }
 
     /// Render pending shader-surface passes (call each frame before the main
     /// pass samples the surface textures).
     pub fn process_shader_surfaces(&mut self) {
         let sample = self.frame_sample;
-        self.reconcile_media_budget();
         self.caches
             .surface
             .render_pending(&self.device, &self.queue, sample);
     }
 
     /// Whether any animated shader surface was composited recently — drives
-    /// `DemandReason::ShaderSurface` pacing. A frame post shader is always
-    /// animated while installed.
+    /// `DemandReason::ShaderSurface` pacing.
     pub fn has_active_shader_surfaces(&self) -> bool {
-        self.caches.surface.has_active_surfaces() || self.frame_post.is_some()
+        self.caches.surface.has_active_surfaces()
     }
 
     /// The cadence the `DemandReason::ShaderSurface` demand should run at,
-    /// given the window's display refresh as the ceiling. The frame post
-    /// shader re-shades the whole composited frame (cursor blink, transitions)
-    /// so it forces the full rate; otherwise the rate is the max of the active
-    /// surfaces' `:fps` caps (uncapped active surfaces also force full rate).
-    /// Result is clamped to `[1, display_rate]`.
+    /// given the window's display refresh as the ceiling: the max of the
+    /// active surfaces' `:fps` caps (uncapped active surfaces force full
+    /// rate), clamped to `[1, display_rate]`.
     pub fn shader_surface_demand_rate(&self, display_rate: u32) -> u32 {
         let ceiling = display_rate.max(1);
-        if self.frame_post.is_some() {
-            return ceiling;
-        }
         match self.caches.surface.active_animation_max_fps() {
             Some(cap) => cap.clamp(1, ceiling),
             None => ceiling,
-        }
-    }
-
-    // =========== Frame post shader (docs/display-engine/SHADER_SURFACES.md) ===========
-
-    /// Install (or replace) the full-frame post shader from an
-    /// already-composed WGSL module (the host validates + composes on the
-    /// Lisp thread, uniform accessors included; `uniforms` carries the
-    /// name -> slot table and initial values in slot order).
-    pub fn set_frame_post(
-        &mut self,
-        language: crate::shader_surface::SurfaceShaderLanguage,
-        composed_source: &str,
-        uniforms: &[crate::shader_surface::SurfaceUniformInit],
-    ) -> Result<(), String> {
-        let post = crate::frame_post::FramePost::new(
-            &self.device,
-            self.surface_format,
-            language,
-            composed_source,
-            uniforms,
-        )?;
-        self.frame_post = Some(post);
-        tracing::info!("frame post shader installed");
-        Ok(())
-    }
-
-    /// Whether a frame post shader is installed.
-    pub fn has_frame_post(&self) -> bool {
-        self.frame_post.is_some()
-    }
-
-    /// Run the post pass: shade `src_view` (the rendered frame) into
-    /// `dst_view`. `mouse` is the pointer in logical px (y-down, window
-    /// coords); converted here to the physical y-up contract.
-    pub fn frame_post_to_view(
-        &mut self,
-        src_view: &wgpu::TextureView,
-        dst_view: &wgpu::TextureView,
-        width_px: u32,
-        height_px: u32,
-        mouse: (f32, f32),
-    ) {
-        let scale = self.scale_factor;
-        let mouse_px = (
-            (mouse.0 * scale).clamp(0.0, width_px as f32),
-            (height_px as f32 - mouse.1 * scale).clamp(0.0, height_px as f32),
-        );
-        let sample = self.frame_sample;
-        if let Some(post) = self.frame_post.as_mut() {
-            let commands = post.run(
-                &self.device,
-                &self.queue,
-                src_view,
-                dst_view,
-                width_px,
-                height_px,
-                scale,
-                mouse_px,
-                sample,
-            );
-            self.submit_commands([commands]);
         }
     }
 }

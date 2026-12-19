@@ -12,6 +12,8 @@ fn identity_hash_survives_mutation_and_moving_collection() {
 fn identity_hash_does_not_retain_dead_objects() {
     let mut vm = Vm::new();
     vm.eval_source("(dotimes (n 1000) (sxhash-eq (list n))) (garbage-collect)").unwrap();
-    let source = "(hash-table-count (symbol-value (intern \"#:vm2-sxhash-eq\")))";
+    let table = vm.private_symbol("#:vm2-sxhash-eq").expect("sxhash-eq made its table").root();
+    vm.declare_special_rooted("sxhash-eq-test-table", &table).unwrap();
+    let source = "(hash-table-count (symbol-value sxhash-eq-test-table))";
     assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "0");
 }

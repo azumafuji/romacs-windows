@@ -7,6 +7,7 @@ description = "Lexical Elisp reader, register compiler and runtime for romacs"
 
 # Deliberately isolated: no inherited evaluator or workspace build graph.
 [dependencies]
+data-encoding.workspace = true
 romacs-brand = { path = "../romacs-brand" }
 romacs-keeper = { path = "../romacs-keeper" }
 romacs-record = { path = "../romacs-record" }
@@ -14,6 +15,7 @@ romacs-remote = { path = "../romacs-remote" }
 romacs-remote-proto = { path = "../romacs-remote-proto" }
 romacs-layout-input = { path = "../romacs-layout-input" }
 romacs-display-protocol = { path = "../romacs-display-protocol" }
+romacs-model = { path = "../romacs-model" }
 romacs-face = { path = "../romacs-face" }
 romacs-regex = { path = "../romacs-regex" }
 romacs-snapshot = { path = "../romacs-snapshot" }
@@ -50,7 +52,6 @@ sha1 = "0.11"
 zeroize = "1.9"
 # decompress.c zlib-decompress-region: raw DEFLATE under hand-parsed gzip/zlib framing.
 flate2.workspace = true
-unicode-segmentation = "1.13.2"
 # Narrow ICU4X casing provider: simple scalar + contextual full-string Unicode.
 icu_casemap = "=2.3.0"
 icu_locale_core = "=2.3.0"
@@ -59,11 +60,10 @@ writeable = "=0.6.4"
 # map, for maps keyed by names that Lisp, files and the network supply.
 rustc-hash = "2"
 foldhash = "0.2"
-# The vectorised newline search that finds where rows end (src/redisplay.rs).
+# The vectorised newline search that finds where rows end (src/window/redisplay.rs).
 memchr.workspace = true
-# fzf scoring split across threads over many candidates (src/fzf.rs), and the
-# collector's threads (src/gc_mark.rs), which share chunks through a deque.
-rayon = "1.12"
+# Worker pools for GC and documents. The collector shares chunks through a deque.
+rayon.workspace = true
 crossbeam-deque.workspace = true
 # CommonMark with GFM tables, for romacs-markdown (src/markdown/): pure Rust.
 pulldown-cmark = { version = "=0.13.6", default-features = false }
@@ -113,7 +113,12 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 getrandom.workspace = true
 
+# macOS's entropy (getentropy), which rustix's rand lacks there.
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom.workspace = true
+
 [build-dependencies]
+data-encoding.workspace = true
 sha2 = "0.11"
 
 [features]
@@ -144,11 +149,6 @@ romacs-snapshot = { path = "../romacs-snapshot" }
 # (tests/all/main.rs) and `gnu` targets.
 romacs-vm-test-build = { path = "../romacs-vm-test-build" }
 tempfile.workspace = true
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
 
 [lints]
 workspace = true

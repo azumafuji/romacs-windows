@@ -43,13 +43,4 @@
         ./nix/modules/formatter.nix
       ];
     };
-
-  nixConfig = {
-    extra-substituters = [
-      "https://eval-exec.cachix.org"
-    ];
-    extra-trusted-public-keys = [
-      "eval-exec.cachix.org-1:xvopUI7X7+Vt1gaSsWJ0PQFPP66vs8v5iIaz6boxf64="
-    ];
-  };
 }

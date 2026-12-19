@@ -1,6 +1,6 @@
-//! The leaf side of insdel.c's change bracket (crate::insdel) for the
+//! The leaf side of insdel.c's change bracket (`crate::insdel`) for the
 //! insertion and deletion state machines in prims/insdel.rs.
-use super::*;
+use super::{Fault, Leaf, Value};
 pub(crate) use crate::insdel::Prepared;
 
 /// The change protocol's holds and native reads (prims/change.rs).
@@ -30,13 +30,14 @@ impl Leaf<'_> {
     /// Lisp it was held across has returned.
     pub(crate) fn release_hold(&mut self) -> std::result::Result<(), Fault> {
         // HOST(dynamic:saved): reads the innermost binding to release a hold, not a saved value
-        let Some(&(slot, payload, owner, _)) = self.vm.mutator.dynamic.last() else { return Ok(()) };
-        let hold = self.vm.known_captured(crate::known::Known::ChangeHold);
-        debug_assert_eq!(slot, hold, "the innermost binding is the hold");
-        if slot != hold { return Ok(()); }
+        let Some(&(_, payload, owner, kind)) = self.vm.mutator.dynamic.last() else { return Ok(()) };
+        let crate::Let::Hold(hold) = kind else {
+            debug_assert!(false, "the innermost binding is the hold");
+            return Ok(());
+        };
         // HOST(dynamic:saved): pops the hold read above; its release frees an anchor, no saved value
         self.vm.mutator.dynamic.pop();
-        self.vm.release_hold(payload, owner).map_err(Fault::Error)
+        self.vm.release_hold(hold, payload, owner).map_err(Fault::Error)
     }
     /// Unbind what this body bound for an activation it opens no more.
     pub(crate) fn unbind_unused(&mut self) -> std::result::Result<(), Fault> {
@@ -46,7 +47,7 @@ impl Leaf<'_> {
         self.vm.hold_reset(hook)
     }
     pub(crate) fn disarm_reset(&mut self, at: usize) {
-        self.vm.disarm_reset(at)
+        self.vm.disarm_reset(at);
     }
     pub(crate) fn change_unmodified(&mut self) -> std::result::Result<bool, Fault> {
         self.vm.change_unmodified()
@@ -67,7 +68,7 @@ impl Leaf<'_> {
     pub(crate) fn after_changes_pending(&mut self) -> std::result::Result<bool, Fault> {
         self.vm.after_changes_pending()
     }
-    /// Whether the current buffer has overlays (buffer_has_overlays).
+    /// Whether the current buffer has overlays (`buffer_has_overlays`).
     pub(crate) fn has_overlays(&mut self) -> std::result::Result<bool, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(self.vm.buffer_has_overlays(index))
@@ -107,22 +108,22 @@ impl Leaf<'_> {
         let index = buffer.index(0).ok()? - 1;
         Some(self.vm.undo_list_of(index))
     }
-    /// `setq' of live BUFFER's `buffer-undo-list'; false when a watcher
-    /// would hear it, for the Lisp `setq'.
+    /// `setq` of live BUFFER's `buffer-undo-list`; false when a watcher
+    /// would hear it, for the Lisp `setq`.
     pub(crate) fn set_buffer_undo_list(&mut self, buffer: Value, value: Value) -> bool {
         let Some(&slot) = self.vm.names.get("buffer-undo-list") else { return false };
         if self.vm.variable_trapped(self.vm.indirect_variable(slot)) || !self.vm.live_buffer_value(buffer) { return false; }
         let Ok(index) = buffer.index(0) else { return false };
-        self.vm.set_undo_list_of(index - 1, value);
+        self.vm.objects.set_undo_list_of(index - 1, value);
         true
     }
     #[inline]
-    pub(crate) fn typing_function_own(&mut self, s: crate::known::Known) -> bool {
-        self.vm.typing_function_own(s)
+    pub(crate) fn original_function(&mut self, s: crate::known::Known) -> bool {
+        self.vm.original_function(s)
     }
     #[inline]
-    pub(crate) fn typing_variable_plain(&mut self, s: crate::known::Known) -> bool {
-        self.vm.typing_variable_plain(s)
+    pub(crate) fn plain_variable(&mut self, s: crate::known::Known) -> bool {
+        self.vm.plain_variable(s)
     }
     pub(crate) fn quiet_insert_value(&mut self, arg: Value, before: bool) -> std::result::Result<bool, Fault> {
         self.vm.quiet_insert_value(arg, before)
@@ -141,11 +142,11 @@ impl Leaf<'_> {
         self.vm.delete_change(from, to, extract)
     }
     /// The overlay hooks a change of START..END of the current buffer
-    /// meets now (report_overlay_modification's scan).
+    /// meets now (`report_overlay_modification`'s scan).
     pub(crate) fn overlay_change_hooks(&mut self, start: i64, end: i64) -> std::result::Result<Vec<(Value, Value)>, Fault> {
         self.vm.overlay_change_hooks_at(start, end)
     }
-    /// Point a marker made by `watch_marker' nowhere.
+    /// Point a marker made by `watch_marker` nowhere.
     pub(crate) fn release_watch(&mut self, marker: Value) -> std::result::Result<(), Fault> {
         self.vm.release_marker(marker).map(|_| ())
     }
@@ -153,23 +154,10 @@ impl Leaf<'_> {
     pub(crate) fn string_chars(&self, v: Value) -> Option<usize> {
         self.vm.str_view(v).map(|view| view.len())
     }
-    /// validate_region: START and END as ordered positions of the
-    /// accessible region (fix_position), else args-out-of-range.
+    /// `validate_region`: START and END as ordered positions of the
+    /// accessible region (`fix_position`), else args-out-of-range.
     pub(crate) fn validate_region(&mut self, start: Value, end: Value) -> std::result::Result<(i64, i64), Fault> {
-        let fix = |cx: &Self, v: Value| -> std::result::Result<i64, Fault> {
-            if let Some(n) = v.integer_value() { return Ok(n); }
-            match cx.marker_position(v) {
-                Some(Some(n)) => return Ok(n),
-                Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-                None => {}
-            }
-            match cx.bigint_value(v) {
-                Some(n) if n.sign() == num_bigint::Sign::Minus => Ok(Value::MIN_FIXNUM),
-                Some(_) => Ok(Value::MAX_FIXNUM),
-                None => Err(Fault::Wrong("integer-or-marker-p", v)),
-            }
-        };
-        let (a, b) = (fix(self, start)?, fix(self, end)?);
+        let (a, b) = (self.fix_position(start)?, self.fix_position(end)?);
         let (a, b) = (a.min(b), a.max(b));
         let (_, begv, zv) = self.point_extent()?;
         if a < begv || b > zv {
@@ -202,7 +190,7 @@ impl Leaf<'_> {
         self.vm.modify_text(from, to)
     }
     pub(crate) fn update_search_regs(&mut self, oldstart: i64, oldend: i64, newend: i64) {
-        self.vm.regexp_update_search_regs(oldstart, oldend, newend)
+        self.vm.mutator.regexp.update_search_regs(oldstart, oldend, newend);
     }
     /// The widening of `Ferase_buffer`: no labeled restriction stays
     /// (buffer.c:2490), then `Fwiden`.

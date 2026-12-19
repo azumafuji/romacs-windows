@@ -601,5 +601,64 @@ changes none need not; the text's own tick never moves."
       (should (equal (substring-no-properties rendered) "See bold [docs](https://example.org)."))
       (should-not (text-property-not-all 0 (length rendered) 'invisible nil rendered)))))
 
+(ert-deftest romacs-markdown-fontify-keeps-nested-face-identity ()
+  "Single-kind eq coalescing never leaks an earlier face plist into nested kinds."
+  (with-temp-buffer
+    (insert "# Test and **bold**\n")
+    (let* ((other (list :weight 'bold))
+           (wanted (list :weight 'bold))
+           (faces (list (cons 'heading-1 wanted) (cons 'strong 'strong) (cons 'markup 'markup))))
+      (put-text-property 3 12 'face other)
+      (with-silent-modifications (romacs-markdown--fontify 1 (point-max) faces))
+      (let ((got (get-text-property 14 'face)))
+        (should (equal got '(strong (:weight bold))))
+        (should (eq (cadr got) wanted))
+        (should-not (eq (cadr got) other))))))
+
+(ert-deftest romacs-markdown-link-hiding-reports-first-changed-character ()
+  "Hiding and revealing a link report its opening bracket once each."
+  (with-temp-buffer
+    (insert "π λ [β](δ)")
+    (cl-flet ((changed ()
+                (with-silent-modifications
+                  (cadr (romacs-markdown--fontify 3 (point-max) nil nil t)))))
+      (dolist (broken '(nil t))
+        (when broken (delete-char -1))
+        (should (= (changed) 5))
+        (should (eq (get-text-property 5 'invisible)
+                    (unless broken 'romacs-markdown-link)))
+        (let ((tick (buffer-modified-tick)))
+          (should-not (changed))
+          (should (= tick (buffer-modified-tick))))))))
+
+(ert-deftest romacs-markdown-link-hiding-preserves-per-value-run-boundaries ()
+  "Adjacent runs with unlike `invisible' values keep distinct property writes."
+  (with-temp-buffer
+    (insert "[x](url)\n")
+    (put-text-property 5 6 'invisible 'romacs-markdown-markup)
+    (let ((before (buffer-modified-tick)))
+      (with-silent-modifications (romacs-markdown--fontify 1 (point-max) nil nil t))
+      (should (= (- (buffer-modified-tick) before) 4))
+      (should (eq (get-text-property 5 'invisible) 'romacs-markdown-link)))))
+
+(ert-deftest romacs-markdown-raw-byte-preserves-face-and-link-positions ()
+  "Raw bytes keep exact `face' and `invisible' positions on both fontify paths."
+  (let ((text (concat "**a" (string #x3fff80) "b** `c` [x](u)\n")))
+    (dolist (mode '(region buffer))
+      (with-temp-buffer
+        (insert text)
+        (with-silent-modifications
+          (if (eq mode 'region)
+              (romacs-markdown--fontify (point-min) (point-max) romacs-markdown-faces nil t)
+            (romacs-markdown--fontify-buffer (point-min) (point-max) romacs-markdown-faces)))
+        (should (equal (get-text-property 3 'face) 'romacs-markdown-strong))
+        (should (equal (get-text-property 4 'face) 'romacs-markdown-strong))
+        (should (equal (get-text-property 5 'face) 'romacs-markdown-strong))
+        (should (equal (get-text-property 10 'face) 'romacs-markdown-code))
+        (should (equal (get-text-property 14 'face) 'romacs-markdown-link))
+        (should (eq (get-text-property 13 'invisible) 'romacs-markdown-link))
+        (should-not (get-text-property 14 'invisible))
+        (should (eq (get-text-property 15 'invisible) 'romacs-markdown-link))))))
+
 (provide 'romacs-markdown-tests)
 ;;; romacs-markdown-tests.el ends here

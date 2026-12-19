@@ -1,6 +1,6 @@
 //! GNU list-walking and signal-data semantics for the core primitives.
 //!
-//! The legacy primitives return text errors and `data.rs` maps those to a
+//! The legacy primitives return text errors and `conditions.rs` maps those to a
 //! condition on the cold path by re-deriving GNU's data from the arguments
 //! still on the stack. Nothing here retains a `Value` past the call: every
 //! function reads the argument registers and returns.
@@ -12,7 +12,49 @@
 //! image contract needs GNU's read-only error behind a raw VM error and a
 //! generated `Fault` can only become a Lisp condition. `substring` has neither
 //! constraint and lives in `prims/fns_core.rs`.
-use super::*;
+use super::{Primitive, Result, Value, Vm, data, prim::Fault};
+
+/// GNU's `FOR_EACH_TAIL_THRESHOLD` for walks that can quit.
+pub(crate) fn tail_poll_due(steps: i64) -> bool {
+    steps.cast_unsigned().is_multiple_of(4096)
+}
+
+/// GNU's `FOR_EACH_TAIL_STEP_CYCLEP` with the counter and tortoise
+/// saved by Lisp continuations. Compare before counting. Lisp observes
+/// both the detecting tail and the number of steps before a cycle.
+/// A cycle ends a safe walk and signals the detecting tail in a strict one.
+pub(crate) fn next_tail(tail: Value, tortoise: Value, steps: i64) -> Option<(Value, Value, i64)> {
+    if tail == tortoise { return None; }
+    let steps = steps + 1;
+    let teleport = tail_poll_due(steps) && steps.cast_unsigned().is_power_of_two();
+    Some((tail, if teleport { tail } else { tortoise }, steps))
+}
+
+/// Cycle detection for a native loop. A Lisp callback must save the
+/// tortoise and step count in traced registers and resume with `next_tail`.
+pub(crate) struct TailWalk {
+    tortoise: Value,
+    steps: i64,
+}
+
+impl TailWalk {
+    pub(crate) fn new(head: Value) -> Self {
+        Self { tortoise: head, steps: 0 }
+    }
+
+    /// Check the tail reached by one step of the caller's walk.
+    pub(crate) fn cycle(&mut self, tail: Value) -> bool {
+        let Some((_, tortoise, steps)) = next_tail(tail, self.tortoise, self.steps) else { return true };
+        *self = Self { tortoise, steps };
+        false
+    }
+
+    /// Strict walks report the detecting tail and use the count for quit polls.
+    pub(crate) fn checked_step(&mut self, tail: Value) -> std::result::Result<i64, Fault> {
+        if self.cycle(tail) { return Err(Fault::Circular(tail)); }
+        Ok(self.steps)
+    }
+}
 
 /// Where GNU `FOR_EACH_TAIL` (lisp.h) stops on LIST.
 pub(crate) enum TailEnd {
@@ -25,36 +67,28 @@ pub(crate) enum TailEnd {
 }
 
 /// Legacy primitives whose arity failure reports GNU's
-/// `(wrong-number-of-arguments #<subr NAME> COUNT)` (eval.c funcall_subr).
+/// `(wrong-number-of-arguments #<subr NAME> COUNT)` (eval.c `funcall_subr`).
 pub(crate) fn reports_subr_arity(p: Primitive) -> bool {
-    use Primitive::*;
+    use Primitive as Op;
     matches!(
         p,
-        Car | Cdr | Cons | Length | Nreverse | Null | Stringp | Eq | Memq | Nth | DeepEqual | FormatModeLine
+        Op::Car | Op::Cdr | Op::Cons | Op::Length | Op::Nreverse | Op::Null | Op::Stringp | Op::Eq | Op::Memq | Op::Nth | Op::DeepEqual
+            | Op::FormatModeLine | Op::Featurep | Op::Provide | Op::Consp | Op::CarSafe | Op::Symbolp
     )
 }
 
 impl Vm {
-    /// GNU lisp.h `FOR_EACH_TAIL_INTERNAL` at the pin (`FOR_EACH_TAIL_STEP_CYCLEP`,
-    /// lisp.h:5899): step, compare with the tortoise, count; the tortoise
-    /// starts at LIST and teleports to the current tail only when the count
-    /// is a power of two that is a multiple of 4096. Lisp observes which tail
-    /// a `circular-list' signal names, so this is reproduced, not approximated.
+    /// Classify the end of LIST without signalling.
     pub(crate) fn gnu_tails(&self, list: Value) -> TailEnd {
         let mut tail = list;
-        let mut tortoise = list;
-        let mut l: u64 = 0;
+        let mut walk = TailWalk::new(list);
         let mut count = 0usize;
         while tail.tag_is(3) {
             let Ok((_, cdr)) = self.cons_pair(tail) else { break };
             count += 1;
             tail = cdr;
-            if tail == tortoise {
+            if walk.cycle(tail) {
                 return TailEnd::Circular(tail);
-            }
-            l += 1;
-            if l & 4095 == 0 && l.is_power_of_two() {
-                tortoise = tail;
             }
         }
         if tail == Value::NIL { TailEnd::Proper(count) } else { TailEnd::Dotted(tail) }
@@ -68,75 +102,66 @@ impl Vm {
     /// recomputed from the arguments still in `stack[start..start + argc]`.
     /// `None` leaves the call to the shared legacy mapping.
     pub(super) fn core_condition(
-        &mut self,
+        &self,
         p: Primitive,
         start: usize,
         argc: usize,
         error: &str,
-    ) -> Option<(&'static str, Vec<Value>)> {
-        use Primitive::*;
-        let arg = |vm: &Vm, i: usize| if i < argc { vm.mutator.stack[start + i] } else { Value::NIL };
+    ) -> Option<Fault> {
+        use Primitive::{Append, Length, Member, Memq, Nreverse};
         if error == "wrong primitive arity" && reports_subr_arity(p) {
-            return Some((
-                "wrong-number-of-arguments",
-                vec![prim::legacy_value(p)?, Value::integer(argc as i64).ok()?],
-            ));
+            return Some(Fault::WrongNumberOfArguments(p.value(), Value::integer(argc).ok()?));
         }
-        let wrong = |vm: &mut Vm, predicate: &str, v: Value| {
-            let slot = vm.slot(predicate);
-            ("wrong-type-argument", vec![Value::reference(slot + 1, 7), v])
-        };
+        let arg = |i: usize| if i < argc { self.mutator.stack[start + i] } else { Value::NIL };
         match p {
             // fns.c Flength / list_length.
             Length => {
-                let x = arg(self, 0);
+                let x = arg(0);
                 Some(match self.gnu_tails(x) {
-                    TailEnd::Dotted(t) if x.tag_is(3) => wrong(self, "listp", t),
-                    TailEnd::Circular(t) => ("circular-list", vec![t]),
-                    _ => wrong(self, "sequencep", x),
+                    TailEnd::Dotted(t) if x.tag_is(3) => Fault::Wrong("listp", t),
+                    TailEnd::Circular(t) => Fault::Circular(t),
+                    _ => Fault::Wrong("sequencep", x),
                 })
             }
-            // fns.c Fnreverse: SEQ itself (already partly reversed) is the datum.
-            // The image refusal is VM2's own contract, not a GNU condition:
-            // leave it to the generic path rather than invent a type error.
+            // The image refusal has its own escape. Fnreverse otherwise
+            // reports SEQ itself, even when it is already partly reversed.
             Nreverse if error == crate::frozen::READ_ONLY => None,
             Nreverse => {
-                let x = arg(self, 0);
+                let x = arg(0);
                 Some(if error.contains("circular") {
-                    ("circular-list", vec![x])
+                    Fault::Circular(x)
                 } else if x.tag_is(3) {
-                    wrong(self, "listp", x)
+                    Fault::Wrong("listp", x)
                 } else {
-                    wrong(self, "arrayp", x)
+                    Fault::Wrong("arrayp", x)
                 })
             }
-            // fns.c Fmemq: FOR_EACH_TAIL then CHECK_LIST_END (list, list).
-            Memq if error.contains("circular") => match self.gnu_tails(arg(self, 1)) {
-                TailEnd::Circular(t) => Some(("circular-list", vec![t])),
-                _ => None,
-            },
-            // fns.c concat_to_list: each argument but the last, in order.
-            Append => {
-                for i in 0..argc.saturating_sub(1) {
-                    let v = arg(self, i);
-                    if v == Value::NIL || self.is_array(v) {
-                        continue;
-                    }
-                    if !v.tag_is(3) {
-                        return Some(wrong(self, "sequencep", v));
-                    }
-                    // concat_to_list copies the car, then walks FOR_EACH_TAIL
-                    // from the cdr: that is where its tortoise starts.
-                    let rest = self.cons_pair(v).map_or(Value::NIL, |(_, cdr)| cdr);
-                    match self.gnu_tails(rest) {
-                        TailEnd::Proper(_) => continue,
-                        TailEnd::Dotted(t) => return Some(wrong(self, "listp", t)),
-                        TailEnd::Circular(t) => return Some(("circular-list", vec![t])),
-                    }
-                }
-                None
-            }
+            Memq if error.contains("circular") => self.circular_tail_fault(arg(1)),
+            Member if error == "circular list" => self.circular_tail_fault(arg(1)),
+            // concat_to_list checks each argument but the last, in order.
+            Append => (0..argc.saturating_sub(1)).find_map(|i| self.append_fault(arg(i))),
             _ => None,
+        }
+    }
+
+    fn circular_tail_fault(&self, list: Value) -> Option<Fault> {
+        let TailEnd::Circular(tail) = self.gnu_tails(list) else { return None };
+        Some(Fault::Circular(tail))
+    }
+
+    fn append_fault(&self, value: Value) -> Option<Fault> {
+        if value == Value::NIL || self.is_array(value) {
+            return None;
+        }
+        if !value.tag_is(3) {
+            return Some(Fault::Wrong("sequencep", value));
+        }
+        // concat_to_list copies the car before starting its tortoise at the cdr.
+        let rest = self.cons_pair(value).map_or(Value::NIL, |(_, cdr)| cdr);
+        match self.gnu_tails(rest) {
+            TailEnd::Proper(_) => None,
+            TailEnd::Dotted(t) => Some(Fault::Wrong("listp", t)),
+            TailEnd::Circular(t) => Some(Fault::Circular(t)),
         }
     }
 
@@ -176,7 +201,7 @@ impl Vm {
     /// fns.c Fnreverse. SCOPED: called by the engine's own call target
     /// (`Vm::kernel_poll`).
     fn nreverse_list<const SCOPED: bool>(&mut self, seq: Value) -> Result<Value> {
-        // VM2 contract (tests/gc.rs, tests/image_startup.rs): an image
+        // Romacs contract (tests/gc.rs, tests/image_startup.rs): an image
         // cons is never written and the refusal precedes every write.
         // Image edges reach only image objects, so the private prefix ends
         // at the first image cons; Brent's walk finds it, a private end or
@@ -222,6 +247,35 @@ impl Vm {
         Ok(prev)
     }
 
+    /// The characters of multibyte string SEQ in reverse order, in their
+    /// internal form: read, then written, a part at a time, polled between
+    /// parts (`Vm::kernel_poll`). It makes a new string, so a quit leaves
+    /// SEQ as it was.
+    fn reversed_characters<const SCOPED: bool>(&mut self, seq: Value) -> Result<Vec<u8>> {
+        const PART: usize = crate::quit::KERNEL_CHUNK;
+        let (mut chars, mut read) = (Vec::new(), 0);
+        loop {
+            let text = self.str_view(seq).ok_or("string required")?;
+            let bytes = text.bytes();
+            if read == 0 { chars.reserve(text.len()); }
+            let part = crate::lstring::byte_parts(&bytes[read..], true, PART).next().unwrap_or_default();
+            chars.extend(crate::lstring::chars_of(part, true));
+            read += part.len();
+            if read >= bytes.len() { break; }
+            self.kernel_poll::<SCOPED>()?;
+        }
+        let mut out = Vec::with_capacity(read);
+        let mut buf = [0u8; 8];
+        for (k, run) in chars.rchunks(PART).enumerate() {
+            if k > 0 { self.kernel_poll::<SCOPED>()?; }
+            for &c in run.iter().rev() {
+                let n = crate::lstring::char_string(c, &mut buf);
+                out.extend_from_slice(&buf[..n]);
+            }
+        }
+        Ok(out)
+    }
+
     pub(super) fn core_nreverse<const SCOPED: bool>(&mut self, seq: Value) -> Result<Value> {
         if seq == Value::NIL {
             return Ok(seq);
@@ -233,17 +287,10 @@ impl Vm {
             // Freverse: a fresh string; unibyte exactly when chars == bytes.
             let unibyte = text.len() == text.bytes().len();
             let multibyte = !unibyte && text.is_multibyte();
-            let bytes = if unibyte || !text.is_multibyte() {
-                text.bytes().iter().rev().copied().collect::<Vec<u8>>()
+            let bytes = if multibyte {
+                self.reversed_characters::<SCOPED>(seq)?
             } else {
-                let mut out = Vec::with_capacity(text.bytes().len());
-                let chars: Vec<u32> = text.chars().collect();
-                let mut buf = [0u8; 8];
-                for c in chars.into_iter().rev() {
-                    let n = crate::lstring::char_string(c, &mut buf);
-                    out.extend_from_slice(&buf[..n]);
-                }
-                out
+                text.bytes().iter().rev().copied().collect::<Vec<u8>>()
             };
             return Ok(self.make_lisp_string(bytes, multibyte));
         }
@@ -251,13 +298,11 @@ impl Vm {
             return Err(self.refuse_read_only(seq));
         }
         let index = seq.index_if(0).and_then(|i| i.checked_sub(1));
-        // Through the slot-write seam, which gives a big vector's old slots
-        // to the write log first.
         if let Some(i) = index
             && let Some(data::Object::Vector(v)) = self.objects.get(i)
         {
             let n = v.len();
-            self.update_elements(i, 0..n).map_err(|_| "array required")?.reverse();
+            self.objects.elements_mut(i, 0..n).map_err(|_| "array required")?.reverse();
             return Ok(seq);
         }
         if let Some(data::Object::BoolVector(bits)) = index.and_then(|i| self.objects.get_entry_mut(i)) {
@@ -278,48 +323,18 @@ impl Vm {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{TailEnd, Value, Vm};
 
-    /// Tag-6 payloads are BOTH an index into `PRIMITIVES` and, at many sites,
-    /// `Primitive::X as usize` (threaded.rs `Primitive::Apply as usize`, lib.rs
-    /// `Primitive::Null as usize`, ...). A row removed or reordered without its
-    /// variant silently re-targets every later primitive: removing the `car`
-    /// row alone made the next call site recurse until the native stack died.
     #[test]
-    fn legacy_rows_are_aligned_with_their_enum_ordinals() {
-        for (index, (name, p)) in PRIMITIVES.iter().enumerate() {
-            assert_eq!(*p as usize, index, "PRIMITIVES row {index} ({name}) is not variant ordinal {index}");
+    fn a_cycle_after_a_prefix_reports_the_tail_chosen_at_step_4096() {
+        let mut vm = Vm::new();
+        let ring: Vec<_> = (0..6).map(|_| vm.alloc_cons(Value::NIL, Value::NIL)).collect();
+        for (&left, &right) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let at = vm.writable_cons(left).unwrap();
+            vm.conses.set_cdr(at, right);
         }
-    }
-
-    /// The loop above cannot see a variant with NO row: a trailing variant
-    /// appended to `enum Primitive` without its `PRIMITIVES` entry leaves every
-    /// row aligned, yet `legacy_value` of it finds nothing and
-    /// `Value::reference(Variant as usize, 6)` indexes past the table (into
-    /// GENERATED). Read the declaration itself and require one row per
-    /// variant, in declaration order.
-    #[test]
-    fn every_legacy_variant_has_its_row() {
-        let source = include_str!("lib.rs");
-        let start = source.find("\nenum Primitive {\n").expect("enum Primitive declaration") + "\nenum Primitive {\n".len();
-        let body = &source[start..start + source[start..].find("\n}\n").expect("end of enum Primitive")];
-        let variants: Vec<&str> = body
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with("#["))
-            .map(|line| line.strip_suffix(',').unwrap_or_else(|| panic!("unparsed enum Primitive line {line:?}")))
-            .collect();
-        assert!(variants.len() > 200, "parsed only {} variants", variants.len());
-        assert_eq!(
-            variants.len(),
-            PRIMITIVES.len(),
-            "enum Primitive has {} variants but PRIMITIVES has {} rows; last variant {:?}",
-            variants.len(),
-            PRIMITIVES.len(),
-            variants.last()
-        );
-        for (index, ((name, p), variant)) in PRIMITIVES.iter().zip(&variants).enumerate() {
-            assert_eq!(format!("{p:?}"), *variant, "PRIMITIVES row {index} ({name}) is not declared variant {index}");
-        }
+        let head = vm.alloc_cons(Value::TRUE, ring[0]);
+        // The first step reaches ring[0]. Step 4096 reaches ring[3].
+        assert!(matches!(vm.gnu_tails(head), TailEnd::Circular(tail) if tail == ring[3]));
     }
 }

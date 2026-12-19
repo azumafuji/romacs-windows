@@ -205,12 +205,18 @@ Tables added in schemas 12–13 must be empty after migration and are omitted."
           (should (equal before (gnosis-test-safety-snapshot file))))))))
 
 (ert-deftest gnosis-db-safety-foreign-key-corruption ()
+  "A routine open skips the foreign-key scan; verify refuses and marks the file."
   (gnosis-test-safety
     (gnosis--ensure-db)
     (sqlite-execute gnosis-db "PRAGMA foreign_keys = OFF")
     (sqlite-execute gnosis-db "INSERT INTO extras VALUES (999, NULL, NULL)")
     (sqlite-close gnosis-db)
     (setq gnosis-db nil)
+    (should (gnosis--ensure-db))
+    (should-error (gnosis-db-verify gnosis-db))
+    (sqlite-close gnosis-db)
+    (setq gnosis-db nil)
+    ;; The recorded failure makes the next open verify, and refuse.
     (should-error (gnosis--ensure-db))
     (should-not gnosis-db)))
 

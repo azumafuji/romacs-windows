@@ -38,6 +38,7 @@ import time
 import fileio_live as fio
 import find_file_live as ff
 import live_oracle as live
+import private_runtime
 
 
 def events(text, event):
@@ -167,7 +168,7 @@ def main():
             path = os.environ.get('PATH', '/usr/bin:/bin')
             env = {'PATH': f'{args.tools}:{path}' if args.tools else path,
                    'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1',
-                   'XDG_RUNTIME_DIR': str(root), 'XDG_CONFIG_HOME': str(home / 'config'),
+                   **private_runtime.runtime_env(root), 'XDG_CONFIG_HOME': str(home / 'config'),
                    'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                    'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(root),
                    'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman', 'WLR_HEADLESS_OUTPUTS': '1',
@@ -186,9 +187,9 @@ def main():
 
             with (output / 'compositor.log').open('w') as compositor_log:
                 compositor = subprocess.Popen([shutil.which('labwc', path=env['PATH']) or live.LABWC, '-C', str(config)],
-                                              env=env, stdout=compositor_log, stderr=compositor_log)
+                                              env=private_runtime.compositor_env(env, root), stdout=compositor_log, stderr=compositor_log)
                 fio.wait(lambda: any(p.is_socket() for p in root.glob('wayland-*')), 15, 'private compositor', compositor)
-                env['WAYLAND_DISPLAY'] = next(p.name for p in root.glob('wayland-*') if p.is_socket())
+                env['WAYLAND_DISPLAY'] = str(next(p for p in root.glob('wayland-*') if p.is_socket()))
                 assert 'DISPLAY' not in env and (root / env['WAYLAND_DISPLAY']).is_socket()
                 subprocess.run(['wlr-randr', '--output', 'HEADLESS-1', '--custom-mode', '1280x800'],
                                env=env, check=True, timeout=15)

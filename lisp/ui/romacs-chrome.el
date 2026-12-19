@@ -31,6 +31,8 @@
 
 (require 'romacs-faces)
 
+(declare-function romacs-custom-when-settled "romacs-custom" (function))
+
 (defgroup romacs-chrome nil
   "How the root frame's windows are drawn as panes."
   :group 'frames
@@ -159,9 +161,11 @@ colour scheme's own style, under `romacs-style-overrides'."
   (let ((value (symbol-value option)))
     (if (equal value (plist-get romacs-style-flat token)) (plist-get style token) value)))
 
-(defun romacs-chrome--root-frame ()
-  "The root frame: the selected frame's outermost parent."
-  (let ((frame (selected-frame)))
+(defun romacs-chrome-root-frame (&optional frame-or-window)
+  "The top-level ancestor of FRAME-OR-WINDOW (a live window's frame or a
+frame; by default the selected frame): the frame layers show over."
+  (let ((frame (cond ((window-live-p frame-or-window) (window-frame frame-or-window))
+                     ((framep frame-or-window) frame-or-window) (t (selected-frame)))))
     (while (frame-parent frame) (setq frame (frame-parent frame)))
     frame))
 
@@ -188,8 +192,9 @@ colour scheme's own style, under `romacs-style-overrides'."
 ;; not a face: it is the default background.
 
 (defconst romacs-chrome-builtin-accent "#d48a20"
-  "The built-in palette's accent (lisp/session/romacs-startup.el), Omarchy Rum's:
-the focus edge, glow and match colour while no theme is enabled.")
+  "The built-in palette's accent (lisp/session/romacs-startup.el),
+Omarchy Rum's: the focus edge, glow and match colour while no theme is
+enabled.")
 
 (defun romacs-chrome-mix (amount)
   "The default background moved AMOUNT, from 0 to 1, toward the default
@@ -252,19 +257,21 @@ background, which the headers are drawn on, else the default foreground."
 set (`romacs-chrome--set-faces'): faces derived from them in turn (a
 menu's keys from the glow and the glass) follow.")
 
+(defvar romacs-chrome--deriving nil
+  "Non-nil while `romacs-chrome--set-faces' publishes the style: it runs
+`romacs-chrome-faces-functions' itself, once, after.")
+
 (defun romacs-chrome--set-faces (&rest _)
-  "Make `romacs-chrome-derived-faces' the faces' default specs, run
-`romacs-chrome-faces-functions', then publish the style, whose lighting
-follows the faces (`romacs-chrome--style-sync').  A theme's spec for a
-face still wins \(faces.el `face-spec-recalc').  Run from
-`enable-theme-functions' and `disable-theme-functions', at startup and
+  "Make `romacs-chrome-derived-faces' the faces' default specs, publish
+the style, whose lighting follows them (`romacs-chrome--style-sync'),
+then run `romacs-chrome-faces-functions' once.  A theme's spec for a
+face still wins \(faces.el `face-spec-recalc').  Run once a theme is
+enabled or disabled (`romacs-chrome--theme-changed'), at startup and
 after the init."
   (pcase-dolist (`(,face . ,attributes) (romacs-chrome-derived-faces))
-    (let ((spec `((t ,@attributes))))
-      (when (and (facep face) (not (equal spec (get face 'face-defface-spec))))
-        (face-spec-set face spec 'face-defface-spec))))
-  (run-hooks 'romacs-chrome-faces-functions)
-  (romacs-chrome--style-sync))
+    (romacs-faces-derive face attributes))
+  (let ((romacs-chrome--deriving t)) (romacs-chrome--style-sync))
+  (run-hooks 'romacs-chrome-faces-functions))
 
 (defun romacs-chrome--parameters (classic)
   "The root frame's chrome parameters, GNU's look when CLASSIC, which no
@@ -284,28 +291,37 @@ theme's or user's tokens change."
 (defvar romacs-chrome--last-dim nil
   "Last effective `romacs-pane-dim' published by `romacs-chrome-apply'.")
 
+(defun romacs-chrome--frame-parameters ()
+  "Return the pane and header parameters for the current chrome options."
+  (let ((classic (bound-and-true-p romacs-classic-chrome)))
+    `((romacs-pane-header . ,(and (not classic) (bound-and-true-p romacs-pane-header-mode)
+                                 romacs-pane-header-style))
+      (romacs-pane-header-header-line . ,(if classic 'replace
+                                          (or (bound-and-true-p romacs-pane-header-header-line) 'embed)))
+      ,@(romacs-chrome--parameters classic))))
+
+(defun romacs-chrome--apply-frame (frame &optional params)
+  "Apply chrome PARAMS or the current options to a graphical root FRAME."
+  (when (and (not (frame-parent frame)) (window-system frame))
+    (modify-frame-parameters frame (or params (romacs-chrome--frame-parameters)))))
+
 (defun romacs-chrome-apply (&rest _)
-  "Apply the chrome options and the style in force to the root frame, on a
-window system only."
+  "Apply the current chrome options and style to all graphical root frames."
   (setq romacs-style--resolved (romacs-style-resolve))
-  (let* ((frame (romacs-chrome--root-frame))
-         (classic (bound-and-true-p romacs-classic-chrome))
-         (params (romacs-chrome--parameters classic))
+  (let* ((params (romacs-chrome--frame-parameters))
          (next-dim (cdr (assq 'romacs-pane-dim params))))
-    (when (window-system frame)
-      ;; The panes' headers, while `romacs-pane-header-mode' shows them (VM2-PANE-HEADER).
-      (modify-frame-parameters
-       frame `((romacs-pane-header . ,(and (not classic) (bound-and-true-p romacs-pane-header-mode)
-                                           romacs-pane-header-style))
-               (romacs-pane-header-header-line . ,(if classic 'replace
-                                                    (or (bound-and-true-p romacs-pane-header-header-line) 'embed)))
-               ,@params))
-      ;; Toasts shown keep clear of where the headers are now.
-      (when (and (bound-and-true-p romacs-layer--toasts) (fboundp 'romacs-layer--toast-stack))
-        (romacs-layer--toast-stack)))
+    (dolist (frame (frame-list))
+      (romacs-chrome--apply-frame frame params))
+    (when (and (window-system) (bound-and-true-p romacs-layer--toasts)
+               (fboundp 'romacs-layer--toast-stack))
+      (romacs-layer--toast-stack))
     (unless (equal romacs-chrome--last-dim next-dim)
       (setq romacs-chrome--last-dim next-dim)
-      (run-hooks 'romacs-chrome-faces-functions))))
+      ;; A theme's `romacs-pane-dim' derives with its faces, once it settles.
+      (unless romacs-chrome--deriving
+        (if (fboundp 'romacs-custom-when-settled)
+            (romacs-custom-when-settled #'romacs-chrome--set-faces)
+          (romacs-chrome--set-faces))))))
 
 (defun romacs-chrome--style-sync (&rest _)
   "Publish the style in force, if it changed: once a theme's faces are
@@ -334,7 +350,7 @@ the `romacs-pane-' options and `romacs-pane-header-style' apply again."
   "Where a layer of FRAME (default the root frame) anchored at its top
 starts, in the native pixels child frames are placed in: below the tab
 bar and the headers of the panes at the top, inside the internal border."
-  (let* ((root (or frame (romacs-chrome--root-frame)))
+  (let* ((root (or frame (romacs-chrome-root-frame)))
          (top (nth 1 (window-edges (frame-root-window root) nil nil t)))
          (header 0))
     (dolist (window (window-list root 'never))
@@ -350,7 +366,7 @@ bottom inside its internal border; or the top of the layer hosting the
 minibuffer, unless it is EXCEPT, where that layer reaches below it.  That
 layer is a child frame (`romacs--minibuffer-host'), which the root
 window's edges know nothing of."
-  (let* ((root (or frame (romacs-chrome--root-frame)))
+  (let* ((root (or frame (romacs-chrome-root-frame)))
          (bottom (nth 3 (window-edges (frame-root-window root) nil nil t)))
          (host (romacs--minibuffer-host)))
     (when (and host (not (eq host except)) (eq (frame-parent host) root) (frame-visible-p host))
@@ -361,7 +377,7 @@ window's edges know nothing of."
 
 (defun romacs-chrome-state (&optional frame)
   "The chrome FRAME (default the root frame) shows, as a plist."
-  (let ((frame (or frame (romacs-chrome--root-frame))))
+  (let ((frame (or frame (romacs-chrome-root-frame))))
     (list :classic (and (bound-and-true-p romacs-classic-chrome) t)
           :gap romacs-pane-gap :radius romacs-pane-radius :dim romacs-pane-dim
           :right-divider (frame-right-divider-width frame)
@@ -374,8 +390,17 @@ window's edges know nothing of."
           :pane-header (frame-parameter frame 'romacs-pane-header)
           :pane-header-header-line (frame-parameter frame 'romacs-pane-header-header-line))))
 
-(add-hook 'enable-theme-functions #'romacs-chrome--set-faces)
-(add-hook 'disable-theme-functions #'romacs-chrome--set-faces)
+(defun romacs-chrome--theme-changed (&rest _)
+  "Run from `enable-theme-functions' and `disable-theme-functions':
+`romacs-chrome--set-faces' once the theme switch in progress has settled
+\(`romacs-custom-when-settled'), at once outside one."
+  (if (fboundp 'romacs-custom-when-settled)
+      (romacs-custom-when-settled #'romacs-chrome--set-faces)
+    (romacs-chrome--set-faces)))
+
+(add-hook 'enable-theme-functions #'romacs-chrome--theme-changed)
+(add-hook 'disable-theme-functions #'romacs-chrome--theme-changed)
+(add-hook 'after-make-frame-functions #'romacs-chrome--apply-frame)
 (add-hook 'after-init-hook #'romacs-chrome-refresh)
 
 (provide 'romacs-chrome)

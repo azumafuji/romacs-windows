@@ -1,46 +1,33 @@
 use super::*;
 use romacs_layout_input::{
-    FaceHandle, FontAlternativeState, FontSelectionState, PlacedWindowSnapshot,
+    Decor, FontAlternativeState, FontSelectionState, FrameChrome, PlacedWindowSnapshot,
 };
 
 #[test]
 fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
     let mut engine = LayoutEngine::new().unwrap();
-    let mut snapshot = FrameSnapshot {
+    let mut snapshot = FrameSnapshot { id: 1,
         font_selection: FontSelectionState::default(),
-        font_alternatives: FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
+        font_alternatives: FontAlternativeState::default(), fontsets: std::sync::Arc::default(), no_font: NoFont::default(),
         background_alpha: 1.0,
         width: 400,
         height: 300,
-        children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![PlacedWindowSnapshot {
+        children: vec![], tab_bar: None, chrome: FrameChrome::default(), pane_headers: None, windows: vec![PlacedWindowSnapshot {
             buffer_id: None,
             x: 0,
             y: 0,
-            snapshot: WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-                id: 1,
+            snapshot: WindowSnapshot {
                 width: 400,
                 height: 300,
-                start_byte: 0,
-                point_byte: 0,
-                buffer_version: 0,
-                text: TextSlice { extends: vec![],
-                    utf8: "A".into(),
-                    face_runs: vec![],
-                    raw: vec![],
-                },
-                mode_line: None,
-                mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-                vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: Default::default(),
-                faces: vec![Face { decor: Default::default(),
-                    foreground: [255; 3],
-                    background: [0; 3],
-                    family: "monospace".into(),
-                    pixel_size: 16.0, weight: 400, italic: false, width: 5,
-                }],
+                text: TextSlice { utf8: "A".into(), face_runs: vec![], raw: vec![], extends: vec![] },
+                ..metrics_snapshot(&Face {
+                    foreground: [255; 3], background: [0; 3], family: "monospace".into(),
+                    pixel_size: 16.0, weight: 400, italic: false, width: 5, decor: Decor::default(),
+                })
             },
         }],
     };
-    engine.layout_frame(&snapshot, 1, None).unwrap();
+    engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     let before = snapshot.clone();
     snapshot
         .font_alternatives
@@ -54,7 +41,7 @@ fn alternative_snapshot_skipped_round_trip_reaches_retained_resolver() {
         snapshot.font_alternatives.revision(),
         before.font_alternatives.revision()
     );
-    engine.layout_frame(&snapshot, 2, None).unwrap();
+    engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap();
     assert_eq!(
         engine.store.fonts().alternative_state(),
         &snapshot.font_alternatives,

@@ -2,9 +2,9 @@
 //!
 //! Two consumers share this classification and must never disagree about it:
 //!
-//! * container materialization (`fontdb`) decides whether fontdb/Swash can
-//!   materialize the face at all, or whether only the exact FreeType replay
-//!   path owns it;
+//! * container materialization decides whether Swash can
+//!   materialize the face at all, or whether it is a bitmap-only face the
+//!   renderer refuses;
 //! * glyph rasterization decides which color source to try first for a glyph.
 //!
 //! Reading the table directory is the only way to answer either question:
@@ -36,10 +36,15 @@ pub enum ColorGlyphSource {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SfntFaceRasterSources {
     outline: bool,
-    color_outlines: bool,
-    color_bitmap_strikes: bool,
     monochrome_bitmap_strikes: bool,
-    svg_documents: bool,
+    color: ColorSources,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct ColorSources {
+    layers: bool,
+    strikes: bool,
+    svg: bool,
 }
 
 impl SfntFaceRasterSources {
@@ -57,13 +62,13 @@ impl SfntFaceRasterSources {
     /// both, so nothing downstream may branch on it.
     #[must_use]
     pub const fn has_color_outlines(self) -> bool {
-        self.color_outlines
+        self.color.layers
     }
 
     /// `CBDT`/`CBLC` or `sbix` color strikes.
     #[must_use]
     pub const fn color_bitmap_strikes(self) -> bool {
-        self.color_bitmap_strikes
+        self.color.strikes
     }
 
     /// `EBDT`/`EBLC` or `bdat`/`bloc` monochrome strikes.
@@ -75,18 +80,18 @@ impl SfntFaceRasterSources {
     /// Per-glyph SVG documents from the `SVG ` table.
     #[must_use]
     pub const fn svg_documents(self) -> bool {
-        self.svg_documents
+        self.color.svg
     }
 
-    /// Whether fontdb/Swash owns this face.
+    /// Whether Swash owns this face.
     ///
-    /// Scalable outlines and color strikes both rasterize through fontdb.  A
+    /// Scalable outlines and color strikes both rasterize through Swash.  A
     /// face with only monochrome strikes has no scalable outline to fall back
-    /// on, and Swash cannot materialize its fixed strikes, so the exact
-    /// FreeType replay path owns it.
+    /// on, and Swash cannot materialize its fixed strikes, so the renderer
+    /// refuses it.
     #[must_use]
     pub const fn swash_owned(self) -> bool {
-        self.outline || self.color_outlines || self.color_bitmap_strikes
+        self.outline || self.color.layers || self.color.strikes
     }
 
     /// Color sources in rasterization preference order.
@@ -97,10 +102,11 @@ impl SfntFaceRasterSources {
     /// exhausting this list.
     pub fn color_glyph_sources(self) -> impl Iterator<Item = ColorGlyphSource> {
         [
-            self.color_outlines.then_some(ColorGlyphSource::Colr),
-            self.color_bitmap_strikes
+            self.color.layers.then_some(ColorGlyphSource::Colr),
+            self.color
+                .strikes
                 .then_some(ColorGlyphSource::EmbeddedColorBitmaps),
-            self.svg_documents.then_some(ColorGlyphSource::SvgDocuments),
+            self.color.svg.then_some(ColorGlyphSource::SvgDocuments),
         ]
         .into_iter()
         .flatten()
@@ -110,7 +116,7 @@ impl SfntFaceRasterSources {
 /// Classify one SFNT face by reading its table directory.
 ///
 /// Handles standalone faces and `ttcf` collections; returns `None` when the
-/// bytes are not an SFNT face, which callers treat as "let fontdb decide".
+/// bytes are not an SFNT face, which callers treat as "let Swash decide".
 #[must_use]
 pub fn classify_sfnt_face(bytes: &[u8], face_index: u32) -> Option<SfntFaceRasterSources> {
     let directory = if bytes.starts_with(b"ttcf") {
@@ -147,22 +153,24 @@ pub fn classify_table_directory(bytes: &[u8], directory: usize) -> Option<SfntFa
     for index in 0..count {
         let record = directory + 12 + index * 16;
         let tag: [u8; 4] = bytes.get(record..record + 4)?.try_into().ok()?;
-        let length = read_be_u32(bytes, record + 12)?;
+        if read_be_u32(bytes, record + 12)? == 0 {
+            continue;
+        }
         match &tag {
-            b"EBDT" | b"bdat" if length != 0 => has_monochrome_bitmap_data = true,
-            b"EBLC" | b"bloc" if length != 0 => has_monochrome_bitmap_location = true,
-            b"CBDT" if length != 0 => has_color_bitmap_data = true,
-            b"CBLC" if length != 0 => has_color_bitmap_location = true,
-            b"sbix" if length != 0 => has_sbix = true,
-            b"CPAL" if length != 0 => has_cpal = true,
-            b"COLR" if length != 0 => sources.color_outlines = true,
-            b"SVG " if length != 0 => sources.svg_documents = true,
-            b"glyf" | b"CFF " | b"CFF2" if length != 0 => sources.outline = true,
+            b"EBDT" | b"bdat" => has_monochrome_bitmap_data = true,
+            b"EBLC" | b"bloc" => has_monochrome_bitmap_location = true,
+            b"CBDT" => has_color_bitmap_data = true,
+            b"CBLC" => has_color_bitmap_location = true,
+            b"sbix" => has_sbix = true,
+            b"CPAL" => has_cpal = true,
+            b"COLR" => sources.color.layers = true,
+            b"SVG " => sources.color.svg = true,
+            b"glyf" | b"CFF " | b"CFF2" => sources.outline = true,
             _ => {}
         }
     }
-    sources.color_outlines &= has_cpal;
-    sources.color_bitmap_strikes = (has_color_bitmap_data && has_color_bitmap_location) || has_sbix;
+    sources.color.layers &= has_cpal;
+    sources.color.strikes = (has_color_bitmap_data && has_color_bitmap_location) || has_sbix;
     sources.monochrome_bitmap_strikes =
         has_monochrome_bitmap_data && has_monochrome_bitmap_location;
     Some(sources)

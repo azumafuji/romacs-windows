@@ -1,6 +1,6 @@
 //! GNU xfaces.c alternative family and registry setters. Only list spines are copied;
 //! interning is deliberately ordered after each complete spine validation.
-use super::*;
+use super::{Fault, HashSet, Leaf, Value};
 
 fn proper_spine(cx: &Leaf<'_>, original: Value) -> std::result::Result<Vec<Value>, Fault> {
     let mut values = Vec::new();
@@ -17,10 +17,6 @@ fn proper_spine(cx: &Leaf<'_>, original: Value) -> std::result::Result<Vec<Value
         return Err(Fault::Wrong("listp", tail));
     }
     Ok(values)
-}
-
-fn copied_list(cx: &mut Leaf<'_>, values: Vec<Value>) -> Value {
-    values.into_iter().rev().fold(Value::NIL, |tail, car| cx.cons(car, tail))
 }
 
 defsubr! { name = "internal-set-alternative-font-family-alist", gnu = "xfaces.c:5921", effect = Global,
@@ -42,10 +38,10 @@ fn set_alternative_font_family_alist(cx, alist: Value) {
             row_names.push(cx.symbol_name(symbol)?);
             symbols.push(symbol);
         }
-        converted.push(copied_list(cx, symbols));
+        converted.push(cx.list(&symbols));
         names.push(row_names);
     }
-    let result = copied_list(cx, converted);
+    let result = cx.list(&converted);
     cx.set_font_alternative_families(result, names);
     Ok(result)
 }}
@@ -62,9 +58,9 @@ fn set_alternative_font_registry_alist(cx, alist: Value) {
         for member in proper_spine(cx, row)? {
             members.push(cx.case_convert(member, true)?);
         }
-        converted.push(copied_list(cx, members));
+        converted.push(cx.list(&members));
     }
-    let result = copied_list(cx, converted);
+    let result = cx.list(&converted);
     cx.set_font_alternative_registries(result);
     Ok(result)
 }}

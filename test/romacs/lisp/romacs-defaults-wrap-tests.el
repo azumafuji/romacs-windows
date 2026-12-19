@@ -46,6 +46,7 @@ does (`romacs-defaults-start')."
                      (list mode nil t t))))
     (should (eq (default-value 'truncate-partial-width-windows) nil))
     (should (eq (default-value 'word-wrap) t))
+    (should (eq org-startup-folded 'nofold))
     (should (eq org-startup-truncated nil))))
 
 (ert-deftest romacs-defaults-wrap-tests-tables-and-lists-keep-truncating ()
@@ -165,6 +166,7 @@ does (`romacs-defaults-start')."
           (should-not global-visual-line-mode)
           (should (equal (romacs-defaults-wrap-tests--state 'text-mode) '(nil nil nil)))
           (should (eq (default-value 'truncate-partial-width-windows) 50))
+          (should (eq org-startup-folded 'showeverything))
           (should (eq org-startup-truncated t)))
       (when was (romacs-defaults-mode 1)))))
 

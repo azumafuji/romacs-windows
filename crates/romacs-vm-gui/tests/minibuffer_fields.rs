@@ -1,6 +1,12 @@
 //! Motion in a minibuffer after its prompt, in the `--loadup` GUI through
 //! the GUI's keyboard: C-x C-f, then GNU's C-a, C-e, C-f, M-b and C-b keep
 //! to the input field and never enter the prompt (editfns.c fields).
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{command, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
@@ -20,10 +26,6 @@ impl HostInput for Keys {
     }
 }
 
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
-
 fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap()
 }
@@ -38,7 +40,7 @@ fn minibuffer_motion_keeps_to_the_input_field() {
     let work = root.join("field/gnu-journey/work");
     std::fs::create_dir_all(&work).unwrap();
     let directory = format!("{}/", work.display());
-    let probes = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let probes = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "minibuffer-fields");
@@ -54,7 +56,7 @@ fn minibuffer_motion_keeps_to_the_input_field() {
             &[5, META | 'b' as i64], &probe, &[META | 'b' as i64, META | 'b' as i64], &probe,
             &[2], &probe, &[1, 5], &probe, &[7]].concat();
         vm.set_host_input(Some(Box::new(Keys(script.into_iter().map(|c| HostEvent::Key(CommandEvent::Character(c))).collect()))));
-        let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::new());
+        let (mut commands, mut presentation) = (command::Commands::default(), presentation::Presentation::default());
         let mut outcome = None;
         for code in [24, 6] {
             outcome = presentation.command(&mut vm, &mut commands, CommandEvent::Character(code)).unwrap();
@@ -62,7 +64,7 @@ fn minibuffer_motion_keeps_to_the_input_field() {
         let quit = outcome.and_then(|o| o.signal).map(|s| s.condition);
         (quit, printed(&mut vm, "(reverse field-probes)"),
          printed(&mut vm, "(with-temp-buffer (insert (abbreviate-file-name default-directory)) (buffer-size))"))
-    }).unwrap().join().unwrap();
+    });
     let _ = std::fs::remove_dir_all(&root);
     let (quit, probes, length) = probes;
     assert_eq!(quit.as_deref(), Some("minibuffer-quit"));

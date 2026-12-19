@@ -1,5 +1,5 @@
 (progn
-;;; window-change.el --- VM2: window change functions  -*- lexical-binding: t -*-
+;;; window-change.el --- Window change functions  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -28,7 +28,16 @@
 (defvar romacs--window-change-record nil
   "Per live frame, (FRAME OLD-SELECTED-WINDOW WINDOW-STATES), as GNU's
 window_change_record left them; each window state (WINDOW BUFFER
-PIXEL-WIDTH PIXEL-HEIGHT BODY-PIXEL-WIDTH BODY-PIXEL-HEIGHT).")
+PIXEL-WIDTH PIXEL-HEIGHT BODY-PIXEL-WIDTH BODY-PIXEL-HEIGHT SCALE-BITS),
+SCALE-BITS the device scale's, so a new scale is a size change.")
+
+(defvar romacs-device-scale-change-functions nil
+  "Functions called with FRAME, OLD-SCALE and NEW-SCALE when the
+display's device scale (`romacs-device-scale') changed, once for each
+frame, after `window-size-change-functions' ran for the change.")
+
+(defvar romacs--old-device-scale nil
+  "The device scale as the last window change was recorded.")
 
 (defvar romacs--old-selected-window nil "window.c old_selected_window.")
 (defvar romacs--old-selected-frame nil "window.c old_selected_frame.")
@@ -95,27 +104,45 @@ If FRAME is omitted or nil, it defaults to the selected frame."
         (when plan (romacs--window-change-run plan)))
     (romacs--window-change-record)))
 
+(defun romacs--device-scale-change ()
+  "Run `romacs-device-scale-change-functions' for each live frame when
+the device scale is not the one last recorded, then record it.  Only a
+window system has a device scale."
+  (when (window-system)
+    (let ((old romacs--old-device-scale)
+          (new (romacs-device-scale)))
+      (setq romacs--old-device-scale new)
+      (when (and old (/= old new))
+        (dolist (frame (frame-list))
+          (condition-case err
+              (run-hook-with-args 'romacs-device-scale-change-functions frame old new)
+            (error (message "Error in romacs-device-scale-change-functions: %S" err))))))))
+
 (defun romacs--window-change-run (plan)
   "Make PLAN's calls, those `romacs--window-change-plan' found due, in
 order: a window's (local SYMBOL BUFFER WINDOW CHECK-LIVE) runs BUFFER's
 own SYMBOL functions with WINDOW, while it lives when CHECK-LIVE; a
 frame's (frame FRAME BUFFER SIZE SELECTION DELETED) its default ones
 for what changed.  Then `window-state-change-hook', when a frame's state
-changed."
+changed, and `romacs-device-scale-change-functions', when the scale did:
+a new scale is a size change in the plan, so only a size change looks."
   (let ((inhibit-redisplay t)
-        (state-change-hook nil))
+        (state-change-hook nil)
+        (size-change nil))
     (dolist (call plan)
       (if (eq (car call) 'local)
           (let ((window (nth 3 call)))
             (when (or (null (nth 4 call)) (window-live-p window))
               (save-current-buffer
                 (romacs--window-change-locally (nth 1 call) (nth 2 call) window))))
+        (when (nth 3 call) (setq size-change t))
         (when (and (frame-live-p (nth 1 call))
                    (apply #'romacs--window-change-frame (cdr call)))
           (setq state-change-hook t))))
     (when (and state-change-hook (default-value 'window-state-change-hook))
       (condition-case err (run-hooks 'window-state-change-hook)
-        (error (message "Error in window-state-change-hook: %S" err))))))
+        (error (message "Error in window-state-change-hook: %S" err))))
+    (when size-change (romacs--device-scale-change))))
 
 (defun romacs--window-change-frame (frame buffer-change size-change selection-change deleted)
   "FRAME's default window change functions for what changed in its

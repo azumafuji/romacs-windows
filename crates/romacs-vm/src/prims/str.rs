@@ -1,21 +1,18 @@
-//! GNU string leaves. Representation-preserving reads never borrow heap storage.
-use super::*;
+//! GNU string leaves. A read takes what it needs of a string in place,
+//! never held across an allocation.
+use super::{Fault, Leaf, Next, Out, Step, Value};
 use crate::lstring::{char_string, BYTE8_OFFSET, MAX_CHAR};
 use crate::prim::leaf::Kind;
 use std::result::Result;
 
-fn string_chars(cx: &Leaf<'_>, value: Value) -> Result<Vec<u32>, Fault> {
-    Ok(cx.string_view(value)?.chars().collect())
-}
-
 /// VALUE's code when it is a character; builds no error.
-fn char_code(value: Value) -> Option<u32> {
+pub(super) fn char_code(value: Value) -> Option<u32> {
     value.integer_value()
         .and_then(|n| u32::try_from(n).ok())
         .filter(|&n| n <= MAX_CHAR)
 }
 
-fn character(value: Value) -> Result<u32, Fault> {
+pub(super) fn character(value: Value) -> Result<u32, Fault> {
     char_code(value).ok_or_else(|| Fault::Wrong("characterp", value))
 }
 
@@ -28,7 +25,7 @@ fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> crate:
             let width = char_string(code, &mut encoded);
             bytes.extend_from_slice(&encoded[..width]);
         } else {
-            bytes.push(code as u8);
+            bytes.push(crate::lstring::low_byte(code));
         }
     }
     bytes
@@ -114,18 +111,19 @@ fn widen_string(cx: &mut Leaf<'_>, value: Value) -> Out {
 
 defsubr! { name = "string-bytes", gnu = "fns.c:string-bytes", effect = Pure,
 fn string_bytes(cx, string: Value) {
-    Ok(Value::integer(cx.string_view(string)?.bytes().len() as i64).unwrap())
+    let bytes = cx.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?.bytes().len();
+    Ok(Value::integer(bytes).unwrap())
 }}
 
 defsubr! { name = "characterp", gnu = "character.c:characterp", effect = Pure,
-fn characterp(_cx, object: Value; optional ignored: Value) {
+fn characterp(_cx, object: Value; optional ignored: Value) -> Value {
     let _ = ignored;
-    Ok(if char_code(object).is_some() { Value::TRUE } else { Value::NIL })
+    if char_code(object).is_some() { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "max-char", gnu = "character.c:max-char", effect = Pure,
-fn max_char(_cx; optional unicode: Value) {
-    Ok(Value::integer(if unicode == Value::NIL { i64::from(MAX_CHAR) } else { 0x10ffff }).unwrap())
+fn max_char(_cx; optional unicode: Value) -> Value {
+    Value::integer(if unicode == Value::NIL { i64::from(MAX_CHAR) } else { 0x10_ff_ff }).unwrap()
 }}
 
 defsubr! { name = "char-to-string", gnu = "editfns.c:char-to-string", effect = Pure,
@@ -149,9 +147,8 @@ fn string_make_multibyte(cx, string: Value) {
 
 defsubr! { name = "string-make-unibyte", gnu = "fns.c:string-make-unibyte", effect = Pure,
 fn string_make_unibyte(cx, string: Value) {
-    let view = cx.string_view(string)?;
-    if !view.is_multibyte() { return Ok(string); }
-    let bytes = encode_chars(view.chars(), false);
+    if !cx.string_shape(string)?.1 { return Ok(string); }
+    let bytes = encode_chars(cx.string_view(string)?.chars(), false);
     Ok(cx.make_string(bytes, false))
 }}
 
@@ -159,7 +156,7 @@ defsubr! { name = "unibyte-char-to-multibyte", gnu = "character.c:unibyte-char-t
 fn unibyte_char_to_multibyte(_cx, char: Value) {
     let code = character(char)?;
     if code > 255 { return Err(Fault::Error(format!("Not a unibyte character: {code}"))); }
-    Ok(Value::integer(i64::from(if code >= 128 { code + BYTE8_OFFSET } else { code })).unwrap())
+    Ok(Value::integer(if code >= 128 { code + BYTE8_OFFSET } else { code }).unwrap())
 }}
 
 defsubr! { name = "multibyte-char-to-unibyte", gnu = "character.c:multibyte-char-to-unibyte", effect = Pure,
@@ -183,7 +180,7 @@ defsubr! { name = "make-string", gnu = "alloc.c:make-string", effect = Pure,
 fn make_string(cx, length: Value, initial: Value; optional multibyte: Value) {
     // Bytes filled between two polls; a string of one part never polls.
     const PART: usize = 1 << 14;
-    let count = length.integer_value().and_then(|n| usize::try_from(n).ok())
+    let count = length.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     let code = character(initial)?;
     let multibyte = multibyte != Value::NIL || code >= 128;
@@ -235,23 +232,13 @@ fn char_equal(cx, first: Value, second: Value) {
 defsubr! { name = "substring-no-properties", gnu = "fns.c:1619", effect = Pure,
 fn substring_no_properties(cx, string: Value; optional from: Value, to: Value) {
     let (len, multibyte) = cx.string_shape(string)?;
-    let size = len as i64;
-    let index = |value: Value, default| -> Result<i64, Fault> {
-        if value == Value::NIL { return Ok(default); }
-        let n = value.integer_value().ok_or_else(|| Fault::Wrong("integerp", value))?;
-        Ok(if n < 0 { n + size } else { n })
-    };
-    let start = index(from, 0)?;
-    let end = index(to, size)?;
-    if !(0 <= start && start <= end && end <= size) {
-        return Err(Fault::Range3(string, from, to));
-    }
+    let range = crate::prim::leaf::substring_range(string, from, to, len)?;
     // GNU's zero-length string allocator canonicalizes empty strings.
     // Preserve that identity when the input is already empty.
     if len == 0 { return Ok(string); }
     // The characters START..END, found through the string's own cursor.
-    let tail = cx.string_view_from(string, end as usize)?.bytes.len();
-    let rest = cx.string_view_from(string, start as usize)?.bytes;
+    let tail = cx.string_view_from(string, range.end)?.bytes.len();
+    let rest = cx.string_view_from(string, range.start)?.bytes;
     let bytes = rest[..rest.len() - tail].to_vec();
     Ok(cx.make_string(bytes, multibyte))
 }}
@@ -268,24 +255,25 @@ fn string_lessp(cx, first: Value, second: Value) {
 
 defsubr! { name = "string-to-char", gnu = "editfns.c:176", effect = Pure,
 fn string_to_char(cx, string: Value) {
-    let chars = string_chars(cx, string)?;
-    Ok(Value::integer(i64::from(chars.first().copied().unwrap_or(0))).unwrap())
+    // The first character, read in place: an empty string's is 0.
+    Ok(Value::integer(cx.string_char(string, 0)?.unwrap_or(0)).unwrap())
 }}
 
 // GNU length_internal takes an int even though its callers hold EMACS_INT.
 // Dotted list tails are deliberately not checked (fns.c:181-193).
 fn length_internal(cx: &Leaf<'_>, mut tail: Value, bound: i64) -> Result<i64, Fault> {
-    let mut remaining = bound as i32;
+    let bound = crate::repr::low_word(bound.cast_unsigned()).cast_signed();
+    let mut remaining = bound;
     let mut tortoise = tail;
     let mut traversed = 0u64;
     while let Some((_, cdr)) = cx.pair(tail) {
         remaining = remaining.wrapping_sub(1);
         if remaining <= 0 { return Ok(-1); }
         tail = cdr;
-        if bound as i32 >= 0xffff {
+        if bound >= 0xffff {
             if tail == tortoise { return Err(Fault::Circular(tail)); }
             traversed += 1;
-            if traversed & 4095 == 0 && traversed.is_power_of_two() { tortoise = tail; }
+            if traversed >= 4096 && traversed.is_power_of_two() { tortoise = tail; }
         }
     }
     Ok(i64::from(remaining))
@@ -293,11 +281,12 @@ fn length_internal(cx: &Leaf<'_>, mut tail: Value, bound: i64) -> Result<i64, Fa
 
 fn sequence_length(cx: &Leaf<'_>, value: Value) -> Result<i64, Fault> {
     if value == Value::NIL { return Ok(0); }
-    match cx.kind(value) {
-        Kind::String | Kind::Bytes => Ok(cx.string_view(value)?.len() as i64),
-        Kind::Vector => Ok(cx.vector_len(value)? as i64),
-        _ => Err(Fault::Wrong("sequencep", value)),
-    }
+    let len = match cx.kind(value) {
+        Kind::String | Kind::Bytes => cx.string_shape(value)?.0,
+        Kind::Vector => cx.vector_len(value)?,
+        _ => return Err(Fault::Wrong("sequencep", value)),
+    };
+    i64::try_from(len).map_err(|_| Fault::Error("Sequence too long".into()))
 }
 
 defsubr! { name = "length<", gnu = "fns.c:196", effect = Pure,
@@ -328,6 +317,7 @@ fn length_equal(cx, sequence: Value, length: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Vm, data};
     fn printed(source: &str) -> String {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
@@ -405,6 +395,32 @@ mod tests {
         assert_eq!(printed("(string-to-char \"λx\")"), "955");
         assert_eq!(printed("(string-to-char \"\")"), "0");
     }
+    #[test]
+    fn gnu_int_arguments_use_the_low_signed_word() {
+        assert_eq!(printed("(list (length< '(x) #x100000001) (length= '(x) #x100000001)
+            (length> '(x y) #x100000001) (length< '(x) #x80000000)
+            (capitalize #x100000061) (capitalize #x180000061))"), "(nil t t t 65 6442451041)");
+    }
+
+    #[test]
+    fn unibyte_fill_keeps_the_low_byte_and_the_original_string() {
+        assert_eq!(printed("(let ((s (unibyte-string 128 255 0)))
+            (list (eq s (fillarray s #x141)) (multibyte-string-p s) (get-byte 1 s) (length s)))"),
+            "(t nil 65 3)");
+    }
+
+    #[test]
+    fn comparisons_check_both_arguments_and_clip_the_end() {
+        assert_eq!(printed(r#"(list (compare-strings "aαb" -2 99 "αc" nil nil)
+            (compare-strings "aαb" -2 nil "αa" nil nil) (compare-strings "aαb" -2 -1 "α" nil nil)
+            (condition-case e (compare-strings "abc" 5 99 "def" nil nil) (error e))
+            (condition-case e (compare-strings "abc" -5 'x "def" nil nil) (error e)))"#),
+            r#"(-2 2 t (args-out-of-range "abc" 5 3) (wrong-type-argument integerp x))"#);
+        assert_eq!(printed(r#"(list (string-version-lessp "a09.txt" "a10.txt")
+            (string-version-lessp 'a10 'a09) (string-version-lessp "a0001" "a1")
+            (string-version-lessp "a~1" "a"))"#), "(t nil nil t)");
+    }
+
     #[test] fn str_length_less() {
         assert_eq!(printed("(length< '(1 2) 3)"), "t");
         assert_eq!(printed("(length< '(1 . tail) 2)"), "t");
@@ -442,7 +458,7 @@ defsubr! { name = "fillarray", gnu = "fns.c:3308", effect = MutatesArgs,
 fn fillarray(cx, array: Value, item: Value) {
     if cx.kind(array) == Kind::Vector {
         let n=cx.vector_len(array)?;
-        for i in 0..n { cx.vector_set(array,Value::integer(i as i64).unwrap(),item)?; }
+        for i in 0..n { cx.vector_set(array,Value::integer(i).unwrap(),item)?; }
         Ok(array)
     } else if cx.kind(array) == Kind::BoolVector {
         let mut bits = cx.bool_vector(array)?;
@@ -490,17 +506,17 @@ fn args_out_of_range(cx: &mut Leaf<'_>, items: &[Value]) -> Fault {
 // current buffer, or at index POSITION (0) of STRING. Unibyte text gives
 // its byte; multibyte text an ASCII or raw-byte character's.
 defsubr! { name = "get-byte", gnu = "character.c:898", effect = Reads,
-fn get_byte(cx; optional position: Value, string: Value) -> Step {
+fn get_byte(cx; optional position: Value, string: Value) -> Next {
     if string != Value::NIL {
         let (len, multibyte) = cx.string_shape(string)?;
         let index = if position == Value::NIL { 0 } else {
-            let n = position.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", position))?;
-            if n as usize >= len { return Err(args_out_of_range(cx, &[string, position])); }
-            n as usize
+            let n = position.index_value().ok_or_else(|| Fault::Wrong("wholenump", position))?;
+            if n >= len { return Err(args_out_of_range(cx, &[string, position])); }
+            n
         };
         // GNU reads the terminating NUL of an empty string.
         let Some(c) = cx.string_char(string, index)? else { return Ok(Step::Done(Value::integer(0).unwrap())) };
-        if !multibyte { return Ok(Step::Done(Value::integer(i64::from(c)).unwrap())); }
+        if !multibyte { return Ok(Step::Done(Value::integer(c).unwrap())); }
         return byte_of_char(i64::from(c)).map(Step::Done);
     }
     let (point, begv, zv) = cx.point_extent()?;
@@ -512,23 +528,13 @@ fn get_byte(cx; optional position: Value, string: Value) -> Step {
         let view = cx.string_view(next)?;
         let byte = match (view.is_multibyte(), view.chars().next()) {
             (_, None) => Ok(Value::integer(0).unwrap()),
-            (false, Some(_)) => Ok(Value::integer(i64::from(view.bytes()[0])).unwrap()),
+            (false, Some(_)) => Ok(Value::integer(view.bytes()[0]).unwrap()),
             (true, Some(c)) => byte_of_char(i64::from(c)),
         };
         return byte.map(Step::Done);
     }
     let at = if position == Value::NIL { point } else {
-        let n = match (position.integer_value(), cx.marker_position(position)) {
-            (Some(n), _) => n,
-            (None, Some(Some(n))) => n,
-            (None, Some(None)) => return Err(Fault::Error("Marker does not point anywhere".into())),
-            (None, None) => match cx.bigint_value(position) {
-                // fix_position clips a bignum to the fixnum range.
-                Some(n) if n.sign() == num_bigint::Sign::Minus => i64::MIN,
-                Some(_) => i64::MAX,
-                None => return Err(Fault::Wrong("integer-or-marker-p", position)),
-            },
-        };
+        let n = cx.fix_position(position)?;
         if !(begv <= n && n < zv) { return Err(args_out_of_range(cx, &[position, Value::integer(begv).unwrap(), Value::integer(zv).unwrap()])); }
         n
     };

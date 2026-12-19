@@ -1,7 +1,7 @@
-//! fns.c's digests (`crate::digest'); `secure-hash' and `md5' choose and
-//! encode their data in Lisp, as extract_data_from_object does in C
+//! fns.c's digests (`crate::digest`); `secure-hash` and `md5` choose and
+//! encode their data in Lisp, as `extract_data_from_object` does in C
 //! (lisp/vm/prelude.el).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 // secure_hash after extract_data_from_object: BYTES is the encoded data.
 // An unknown ALGORITHM signals as GNU does, after the data was extracted.
@@ -21,11 +21,11 @@ fn romacs_secure_hash(cx, algorithm: Value, bytes: Value; optional binary: Value
         return Err(Fault::Error(format!("Invalid algorithm arg: {name}")));
     };
     if binary != Value::NIL { return Ok(cx.make_string(digest, false)); }
-    Ok(cx.make_string(hex(&digest), false))
+    Ok(cx.make_string(crate::digest::hex(&digest).into_bytes(), false))
 }}
 
 // PBKDF2's first block, what SCRAM's Hi() is (RFC 5802): thousands of HMACs
-// a login must not run as Lisp on the main VM.  PASSWORD and SALT are encoded
+// a login must not run as Lisp on the main VM, a C-g stopping a huge count.  PASSWORD and SALT are encoded
 // (unibyte) strings, ALGORITHM `sha1', `sha256' or `sha512'; a binary string.
 defsubr! { name = "romacs-pbkdf2-hmac", gnu = "romacs:digest", effect = Pure,
 fn romacs_pbkdf2_hmac(cx, algorithm: Value, password: Value, salt: Value, iterations: Value) {
@@ -40,7 +40,9 @@ fn romacs_pbkdf2_hmac(cx, algorithm: Value, password: Value, salt: Value, iterat
     };
     let password = encoded(cx, password)?;
     let salt = encoded(cx, salt)?;
-    let Some(block) = crate::digest::pbkdf2_hmac(&name, &password, &salt, count as u64) else {
+    let iterations = count.cast_unsigned();
+    let block = cx.quittable(|cx| hashed(cx, |_, stop| Ok(crate::digest::pbkdf2_hmac_until(&name, &password, &salt, iterations, stop))))?;
+    let Some(block) = block else {
         return Err(Fault::Error(format!("Invalid algorithm arg: {name}")));
     };
     Ok(cx.make_string(block, false))
@@ -56,7 +58,7 @@ fn buffer_hash(cx; optional buffer_or_name: Value) {
         return Err(Fault::Error(format!("No buffer named {}", cx.string_text(buffer_or_name)?)));
     }
     let digest = cx.quittable(|cx| hashed(cx, |cx, stop| cx.with_buffer_internal_bytes(buffer, |bytes| crate::digest::digest_until("sha1", bytes, stop))))?;
-    Ok(cx.make_string(hex(&digest.expect("sha1 is an algorithm")), false))
+    Ok(cx.make_string(crate::digest::hex(&digest.expect("sha1 is an algorithm")).into_bytes(), false))
 }}
 
 /// The result of HASH (None for no such algorithm), HASH asked to stop
@@ -76,8 +78,4 @@ fn hashed(cx: &mut Leaf<'_>, hash: impl Fn(&Leaf<'_>, &dyn Fn() -> bool) -> std:
                 .map_err(|_| Fault::Error("Hash stopped without a quit probe".into()))
         }
     }
-}
-
-fn hex(digest: &[u8]) -> Vec<u8> {
-    digest.iter().map(|b| format!("{b:02x}")).collect::<String>().into_bytes()
 }

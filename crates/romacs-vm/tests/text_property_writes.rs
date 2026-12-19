@@ -186,6 +186,62 @@ fn written_properties_stick_to_inherited_insertions() {
            (tpw-plists))");
 }
 
+/// An inheriting insertion merges its text's properties into those it
+/// inherits, each it lacks put first, so a plist that inherits nothing
+/// reverses, in a unibyte buffer too; text that is the whole buffer's keeps
+/// its order (romacs#162). What it inherits keeps the order of the side it
+/// extends when that side holds just those properties.
+#[test]
+fn inherited_insertions_order_their_own_properties_as_gnu() {
+    for setup in ["", "(insert \"ab\")", "(insert \"ab\") (goto-char 2)", "(set-buffer-multibyte nil) (insert \"ab\")",
+                  "(insert (propertize \"ab\" 'face 'bold 'rear-nonsticky t)) (goto-char 2)",
+                  "(insert (propertize \"ab\" 'face 'bold)) (goto-char 1)",
+                  "(insert (propertize \"ab\" 'face 'bold 'q 1)) (goto-char 2)",
+                  "(insert (propertize \"b\" 'a 1 'b 2)) (goto-char 1)"] {
+        agree(&format!("(with-temp-buffer {setup} \
+           (insert-and-inherit (propertize \"x\" 'a 1 'b 2 'c 3) (propertize \"y\" 'b 2 'd 4) ?z) \
+           (tpw-plists))"));
+    }
+    // Text after the insertion or a write with the same properties in
+    // another order keeps its own order, and no property changes there.
+    agree("(with-temp-buffer (insert (propertize \"b\" 'a 1 'b 2)) (goto-char 1) \
+           (insert-and-inherit (propertize \"x\" 'a 1 'b 2)) (tpw-plists))");
+    agree("(with-temp-buffer (insert \"abcd\") (set-text-properties 1 3 '(p 1 q 2)) (set-text-properties 3 5 '(q 2 p 3)) \
+           (put-text-property 2 3 'p 3) (list (tpw-plists) (next-property-change 1) (next-property-change 2)))");
+    // Nor does the text before it: an inserted run keeps its own order
+    // beside an equal one, whichever side and whatever the insertion.
+    agree("(with-temp-buffer (let ((s (propertize \"ab\" 'p 1 'q 2 'rear-nonsticky t))) (insert s) (insert-and-inherit s)) \
+           (list (tpw-plists) (next-property-change 1) (previous-property-change 5)))");
+    agree("(with-temp-buffer (insert (propertize \"a\" 'p 1 'q 2)) (insert (propertize \"b\" 'q 2 'p 1)) \
+           (put-text-property 1 2 'p 1) (put-text-property 1 3 'q 2) (list (tpw-plists) (next-property-change 1)))");
+    agree("(let ((s (copy-sequence \"ab\"))) (set-text-properties 0 1 '(p 1 q 2) s) (set-text-properties 1 2 '(q 2 p 1) s) \
+           (list (tpw-plists s) (next-property-change 0 s) (equal-including-properties s (propertize \"ab\" 'p 1 'q 2)) \
+                 (with-temp-buffer (insert s) (tpw-plists))))");
+}
+
+/// A numeric LIMIT bounds the walk over runs with equal properties in
+/// alternating orders, as GNU's does: the answer is GNU's, and its cost
+/// does not grow with the text past LIMIT.
+#[test]
+fn property_change_walks_stop_at_limit() {
+    let runs = |n: usize| format!("(dotimes (_ {n}) (insert (propertize \"a\" 'p 1 'q 2) (propertize \"b\" 'q 2 'p 1)))");
+    agree(&format!("(with-temp-buffer {} (list (next-property-change 1 nil 3) (next-property-change 1) \
+           (previous-property-change 9 nil 7) (previous-property-change 9)))", runs(4)));
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source(&format!("(progn (set-buffer (get-buffer-create \"limit\")) {})", runs(20_000))).unwrap();
+    // The fastest of a few samples, so a preempted one cannot fail it.
+    let mut time = |form: &str| (0..3).map(|_| {
+        let started = std::time::Instant::now();
+        vm.eval_source(&format!("(dotimes (_ 50) {form})")).unwrap();
+        started.elapsed()
+    }).min().unwrap();
+    let (whole, bounded) = (time("(next-property-change 1)"), time("(next-property-change 1 nil 2)"));
+    assert!(bounded * 20 < whole, "next: bounded {bounded:?}, whole {whole:?}");
+    let (whole, bounded) = (time("(previous-property-change (point-max))"), time("(previous-property-change (point-max) nil (1- (point-max)))"));
+    assert!(bounded * 20 < whole, "previous: bounded {bounded:?}, whole {whole:?}");
+}
+
 #[test]
 fn unibyte_buffers_take_the_same_writes() {
     agree("(with-temp-buffer (set-buffer-multibyte nil) (insert \"abcdef\") \

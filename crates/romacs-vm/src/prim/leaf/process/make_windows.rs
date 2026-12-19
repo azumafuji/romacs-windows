@@ -37,7 +37,7 @@ impl Leaf<'_> {
         let mut channel = Channel::default();
         channel.infd = Some(self.source(proc_windows::add_reader(output.ours), "Creating pipe")?);
         channel.outfd = Some(self.source(proc_windows::add_writer(input.ours), "Creating pipe")?);
-        let run = self.sym("run");
+        let run = self.intern("run");
         self.process_mut(proc).set(Slot::Status, run);
         let stdio = [&input.theirs, &output.theirs, error.as_ref().unwrap_or(&output.theirs)];
         let spec = proc_windows::Spawn { program, args, env, dir, stdio, verbatim };
@@ -111,12 +111,11 @@ impl Leaf<'_> {
     /// outlives the call and this session, as Linux's, and the reaper of
     /// deleted children takes its exit. Its wait watches its exit by a
     /// source of its own (`host::pidfd_open`), the spawn's closed here.
-    #[expect(clippy::too_many_arguments, reason = "Unix's, which takes them all")]
-    pub(crate) fn call_process_spawn(&mut self, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], infile: &[u8],
-                                     output: CallOutput, error: CallOutput, wait: bool, verbatim: bool) -> Result<Option<(i32, Option<Endpoint>)>> {
+    pub(in crate::prim::leaf) fn call_process_spawn(&mut self, call: CallSpec) -> Result<Option<(i32, Option<Endpoint>)>> {
+        let CallSpec { argv, env, dir, infile, output, error, wait, verbatim } = call;
         let Some((program, rest)) = argv.split_first() else { return Err(Fault::Error("No program to run".into())) };
-        let input = crate::host::file_path(infile.to_vec()).and_then(|path| proc_windows::child_input(&path)).map_err(|e| {
-            let name = self.make_string(infile.to_vec(), false);
+        let input = crate::host::file_path(infile.clone()).and_then(|path| proc_windows::child_input(&path)).map_err(|e| {
+            let name = self.make_string(infile, false);
             self.file_errno_value("Opening process input file", &e, name)
         })?;
         let mut reader = None;
@@ -125,9 +124,9 @@ impl Leaf<'_> {
             reader = Some(self.source(proc_windows::add_reader(pipe.ours), "Creating process pipe")?);
             pipe.theirs
         };
-        let err = match error { CallOutput::Same => None, spec => self.child_output(spec, "Cannot redirect stderr")? };
+        let err = self.child_output(error, "Cannot redirect stderr")?;
         let stdio = [&input, &out, err.as_ref().unwrap_or(&out)];
-        let spec = proc_windows::Spawn { program, args: rest, env, dir, stdio, verbatim };
+        let spec = proc_windows::Spawn { program, args: rest, env: &env, dir: &dir, stdio, verbatim };
         let (pid, exit) = proc_windows::spawn(&spec).map_err(|e| self.file_errno("Spawning child process", &e))?;
         drop((input, out, err, Registration(exit)));
         let Ok(pid) = i32::try_from(pid) else {
@@ -151,7 +150,7 @@ impl Leaf<'_> {
             CallOutput::File(name) => Some(crate::host::file_path(name.clone())
                 .and_then(|path| crate::host::open_output(path, crate::host::OpenOptions::new().write(true).create(true).truncate(true)))
                 .map_err(|e| { let file = self.make_string(name, false); self.file_errno_value(what, &e, file) })?.into()),
-            CallOutput::Pipe | CallOutput::Same => None,
+            CallOutput::Output => None,
         })
     }
     /// process_send_signal: SIGNO to PROC's child, if it runs, through what
@@ -184,8 +183,8 @@ impl Leaf<'_> {
         let status = self.process(proc)?.get(Slot::Status);
         let symbol = self.pair(status).map_or(status, |(head, _)| head);
         if symbol != self.intern("signal") && symbol != self.intern("exit") {
-            let signal = self.sym("signal");
-            let status = self.list(&[signal, fixnum(KILL.into())]);
+            let signal = self.intern("signal");
+            let status = self.list(&[signal, Value::expect_fixnum(KILL)]);
             self.process_mut(proc).set(Slot::Status, status);
         }
         self.process_tick(proc);

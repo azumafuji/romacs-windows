@@ -1,14 +1,17 @@
 use romacs_vm::Vm;
+#[path = "support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 
 // generate-new-buffer is GNU Lisp, not a native VM primitive. Load its real
 // definition before replaying the inherited marker corpus.
 fn prepared_vm() -> Vm {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lisp");
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut vm = Vm::new();
-    vm.set_load_path(&[root.clone(), root.join("emacs-lisp")]).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
     vm.install_lisp_prelude().unwrap();
-    for name in ["emacs-lisp/debug-early", "emacs-lisp/byte-run", "emacs-lisp/backquote", "subr"] {
-        vm.load_file(&root.join(format!("{name}.el"))).unwrap();
+    for name in ["debug-early", "byte-run", "backquote", "subr"] {
+        vm.load_file(&library(&root, &format!("{name}.el"))).unwrap();
     }
     // These fixtures contain no subprocesses; isolate marker lifetime from
     // GNU's unrelated process query hook (the process substrate is absent).
@@ -26,14 +29,8 @@ fn match_data_after_buffer_death_returns_detached_markers() {
 
 #[test]
 fn loaders_save_match_data_after_buffer_death() {
-    let scratch = std::env::var_os("TMPDIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".hermes/cache/scratch")
-        });
-    let dir = scratch.join(format!("match-data-loaders-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
     std::fs::write(
         dir.join("md-load.el"),
         "(string-match \"z\" \"xyz\") (defun md-loaded () 'loaded) (provide 'md-load)",
@@ -45,7 +42,7 @@ fn loaders_save_match_data_after_buffer_death() {
     ] {
         let mut vm = prepared_vm();
         vm.set_collection_floor(1);
-        vm.set_load_path(std::slice::from_ref(&dir)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         vm.eval_source("(autoload 'md-loaded \"md-load\")").unwrap();
         let source = format!(
             r#"(let ((b (generate-new-buffer "md-load-buffer")))
@@ -55,5 +52,4 @@ fn loaders_save_match_data_after_buffer_death() {
         let actual = vm.eval_source(&source).unwrap().display().unwrap();
         assert_eq!(actual, expected, "DEAD_BUFFER_LOADER {call}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }

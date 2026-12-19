@@ -52,6 +52,16 @@ a blank line between bands."
     (should (equal (nth 3 lines) ""))
     (should (= (string-match "B" (nth 0 lines)) (string-match "D" (nth 4 lines))))))
 
+(ert-deftest romacs-grid-stacked-groups-align-keys-when-the-labels-fit ()
+  (let* ((a (concat "  SPC" (propertize "  " 'romacs-grid-align 7) "Project file"))
+         (b (concat "  f" (propertize "  " 'romacs-grid-align 5) "Files"))
+         (blocks (list (list "Quick" a) (list "Navigate" b)))
+         (page (car (romacs-grid-pages blocks nil 20))))
+    (should (equal (nth 4 page) "    f  Files"))
+    (should (equal (get-text-property 5 'display (nth 4 page)) '(space :align-to 7)))
+    (should (eq (get-text-property 3 'romacs-grid-align b) 5))
+    (should (equal (aref (romacs-grid--stack blocks 10) 4) b))))
+
 (ert-deftest romacs-grid-flows-a-band-too-wide-into-aligned-columns ()
   "A band wider than the room flows its blocks column-major, in order;
 each column starts at one place on every row it has text."

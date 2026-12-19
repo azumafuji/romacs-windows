@@ -5,14 +5,16 @@
 //! records read and written, a STARTTLS upgrade, a :nowait connection's
 //! :tls-parameters and the error predicates. GNU's answers are pinned in
 //! tests/fixtures/tls/gnu-answers.json with the build that gave them, so
-//! the gate never runs GNU; ROMACS_GNUTLS_LIVE=1 asks GNU live instead and
-//! ROMACS_GNUTLS_RECORD=1 rewrites the pins (tests/fixtures/tls/regenerate.sh),
+//! the gate never runs GNU; `ROMACS_GNUTLS_LIVE=1` asks GNU live instead and
+//! `ROMACS_GNUTLS_RECORD=1` rewrites the pins (tests/fixtures/tls/regenerate.sh),
 //! each GNU call bounded in time and retried a few times.
 use romacs_vm::Vm;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+include!("support/eval.rs");
+include!("support/hex.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
@@ -76,14 +78,14 @@ fn start_server() -> u16 {
 fn cases(port: u16) -> Vec<String> {
     let ca = fixture("ca.pem").display().to_string();
     let open = |name: &str| format!(r#"(make-network-process :name "{name}" :host "127.0.0.1" :service {port} :buffer (get-buffer-create "{name}") :coding 'utf-8 :noquery t)"#);
-    let status = r#"(let ((s (gnutls-peer-status p)))
+    let status = r"(let ((s (gnutls-peer-status p)))
       (list (plist-get s :warnings) (plist-get s :protocol) (plist-get s :cipher) (plist-get s :key-exchange) (plist-get s :mac)
             (plist-member s :encrypt-then-mac) (plist-member s :safe-renegotiation) (equal (plist-get s :certificate) (car (plist-get s :certificates)))
             (mapcar (lambda (c) (list (plist-get c :version) (plist-get c :serial-number) (plist-get c :issuer) (plist-get c :valid-from)
                                       (plist-get c :valid-to) (plist-get c :subject) (plist-get c :public-key-algorithm)
                                       (plist-get c :certificate-security-level) (plist-get c :signature-algorithm) (plist-get c :public-key-id)
                                       (plist-get c :public-key-id-sha256) (plist-get c :certificate-id) (plist-get c :pem)))
-                    (plist-get s :certificates))))"#;
+                    (plist-get s :certificates))))";
     let echo = |name: &str| format!(r#"(progn (process-send-string p "hello λ\n") (while (not (string-search "\n" (with-current-buffer "{name}" (buffer-string)))) (accept-process-output p 1)) (with-current-buffer "{name}" (buffer-string)))"#);
     vec![
         format!(r#"(let ((p {})) (prog1 (list (gnutls-get-initstage p) (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t)) (gnutls-get-initstage p) {} {status}) (delete-process p)))"#, open("t1"), echo("t1")),
@@ -96,18 +98,18 @@ fn cases(port: u16) -> Vec<String> {
         format!(r#"(let ((p {})) (process-send-string p "STARTTLS\r\n") (while (not (string-search "220 go" (with-current-buffer "t8" (buffer-string)))) (accept-process-output p 1)) (with-current-buffer "t8" (erase-buffer)) (prog1 (list (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t)) {} (progn (process-send-string p "bye\n") (while (eq (process-status p) 'open) (accept-process-output p 1)) (list (process-status p) (with-current-buffer "t8" (buffer-string))))) (delete-process p)))"#, open("t8"), echo("t8")),
         format!(r#"(let* ((events nil) (p (make-network-process :name "t9" :host "127.0.0.1" :service {port} :buffer (get-buffer-create "t9") :coding 'utf-8 :noquery t :nowait t :sentinel (lambda (p m) (setq events (cons (list (process-status p) m) events))) :tls-parameters (cons 'gnutls-x509pki (gnutls-boot-parameters :hostname "localhost" :trustfiles (list {ca:?})))))) (prog1 (list (process-status p) (progn (while (null events) (accept-process-output nil 1)) events) (gnutls-get-initstage p) (plist-get (gnutls-peer-status p) :warnings) {}) (delete-process p)))"#, echo("t9")),
         format!(r#"(let ((p {})) (prog1 (list (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t)) (progn (process-send-string p (concat (make-string 200000 ?a) "\n")) (while (< (with-current-buffer "t10" (buffer-size)) 200007) (accept-process-output p 1)) (with-current-buffer "t10" (list (buffer-size) (buffer-substring 1 9) (char-before))))) (delete-process p)))"#, open("t10")),
-        r#"(mapcar (lambda (e) (list e (gnutls-errorp e) (gnutls-error-fatalp e) (gnutls-error-string e))) '(t gnutls-e-again gnutls-e-interrupted gnutls-e-invalid-session -8 -9 -12 -15 -24 -28 -32 -43 -50 -52 -53 -54 -59 -64 -87 -110 -326 5))"#.into(),
-        r#"(mapcar #'gnutls-peer-status-warning-describe '(:invalid :revoked :self-signed :unknown-ca :not-ca :insecure :not-activated :expired :no-host-match :signature-failure :purpose-mismatch :bogus))"#.into(),
+        r"(mapcar (lambda (e) (list e (gnutls-errorp e) (gnutls-error-fatalp e) (gnutls-error-string e))) '(t gnutls-e-again gnutls-e-interrupted gnutls-e-invalid-session -8 -9 -12 -15 -24 -28 -32 -43 -50 -52 -53 -54 -59 -64 -87 -110 -326 5))".into(),
+        r"(mapcar #'gnutls-peer-status-warning-describe '(:invalid :revoked :self-signed :unknown-ca :not-ca :insecure :not-activated :expired :no-host-match :signature-failure :purpose-mismatch :bogus))".into(),
     ]
 }
 
 /// How long one GNU oracle call may take, and how many times a call that
 /// ran out of it is tried.
-const GNU_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const GNU_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 const GNU_ATTEMPTS: usize = 3;
 
 /// GNU's batch output for ARGS: bounded in time, stdin closed, a call that
-/// runs out of time killed and tried again; Err after GNU_ATTEMPTS.
+/// runs out of time killed and tried again; Err after `GNU_ATTEMPTS`.
 fn gnu(args: &[&str]) -> Result<String, String> {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     for attempt in 1..=GNU_ATTEMPTS {
@@ -164,15 +166,15 @@ fn gnu_identity() -> (String, String) {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let revision = gnu(&["-Q", "--batch", "--eval", "(princ emacs-repository-version)"]).expect("GNU revision");
     let digest = sha2::Sha256::digest(std::fs::read(&binary).expect("GNU binary"));
-    (revision, digest.iter().map(|b| format!("{b:02x}")).collect())
+    (revision, hex(&digest))
 }
 
 fn pins_path() -> PathBuf {
     fixture("gnu-answers.json")
 }
 
-/// The pins' answer under KEY, or GNU's live to ARGS under ROMACS_GNUTLS_LIVE
-/// or ROMACS_GNUTLS_RECORD (which stages it beside the pins, for
+/// The pins' answer under KEY, or GNU's live to ARGS under `ROMACS_GNUTLS_LIVE`
+/// or `ROMACS_GNUTLS_RECORD` (which stages it beside the pins, for
 /// regenerate.sh to merge).
 fn pinned_or_live(key: &str, args: &[&str]) -> String {
     let live = std::env::var_os("ROMACS_GNUTLS_LIVE").is_some();
@@ -189,7 +191,7 @@ fn pinned_or_live(key: &str, args: &[&str]) -> String {
 }
 
 /// GNU's answer to each case: the pins, or GNU itself under
-/// ROMACS_GNUTLS_LIVE or ROMACS_GNUTLS_RECORD (which also stages new pins).
+/// `ROMACS_GNUTLS_LIVE` or `ROMACS_GNUTLS_RECORD` (which also stages new pins).
 fn gnu_answers(cases: &[String], port: u16) -> Vec<String> {
     let live = std::env::var_os("ROMACS_GNUTLS_LIVE").is_some();
     let record = std::env::var_os("ROMACS_GNUTLS_RECORD").is_some();
@@ -231,7 +233,7 @@ fn tls_sessions_match_pinned_gnu() {
     let mut failures = Vec::new();
     for (index, (case, expected)) in cases.iter().zip(&answers).enumerate() {
         eprintln!("gnutls case {index}: Romacs");
-        let actual = vm.eval_source(&as_codes(case)).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &as_codes(case));
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -243,7 +245,7 @@ fn tls_sessions_match_pinned_gnu() {
 
 /// A :nowait connection whose peer its :verify-error refuses fails, closed,
 /// its sentinel told why. GNU's wait ignores that verdict (process.c:5466
-/// discards gnutls_verify_boot's result) and opens the socket plain, with
+/// discards `gnutls_verify_boot`'s result) and opens the socket plain, with
 /// the session already freed; Romacs does not open it (VM2-TLS1).
 #[test]
 fn nowait_verification_refusal_fails_the_connection() {
@@ -254,7 +256,7 @@ fn nowait_verification_refusal_fails_the_connection() {
     assert!(vm.eval_source(&case).unwrap().is_t());
 }
 
-/// Romacs offers TLS but not GnuTLS's crypto primitives, so it claims only
+/// Romacs offers TLS but not `GnuTLS`'s crypto primitives, so it claims only
 /// the session capability, with GNU's shape for the queries (VM2-TLS1).
 #[test]
 fn tls_capability_claims_sessions_only() {
@@ -271,7 +273,7 @@ fn tls_capability_claims_sessions_only() {
 /// handshake included, rather than waiting for it. The bootstrap is not
 /// the subject and a loaded host slows it: it has a bound of its own.
 fn bounded(limit: std::time::Duration, body: impl FnOnce(Vm) + Send + 'static) {
-    const BOOTSTRAP: std::time::Duration = std::time::Duration::from_secs(600);
+    const BOOTSTRAP: std::time::Duration = std::time::Duration::from_mins(10);
     let (phase, reached) = std::sync::mpsc::channel();
     let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
@@ -315,10 +317,10 @@ fn a_stalled_handshake_is_cut_off_by_the_bound() {
 
 /// A 200 KB line sent over TLS comes back whole, every time: twenty
 /// echoes, each bounded, so a stall reports how far the echo got instead
-/// of hanging the suite; the whole test is bounded too (`bounded').
+/// of hanging the suite; the whole test is bounded too (`bounded`).
 #[test]
 fn a_large_echo_completes_every_time() {
-    bounded(std::time::Duration::from_secs(240), large_echoes);
+    bounded(std::time::Duration::from_mins(4), large_echoes);
 }
 
 fn large_echoes(mut vm: Vm) {
@@ -339,13 +341,54 @@ fn large_echoes(mut vm: Vm) {
     }
 }
 
+/// A TLS server for one connection that reads slowly, so the client's
+/// socket stays full, and reports the plaintext bytes it read before the
+/// end of input.
+fn start_slow_counter() -> (u16, std::sync::mpsc::Receiver<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = server_config();
+    let (count, counted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), stream);
+        let (mut total, mut buf) = (0, [0u8; 16384]);
+        // The end comes as the socket's end, with no close_notify: an error.
+        while let Ok(n @ 1..) = tls.read(&mut buf) {
+            total += n;
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        let _ = count.send(total);
+    });
+    (port, counted)
+}
+
+/// A large send's last records reach the peer before an EOF sent straight
+/// after it (romacs#428): the send returns once the session's records are
+/// written, not when it has taken the bytes.
+#[test]
+fn an_eof_after_a_large_send_cuts_nothing() {
+    bounded(std::time::Duration::from_mins(2), |mut vm| {
+        const SIZE: usize = 8 << 20;
+        let (port, counted) = start_slow_counter();
+        let ca = fixture("ca.pem").display().to_string();
+        vm.eval_source(&format!(r#"(let ((p (make-network-process :name "eof" :host "127.0.0.1" :service {port} :coding 'binary :noquery t)))
+            (gnutls-boot p 'gnutls-x509pki (list :hostname "localhost" :trustfiles (list {ca:?}) :verify-error t))
+            (process-send-string p (make-string {SIZE} ?a))
+            (process-send-eof p)
+            (setq eof-test-process p))"#)).unwrap();
+        let got = counted.recv_timeout(std::time::Duration::from_mins(1)).unwrap();
+        vm.eval_source("(delete-process eof-test-process)").unwrap();
+        assert_eq!(got, SIZE, "the peer read {got} of {SIZE} bytes before the end");
+    });
+}
 
 /// A :nowait connection that boots TLS through :tls-parameters opens and
 /// tells its sentinel, every time: twenty, each bounded, so a lost event
 /// fails the round instead of waiting for ever; the whole test is bounded.
 #[test]
 fn a_nowait_tls_connection_opens_every_time() {
-    bounded(std::time::Duration::from_secs(240), nowait_connections);
+    bounded(std::time::Duration::from_mins(4), nowait_connections);
 }
 
 fn nowait_connections(mut vm: Vm) {

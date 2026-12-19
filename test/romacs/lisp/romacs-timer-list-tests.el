@@ -1,7 +1,7 @@
 ;;; romacs-timer-list-tests.el --- timer.el's lists as GNU keeps them  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
-;; lisp/emacs-lisp/timer.el `timer--activate' inserts by the timer list's
+;; lisp/system/timer.el `timer--activate' inserts by the timer list's
 ;; index (`romacs--timer-insert'): the list and its variable change as
 ;; GNU's walk changes them, for every timer `timerp' accepts.
 

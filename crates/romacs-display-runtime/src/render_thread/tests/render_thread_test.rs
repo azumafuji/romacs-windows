@@ -2,13 +2,11 @@ use super::RenderApp;
 use super::render_quality::RenderBackendProfile;
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use romacs_display_protocol::types::DisplayWindowId;
-use crate::host_types::GuiFrameGeometryHints;
 use crate::thread_comm::{ThreadComms, WindowCommand};
 use crate::thread_comm::FrameRef;
 use romacs_display_protocol::{
-    Color, CursorStyle, WindowCursor,
+    Color, CursorStyle, Px, WindowCursor,
 };
-use std::sync::{Arc, Mutex};
 use winit::keyboard::{Key, NamedKey};
 
 pub(super) fn make_test_app() -> RenderApp {
@@ -18,10 +16,7 @@ pub(super) fn make_test_app() -> RenderApp {
         render,
         800,
         600,
-        "test".to_string(),
-        Arc::new(crate::render_thread::ImageRenderState::default()),
-        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
-        true,
+        "test".to_string()
     )
 }
 
@@ -36,19 +31,14 @@ fn deferred_gui_pending_primary_close_rejects_exact_frame_and_recreates() {
     assert!(matches!(app.frame_windows.take_answers()[..], [(1, Err(_))]));
     assert!(app.frame_windows.primary_window().is_none());
     assert!(!app.lifecycle_flags.is_shutting_down());
-    app.handle_window(WindowCommand::CreateWindow {
+    app.handle_window(WindowCommand::RealizeFrame {
         frame: FrameRef::Frame(0x43),
         width: 901,
         height: 603,
         title: "replacement".into(),
-        geometry_hints: GuiFrameGeometryHints {
-            base_width: 0,
-            base_height: 0,
-            min_width: 1,
-            min_height: 1,
-            width_inc: 1,
-            height_inc: 1,
-        },
+        visual: None,
+        adopt_primary: false,
+        request: None,
     });
     assert_eq!(app.frame_windows.primary_event_frame_id(), 0x43);
     assert_eq!(app.pending_content_size.width, 901);
@@ -57,6 +47,34 @@ fn deferred_gui_pending_primary_close_rejects_exact_frame_and_recreates() {
         frame: FrameRef::Frame(0x42),
     });
     assert_eq!(app.frame_windows.primary_event_frame_id(), 0x43);
+}
+
+#[test]
+fn a_server_window_hidden_before_it_is_made_answers_its_waiter_at_once() {
+    let mut app = make_test_app();
+    app.comms.keep_alive_without_frames = true;
+    app.frame_windows.take_primary_window();
+    let realize = |frame, request| WindowCommand::RealizeFrame {
+        frame: FrameRef::Frame(frame),
+        width: 640,
+        height: 480,
+        title: "server".into(),
+        visual: None,
+        adopt_primary: true,
+        request: Some(request),
+    };
+    app.handle_window(realize(0x44, 7));
+    assert!(app.frame_windows.take_answers().is_empty(), "it waits for the window");
+    assert_eq!(app.frame_windows.primary_event_frame_id(), 0x44);
+    app.handle_window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(0x44) });
+    assert!(matches!(app.frame_windows.take_answers()[..], [(7, Err(_))]));
+    assert!(app.frame_windows.primary_window().is_none());
+    // Asked for again, it is the primary again, keyed by its frame.
+    app.handle_window(realize(0x44, 8));
+    assert_eq!(
+        app.frame_windows.primary_window().map(|window| window.render.emacs_frame_id),
+        Some(0x44)
+    );
 }
 
 #[test]
@@ -70,50 +88,11 @@ fn pending_native_recreation_retains_last_usable_editor_size() {
     content.observe_content(901, 0);
     content.observe_content(0, 0);
     assert_eq!((content.width, content.height), (901, 603));
-
-    let titlebar = romacs_display_protocol::ContentInsets::new(0, 32, 0, 0);
-    let surface = titlebar.surface_size(content.width, content.height);
-    assert_eq!(surface, (901, 635));
-    let observed = titlebar.content_size(surface.0, surface.1);
-    content.observe_content(observed.0, observed.1);
-    assert_eq!(
-        titlebar.surface_size(content.width, content.height),
-        surface
-    );
 }
 
 #[test]
 fn child_frames_start_with_square_corners() {
-    let app = make_test_app();
-
-    assert_eq!(app.child_frame_style.corner_radius, 0.0);
-}
-
-#[test]
-fn entering_cpu_compatibility_mode_discards_retained_effect_demand() {
-    let mut app = make_test_app();
-    let renderer_effects = &mut app
-        .frame_windows
-        .primary_window_mut()
-        .expect("test app has a primary window")
-        .render
-        .compositor
-        .renderer_effects;
-    renderer_effects.animated_borders = true;
-    assert!(renderer_effects.needs_redraw());
-
-    app.install_backend_profile(RenderBackendProfile::software());
-
-    assert!(
-        !app.frame_windows
-            .primary_window()
-            .expect("test app has a primary window")
-            .render
-            .compositor
-            .renderer_effects
-            .needs_redraw(),
-        "disabled effects must not retain max-rate scheduler demand"
-    );
+    assert_eq!(Px(crate::render_thread::state::CHILD_FRAME_STYLE.corner_radius), Px(0.0));
 }
 
 #[test]
@@ -185,7 +164,6 @@ fn a_cursor_move_is_drawn_where_it_lands_and_owes_no_second_frame() {
             app.refresh_frame_state();
             let render = &mut app.frame_windows.primary_window_mut().unwrap().render;
             assert!(!render.has_presentable_dirty_content(), "wake {wake} after a move to {x},{y} owes a frame");
-            assert!(!render.compositor.mark_active_visuals_dirty(), "nothing animates after a move to {x},{y}");
         }
     }
 }
@@ -283,16 +261,15 @@ fn s1b_visible_cursor_poll_preserves_preedit() {
 fn presentation_frame(frame_id: u64, parent_id: u64, presentation: u64) -> FrameGlyphBuffer {
     let mut frame = FrameGlyphBuffer::with_size(800.0, 600.0);
     frame.presentation_id = romacs_display_protocol::PresentationId::new(presentation);
-    frame.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut frame,
         romacs_display_protocol::DisplayFrameId::new(frame_id),
         romacs_display_protocol::DisplayFrameId::new(parent_id),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         romacs_display_protocol::Color::BLACK,
-        false,
         1.0,
     );
     frame
@@ -470,7 +447,6 @@ fn destroy_adopted_primary_window_by_real_frame_id_prevents_lifecycle_recreate()
     );
     assert!(app.frame_windows.primary_window().is_none());
     assert_eq!(app.frame_windows.primary_frame_id(), None);
-    assert!(app.frame_windows.pending_destroys.is_empty());
 }
 
 #[test]
@@ -491,7 +467,7 @@ fn pending_dirty_primary_window_is_not_redrawable_active_work() {
         !app.frame_windows
             .windows
             .values()
-            .any(|window_state| window_state.has_presentable_dirty_content()),
+            .any(super::frame_windows::GuiFrameWindowState::has_presentable_dirty_content),
         "a pending window has no native surface to receive RedrawRequested"
     );
 }
@@ -507,8 +483,7 @@ fn adopt_primary_window_command_updates_existing_primary_render_state_identity()
         &device,
         app.frame_windows
             .primary_window()
-            .map_or(1.0, |ws| ws.scale_factor()),
-        app.frame_windows.fps_enabled,
+            .map_or(1.0, super::frame_windows::GuiFrameWindowState::scale_factor),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
@@ -539,8 +514,7 @@ fn adopted_primary_pointer_target_uses_real_frame_id() {
         &device,
         app.frame_windows
             .primary_window()
-            .map_or(1.0, |ws| ws.scale_factor()),
-        app.frame_windows.fps_enabled,
+            .map_or(1.0, super::frame_windows::GuiFrameWindowState::scale_factor),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
@@ -548,7 +522,7 @@ fn adopted_primary_pointer_target_uses_real_frame_id() {
     app.frame_windows.adopt_primary_frame_id(0x1000);
     if let Some(ws) = app.frame_windows.primary_window_mut() {
         ws.render.set_current_frame(Some(FrameGlyphBuffer::with_size(800.0, 600.0)));
-    };
+    }
 
     let (x, y, frame_id) = app.pointer_target_at(12.0, 34.0);
 
@@ -564,10 +538,7 @@ fn installing_frame_emits_activation_before_replaced_presentation_retirement() {
         render,
         800,
         600,
-        "test".to_string(),
-        Arc::new(crate::render_thread::ImageRenderState::default()),
-        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
-        true,
+        "test".to_string()
     );
     let primary = crate::paint_host::INITIAL_FRAME;
     app.frame_windows.adopt_primary_frame_id(primary);
@@ -588,13 +559,10 @@ fn installing_frame_emits_activation_before_replaced_presentation_retirement() {
     let events = emacs.input_rx.try_iter().collect::<Vec<_>>();
     assert!(matches!(
         events.as_slice(),
-        [
-            crate::thread_comm::InputEvent::PresentationActivated {
-                presentation: 42,
-                emacs_frame_id,
-            },
-            crate::thread_comm::InputEvent::PresentationRetired { presentation: 41 },
-        ] if *emacs_frame_id == primary
+        [crate::thread_comm::InputEvent::PresentationActivated {
+            presentation: 42,
+            emacs_frame_id,
+        }] if *emacs_frame_id == primary
     ));
 }
 
@@ -606,10 +574,7 @@ fn clipboard_command_before_display_initialization_returns_an_explicit_error() {
         render,
         800,
         600,
-        "test".to_string(),
-        Arc::new(crate::render_thread::ImageRenderState::default()),
-        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())),
-        true,
+        "test".to_string()
     );
     emacs
         .cmd_tx
@@ -634,15 +599,22 @@ fn clipboard_command_before_display_initialization_returns_an_explicit_error() {
 fn a_blinked_off_cursor_keeps_the_drawn_ime_preedit() {
     let comms = ThreadComms::new();
     let (_emacs, render) = comms.split();
-    let mut app = RenderApp::new(render, 800, 600, "test".to_string(),
-        Arc::new(crate::render_thread::ImageRenderState::default()),
-        Arc::new((Mutex::new(Vec::new()), std::sync::Condvar::new())), true);
+    let mut app = RenderApp::new(render, 800, 600, "test".to_string());
     let id = crate::paint_host::INITIAL_FRAME;
     let frame = |presentation: u64, blinked_off: bool| {
         let mut frame = frame_with_cursor(CursorStyle::FilledBox);
         frame.presentation_id = romacs_display_protocol::PresentationId::new(presentation);
-        frame.set_frame_identity(romacs_display_protocol::DisplayFrameId::new(id), romacs_display_protocol::DisplayFrameId::new(0),
-            0.0, 0.0, 0, false, 0.0, romacs_display_protocol::Color::BLACK, false, 1.0);
+        crate::render_thread::place_frame(
+            &mut frame,
+            romacs_display_protocol::DisplayFrameId::new(id),
+            romacs_display_protocol::DisplayFrameId::new(0),
+            0.0,
+            0.0,
+            0,
+            0.0,
+            romacs_display_protocol::Color::BLACK,
+            1.0,
+        );
         if blinked_off {
             frame.window_cursors.clear();
             frame.cursor_blinked_off = true;
@@ -659,7 +631,7 @@ fn a_blinked_off_cursor_keeps_the_drawn_ime_preedit() {
     app.ingest_paint(frame(1, false).into());
     app.refresh_frame_state();
     let shown = drawn(&app);
-    let area = app.frame_windows.primary_window().unwrap().lifecycle.last_ime_cursor_area();
+    let area = app.frame_windows.primary_window().unwrap().last_ime_cursor_area();
     assert!(shown.is_some() && area.is_some(), "the cursor placed the IME and its panel");
     app.ingest_paint(frame(2, true).into());
     app.refresh_frame_state();
@@ -667,7 +639,7 @@ fn a_blinked_off_cursor_keeps_the_drawn_ime_preedit() {
     assert!(RenderApp::cursor_blinked_off(&window.render), "the blink-off frame is current");
     assert!(window.render.compositor.current_frame.as_ref().unwrap().active_cursor().is_none(), "no cursor is painted");
     assert_eq!(drawn(&app), shown, "the pre-edit panel draws as before the blink");
-    assert_eq!(app.frame_windows.primary_window().unwrap().lifecycle.last_ime_cursor_area(), area, "the IME keeps its anchor");
+    assert_eq!(app.frame_windows.primary_window().unwrap().last_ime_cursor_area(), area, "the IME keeps its anchor");
 }
 
 #[test]
@@ -676,14 +648,81 @@ fn backend_recovery_rederives_quality_from_the_unchanged_request() {
     let requested = app.requested_visual_config.clone();
 
     app.install_backend_profile(RenderBackendProfile::hardware());
-    assert_eq!(app.render_policy.mode(), super::render_quality::QualityMode::Full);
-    assert_eq!(app.render_policy.effective_visual_config(), &requested);
+    assert!(app.render_policy.allows_dynamic_effects());
 
     app.install_backend_profile(RenderBackendProfile::software());
-    assert_eq!(app.render_policy.mode(), super::render_quality::QualityMode::SoftwareCompatibility);
+    assert!(!app.render_policy.allows_dynamic_effects());
     assert_eq!(app.requested_visual_config, requested, "the request is never rewritten");
 
     app.install_backend_profile(RenderBackendProfile::hardware());
-    assert_eq!(app.render_policy.mode(), super::render_quality::QualityMode::Full);
-    assert_eq!(app.render_policy.effective_visual_config(), &requested);
+    assert!(app.render_policy.allows_dynamic_effects());
+    assert_eq!(app.requested_visual_config, requested);
+}
+
+#[test]
+fn turning_face_transitions_off_settles_them_at_once() {
+    use romacs_display_protocol::face::{BoxVerticalEdges, Face};
+    use romacs_display_protocol::types::{DisplayWindowId, FaceId};
+    use romacs_display_protocol::{Color, FrameGlyphBuffer, FrameGlyphBuilder, GlyphRowRole};
+    let word = |fg: Color| {
+        let mut frame = FrameGlyphBuffer::new();
+        let mut face = Face::new(FaceId::new(1));
+        face.foreground = fg;
+        frame.faces.insert(face.id, face);
+        let mut build = FrameGlyphBuilder::new(&mut frame);
+        build.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
+        for (col, ch) in (0u16..).zip("let".chars()) {
+            build.add_char(ch, (f32::from(col) * 8.0, 0.0, 0), (8.0, 16.0, 12.0), FaceId::new(1), BoxVerticalEdges::Both);
+        }
+        frame
+    };
+    let mut app = make_test_app();
+    app.install_backend_profile(RenderBackendProfile::hardware());
+    let duration = app.render_policy.face_transition().expect("on by default on a GPU");
+    let now = std::time::Instant::now();
+    let transitions = &mut app.frame_windows.primary_window_mut().unwrap().render.compositor.face_transitions;
+    transitions.observe(&word(Color::WHITE), now, duration);
+    transitions.observe(&word(Color::RED), now, duration);
+    assert!(transitions.is_active());
+    let mut reduced = app.requested_visual_config.clone();
+    reduced.motion.reduced = true;
+    app.handle_config(crate::thread_comm::ConfigCommand::SetVisualConfig(reduced));
+    let transitions = &app.frame_windows.primary_window().unwrap().render.compositor.face_transitions;
+    assert!(!transitions.is_active(), "reduced motion lands the new colour at once");
+    assert!(transitions.deadline().is_some(), "with one redraw to show it");
+}
+
+/// `(set-frame-parameter nil 'fullscreen ...)` reaches the frame's window,
+/// kept for its native window while that is still to be made.
+#[test]
+fn a_fullscreen_command_reaches_the_frames_window() {
+    use romacs_display_protocol::FrameFullscreen;
+    let mut app = make_test_app();
+    app.frame_windows.adopt_primary_frame_id(0x42);
+    for state in [FrameFullscreen::Full, FrameFullscreen::Maximized, FrameFullscreen::Off] {
+        app.handle_window(WindowCommand::SetFullscreen { frame: FrameRef::Frame(0x42), state });
+        assert_eq!(app.frame_windows.primary_window().and_then(|window| window.fullscreen), Some(state));
+    }
+}
+
+/// A frame `make-frame` asks fullscreen of before its window exists (a
+/// server's frame, `default-frame-alist`) shows so once the window comes;
+/// one destroyed first leaves nothing behind.
+#[test]
+fn a_fullscreen_asked_before_the_window_is_kept_for_it() {
+    use romacs_display_protocol::FrameFullscreen;
+    let mut app = make_test_app();
+    app.comms.keep_alive_without_frames = true;
+    app.frame_windows.take_primary_window();
+    app.handle_window(WindowCommand::SetFullscreen { frame: FrameRef::Frame(0x45), state: FrameFullscreen::Maximized });
+    app.handle_window(WindowCommand::SetFullscreen { frame: FrameRef::Frame(0x46), state: FrameFullscreen::Full });
+    app.handle_window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(0x46) });
+    let realize = |frame| WindowCommand::RealizeFrame {
+        frame: FrameRef::Frame(frame), width: 640, height: 480, title: "server".into(), visual: None, adopt_primary: true, request: None,
+    };
+    app.handle_window(realize(0x45));
+    assert_eq!(app.frame_windows.primary_window().and_then(|window| window.fullscreen), Some(FrameFullscreen::Maximized));
+    app.handle_window(WindowCommand::DestroyWindow { frame: FrameRef::Frame(0x45) });
+    app.handle_window(realize(0x46));
+    assert_eq!(app.frame_windows.primary_window().and_then(|window| window.fullscreen), None, "the destroyed frame's ask is gone");
 }

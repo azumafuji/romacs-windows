@@ -8,13 +8,16 @@
 ;;; Commentary:
 ;; Attach a local raster or natively rendered physical document page to a
 ;; native draft's Parathema.  Only the extracted raster is managed; citations
-;; retain the external original, which is never bundled or fetched.
+;; retain the external original, which is never bundled or fetched.  A
+;; document in `gnosis-library' is cited by its source ID
+;; (`gnosis-library-citation'); any other keeps a `gnosis-lecture:' path link.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'documents)
 (require 'gnosis-image)
+(require 'gnosis-library-cite)
 (require 'ol)
 (require 'org-element)
 (require 'url-util)
@@ -69,6 +72,14 @@ whole; an image's the SHA256 of all its bytes, refused unread past
    (concat "gnosis-lecture:" (gnosis-lecture--path file page))
    (format "%s%s" (file-name-nondirectory file)
            (if page (format ", physical page %d" page) ""))))
+
+(defun gnosis-lecture--source-citation (file page)
+  "Return a citation of FILE at optional physical PAGE.
+Cite a `gnosis-library' source by its ID, so relocating its document
+keeps the citation; cite any other FILE by path."
+  (if-let* ((id (gnosis-library-cite-source-for-file file)))
+      (gnosis-library-citation id page)
+    (gnosis-lecture--citation file page)))
 
 (defun gnosis-lecture--docview-target (path)
   "Decode a docview or pdfview link PATH as (FILE PAGE)."
@@ -172,6 +183,12 @@ documents.  Call optional VALIDATE through navigation before changing the page."
 
 (defun gnosis-lecture--source-candidate (type path)
   "Return a source completion candidate for Org link TYPE and PATH, or nil."
+  (if (equal type "gnosis-cite")
+      (gnosis-library-cite-candidate path)
+    (gnosis-lecture--path-candidate type path)))
+
+(defun gnosis-lecture--path-candidate (type path)
+  "Return a lecture candidate for path-based Org link TYPE and PATH, or nil."
   (let ((target (pcase type
                   ("gnosis-lecture" (gnosis-lecture--target path))
                   ((or "docview" "pdfview")
@@ -189,7 +206,8 @@ documents.  Call optional VALIDATE through navigation before changing the page."
 
 (defun gnosis-lecture-sources (text)
   "Return source completion candidates from authored TEXT.
-Recognize `gnosis-lecture:', `docview:', and `pdfview:' Org links."
+Recognize `gnosis-cite:', `gnosis-lecture:', `docview:', and `pdfview:'
+Org links."
   (with-temp-buffer
     (insert (or text ""))
     (org-mode)
@@ -288,7 +306,7 @@ Recognize `gnosis-lecture:', `docview:', and `pdfview:' Org links."
   (unless (equal (plist-get job :digest)
                  (gnosis-lecture--digest (plist-get job :file) (plist-get job :document)))
     (user-error "Lecture source changed; attach again"))
-  (let* ((citation (gnosis-lecture--citation (plist-get job :file) (plist-get job :page)))
+  (let* ((citation (gnosis-lecture--source-citation (plist-get job :file) (plist-get job :page)))
          (reference (gnosis-image-import image nil citation)))
     (gnosis-lecture--check job)
     (with-current-buffer (plist-get job :buffer)

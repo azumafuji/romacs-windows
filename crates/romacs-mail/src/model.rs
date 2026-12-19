@@ -276,6 +276,9 @@ pub struct ShowMessage {
     pub encrypted: bool,
     /// True if message is `multipart/signed` or PGP clearsigned.
     pub signed: bool,
+    /// True if the message has an HTML part, which `html` renders.
+    #[serde(default)]
+    pub has_html: bool,
     /// Attachment list.
     pub attachments: Vec<AttachmentMeta>,
 }

@@ -1,6 +1,7 @@
 //! Large payloads by shared memory.
 //!
-//! The writer makes one memfd, sealed against resizing, and passes its
+//! The writer makes one file that cannot be resized (a sealed memfd; on
+//! macOS a shared memory object, see `sys`) and passes its
 //! descriptor once ([`crate::channel`]). After that a payload crosses as a
 //! [`Span`]: the writer copies it into the region and sends the span in a
 //! record; the reader copies it out and acknowledges the span, which frees
@@ -18,13 +19,11 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use memmap2::{MmapOptions, MmapRaw};
-use rustix::fs::{MemfdFlags, SealFlags};
 
 use crate::Error;
 pub use crate::span::Span;
 
 const ALIGN: u64 = 8;
-const SEALS: SealFlags = SealFlags::SHRINK.union(SealFlags::GROW).union(SealFlags::SEAL);
 
 /// Which bytes of a region of CAPACITY are in use: spans allocated in a
 /// ring and freed in any order. Pure bookkeeping, no memory.
@@ -77,6 +76,15 @@ impl Ring {
     }
 }
 
+/// The length of the file FD names, which must be sealed against
+/// shrinking and growing.
+fn sealed_len(fd: BorrowedFd<'_>) -> io::Result<usize> {
+    if !crate::sys::is_fixed(fd) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region descriptor is not sealed against resizing"));
+    }
+    usize::try_from(std::fs::File::from(fd.try_clone_to_owned()?).metadata()?.len()).map_err(io::Error::other)
+}
+
 /// A shared mapping of a whole region, unmapped on drop. Bytes cross it
 /// only by copies through raw pointers ([`RegionWriter::put`],
 /// [`RegionReader::copy`]): another process may write it at any time, so
@@ -108,7 +116,9 @@ pub struct RegionWriter {
 }
 
 impl RegionWriter {
-    /// A region of CAPACITY bytes, zeroed, that can never be resized.
+    /// A region of CAPACITY bytes, zeroed, that can never be resized. On
+    /// macOS its file is CAPACITY in whole pages, all of which a reader
+    /// maps; the spans put in it stay within CAPACITY.
     ///
     /// # Errors
     /// A capacity that is zero or not a multiple of 8, or the system's
@@ -117,9 +127,7 @@ impl RegionWriter {
         if capacity == 0 || !(capacity as u64).is_multiple_of(ALIGN) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "region capacity must be a positive multiple of 8"));
         }
-        let fd = rustix::fs::memfd_create(c"romacs-region", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?;
-        std::fs::File::from(fd.try_clone()?).set_len(capacity as u64)?;
-        rustix::fs::fcntl_add_seals(&fd, SEALS)?;
+        let fd = crate::sys::fixed_file(capacity as u64)?;
         let map = Mapping::new(fd.as_fd(), capacity, true)?;
         Ok(Self { fd, map, ring: Ring { capacity: capacity as u64, head: 0, live: VecDeque::new() } })
     }
@@ -174,16 +182,33 @@ impl RegionReader {
     /// `PermissionDenied` for an unsealed descriptor, `InvalidData` for an
     /// empty one, or the system's refusal to map it.
     pub fn open(fd: BorrowedFd<'_>) -> io::Result<Self> {
-        let needed = SealFlags::SHRINK | SealFlags::GROW;
-        if rustix::fs::fcntl_get_seals(fd).map_or(true, |seals| !seals.contains(needed)) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "region descriptor is not sealed against resizing"));
-        }
-        let len = usize::try_from(std::fs::File::from(fd.try_clone_to_owned()?).metadata()?.len()).map_err(io::Error::other)?;
+        let len = sealed_len(fd)?;
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "region is empty"));
         }
         Ok(Self { map: Mapping::new(fd, len, false)? })
     }
+
+    /// Map the first LEN bytes of the region FD names, read-only, as
+    /// [`Self::open`] maps it whole.
+    ///
+    /// # Errors
+    /// As [`Self::open`], and `InvalidData` for a LEN of zero or past the
+    /// file's end.
+    pub fn open_len(fd: BorrowedFd<'_>, len: usize) -> io::Result<Self> {
+        if len == 0 || len > sealed_len(fd)? {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "region is shorter than its size"));
+        }
+        Ok(Self { map: Mapping::new(fd, len, false)? })
+    }
+
+    /// Bytes mapped.
+    #[must_use]
+    pub fn len(&self) -> usize { self.map.0.len() }
+
+    /// Whether nothing is mapped; never, for an open region.
+    #[must_use]
+    pub fn is_empty(&self) -> bool { self.map.0.len() == 0 }
 
     /// The bytes of SPAN, copied out. The caller then acknowledges SPAN to
     /// the writer and validates the copy; the region may change after that.
@@ -232,10 +257,20 @@ mod tests {
     fn a_span_outside_the_region_is_refused() {
         let writer = RegionWriter::create(4096).unwrap();
         let reader = RegionReader::open(writer.fd()).unwrap();
-        for span in [Span { offset: 4096, len: 1 }, Span { offset: 0, len: 4097 }, Span { offset: u64::MAX, len: 2 }] {
+        // The capacity, or on macOS the capacity in whole pages.
+        let end = reader.len() as u64;
+        #[cfg(target_os = "linux")]
+        assert_eq!(end, 4096, "a memfd is the capacity exactly");
+        for span in [Span { offset: end, len: 1 }, Span { offset: 0, len: end + 1 }, Span { offset: u64::MAX, len: 2 }] {
             assert_eq!(reader.copy(span), Err(Error::Span(span)));
         }
-        assert_eq!(reader.copy(Span { offset: 4096, len: 0 }), Ok(vec![]));
+        assert_eq!(reader.copy(Span { offset: end, len: 0 }), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_region_descriptor_is_close_on_exec() {
+        let writer = RegionWriter::create(4096).unwrap();
+        assert!(rustix::io::fcntl_getfd(writer.fd()).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
     }
 
     #[test]
@@ -246,11 +281,40 @@ mod tests {
         assert!(file.set_len(8192).is_err());
     }
 
+    /// A file anyone holding it may resize: a memfd with no seals, or
+    /// where there are none an unlinked temporary file.
+    fn resizable() -> OwnedFd {
+        #[cfg(target_os = "linux")]
+        let fd = rustix::fs::memfd_create(c"unsealed", rustix::fs::MemfdFlags::CLOEXEC | rustix::fs::MemfdFlags::ALLOW_SEALING).unwrap();
+        #[cfg(target_os = "macos")]
+        let fd = {
+            let path = std::env::temp_dir().join(format!("romacs-record-unsealed-{}", std::process::id()));
+            let file = std::fs::File::create_new(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            OwnedFd::from(file)
+        };
+        fd
+    }
+
     #[test]
     fn an_unsealed_descriptor_is_refused() {
-        let fd = rustix::fs::memfd_create(c"unsealed", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).unwrap();
+        let fd = resizable();
         std::fs::File::from(fd.try_clone().unwrap()).set_len(4096).unwrap();
         assert_eq!(RegionReader::open(fd.as_fd()).err().map(|e| e.kind()), Some(io::ErrorKind::PermissionDenied));
+    }
+
+    #[test]
+    fn a_prefix_maps_only_within_the_file() {
+        let writer = RegionWriter::create(4096).unwrap();
+        let reader = RegionReader::open_len(writer.fd(), 1024).unwrap();
+        assert_eq!(reader.len(), 1024);
+        assert_eq!(reader.copy(Span { offset: 1000, len: 25 }), Err(Error::Span(Span { offset: 1000, len: 25 })));
+        let whole = RegionReader::open(writer.fd()).unwrap().len();
+        #[cfg(target_os = "linux")]
+        assert_eq!(whole, 4096, "a memfd is the capacity exactly");
+        for len in [0, whole + 1] {
+            assert_eq!(RegionReader::open_len(writer.fd(), len).err().map(|e| e.kind()), Some(io::ErrorKind::InvalidData), "{len}");
+        }
     }
 
     #[test]

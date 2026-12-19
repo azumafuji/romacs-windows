@@ -2,7 +2,7 @@
 //! file is pure; `native.rs` is the one place that loads a library, calls
 //! a C function or touches an address Lisp names. `prim/leaf/foreign.rs`
 //! turns Lisp values into `Datum`s, `prims/foreign.rs` declares the
-//! primitives, and `lisp/romacs-foreign.el` is what Lisp programs use.
+//! primitives, and `lisp/elisp/romacs-foreign.el` is what Lisp programs use.
 //!
 //! A binding names any library, function and address. Nothing here judges
 //! one: a wrong signature or address can end the process, as in C.

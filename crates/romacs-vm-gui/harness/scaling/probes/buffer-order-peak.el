@@ -19,5 +19,6 @@
            (mapc #'kill-buffer (mapcar #'get-buffer-create (scaling--names "scaling-peak" n)))
            (garbage-collect)
            nil)
-  :body (let ((until (+ gcs-done 8)))
-          (while (< gcs-done until) (make-list 1000 nil))))
+  :body (scaling-collecting
+         (let ((until (+ gcs-done 8)))
+           (while (< gcs-done until) (make-list 1000 nil)))))

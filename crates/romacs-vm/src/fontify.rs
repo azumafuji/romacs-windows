@@ -3,7 +3,7 @@
 //! functions` at (`fontify_next`), and the calls, as `dsafe_call1` makes
 //! them. The functions are Lisp; the walk is not, and holds nothing but
 //! its root frames across them.
-use crate::*;
+use crate::{Result, Value, Vm, gc, prim, threaded};
 use gc::RootFrame;
 use threaded::Escape;
 
@@ -50,8 +50,9 @@ impl Vm {
             // GNU's fig leaf: back to the displayed buffer, whose text the
             // functions may have shortened.
             self.set_buffer_cell(buffer);
-            end = end.min(crate::prim::point_max(self).map_err(walk_failure)?);
-            match crate::prim::fontify_next(self, window, pos, end, true).map_err(walk_failure)? {
+            let mut cx = prim::Leaf::new(self);
+            end = end.min(cx.buffer_shape().map_err(walk_failure)?.zv);
+            match cx.fontify_next(window, pos, end, true).map_err(walk_failure)? {
                 Some(next) => pos = next,
                 None => return Ok(()),
             }

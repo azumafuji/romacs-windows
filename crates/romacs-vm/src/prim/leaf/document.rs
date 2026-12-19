@@ -3,7 +3,7 @@
 //! (`crate::document_host`). Lisp's values are checked and turned into the
 //! protocol's here; answers come back as plain lists.
 use super::{Fault, Leaf, Value};
-use crate::prim::Out;
+use crate::prim::{Next, Out, Step};
 use romacs_display_protocol::document::{DocumentAnswer, DocumentChange, DocumentFit, DocumentMark, DocumentQuery, LinkTarget, PageRect};
 
 type R<T> = std::result::Result<T, Fault>;
@@ -45,22 +45,22 @@ impl Leaf<'_> {
         let path = std::path::PathBuf::from(self.string_text(path)?);
         let password = if password == Value::NIL { None } else { Some(self.string_text(password)?) };
         let size = (parse_natural(width)?.max(1), parse_natural(height)?.max(1));
-        let id = self.vm.with_display(|display| {
+        let id = self.vm.ui.with_display(|display| {
             if !display.open { return Err(error("Documents are shown on a graphical display")); }
             let id = display.surfaces.allocate();
             display.host.create_document(id, crate::DocumentCreate { path, password, size }).map_err(error)?;
             display.surfaces.insert(id, 0);
             Ok(id)
         }).unwrap_or_else(|| Err(error("Documents are shown on a graphical display")))?;
-        Value::integer(i64::from(id)).map_err(Fault::Error)
+        Value::integer(id).map_err(Fault::Error)
     }
 
     /// Send CHANGE to the live view ID.
     pub(crate) fn document_update(&mut self, id: Value, change: DocumentChange) -> Out {
         let id = parse_natural(id)?;
-        self.vm.ui_ref(|ui| ui.display.as_ref().and_then(|d| d.surfaces.meshes(id))).flatten()
+        self.vm.ui.read(|ui| ui.display.as_ref().and_then(|d| d.surfaces.meshes(id))).flatten()
             .ok_or_else(|| error("Document view is destroyed"))?;
-        self.vm.with_window_system_host(|host| host.update_document(id, change).map_err(error))
+        self.vm.ui.with_window_system(|host| host.update_document(id, change).map_err(error))
             .ok_or_else(|| error("Documents are shown on a graphical display"))??;
         Ok(Value::NIL)
     }
@@ -112,19 +112,32 @@ impl Leaf<'_> {
         self.document_update(id, DocumentChange::Background(color))
     }
 
-    /// `romacs-document-query` PATH PASSWORD QUERY.
-    pub(crate) fn document_query(&mut self, path: Value, password: Value, query: Value) -> Out {
+    /// `romacs-document-query` PATH PASSWORD QUERY: the question, open
+    /// included, answered on a document worker (`document_host::start`)
+    /// while the turn parks on its ticket (`Step::Park`), so other turns
+    /// run meanwhile; where the engine may not park, the same wait is made
+    /// in place. An isolate worker, which must hold no thread and is off
+    /// the main VM already, asks in place.
+    pub(crate) fn document_query(&mut self, path: Value, password: Value, query: Value) -> Next {
         let path = self.string_text(path)?;
         let password = if password == Value::NIL { None } else { Some(self.string_text(password)?) };
         let query = self.doc_query(query)?;
+        if self.vm.isolate_has_parent() {
+            return self.document_query_in_place(&path, password.as_deref(), query).map(Step::Done);
+        }
+        let ticket = crate::document_host::start(path, password, query).map_err(|err| self.document_host_fault(err))?;
+        self.job_park(ticket, &[])
+    }
+
+    /// The query asked on this thread, as an isolate worker asks it.
+    fn document_query_in_place(&mut self, path: &str, password: Option<&str>, query: DocumentQuery) -> Out {
         let answer = self.quittable(|cx| {
             let stop = cx.native_stop();
-            match crate::document_host::query(&path, password.as_deref(), query.clone(), &|| stop.due()) {
+            match crate::document_host::query(path, password, query.clone(), &|| stop.due()) {
                 Ok(answer) => Ok(answer),
                 Err(crate::document_host::DocumentHostError::Cancelled) => {
                     cx.native_poll()?;
-                    crate::document_host::query(&path, password.as_deref(), query, &|| false)
-                        .map_err(|err| cx.document_host_fault(err))
+                    crate::document_host::query(path, password, query, &|| false).map_err(|err| cx.document_host_fault(err))
                 }
                 Err(err) => Err(cx.document_host_fault(err)),
             }
@@ -179,18 +192,14 @@ impl Leaf<'_> {
         self.make_string(text.as_bytes().to_vec(), !text.is_ascii())
     }
 
-    fn doc_list(&mut self, values: &[Value]) -> Value {
-        values.iter().rev().fold(Value::NIL, |tail, &v| self.cons(v, tail))
-    }
-
     fn doc_plist(&mut self, pairs: Vec<(&str, Value)>) -> Value {
         let flat: Vec<Value> = pairs.into_iter().flat_map(|(key, value)| [self.intern(key), value]).collect();
-        self.doc_list(&flat)
+        self.list(&flat)
     }
 
     fn doc_rect(&mut self, rect: &PageRect) -> Value {
         let numbers: Vec<Value> = rect.iter().map(|&n| self.float(f64::from(n))).collect();
-        self.doc_list(&numbers)
+        self.list(&numbers)
     }
 
     fn doc_optional_string(&mut self, text: Option<&str>) -> Value {
@@ -206,25 +215,25 @@ impl Leaf<'_> {
             }
             DocumentAnswer::Labels(labels) => {
                 let labels: Vec<Value> = labels.iter().map(|l| self.doc_optional_string(l.as_deref())).collect();
-                self.doc_list(&labels)
+                self.list(&labels)
             }
             DocumentAnswer::Outline(headings) => {
                 let headings: Vec<Value> = headings.iter().map(|(level, title, page)| {
                     let title = self.doc_string(title);
                     self.doc_plist(vec![(":level", natural(*level)), (":title", title), (":page", page.map_or(Value::NIL, natural))])
                 }).collect();
-                self.doc_list(&headings)
+                self.list(&headings)
             }
             DocumentAnswer::Text(text) => self.doc_string(&text),
             DocumentAnswer::Links(links) => {
                 let links: Vec<Value> = links.iter().map(|(rect, target)| self.doc_link(rect, target)).collect();
-                self.doc_list(&links)
+                self.list(&links)
             }
             DocumentAnswer::Hits(hits) => self.doc_hits(&hits),
             DocumentAnswer::Selection { text, rects } => {
                 let text = self.doc_string(&text);
                 let rects: Vec<Value> = rects.iter().map(|r| self.doc_rect(r)).collect();
-                let rects = self.doc_list(&rects);
+                let rects = self.list(&rects);
                 self.doc_plist(vec![(":text", text), (":rects", rects)])
             }
             DocumentAnswer::Picture { width, height, area } => {
@@ -244,19 +253,19 @@ impl Leaf<'_> {
         for (hit, (page, rects)) in (0u32..).zip(hits) {
             for rect in rects {
                 let rect = self.doc_rect(rect);
-                boxes.push(self.doc_list(&[doc_natural(*page), rect, doc_natural(hit)]));
+                boxes.push(self.list(&[doc_natural(*page), rect, doc_natural(hit)]));
             }
         }
-        self.doc_list(&boxes)
+        self.list(&boxes)
     }
 
     /// TEXTS as (TEXT RECT) each.
     fn doc_texts(&mut self, texts: &[(String, PageRect)]) -> Value {
         let texts: Vec<Value> = texts.iter().map(|(text, rect)| {
             let (text, rect) = (self.doc_string(text), self.doc_rect(rect));
-            self.doc_list(&[text, rect])
+            self.list(&[text, rect])
         }).collect();
-        self.doc_list(&texts)
+        self.list(&texts)
     }
 
     fn doc_link(&mut self, rect: &PageRect, target: &LinkTarget) -> Value {
@@ -269,6 +278,18 @@ impl Leaf<'_> {
             LinkTarget::Uri(uri) => { let uri = self.doc_string(uri); self.doc_plist(vec![(":uri", uri)]) }
         };
         self.cons(rect, tail)
+    }
+}
+
+/// A question's answer, read on the turn that asked it (`job_wait.rs`).
+impl super::job_wait::Parked for crate::document_host::Answer {
+    const SITE: &'static str = "document";
+    const WAITING: &'static str = "Waiting for the document engine";
+    fn waits(vm: &mut crate::Vm) -> &mut crate::worker_jobs::JobTickets<Self> {
+        &mut vm.owner_turns.documents
+    }
+    fn finish(self, cx: &mut Leaf<'_>, _: &[Value]) -> Next {
+        self.map(|answer| Step::Done(cx.doc_answer(answer))).map_err(|err| cx.document_host_fault(err))
     }
 }
 

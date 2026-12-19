@@ -43,6 +43,7 @@
 (require 'romacs-key-hint)
 (require 'vc-change-marks)
 (require 'vc-change-syntax)
+(require 'vc-change-patch)
 (require 'vc-commit)
 
 (declare-function log-view-current-tag "log-view" (&optional pos))
@@ -466,18 +467,19 @@ blank line after it, which folds with it, outside every hunk."
                          (vc-change--insert-patch section out start end)))))))
 
 (defun vc-change--fetch-patches (sections)
-  "Fetch every patch of SECTIONS in one backend call per change they are of,
-and give each its own.  A file a call has no patch of, as an untracked
-one, is fetched alone."
+  "Fetch every patch of SECTIONS in one backend call per change.
+A file a call has no patch of, as an untracked one, is fetched alone."
   (pcase-dolist (`(,change . ,sections)
                  (seq-group-by (lambda (s) (vc-change--entry-change (romacs-section-data s))) sections))
     (vc-change-call change 'change-patches (vc-change--change-ends change)
-                     (lambda (out spans error)
-                       (dolist (section sections)
-                         (let ((span (and out (assoc (plist-get (romacs-section-data section) :file) spans))))
-                           (cond (span (vc-change--insert-patch section out (cadr span) (cddr span)))
-                                 (error (vc-change--insert-error section error))
-                                 (t (vc-change--fetch-patch section)))))))))
+                    (lambda (out spans error)
+                      (let ((by-file (and out spans (make-hash-table :test #'equal :size (length spans)))))
+                        (when by-file (dolist (sp spans) (unless (gethash (car sp) by-file) (puthash (car sp) (cdr sp) by-file))))
+                        (dolist (section sections)
+                          (let ((span (and by-file (gethash (plist-get (romacs-section-data section) :file) by-file))))
+                            (cond (span (vc-change--insert-patch section out (car span) (cdr span)))
+                                  (error (vc-change--insert-error section error))
+                                  (t (vc-change--fetch-patch section))))))))))
 
 ;;;; Visiting
 
@@ -540,60 +542,6 @@ at LINE."
       (_ (vc-change--visit-revision change endpoint file line)))))
 
 ;;;; Applying hunks and files
-
-(defun vc-change--patch-header (entry &optional partial)
-  "The unified diff header of ENTRY's file: its path on the sides it is on,
-the null device on the other; on both with PARTIAL, a patch of part of
-a file's lines, which neither creates nor deletes it."
-  (let* ((file (plist-get entry :file))
-         ;; A path with a space ends at a tab, as diff writes it.
-         (tail (if (string-search " " file) "\t" ""))
-         (status (and (not partial) (plist-get entry :status))))
-    (concat "--- " (if (memq status '(added untracked)) "/dev/null" (concat "a/" file tail)) "\n"
-            "+++ " (if (eq status 'deleted) "/dev/null" (concat "b/" file tail)) "\n")))
-
-(defun vc-change--subset-lines (lines from to reverse)
-  "LINES, a hunk's body lines, with only the changes of those between indices
-FROM and TO: applied forward, or with REVERSE backward, a change left out
-that would take a line out keeps it as context, one that would bring a
-line in is dropped.  A `\\' line goes with the line before it."
-  (let ((index 0) (dropped nil) (out nil))
-    (dolist (line lines)
-      (let ((char (and (> (length line) 0) (aref line 0))))
-        (cond ((eq char ?\\) (unless dropped (push line out)))
-              ((or (<= from index to) (not (memq char '(?+ ?-))))
-               (setq dropped nil) (push line out))
-              ((eq char (if reverse ?- ?+)) (setq dropped t))
-              (t (setq dropped nil) (push (concat " " (substring line 1)) out))))
-      (cl-incf index))
-    (nreverse out)))
-
-(defun vc-change--subset-start (start before after)
-  "A hunk side's START line, the side BEFORE lines long then AFTER lines:
-an empty side names the line before it, a side with lines its first."
-  (cond ((and (> after 0) (= start 0)) 1)
-        ((and (= after 0) (> before 0)) (max 0 (1- start)))
-        (t start)))
-
-(defun vc-change-hunk-subset (header lines from to reverse)
-  "The hunk of HEADER, its @@ line, and LINES, its body lines, cut to the
-changes of lines FROM to TO (`vc-change--subset-lines'), its line counts
-made the cut's, as text; nil when no change is in it."
-  (cl-loop for (line next) on lines for index from 0
-           when (and next (string-prefix-p "\\" next) (string-match-p "\\`[-+]" line)
-                     (not (<= from index to)))
-           do (user-error "Select through the end of the file: its last line's newline changes"))
-  (let ((cut (vc-change--subset-lines lines from to reverse)))
-    (when (and (seq-some (lambda (l) (string-match-p "\\`[-+]" l)) cut)
-               (string-match "\\`@@ -\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@\\(.*\\)" header))
-      (let ((old (seq-count (lambda (l) (string-match-p "\\`[- ]" l)) cut))
-            (new (seq-count (lambda (l) (string-match-p "\\`[+ ]" l)) cut))
-            (count (lambda (n) (if (match-beginning n) (string-to-number (match-string n header)) 1))))
-        (concat (format "@@ -%d,%d +%d,%d @@%s\n"
-                        (vc-change--subset-start (string-to-number (match-string 1 header)) (funcall count 2) old) old
-                        (vc-change--subset-start (string-to-number (match-string 3 header)) (funcall count 4) new) new
-                        (match-string 5 header))
-                (mapconcat (lambda (l) (concat l "\n")) cut ""))))))
 
 (defun vc-change-section-at-point ()
   "The section an operation at point works on: where the active region
@@ -917,21 +865,20 @@ what a revert checks, and a working-tree file's reviewed mark is kept by."
   (append entry (list :fingerprint (vc-change--disk-print entry root))))
 
 (defun vc-change--files-arrived (files error)
-  "Show FILES, or ERROR; unfold the files kept open and go back to the one
-point was on (`vc-change--keep')."
+  "Show FILES, or ERROR; unfold kept files and restore point (`vc-change--keep')."
   (vc-change-end-write)
   (let ((root (vc-change-root vc-change--change)))
-    (setq vc-change--files (mapcar (lambda (entry) (vc-change-fingerprint entry root)) files)
-          vc-change--error error))
+    (setq vc-change--files (mapcar (lambda (entry) (vc-change-fingerprint entry root)) files) vc-change--error error))
   (when (derived-mode-p 'vc-change-mode)
-    (vc-change--read-marks)
-    (with-demoted-errors "Recording the change's files: %S" (vc-change-record-progress)))
+    (vc-change--read-marks) (with-demoted-errors "Recording the change's files: %S" (vc-change-record-progress)))
   (vc-change--render)
-  (pcase-let ((`(,open . ,at) vc-change--keep)
-              (sections (romacs-sections-roots)))
+  (pcase-let ((`(,open . ,at) vc-change--keep) (sections (romacs-sections-roots)))
     (when-let* ((reopen (if (and vc-change-unfold-limit (<= (length sections) vc-change-unfold-limit))
                             sections
-                          (seq-filter (lambda (s) (member (plist-get (romacs-section-data s) :file) open)) sections))))
+                          (when open
+                            (let ((want (make-hash-table :test #'equal :size (length open))))
+                              (dolist (f open) (puthash f t want))
+                              (seq-filter (lambda (s) (gethash (plist-get (romacs-section-data s) :file) want)) sections))))))
       (romacs-sections-expand-all reopen))
     (when-let* ((back (seq-find (lambda (s) (equal (plist-get (romacs-section-data s) :file) at)) sections)))
       (goto-char (romacs-section-start back)))))

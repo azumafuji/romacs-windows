@@ -16,6 +16,14 @@ pub(crate) struct RasterizedWindowIcon {
     premultiplied_rgba: Vec<u8>,
 }
 
+/// Winit consumes straight-alpha bytes. Divide before truncating to
+/// preserve tiny-skia's result for partially transparent pixels.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+         reason = "straight RGB bytes are nonnegative, capped at 255 and truncated")]
+fn straight_channel(value: u8, alpha: f32) -> u8 {
+    (f32::from(value) / alpha).min(255.0) as u8
+}
+
 #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only the Wayland toplevel icon reads the size"))]
 impl RasterizedWindowIcon {
     pub(crate) const fn width(&self) -> u32 {
@@ -30,11 +38,11 @@ impl RasterizedWindowIcon {
         // Winit's cross-platform icon API expects straight-alpha RGBA.
         let mut rgba = self.premultiplied_rgba.clone();
         for px in rgba.chunks_exact_mut(4) {
-            let a = px[3] as f32 / 255.0;
+            let a = f32::from(px[3]) / 255.0;
             if a > 0.0 && a < 1.0 {
-                px[0] = (px[0] as f32 / a).min(255.0) as u8;
-                px[1] = (px[1] as f32 / a).min(255.0) as u8;
-                px[2] = (px[2] as f32 / a).min(255.0) as u8;
+                for channel in &mut px[..3] {
+                    *channel = straight_channel(*channel, a);
+                }
             }
         }
         winit::icon::RgbaIcon::new(rgba, self.width, self.height)
@@ -71,8 +79,9 @@ fn decode_svg_icon(data: &[u8], size: u32) -> Option<RasterizedWindowIcon> {
     }
 
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
-    let scale_x = size as f32 / svg_w;
-    let scale_y = size as f32 / svg_h;
+    let extent = romacs_display_protocol::px::of(size);
+    let scale_x = extent / svg_w;
+    let scale_y = extent / svg_h;
     let transform = resvg::tiny_skia::Transform::from_scale(scale_x, scale_y);
     resvg::render(&tree, transform, &mut pixmap.as_mut());
 

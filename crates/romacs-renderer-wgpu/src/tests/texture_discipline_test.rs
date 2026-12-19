@@ -4,22 +4,22 @@
 //! Two budgets bound this crate's textures and they bound different things.
 //! `GpuBudget` bounds the full-frame textures whose size follows a frame
 //! window — the ones that cost tens of megabytes each and are resident for as
-//! long as the window is. `media_budget` bounds the content-sized ones —
-//! decoded images, video frames, WebView surfaces, imported DMA-BUFs, atlas
+//! long as the window is. The media budget bounds the content-sized ones —
+//! decoded images, video frames, `WebView` surfaces, imported DMA-BUFs, atlas
 //! pages — whose size follows what is being displayed rather than how big the
 //! window is.
 //!
-//! `FullFrameTexture::allocate` makes the first kind impossible to allocate
-//! without naming a census category. What it cannot do is stop the next
-//! full-frame texture from being written as a bare `device.create_texture`
-//! that never reaches it, which is precisely how the retained-static scene and
-//! the stencil clip target came to be uncounted in the first place.
+//! The snapshot pool (`WgpuRenderer::acquire_snapshot`) charges the first
+//! kind exactly. What it cannot do is stop the next full-frame texture from
+//! being written as a bare `device.create_texture` that never reaches it,
+//! which is precisely how full-frame textures came to be uncounted in the
+//! first place.
 //!
 //! So this test enumerates every raw allocation left in the crate and demands
 //! a reason for each. Adding one fails the build until it is listed here, and
 //! the only justification that passes review is "this texture is sized by
-//! content, not by the window" — because a window-sized one has a constructor
-//! to go through.
+//! content, not by the window" — because a window-sized one has the pool to
+//! go through.
 //!
 //! Modelled on `romacs-display-runtime`'s `time_discipline_test`, which does
 //! the same job for raw clock reads and for the same reason: the wrong thing
@@ -47,12 +47,6 @@ const ALLOCATORS: [&str; 3] = [
 fn allowlist() -> BTreeMap<&'static str, &'static str> {
     BTreeMap::from([
         (
-            "src/renderer/full_frame_texture.rs",
-            "The accounted full-frame constructor itself. Every window-sized \
-             texture in the render thread is allocated here, under an \
-             UnpooledTexture category the caller has to name.",
-        ),
-        (
             "src/renderer/snapshot_pool.rs",
             "Pooled full-frame slots, counted exactly by construction: the \
              pool charges GpuBudget::try_charge_pooled before `create` runs \
@@ -68,8 +62,8 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
         ),
         (
             "src/image_cache.rs",
-            "Sized to the decoded raster, bounded by media_budget's Image \
-             accounting and the cache's own LRU.",
+            "Sized to the decoded raster, bounded by the cache's own LRU and \
+             counted toward the media budget the surface charges are held to.",
         ),
         (
             "src/renderer/svg_mask.rs",
@@ -78,22 +72,17 @@ fn allowlist() -> BTreeMap<&'static str, &'static str> {
              and MAX_TEXTURE_EDGE, independent of document images.",
         ),
         (
-            "src/video_cache.rs",
-            "Sized to the decoded video frame, bounded by media_budget's Video \
-             accounting.",
-        ),
-        (
             "src/shader_surface_cache.rs",
             "Sized to the shader surface's own clamped extent (MAX_SURFACE_SIZE), \
-             bounded by media_budget's Surface accounting and its eviction driver.",
+             bounded by the cache's media budget charges and their eviction driver.",
         ),
         (
             "src/scene_graph/targets.rs",
             "Scene targets and their MSAA attachments, sized to a placement's \
              logical size times the device scale and refused above the \
              device's max_texture_dimension_2d (targets::validate); a page \
-             scene's placement is charged to media_budget's Surface accounting \
-             under its surface id (renderer/scene_placements.rs).",
+             scene's placement is charged to the shader-surface cache's media \
+             budget charges under its surface id (renderer/scene_placements.rs).",
         ),
         (
             "src/model/gpu.rs",
@@ -206,8 +195,8 @@ fn every_raw_texture_allocation_in_the_renderer_states_which_budget_bounds_it() 
     assert!(
         unjustified.is_empty(),
         "raw texture allocations with no stated budget:\n  {}\n\nA texture sized to the frame \
-         window belongs in FullFrameTexture::allocate, which makes you name its UnpooledTexture \
-         category. A content-sized one belongs in the allowlist in this file, with a note saying \
+         window belongs in the snapshot pool (WgpuRenderer::acquire_snapshot), which charges the GPU \
+         budget exactly. A content-sized one belongs in the allowlist in this file, with a note saying \
          what determines its size and which budget bounds it.",
         unjustified.join("\n  ")
     );

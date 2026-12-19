@@ -1,10 +1,11 @@
-//! VM2 hash tables: moving-collector contracts.
+//! Hash tables under a moving collector.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// Printed result, or the error text: a failure surfaces at the caller's
 /// target assertion rather than in this helper.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source).and_then(|value| value.display()) {
+    match eval_display(vm, source) {
         Ok(printed) => printed,
         Err(error) => format!("<error: {error}>"),
     }
@@ -193,7 +194,7 @@ fn maphash_survives_collections_inside_its_body() {
 }
 
 /// Recorded divergences (ledger/divergences H2, H3): each fails loudly or is
-/// pinned to its exact VM2 answer, so a change in either direction is seen.
+/// pinned to its exact Romacs answer, so a change in either direction is seen.
 #[test]
 fn divergences_are_loud_and_pinned() {
     let mut vm = Vm::new();
@@ -212,7 +213,7 @@ fn divergences_are_loud_and_pinned() {
             &mut vm,
             "(progn (define-hash-table-test 'my-test #'eq #'ignore) (condition-case e (make-hash-table :test 'my-test) (error e)))"
         ),
-        "(error \"VM2 does not support user-defined hash table tests\" my-test)"
+        "(error \"Romacs VM does not support user-defined hash table tests\" my-test)"
     );
     // Closures of two lambdas with the same source are equal keys, as GNU's
     // element-wise `equal' makes them (closure_key.rs).

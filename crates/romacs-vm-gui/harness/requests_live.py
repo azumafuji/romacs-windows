@@ -19,6 +19,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 
 REQUESTS = [
     '(progn (erase-buffer) (let ((i 0)) (while (< i 200) (insert "a line of text\\n") (setq i (1+ i)))) (goto-char 1) nil)',
@@ -54,14 +55,14 @@ def main():
             home = runtime / 'home'
             home.mkdir()
             env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1',
-                   'XDG_RUNTIME_DIR': str(runtime), 'XDG_CONFIG_HOME': str(home / 'config'),
+                   **private_runtime.runtime_env(runtime), 'XDG_CONFIG_HOME': str(home / 'config'),
                    'XDG_CACHE_HOME': str(home / 'cache'), 'XDG_DATA_HOME': str(home / 'data'),
                    'XDG_STATE_HOME': str(home / 'state'), 'TMPDIR': str(runtime),
                    'WLR_BACKENDS': 'headless', 'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman',
                    'WLR_LIBINPUT_NO_DEVICES': '1', 'LIBSEAT_BACKEND': 'noop'}
             with (args.output / 'compositor.log').open('w') as comp_log, \
                     (args.output / 'binary.stderr').open('w') as binary_log:
-                comp = subprocess.Popen([args.labwc, '-C', str(runtime / 'config')], env=env,
+                comp = subprocess.Popen([args.labwc, '-C', str(runtime / 'config')], env=private_runtime.compositor_env(env, runtime),
                                         stdout=comp_log, stderr=comp_log)
                 deadline = time.monotonic() + args.timeout
                 while not any(p.is_socket() for p in runtime.glob('wayland-*')):
@@ -69,7 +70,7 @@ def main():
                         raise RuntimeError('private compositor failed')
                     time.sleep(.05)
                 socket = next(p for p in runtime.glob('wayland-*') if p.is_socket())
-                env['WAYLAND_DISPLAY'] = socket.name
+                env['WAYLAND_DISPLAY'] = str(socket)
                 subprocess.run([args.wlr_randr, '--output', 'HEADLESS-1', '--custom-mode', f'{live.WIDTH}x{live.HEIGHT}'],
                                env=env, check=True, timeout=10, stdout=subprocess.DEVNULL)
                 proc = subprocess.Popen([args.binary, '--wayland', str(socket)], env=env, stdin=subprocess.PIPE,

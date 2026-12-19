@@ -7,6 +7,9 @@
 //! Each `Vm` field and each `Object` variant declares its GC class at its
 //! declaration. Table entry types are derived from the VM's tables and the
 //! variants of their payload enums. A public entry field requires a reason.
+#[path = "support/vm_sources.rs"]
+mod vm_sources;
+use vm_sources::sources;
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 use rust_tokens::{Token, tokens, tokens_at};
@@ -149,11 +152,15 @@ fn every_vm_field_and_object_variant_has_a_class() {
     let mut vm = member_declarations(&vm_body);
     let mut problems = Vec::new();
     // Each flattened only while Vm declares it once, as the struct alone.
-    for (field, ty) in [("mutator", "Mutator"), ("mutator_rest", "MutatorRest")] {
-        let at = vm.iter().position(|(name, _)| name == field).expect("Vm holds both mutator parts");
+    for (field, module, ty) in [
+        ("mutator", "mutator", "Mutator"),
+        ("mutator_rest", "mutator", "MutatorRest"),
+        ("aftermath", "gc", "Aftermath"),
+    ] {
+        let at = vm.iter().position(|(name, _)| name == field).expect("Vm holds each classified part");
         let (_, index) = vm.remove(at);
-        assert!(vm_body.get(index + 1..index + 7).is_some_and(|t| t == [":", "mutator", ":", ":", ty, ","]),
-                "Vm declares `{field}: mutator::{ty}`");
+        assert!(vm_body.get(index + 1..index + 7).is_some_and(|t| t == [":", module, ":", ":", ty, ","]),
+                "Vm declares `{field}: {module}::{ty}`");
     }
     let positions = |words: &[String], lines: &[usize]| {
         member_declarations(words).into_iter().map(|(name, at)| (name, lines[at])).collect::<Vec<_>>()
@@ -163,11 +170,15 @@ fn every_vm_field_and_object_variant_has_a_class() {
     let mut fields = positions(&body, &lines);
     let (body, lines) = body_of(&mutator, "struct", "MutatorRest");
     fields.extend(positions(&body, &lines));
+    let aftermath = source("gc/aftermath.rs");
+    let (body, lines) = body_of(&aftermath, "struct", "Aftermath");
+    let callbacks = positions(&body, &lines);
+    problems.extend(classes("gc/aftermath.rs", &aftermath, &callbacks));
     let (body, lines) = body_of(&data, "enum", "Object");
     let variants = positions(&body, &lines);
-    let field_names: BTreeSet<_> = vm.iter().chain(&fields).map(|(name, _)| name).collect();
-    assert_eq!(field_names.len(), vm.len() + fields.len(), "a field name occurs in more than one VM part");
-    assert!(vm.len() + fields.len() > 100 && variants.len() > 20, "the class scan found too little");
+    let field_names: BTreeSet<_> = vm.iter().chain(&fields).chain(&callbacks).map(|(name, _)| name).collect();
+    assert_eq!(field_names.len(), vm.len() + fields.len() + callbacks.len(), "a field name occurs in more than one VM part");
+    assert!(vm.len() + fields.len() + callbacks.len() > 100 && variants.len() > 20, "the class scan found too little");
     problems.extend(classes("lib.rs", &lib, &vm));
     problems.extend(classes("mutator.rs", &mutator, &fields));
     problems.extend(classes("data.rs", &data, &variants));
@@ -203,39 +214,44 @@ fn a_new_name_and_a_stale_name_are_both_refused() {
 /// rule covers names only: a wrapper in an allowed file that hands a method out
 /// is that file's to answer for.
 const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
-    ("collector_entries_mut", collector), ("collector_compact", collector), ("collector_prepend", collector),
-    ("hash_mut", |file| ["table.rs", "table_tests.rs", "hash.rs"].contains(&file)),
+    ("collector_entries_mut", collector),
+    ("collector_compact", compactor), ("collector_prepend", compactor),
+    ("hash_mut", |file| ["table.rs", "table/tests.rs", "hash.rs"].contains(&file)),
     ("collector_visit_node", char_table_collector), ("collector_visit_values", char_table_collector),
     // The collector's writes, each from where it is made.
     ("collector_entry_mut", |file| collector(file) || ["forwarded.rs", "undo.rs"].contains(&file)),
     ("collector_set_cdr", |file| collector(file) || file == "undo.rs"),
     ("collector_set_undo_list_of", |file| ["forwarded.rs", "undo.rs"].contains(&file)),
-    ("collector_slot_mut", |file| collector(file) || file == "slots.rs"),
+    ("collector_reclaim_symbol", |file| collector(file) || file == "slots.rs"),
     // A built-in condition's startup state, which no Lisp writes.
     ("startup_slot_mut", |file| ["slots.rs", "conditions.rs"].contains(&file)),
     ("collector_change", |file| ["functions.rs", "request_code.rs"].contains(&file)),
     // A secret's wipe (`clear-string`).
-    ("unlogged_entry_mut", |file| ["table.rs", "prim.rs"].contains(&file)),
+    ("unlogged_entry_mut", |file| ["table.rs", "prim/leaf/strings.rs"].contains(&file)),
     // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
     // collector's reads and rewrites.
-    ("raw_value", |file| collector(file) || file == "slots.rs"),
-    ("raw_value_mut", |file| collector(file) || file == "slots.rs"),
+    ("raw_value", |file| matches!(file, "slots.rs" | "gc/mark.rs" | "gc_mark.rs" | "gc_check.rs")),
+    ("raw_value_mut", |file| file == "gc/compact.rs" || file == "slots.rs"),
 ];
 
 /// Whether a file under `src` may call a method.
 type MayCall = fn(&str) -> bool;
 
 fn collector(file: &str) -> bool {
-    ["table.rs", "table_tests.rs", "table_image_tests.rs", "stamps_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
+    ["table.rs", "table/tests.rs", "table/image_tests.rs", "stamps_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
+}
+
+fn compactor(file: &str) -> bool {
+    ["table/compact.rs", "table/tests.rs", "table/image_tests.rs", "gc/compact.rs"].contains(&file)
 }
 
 /// The collector, and the char table and keymap cursor files that give it
-/// their visits: those write node contents past char_table.rs's funnel.
+/// their visits: those write node contents past `char_table.rs`'s funnel.
 fn char_table_collector(file: &str) -> bool {
-    collector(file) || file == "char_table.rs" || file == "map_keymap.rs"
+    matches!(file, "gc/mark.rs" | "gc/compact.rs" | "gc_check.rs" | "char_table.rs" | "map_keymap.rs")
 }
 
-/// Each file under `src` that names a method of PAST_THE_BARRIER it may not,
+/// Each file under `src` that names a method of `PAST_THE_BARRIER` it may not,
 /// as `FILE: METHOD`: a call, a path to it, a reference to it or a macro's
 /// argument, any use of the identifier. A comment or a string never counts.
 fn names_past_the_barrier(sources: &[(String, String)]) -> Vec<String> {
@@ -266,6 +282,8 @@ fn a_name_past_the_barrier_is_refused() {
         file("window.rs", "fn f(vm: &mut Vm) { vm.objects.hash_mut(1); vm.conses.collector_compact(|_| {}); }"),
         file("prim/gc_leaf.rs", "fn f(vm: &mut Vm) { vm.cells.collector_entries_mut(); Table::collector_prepend(&mut vm.cells, 1, || NIL); }"),
         file("gc.rs", "fn f(vm: &mut Vm) { vm.cells.collector_entries_mut(); let g = Table::hash_mut; g(&mut vm.objects, 2); }"),
+        file("gc.rs", "fn f() { let _ = Table::collector_compact; let _ = Slot::raw_value_mut; }"),
+        file("gc/compact.rs", "fn f() { let _ = Table::collector_compact; let _ = Table::collector_entries_mut; }"),
         file("frame.rs", "fn f(vm: &mut Vm) { through!(vm.objects, hash_mut, 3); }"),
         file("hash.rs", "fn f(vm: &mut Vm) { vm.objects.hash_mut(1); } // collector_compact in a comment"),
         file("handle.rs", "fn f(vm: &mut Vm) { let collector_compact_count = 0; vm.hash_mut_ish(); let s = \"collector_prepend\"; }"),
@@ -278,6 +296,8 @@ fn a_name_past_the_barrier_is_refused() {
         "window.rs: collector_compact", "window.rs: hash_mut",
         "prim/gc_leaf.rs: collector_entries_mut", "prim/gc_leaf.rs: collector_prepend",
         "gc.rs: hash_mut",
+        "gc.rs: collector_compact", "gc.rs: raw_value_mut",
+        "gc/compact.rs: collector_entries_mut",
         "frame.rs: hash_mut",
         "gcov.rs: collector_entries_mut",
         "prim/leaf/casetab.rs: collector_visit_node", "prim/leaf/casetab.rs: collector_visit_values",
@@ -576,24 +596,6 @@ fn declarations(file: &str, t: &[String], at: &[usize]) -> Vec<Shape> {
         out.push(shape);
         i = j + 1;
     }
-    out
-}
-
-fn sources() -> Vec<(String, String)> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src.clone()];
-    let mut out = vec![];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push((path.strip_prefix(&src).unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&path).unwrap()));
-            }
-        }
-    }
-    out.sort();
     out
 }
 

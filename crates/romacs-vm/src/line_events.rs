@@ -1,7 +1,7 @@
 //! Native plans for the line commands: the deletions `keep-lines`,
 //! `flush-lines` and `delete-duplicate-lines` would make, found in one
 //! forward pass over the unchanged text, with no Lisp run and nothing
-//! written. The regexp reader is `regexp_lines.rs`; the
+//! written. The regexp reader is `regexp/lines.rs`; the
 //! duplicate-line producer and the read-only check of a plan's spans
 //! against the text they will lie in are here. replace.el's
 //! `replace--apply-line-plan` applies a plan.
@@ -98,7 +98,7 @@ impl Planned {
             gone += end - start;
             deleted.push(gone);
         }
-        let registers = |found: Option<(Registers, usize)>| -> crate::Result<Option<Vec<Option<(usize, usize)>>>> {
+        let registers = |found: Option<(Registers, usize)>| -> crate::Result<Option<Registers>> {
             let Some((registers, before)) = found else { return Ok(None) };
             let shift = deleted[before];
             registers.into_iter()
@@ -285,7 +285,7 @@ pub(crate) enum Checked {
     Clear(usize, usize),
     /// A span is read-only: the error its deletion would signal.
     Protected(Fault),
-    /// A span has a `modification-hooks' property or a hooked overlay.
+    /// A span has a `modification-hooks` property or a hooked overlay.
     Hooked,
 }
 
@@ -331,7 +331,7 @@ impl crate::Vm {
     }
 
     /// Whether deleting BYTES of the current buffer would run a
-    /// `modification-hooks' property or a hooked overlay.
+    /// `modification-hooks` property or a hooked overlay.
     pub(crate) fn line_bytes_hooked(&mut self, bytes: Range<usize>) -> Result<bool, Fault> {
         self.buffer_index().map_err(Fault::Error)?;
         let buffer = self.buffer_cell();

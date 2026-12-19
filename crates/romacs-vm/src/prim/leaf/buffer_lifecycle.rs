@@ -1,20 +1,107 @@
-use super::*;
+use super::{Fault, Known, Leaf, Value, Vm, data};
 use crate::prim::Out;
 use crate::data::Object;
 
-impl Vm {
-    pub(crate) fn live_buffer_value(&self, value: Value) -> bool {
-        match self.object_if(value) {
-            Some(Object::Buffer(b)) => b.state.live,
-            Some(Object::ByteBuffer(b)) => b.state.live,
-            _ => false,
+impl Leaf<'_> {
+    /// GNU `Fcurrent_buffer`, creating the lazy `*scratch*` like every
+    /// buffer primitive does.
+    pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
+        self.vm.buffer_index().map_err(Fault::Error)?;
+        Ok(self.vm.buffer_cell())
+    }
+
+    pub(crate) fn decode_buffer(&mut self, value: Value) -> std::result::Result<Value, Fault> {
+        if value == Value::NIL {
+            return self.current_buffer();
+        }
+        if !self.lifecycle_buffer_p(value) {
+            return Err(Fault::Wrong("bufferp", value));
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn lifecycle_buffer(&mut self, arg: Value, create: bool, inhibit: bool) -> std::result::Result<(Value, bool), Fault> {
+        if self.lifecycle_buffer_p(arg) { return Ok((arg, false)); }
+        let name = self.buffer_name_text(arg)?;
+        if !create {
+            return self.vm.named_buffer(&name).map(|buffer| (buffer, false))
+                .ok_or_else(|| Fault::Error(format!("No buffer named {name}")));
+        }
+        let (buffer, created) = self.vm.get_or_make_buffer(name).map_err(|error| {
+            match self.vm.mutator.propagated_escape.take() {
+                Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
+                Some(crate::threaded::Escape::Error { condition, object, .. }) => {
+                    let (_, data) = self.vm.cons_pair(object).expect("normalized signal object");
+                    Fault::Signal(condition, data)
+                }
+                escape => {
+                    self.vm.mutator.propagated_escape = escape;
+                    Fault::Error(error)
+                }
+            }
+        })?;
+        if !created { return Ok((buffer, false)); }
+        self.vm.buffer_state_mut(buffer).map_err(Fault::Error)?.inhibit_buffer_hooks = inhibit;
+        Ok((buffer, true))
+    }
+    pub(crate) fn kill_buffer(&mut self, buffer: Value) -> std::result::Result<(), Fault> {
+        self.vm.kill_buffer_model(buffer).map_err(Fault::Error)
+    }
+
+    /// BUFFER's state, None for any other object: no error is made.
+    pub(crate) fn buffer_state(&self, buffer: Value) -> Option<&crate::bytes::BufferState> {
+        self.vm.buffer_state_if(buffer)
+    }
+
+    /// The model's name for the buffer name string VALUE.
+    pub fn buffer_name_text(&self, value: Value) -> std::result::Result<String, Fault> {
+        self.vm.buffer_name_text(value).ok_or_else(|| Fault::Wrong("stringp", value))
+    }
+    pub(crate) fn first_buffer_suffix(&self, base: &crate::lstring::StrView<'_>) -> u64 {
+        let name = crate::buffer::buffer_name_from_view(base);
+        self.vm.buffer_suffixes.first_free(&name)
+    }
+    pub fn buffer_name_exists(&self, name: &str) -> bool {
+        (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
+            .is_some_and(|slot| {
+                self.buffer_state(self.vm.var(slot))
+                    .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
+            })
+    }
+    /// GNU concat2 retains NAME's text properties, not those of IGNORE.
+    pub fn buffer_name_string(&mut self, name: Value, bytes: Vec<u8>, multibyte: bool) -> Value {
+        let properties = match self.vm.object_if(name) {
+            Some(data::Object::String(s) | data::Object::RawString(s)) => Some(s.properties.clone()),
+            _ => None,
+        };
+        if let Some(properties) = properties.filter(|p| !p.is_empty()) {
+            let mut string = data::LispString::from_bytes(bytes, multibyte);
+            let len = string.bytes().len();
+            string.properties = properties.into_for_len(len);
+            let string = Box::new(string);
+            let object = if string.is_utf8() { data::Object::String(string) }
+                else { data::Object::RawString(string) };
+            self.vm.allocate_object(object)
+        } else {
+            self.vm.make_lisp_string(bytes, multibyte)
         }
     }
-}
 
-impl Leaf<'_> {
-    /// Fset_buffer: BUFFER-OR-NAME, a live buffer or the name of one, made
-    /// current. `*scratch*' is made when it is named and missing, as every
+    /// Whether the current buffer's text is multibyte (a unibyte buffer
+    /// is a byte buffer), as `enable-multibyte-characters` says.
+    pub(crate) fn buffer_multibyte(&mut self) -> std::result::Result<bool, Fault> {
+        let i = self.vm.buffer_index().map_err(Fault::Error)?;
+        Ok(matches!(self.vm.objects[i], data::Object::Buffer(_)))
+    }
+
+    /// Stream the current buffer's text from character position START to
+    /// END as store chunks, without materializing a contiguous copy.
+    pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&romacs_store::Text, std::ops::Range<usize>, bool) -> R) -> std::result::Result<Option<R>, Fault> {
+        self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
+    }
+
+    /// `Fset_buffer`: BUFFER-OR-NAME, a live buffer or the name of one, made
+    /// current. `*scratch*` is made when it is named and missing, as every
     /// buffer primitive makes it.
     pub fn select_buffer(&mut self, buffer_or_name: Value) -> Out {
         let buffer = match self.vm.buffer_name_text(buffer_or_name) {
@@ -56,16 +143,13 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
     pub fn lifecycle_buffer_p(&self, value: Value) -> bool {
-        matches!(
-            self.vm.object_if(value),
-            Some(Object::Buffer(_) | Object::ByteBuffer(_))
-        )
+        self.buffer_state(value).is_some()
     }
     pub fn lifecycle_live_p(&self, value: Value) -> bool {
         self.vm.live_buffer_value(value)
     }
     /// F of BUFFER's whole text in GNU's internal form and whether it is
-    /// multibyte (a session image's blob, prims/session_image.rs).
+    /// multibyte (a session image's blob, `prims/session_image.rs`).
     pub fn with_buffer_text<T>(&self, buffer: Value, f: impl FnOnce(&[u8], bool) -> T) -> std::result::Result<T, Fault> {
         let text = self
             .vm
@@ -84,12 +168,7 @@ impl Leaf<'_> {
     }
     /// F of BUFFER's whole text in GNU's internal form, as its gap holds it.
     pub fn with_buffer_internal_bytes<T>(&self, buffer: Value, f: impl FnOnce(&[u8]) -> T) -> std::result::Result<T, Fault> {
-        let text = self
-            .vm
-            .text(buffer)
-            .map_err(|_| Fault::Wrong("bufferp", buffer))?;
-        let bytes = text.all_internal_bytes();
-        Ok(f(&bytes))
+        self.with_buffer_text(buffer, |bytes, _| f(bytes))
     }
     pub fn lifecycle_get(&mut self, value: Value) -> Out {
         if self.lifecycle_buffer_p(value) {
@@ -105,7 +184,7 @@ impl Leaf<'_> {
     }
     /// Whether a kill of BUFFER calls `replace-buffer-in-windows`
     /// (buffer.c:2044): it is defined, and a window has named BUFFER
-    /// (`BufferState::window_named`) or the function cell holds anything but
+    /// (`KillHints::window_named`) or the function cell holds anything but
     /// the definition window.el made. Advice or a redefinition expects every kill, as
     /// GNU calls it at each; window.el's own does nothing for a buffer no
     /// window names but walk the windows.
@@ -115,7 +194,7 @@ impl Leaf<'_> {
         if function == Value::NIL { return false; }
         let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         function != self.vm.var(slot)
-            || self.vm.buffer_state(buffer).is_ok_and(|s| s.window_named)
+            || self.buffer_state(buffer).is_some_and(|s| s.kill_hints.window_named())
     }
     /// DEFINITION, window.el's own `replace-buffer-in-windows`, recorded as
     /// window.el makes it: the function a kill may skip while the cell holds
@@ -124,47 +203,48 @@ impl Leaf<'_> {
         let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         self.vm.set_var(slot, definition);
     }
-    /// buffer.c candidate_buffer: B can be `other-buffer''s choice against
+    /// buffer.c `candidate_buffer`: B can be `other-buffer`'s choice against
     /// BUFFER, being a live buffer other than BUFFER whose name does not
     /// start with a space.
     pub fn other_buffer_candidate(&self, b: Value, buffer: Value) -> bool {
-        b != buffer && self.vm.buffer_state(b).is_ok_and(|s| s.live && !s.name.as_deref().is_some_and(|n| n.starts_with(' ')))
+        b != buffer && self.buffer_state(b).is_some_and(|s| s.live && !s.name.as_deref().is_some_and(|n| n.starts_with(' ')))
     }
-    /// `other-buffer''s choice against BUFFER with no frame predicate
-    /// (buffer.c Fother_buffer): the first candidate no visible window shows,
-    /// unless VISIBLE-OK, else the first candidate. None when there is no
-    /// candidate, where `other-buffer' falls back to `*scratch*'. No Lisp
-    /// runs, so one walk of the windows finds the visible buffers.
-    pub fn other_buffer_unpredicated(&mut self, buffer: Value, visible_ok: bool) -> std::result::Result<Option<Value>, Fault> {
+    /// `other-buffer`'s choice against BUFFER with no FRAME predicate
+    /// (buffer.c `Fother_buffer`): of FRAME's list, then the buffer list, the
+    /// first candidate no visible window shows, unless VISIBLE-OK, else the
+    /// first candidate. None when there is no candidate, where `other-buffer`
+    /// falls back to `*scratch*`. No Lisp runs, so one walk of the windows
+    /// finds the visible buffers.
+    pub fn other_buffer_unpredicated(&mut self, buffer: Value, visible_ok: bool, frame: Value) -> std::result::Result<Option<Value>, Fault> {
         let visible = if visible_ok { Vec::new() } else { self.windows().visible_buffers()? };
         let mut notsogood = None;
-        for b in self.vm.buffer_order.iter() {
+        for b in self.vm.other_buffer_candidates(frame).map_err(Fault::Error)? {
             if !self.other_buffer_candidate(b, buffer) { continue; }
             if !visible.contains(&b) { return Ok(Some(b)); }
             notsogood.get_or_insert(b);
         }
         Ok(notsogood)
     }
-    /// `kill-buffer' without its Lisp half (`kill_is_plain'): the buffer to be
+    /// `kill-buffer` without its Lisp half (`kill_is_plain`): the buffer to be
     /// current after BUFFER's kill when that half would do nothing for
     /// BUFFER but make it current, else None. These conditions make it plain:
     /// 1. the windows exist, and BUFFER, live, is not the minibuffer window's
     ///    buffer, nor is the current buffer, where the half asks
-    ///    `other-buffer' again. Before the windows exist the half's
-    ///    `(minibuffer-window)' makes them, giving the mini-window its buffer,
+    ///    `other-buffer` again. Before the windows exist the half's
+    ///    `(minibuffer-window)` makes them, giving the mini-window its buffer,
     ///    which may be BUFFER;
     /// 2. its hooks are inhibited, so no query, kill or buffer-list hook runs;
     /// 3. it names no file, so there is nothing to save or unlock;
     /// 4. no indirect buffer was made on it;
     /// 5. no process has it;
-    /// 6. `replace-buffer-in-windows' needn't run (`windows_may_name');
-    /// 7. when it is current, the selected frame has no `buffer-predicate' and
-    ///    `other-buffer''s scan finds a candidate; with none, the half's
-    ///    `*scratch*' fallback decides.
+    /// 6. `replace-buffer-in-windows` needn't run (`windows_may_name`);
+    /// 7. when it is current, the selected frame has no `buffer-predicate` and
+    ///    `other-buffer`'s scan finds a candidate; with none, the half's
+    ///    `*scratch*` fallback decides.
     pub fn plain_kill(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
         let current = self.current_buffer()?;
         let Some(mini) = self.vm.minibuffer_window_buffer() else { return Ok(None) };
-        let Ok(state) = self.vm.buffer_state(buffer) else { return Ok(None) };
+        let Some(state) = self.buffer_state(buffer) else { return Ok(None) };
         if !state.live || !state.inhibit_buffer_hooks || mini == buffer || mini == current
             || self.vm.buffer_names_a_file(buffer)
             || matches!(self.vm.object_if(buffer), Some(Object::Buffer(b)) if !b.indirect.is_empty())
@@ -176,13 +256,13 @@ impl Leaf<'_> {
         let frame = self.windows().decode_live_frame(Value::NIL)?;
         let key = self.known_symbol(Known::BufferPredicate);
         if self.windows().stored_frame_parameter(frame, key)? != Value::NIL { return Ok(None); }
-        self.other_buffer_unpredicated(buffer, false)
+        self.other_buffer_unpredicated(buffer, false, frame)
     }
-    /// Whether a kill of BUFFER asks `kill-buffer--possibly-save' (buffer.c
-    /// Fkill_buffer): an interactive session, no keyboard macro running,
+    /// Whether a kill of BUFFER asks `kill-buffer--possibly-save` (buffer.c
+    /// `Fkill_buffer`): an interactive session, no keyboard macro running,
     /// BUFFER visiting a file and modified since its last save.
     pub(crate) fn kill_asks_to_save(&mut self, buffer: Value) -> std::result::Result<bool, Fault> {
-        if !self.vm.buffer_names_a_file(buffer) || !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) {
+        if !self.vm.buffer_names_a_file(buffer) || !self.buffer_state(buffer).is_some_and(crate::bytes::BufferState::modified) {
             return Ok(false);
         }
         let quiet = |cx: &mut Self, name: &str| -> std::result::Result<bool, Fault> {
@@ -192,28 +272,28 @@ impl Leaf<'_> {
         Ok(quiet(self, "executing-kbd-macro")? && quiet(self, "noninteractive")?)
     }
     /// The minibuffer window's buffer, the windows made first if need be,
-    /// as `(window-buffer (minibuffer-window))'.
+    /// as `(window-buffer (minibuffer-window))`.
     pub(crate) fn minibuffer_buffer(&mut self) -> std::result::Result<Option<Value>, Fault> {
         self.vm.ensure_windows().map_err(Fault::Error)?;
         Ok(self.vm.minibuffer_window_buffer())
     }
-    /// BUFFER's file truename when a kill unlocks it (unlock_buffer): it is
+    /// BUFFER's file truename when a kill unlocks it (`unlock_buffer`): it is
     /// modified and has one.
     pub(crate) fn kill_unlocks(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
-        if !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) { return Ok(None); }
+        if !self.buffer_state(buffer).is_some_and(crate::bytes::BufferState::modified) { return Ok(None); }
         let symbol = self.known_symbol(Known::BufferFileTruename);
         let truename = self.buffer_local_read(symbol, buffer)?;
         Ok(self.is_readable_string(truename).then_some(truename))
     }
-    /// BUFFER, live, is current: `set-buffer' with no name to look up.
+    /// BUFFER, live, is current: `set-buffer` with no name to look up.
     pub fn make_current(&mut self, buffer: Value) {
         self.vm.set_buffer_cell(buffer);
     }
     /// buffer-list: the live buffers in the buffer list's order.
     pub fn lifecycle_list(&mut self) -> Value {
-        let order: Vec<Value> = self.vm.buffer_order().into_iter()
-            .filter(|&b| self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
-        order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
+        let order: Vec<Value> = self.vm.buffer_order.iter()
+            .filter(|&b| self.lifecycle_live_p(b)).collect();
+        self.list(&order)
     }
     pub(crate) fn buffer_order_walk(&self) -> crate::buffer_order::BufferOrderWalk {
         self.vm.buffer_order.walk()
@@ -244,7 +324,7 @@ impl Leaf<'_> {
     pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Out {
         self.vm.buffer_name_of(buffer).map_err(Fault::Error)
     }
-    pub(crate) fn bury_buffer_model(&mut self, buffer: Value) { self.vm.bury_buffer_model(buffer); }
+    pub(crate) fn bury_buffer_model(&mut self, buffer: Value) -> std::result::Result<(), Fault> { self.vm.bury_buffer_model(buffer).map_err(Fault::Error) }
     /// The buffer list with LEAD first, in that order, then every other
     /// buffer in its present order: a whole order in one rebuild.
     pub(crate) fn lead_buffer_order(&mut self, lead: &[Value]) {
@@ -254,12 +334,12 @@ impl Leaf<'_> {
     pub(crate) fn random_tracked(&self) -> bool {
         self.vm.random_tracked()
     }
-    /// get_random: 62 random bits from the VM's generator.
+    /// `get_random`: 62 random bits from the VM's generator.
     pub(crate) fn random_bits(&mut self) -> u64 {
         self.vm.track_random();
         self.vm.random.bits()
     }
-    /// Fmake_indirect_buffer (buffer.c:807) up to its Lisp: NAME's
+    /// `Fmake_indirect_buffer` (buffer.c:807) up to its Lisp: NAME's
     /// checks, BASE-BUFFER's, the buffer and, with CLONE, BASE's state.
     /// Returns the buffer and the base whose text it shares.
     pub(crate) fn indirect_buffer(&mut self, base: Value, name: Value, clone: bool, inhibit: bool) -> std::result::Result<(Value, Value), Fault> {
@@ -284,26 +364,26 @@ impl Leaf<'_> {
         }
         Ok((buffer, base))
     }
-    /// Fbuffer_base_buffer: BUFFER's base buffer, or nil.
+    /// `Fbuffer_base_buffer`: BUFFER's base buffer, or nil.
     pub(crate) fn buffer_base(&self, buffer: Value) -> Value {
         match self.vm.object_if(buffer) {
             Some(Object::Buffer(b)) => b.base,
             _ => Value::NIL,
         }
     }
-    /// BUFFER's live indirect buffers in `buffer-list' order: Fkill_buffer's
-    /// FOR_EACH_LIVE_BUFFER walk for those whose base is BUFFER, from the
+    /// BUFFER's live indirect buffers in `buffer-list` order: `Fkill_buffer`'s
+    /// `FOR_EACH_LIVE_BUFFER` walk for those whose base is BUFFER, from the
     /// base's own record, so a buffer with none (most) costs no list walk.
     pub(crate) fn indirect_buffers(&mut self, buffer: Value) -> Value {
         if !matches!(self.vm.object_if(buffer), Some(Object::Buffer(b)) if !b.indirect.is_empty()) {
             return Value::NIL;
         }
-        let order: Vec<Value> = self.vm.buffer_order().into_iter()
-            .filter(|&b| self.buffer_base(b) == buffer && self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
-        order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
+        let order: Vec<Value> = self.vm.buffer_order.iter()
+            .filter(|&b| self.buffer_base(b) == buffer && self.lifecycle_live_p(b)).collect();
+        self.list(&order)
     }
     pub fn lifecycle_killable(&self, buffer: Value) -> bool {
         self.lifecycle_live_p(buffer) && self.vm.minibuffer_window_buffer() != Some(buffer)
-            && !self.vm.buffer_current_in_parked_turn(buffer)
+            && !self.vm.owner_turns.has_current_buffer(buffer)
     }
 }

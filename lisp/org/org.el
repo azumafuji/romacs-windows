@@ -99,8 +99,11 @@
 (require 'oc)
 (require 'org-table)
 (require 'org-fold)
-
+(require 'org-romacs-engine nil t)
+(defvar org-romacs-native-engine)
+(defvar org-romacs-engine--read-only-cache-map)
 (require 'org-cycle)
+(require 'org-display)
 (defalias 'org-global-cycle #'org-cycle-global)
 (defalias 'org-overview #'org-cycle-overview)
 (defalias 'org-content #'org-cycle-content)
@@ -5177,6 +5180,8 @@ The following commands are available:
 		      org-ellipsis)))
     (setq buffer-display-table org-display-table))
   (org-set-font-lock-defaults)
+  ;; Romacs: a typed key's frame does not wait for its fontification.
+  (setq-local romacs-fontify-after-frame t)
   (when (and org-tag-faces (not org-tags-special-faces-re))
     ;; tag faces set outside customize.... force initialization.
     (org-set-tag-faces 'org-tag-faces org-tag-faces))
@@ -5433,63 +5438,7 @@ stacked delimiters is N.  Escaping delimiters is not possible."
 
 (defun org-do-emphasis-faces (limit)
   "Run through the buffer and emphasize strings."
-  (let ((quick-re (format "\\([%s]\\|^\\)\\([~=*/_+]\\)"
-			  (car org-emphasis-regexp-components))))
-    (catch :exit
-      (while (re-search-forward quick-re limit t)
-	(let* ((marker (match-string 2))
-	       (verbatim? (member marker '("~" "="))))
-	  (when (save-excursion
-		  (goto-char (match-beginning 0))
-		  (and
-		   ;; Do not match table hlines.
-		   (not (and (equal marker "+")
-			     (org-match-line
-			      "[ \t]*\\(|[-+]+|?\\|\\+[-+]+\\+\\)[ \t]*$")))
-		   ;; Do not match headline stars.  Do not consider
-		   ;; stars of a headline as closing marker for bold
-		   ;; markup either.
-		   (not (and (equal marker "*")
-			     (save-excursion
-			       (forward-char)
-			       (skip-chars-backward "*")
-			       (looking-at-p org-outline-regexp-bol))))
-		   ;; Match full emphasis markup regexp.
-		   (looking-at (if verbatim? org-verbatim-re org-emph-re))
-		   ;; Do not span over paragraph boundaries.
-		   (not (string-match-p org-element-paragraph-separate
-					(match-string 2)))
-		   ;; Do not span over cells in table rows.
-		   (not (and (save-match-data (org-match-line "[ \t]*|"))
-			     (string-match-p "|" (match-string 4))))))
-	    (pcase-let ((`(,_ ,face ,_) (assoc marker org-emphasis-alist))
-			(m (if org-hide-emphasis-markers 4 2)))
-	      (font-lock-prepend-text-property
-	       (match-beginning m) (match-end m) 'face face)
-	      (when verbatim?
-		(org-remove-flyspell-overlays-in
-		 (match-beginning 0) (match-end 0))
-		(remove-text-properties (match-beginning 2) (match-end 2)
-					'(display t invisible t intangible t)))
-	      (add-text-properties (match-beginning 2) (match-end 2)
-				   '(font-lock-multiline t org-emphasis t))
-	      (when (and org-hide-emphasis-markers
-			 (not (org-at-comment-p)))
-		(add-text-properties (match-end 4) (match-beginning 5)
-				     '(invisible t))
-                ;; https://orgmode.org/list/8b691a7f-6b62-d573-e5a8-80fac3dc9bc6@vodafonemail.de
-                (org-rear-nonsticky-at (match-beginning 5))
-		(add-text-properties (match-beginning 3) (match-end 3)
-				     '(invisible t))
-                ;; FIXME: This would break current behavior with point
-                ;; being adjusted before hidden emphasis marker when
-                ;; using M-b.  A proper fix would require custom
-                ;; syntax function that will mark emphasis markers as
-                ;; word constituents where appropriate.
-                ;; https://orgmode.org/list/87edl41jf0.fsf@localhost
-                ;; (org-rear-nonsticky-at (match-end 3))
-                )
-	      (throw :exit t))))))))
+  (org-fold-fast--do-emphasis-faces limit))
 
 (defun org-emphasize (&optional char)
   "Insert or change an emphasis, i.e. a font like bold or italic.
@@ -5539,78 +5488,7 @@ prompted for."
 (defun org-activate-links (limit)
   "Add link properties to links.
 This includes angle, plain, and bracket links."
-  (catch :exit
-    (while (re-search-forward org-link-any-re limit t)
-      (let* ((start (match-beginning 0))
-	     (end (match-end 0))
-	     (visible-start (or (match-beginning 3) (match-beginning 2)))
-	     (visible-end (or (match-end 3) (match-end 2)))
-	     (style (cond ((eq ?< (char-after start)) 'angle)
-			  ((eq ?\[ (char-after (1+ start))) 'bracket)
-			  (t 'plain))))
-	(if (and (memq style org-highlight-links)
-		 ;; Do not span over paragraph boundaries.
-		 (not (string-match-p org-element-paragraph-separate
-				    (match-string 0)))
-		 ;; Do not confuse plain links with tags.
-		 (not (and (eq style 'plain)
-			 (let ((face (get-text-property
-				      (max (1- start) (point-min)) 'face)))
-			   (if (consp face) (memq 'org-tag face)
-			     (eq 'org-tag face))))))
-	    (let* ((link-object (save-excursion
-				  (goto-char start)
-				  (save-match-data (org-element-link-parser))))
-		   (link (org-element-property :raw-link link-object))
-		   (type (org-element-property :type link-object))
-		   (path (org-element-property :path link-object))
-                   (face-property (pcase (org-link-get-parameter type :face)
-				    ((and (pred functionp) face) (funcall face path))
-				    ((and (pred facep) face) face)
-				    ((and (pred consp) face) face) ;anonymous
-				    (_ 'org-link)))
-		   (properties		;for link's visible part
-		    (list 'mouse-face (or (org-link-get-parameter type :mouse-face)
-					  'highlight)
-			  'keymap (or (org-link-get-parameter type :keymap)
-				      org-mouse-map)
-			  'help-echo (pcase (org-link-get-parameter type :help-echo)
-				       ((and (pred stringp) echo) echo)
-				       ((and (pred functionp) echo) echo)
-				       (_ (concat "LINK: " link)))
-			  'htmlize-link (pcase (org-link-get-parameter type
-								       :htmlize-link)
-					  ((and (pred functionp) f) (funcall f))
-					  (_ `(:uri ,link)))
-			  'font-lock-multiline t)))
-	      (org-remove-flyspell-overlays-in start end)
-	      (org-rear-nonsticky-at end)
-	      (if (not (eq 'bracket style))
-		  (progn
-                    (add-face-text-property start end face-property)
-		    (add-text-properties start end properties))
-	        ;; Handle invisible parts in bracket links.
-	        (remove-text-properties start end '(invisible nil))
-	        (let ((hidden
-                       (if org-link-descriptive
-		           (append `(invisible
-			             ,(or (org-link-get-parameter type :display)
-				          'org-link))
-			           properties)
-                         properties)))
-		  (add-text-properties start visible-start hidden)
-                  (add-face-text-property start end face-property)
-		  (add-text-properties visible-start visible-end properties)
-		  (add-text-properties visible-end end hidden)
-		  (org-rear-nonsticky-at visible-start)
-		  (org-rear-nonsticky-at visible-end)))
-	      (let ((f (org-link-get-parameter type :activate-func)))
-	        (when (functionp f)
-		  (funcall f start end path (eq style 'bracket))))
-	      (throw :exit t))		;signal success
-          ;; Not a real link, move forward one char and repeat the search.
-          (goto-char (1+ (match-beginning 0))))))
-    nil))
+  (org-fold-fast--activate-links limit))
 
 (defun org-activate-code (limit)
   (when (re-search-forward "^[ \t]*\\(:\\(?: .*\\|$\\)\n?\\)" limit t)
@@ -5636,6 +5514,23 @@ by a #."
   :version "24.1"
   :group 'org-appearance)
 
+(defvar-local org-block-faces nil
+  "Alist mapping lowercase block names to faces for the entire block.
+Use t as a fallback key.  Background-only faces preserve syntax colours.")
+
+(declare-function org-presentation-blocks--fontify "org-presentation-blocks"
+                  (type beg head-end lang body close))
+(declare-function org-presentation-blocks--info "org-presentation-blocks" (key hash value))
+(declare-function org-presentation-blocks--properties "org-presentation-blocks" (beg end line-end))
+
+(defun org--fontify-block-end (type beg head-end lang body close end)
+  (add-text-properties close end '(face org-block-end-line))
+  (if-let* ((face (or (cdr (assoc type org-block-faces))
+                      (cdr (assq t org-block-faces)))))
+      (add-face-text-property beg end face)
+    (when org-display--active
+      (org-presentation-blocks--fontify type beg head-end lang body close))))
+
 (defun org-fontify-meta-lines-and-blocks (limit)
   (condition-case nil
       (org-fontify-meta-lines-and-blocks-1 limit)
@@ -5659,25 +5554,23 @@ by a #."
 	   limit t)
       (let ((beg (match-beginning 0))
 	    (end-of-beginline (match-end 0))
-	    (lang (match-string 7)) ; The language, if it is a source block.
+	    (lang (match-string-no-properties 7)) ; The language, if it is a source block.
 	    (bol-after-beginline (line-beginning-position 2))
-	    (dc1 (downcase (match-string 2)))
-	    (dc3 (downcase (match-string 3)))
+	    (dc1 (downcase (match-string-no-properties 2)))
+	    (head-end (match-end 2))
+	    (dc3 (downcase (match-string-no-properties 3)))
 	    (whole-blockline org-fontify-whole-block-delimiter-line)
 	    beg-of-endline end-of-endline nl-before-endline quoting block-type)
 	(cond
 	 ((and (match-end 4) (equal dc3 "+begin"))
 	  ;; Truly a block
-	  (setq block-type (downcase (match-string 5))
+	  (setq block-type (downcase (match-string-no-properties 5))
 		;; Src, example, export, maybe more.
 		quoting (member block-type org-protecting-blocks))
 	  (when (re-search-forward
-		 (rx-to-string `(group bol (or (seq (one-or-more "*") space)
-					       (seq (zero-or-more (any " \t"))
-						    "#+end"
-						    ,(match-string 4)
-						    word-end
-						    (zero-or-more nonl)))))
+		 (concat "\\(^\\(?:\\*+[[:space:]]\\|[\t ]*#\\+end"
+			 (match-string-no-properties 4)
+			 "\\>.*\\)\\)")
 		 ;; We look further than LIMIT on purpose.
 		 nil t)
 	    ;; We do have a matching #+end line.
@@ -5716,6 +5609,8 @@ by a #."
 				  (intern (format "org-block-%s" lang))))
 			     (append (and (facep face-name) (list face-name))
 				     '(org-block)))))))
+             ((and org-display--active (equal block-type "comment"))
+              (add-face-text-property bol-after-beginline beg-of-endline 'font-lock-comment-face))
 	     ((not org-fontify-quote-and-verse-blocks))
 	     ((string= block-type "quote")
 	      (add-face-text-property
@@ -5728,13 +5623,10 @@ by a #."
 	     beg (if whole-blockline bol-after-beginline end-of-beginline)
 	     '(face org-block-begin-line))
 	    (unless (eq (char-after beg-of-endline) ?*)
-	      (add-text-properties
-	       beg-of-endline
-	       (if whole-blockline
-		   (let ((beg-of-next-line (1+ end-of-endline)))
-		     (min (point-max) beg-of-next-line))
-		 (min (point-max) end-of-endline))
-	       '(face org-block-end-line)))
+              (let ((end (if whole-blockline (min (point-max) (1+ end-of-endline))
+                           end-of-endline)))
+                (org--fontify-block-end block-type beg head-end lang bol-after-beginline
+                                        beg-of-endline end)))
 	    t))
 	 ((member dc1 '("+title:" "+subtitle:" "+author:" "+email:" "+date:"))
 	  (org-remove-flyspell-overlays-in
@@ -5745,6 +5637,9 @@ by a #."
 	   (if (member (intern (substring dc1 1 -1)) org-hidden-keywords)
 	       '(font-lock-fontified t invisible t)
 	     '(font-lock-fontified t face org-document-info-keyword)))
+          (when org-display--active
+            (org-presentation-blocks--info
+             (substring dc1 1 -1) (1- (match-beginning 2)) (match-beginning 6)))
 	  (add-text-properties
 	   (match-beginning 6) (min (point-max) (1+ (match-end 6)))
 	   (if (string-equal dc1 "+title:")
@@ -5786,6 +5681,10 @@ by a #."
   (when (re-search-forward org-drawer-regexp limit t)
     (add-text-properties (1- (match-beginning 1)) (1+ (match-end 1))
 			 '(font-lock-fontified t face org-drawer))
+    (when (and org-display--active
+               (equal (upcase (match-string-no-properties 1)) "PROPERTIES"))
+      (org-presentation-blocks--properties
+       (1- (match-beginning 1)) (1+ (match-end 1)) (match-end 0)))
     (org-remove-flyspell-overlays-in
      (line-beginning-position) (line-beginning-position 2))
     t))
@@ -6201,10 +6100,9 @@ needs to be inserted at a specific position in the font-lock sequence.")
     (run-hooks 'org-font-lock-set-keywords-hook)
     ;; Now set the full font-lock-keywords
     (setq-local org-font-lock-keywords org-font-lock-extra-keywords)
-    (setq-local font-lock-defaults
-		'(org-font-lock-keywords t nil nil backward-paragraph))
-    (setq-local font-lock-extend-after-change-region-function
-		#'org-fontify-extend-region)
+    (setq-local font-lock-defaults '(org-font-lock-keywords t nil nil backward-paragraph))
+    (setq-local font-lock-extend-after-change-region-function #'org-fontify-extend-region)
+    (when (fboundp 'org-romacs-engine--setup-font-lock) (org-romacs-engine--setup-font-lock))
     nil))
 
 (defun org-toggle-pretty-entities ()
@@ -6364,11 +6262,13 @@ If TAG is a number, get the corresponding match group."
   "Remove fontification and activation overlays from links."
   (font-lock-default-unfontify-region beg end)
   (with-silent-modifications
+    (when org-display--active
+      (org-display--clear beg end))
     (decompose-region beg end)
     (remove-text-properties beg end
 			    '(mouse-face t keymap t org-linked-text t
 					 invisible t intangible t
-					 org-emphasis t
+					 src-block t org-emphasis t
                                          syntax-table t))
     (org-fold-core-update-optimization beg end)
     (org-remove-font-lock-display-properties beg end)))
@@ -11626,6 +11526,7 @@ headlines matching this string."
 			       (or (buffer-file-name (buffer-base-buffer))
 				   (buffer-name (buffer-base-buffer)))))))
 	 (org-map-continue-from nil)
+         (org-romacs-engine--read-only-cache-map t)
          tags-list rtn rtn1 level category txt
 	 todo marker priority
 	 ts-date ts-date-type ts-date-pair)
@@ -12153,6 +12054,16 @@ If ONOFF is `on' or `off', don't toggle but set to this state."
       (org-set-tags (nreverse current))
       res)))
 
+(defun org--headline-column ()
+  "Return the source column at point, ignoring presentation on a heading."
+  (let ((text (buffer-substring-no-properties (line-beginning-position) (point)))
+        (column 0) (start 0) tab)
+    (while (setq tab (string-match-p "\t" text start))
+      (setq column (+ column (string-width (substring text start tab)))
+            column (+ column (- tab-width (% column tab-width)))
+            start (1+ tab)))
+    (+ column (string-width (if (zerop start) text (substring text start))))))
+
 (defun org--align-tags-here (to-col)
   "Align tags on the current headline to TO-COL.
 Assume point is on a headline.  Preserve point when aligning
@@ -12163,26 +12074,19 @@ tags."
 			  (goto-char tags-start)
 			  (skip-chars-backward " \t")
 			  (point)))
-	   (new (max (if (>= to-col 0) to-col
-		       (- (abs to-col) (string-width (match-string 1))))
-		     ;; Introduce at least one space after the heading
-		     ;; or the stars.
-		     (save-excursion
-		       (goto-char blank-start)
-		       (1+ (current-column)))))
-	   (current
-	    (save-excursion (goto-char tags-start) (current-column)))
-	   (origin (point-marker))
-	   (column (current-column))
-	   (in-blank? (and (> origin blank-start) (<= origin tags-start))))
-      (when (/= new current)
-	(delete-region blank-start tags-start)
-	(goto-char blank-start)
-	(let ((indent-tabs-mode nil)) (indent-to new))
-	;; Try to move back to original position.  If point was in the
-	;; blanks before the tags, ORIGIN marker is of no use because
-	;; it now points to BLANK-START.  Use COLUMN instead.
-	(if in-blank? (org-move-to-column column) (goto-char origin))))))
+	   ;; Align the file, independent of heading glyphs and hidden markup.
+	   (base (save-excursion (goto-char blank-start) (org--headline-column)))
+	   (new (max (1+ base) (if (>= to-col 0) to-col
+                                  (- (abs to-col) (string-width (match-string 1))))))
+	   (current (save-excursion (goto-char tags-start) (org--headline-column))))
+      (unless (= new current)
+        (let* ((origin (point-marker))
+               (in-blank (and (> origin blank-start) (<= origin tags-start)))
+               (offset (and in-blank (- (org--headline-column) base))))
+          (delete-region blank-start tags-start)
+          (goto-char blank-start)
+          (insert-char ?\s (- new base))
+          (goto-char (if offset (+ blank-start (min offset (- new base))) origin)))))))
 
 (defun org-set-tags-command (&optional arg)
   "Set the tags for the current visible entry.
@@ -12828,7 +12732,10 @@ This function may modify the match data."
 
 (defun org-get-buffer-tags ()
   "Get a table of all tags used in the buffer, for completion."
-  (let ((hashed (make-hash-table :test #'equal)))
+  (let ((hashed (make-hash-table :test #'equal))
+        (org-romacs-engine--read-only-cache-map
+         (and (equal org-comment-string "COMMENT")
+              (equal org-outline-regexp-bol "^\\*+ "))))
     (org-element-cache-map
      (lambda (el)
        (dolist (tag (org-element-property :tags el))
@@ -12969,15 +12876,18 @@ a *different* entry, you cannot use these techniques."
 	     ((eq scope 'file-with-archives)
 	      (setq scope (org-add-archive-files (list (buffer-file-name))))))
 	    (org-agenda-prepare-buffers scope)
-	    (dolist (file scope)
-	      (with-current-buffer (org-find-base-buffer-visiting file)
-		(org-with-wide-buffer
-		 (goto-char (point-min))
-		 (setq res
-		       (append
-			res
-			(org-scan-tags
-			 func matcher org--matcher-tags-todo-only)))))))))
+	    (let ((tail nil))
+	      (dolist (file scope)
+		(with-current-buffer (org-find-base-buffer-visiting file)
+		  (org-with-wide-buffer
+		   (goto-char (point-min))
+		   (let ((chunk (org-scan-tags
+				 func matcher org--matcher-tags-todo-only)))
+		     (when chunk
+		       (if tail
+			   (setcdr tail chunk)
+			 (setq res chunk))
+		       (setq tail (last chunk)))))))))))
       res)))
 
 ;;; Properties API
@@ -16929,6 +16839,11 @@ Set `org-speed-command' to the appropriate command as a side effect."
 		'org-speed-command-hook
 		(make-string 1 (aref kv (1- (length kv)))))))))
 
+(defun org--table-line-p ()
+  "Non-nil when point's line starts, after indentation, with `|'.
+The cheap precondition of `org-at-table-p'."
+  (save-excursion (forward-line 0) (skip-chars-forward " \t") (eq (char-after) ?|)))
+
 (defun org-self-insert-command (N)
   "Like `self-insert-command', use `overwrite-mode' for whitespace in tables.
 If the cursor is in a table looking at whitespace, the whitespace is
@@ -16949,6 +16864,7 @@ overwritten, and the table is not marked as requiring realignment."
    ((and
      (= N 1)
      (not (org-region-active-p))
+     (org--table-line-p)
      (org-at-table-p)
      (progn
        ;; Check if we blank the field, and if that triggers align.
@@ -16981,7 +16897,9 @@ overwritten, and the table is not marked as requiring realignment."
     ;; Interactively, point should never be inside invisible regions
     (org-fold-core-suppress-folding-fix
       (self-insert-command N)
-      (when org-auto-align-tags (org-fix-tags-on-the-fly)))
+      ;; Only a headline carries tags: prose lines skip the tag regexp.
+      (when (and org-auto-align-tags (eq (char-after (line-beginning-position)) ?*))
+        (org-fix-tags-on-the-fly)))
     (when org-self-insert-cluster-for-undo
       (if (not (eq last-command 'org-self-insert-command))
 	  (setq org-self-insert-command-undo-counter 1)
@@ -18288,7 +18206,7 @@ ignoring region."
       ;; At headline.
       (let ((tags-column (when (match-beginning 5)
 			   (save-excursion (goto-char (match-beginning 5))
-					   (current-column))))
+					   (org--headline-column))))
 	    string)
         (goto-char beg)
         ;; Join all but headline.
@@ -18348,6 +18266,41 @@ INTERACTIVE, which can trigger indentation if
       (org-newline-and-indent arg)
     (newline arg interactive)))
 
+(defun org--return-plain-p ()
+  "Non-nil when RET at point needs no Org element context: plain prose.
+The line is no table, headline or list item, nor, while point is not at
+its end, a possible item continuation (indented); when
+`org-return-follows-link' is set, it holds no link, timestamp or
+citation syntax, is inside no bracket left open above it in its
+paragraph, and no radio target exists.  `org-return' then only
+inserts its newline, skipping the parse."
+  (save-excursion
+    (let ((eol (eolp)))
+      (forward-line 0)
+      (and (not (looking-at-p "\\*\\|[ \t]*[|+]"))
+           (or eol (not (or (looking-at-p "[ \t]") (looking-at-p (org-item-re)))))
+           (not (and org-return-follows-link
+                     (or org-target-link-regexp
+                         (re-search-forward "[][<>:@]" (line-end-position) t)
+                         (org--return-in-open-bracket-p))))))))
+
+(defun org--return-in-open-bracket-p ()
+  "Non-nil when a bracket link or citation opened earlier in point's
+paragraph is still open."
+  (save-excursion
+    (let ((limit (save-excursion
+                   (if (re-search-backward "^[ \t]*$" nil t) (match-end 0) (point-min))))
+          (depth 0))
+      (while (and (>= depth 0) (re-search-backward "[][]" limit t))
+        (setq depth (+ depth (if (eq (char-after) ?\]) 1 -1))))
+      (< depth 0))))
+
+(defun org--return-newline (indent arg interactive)
+  "Insert `org-return''s plain newline with INDENT, ARG and INTERACTIVE.
+Do not auto-fill when point is in an Org property drawer."
+  (let ((auto-fill-function (and (not (org-at-property-p)) auto-fill-function)))
+    (org--newline indent arg interactive)))
+
 (defun org-return (&optional indent arg interactive)
   "Goto next table row or insert a newline.
 
@@ -18363,6 +18316,12 @@ However, it will not happen if point is in a table or on a \"dead\"
 object (e.g., within a comment).  In these case, you need to use
 `org-open-at-point' directly."
   (interactive "i\nP\np")
+  (if (org--return-plain-p)
+      (org--return-newline indent arg interactive)
+    (org--return-in-context indent arg interactive)))
+
+(defun org--return-in-context (indent arg interactive)
+  "Do `org-return''s work with INDENT, ARG and INTERACTIVE at parsed context."
   (let* ((context (if org-return-follows-link (org-element-context)
 		    (org-element-at-point)))
          (element-type (org-element-type context)))
@@ -18409,7 +18368,7 @@ object (e.g., within a comment).  In these case, you need to use
       ;; a newline after the headline instead.
       (let ((tags-column (and (match-beginning 5)
 			      (save-excursion (goto-char (match-beginning 5))
-					      (current-column))))
+					      (org--headline-column))))
 	    (string
 	     (when (and (match-end 4) (org-point-in-group (point) 4))
 	       (delete-and-extract-region (point) (match-end 4)))))
@@ -18429,11 +18388,7 @@ object (e.g., within a comment).  In these case, you need to use
 	     (delete-and-extract-region (point) (line-end-position))))
 	(org--newline indent arg interactive)
 	(save-excursion (insert trailing-data))))
-     (t
-      ;; Do not auto-fill when point is in an Org property drawer.
-      (let ((auto-fill-function (and (not (org-at-property-p))
-				     auto-fill-function)))
-	(org--newline indent arg interactive))))))
+     (t (org--return-newline indent arg interactive)))))
 
 (defun org-return-and-maybe-indent ()
   "Goto next table row, or insert a newline, maybe indented.
@@ -21303,16 +21258,22 @@ interactive command with similar behavior."
            (not (and (featurep 'org-inlinetask)
                    (fboundp 'org-inlinetask-end-p)
                    (org-inlinetask-end-p))))
-      (unless
-          (org-element-lineage-map
-              (org-element-at-point)
-              (lambda (el)
-                (goto-char (org-element-begin el))
-                (or invisible-ok (not (org-invisible-p))))
-            '(headline inlinetask)
-            'with-self 'first-match)
-        (user-error "Before first headline at position %d in buffer %s"
-		    (point) (current-buffer))))
+      (let ((res (if (and (org--nav-index-eligible-p)
+                          (fboundp 'org-romacs-engine--back-to-heading))
+                     (org-romacs-engine--back-to-heading invisible-ok)
+                   'fallback)))
+        (unless (if (eq res 'fallback)
+                    (let ((org-romacs-native-engine nil))
+                      (org-element-lineage-map
+                          (org-element-at-point)
+                          (lambda (el)
+                            (goto-char (org-element-begin el))
+                            (or invisible-ok (not (org-invisible-p))))
+                        '(headline inlinetask)
+                        'with-self 'first-match))
+                  res)
+          (user-error "Before first headline at position %d in buffer %s"
+		      (point) (current-buffer)))))
   (point))
 
 (defun org-back-to-heading-or-point-min (&optional invisible-ok)
@@ -21326,15 +21287,25 @@ instead of back to heading."
 (defun org-before-first-heading-p ()
   "Before first heading?
 Respect narrowing."
-  (let ((cached (org-element-at-point nil 'cached)))
-    (if cached
-        (let ((cached-headline (org-element-lineage cached 'headline t)))
-          (or (not cached-headline)
-              (< (org-element-begin cached-headline) (point-min))))
-      (org-with-limited-levels
-       (save-excursion
-         (end-of-line)
-         (null (re-search-backward org-outline-regexp-bol nil t)))))))
+  (let ((indexed (and (org--nav-index-eligible-p)
+                      (fboundp 'org-romacs-engine--before-first-heading-p))))
+    (if (and indexed (org-romacs-engine--cache-empty-p))
+        (org-romacs-engine--before-first-heading-p)
+      (let ((cached (let ((org-romacs-native-engine nil))
+                      (org-element-at-point nil 'cached))))
+        (cond
+         (cached
+          (let ((cached-headline (let ((org-romacs-native-engine nil))
+                                   (org-element-lineage cached 'headline t))))
+            (or (not cached-headline)
+                (< (org-element-begin cached-headline) (point-min)))))
+         (indexed
+          (org-romacs-engine--before-first-heading-p))
+         (t
+          (org-with-limited-levels
+           (save-excursion
+             (end-of-line)
+             (null (re-search-backward org-outline-regexp-bol nil t))))))))))
 
 (defun org-at-heading-p (&optional invisible-not-ok)
   "Return t if point is on a (possibly invisible) heading line.
@@ -21439,20 +21410,15 @@ heading, if there is any in the accessible portion of the buffer.
 
 When narrowing is in effect, ignore headings starting before the
 available portion of the buffer."
-  (let* ((current-heading (org-element-lineage
-                           (org-element-at-point)
-                           '(headline inlinetask)
-                           'with-self))
-         (parent (org-element-lineage current-heading 'headline)))
-    (if (and parent
-             (<= (point-min) (org-element-begin parent)))
-        (progn
-          (goto-char (org-element-begin parent))
-          (org-element-property :true-level parent))
-      (when (and current-heading
-                 (<= (point-min) (org-element-begin current-heading)))
-        (goto-char (org-element-begin current-heading))
-        nil))))
+  (if (and (fboundp 'org-romacs-engine--active-p) (org-romacs-engine--active-p))
+      (org-romacs-engine--up-heading-safe)
+    (let* ((current-heading (org-element-lineage (org-element-at-point) '(headline inlinetask) 'with-self))
+           (parent (org-element-lineage current-heading 'headline)))
+      (if (and parent (<= (point-min) (org-element-begin parent)))
+          (progn (goto-char (org-element-begin parent)) (org-element-property :true-level parent))
+        (when (and current-heading (<= (point-min) (org-element-begin current-heading)))
+          (goto-char (org-element-begin current-heading))
+          nil)))))
 
 (defun org-up-heading-or-point-min ()
   "Move to the heading line of which the present is a subheading, or point-min.
@@ -21480,27 +21446,71 @@ point before the first headline or at point-min."
 	(setq l (funcall outline-level))
 	(< l level)))))
 
+(declare-function romacs-org--heading-nav "org.rs" (op pos))
+
+(defun org--nav-index-eligible-p ()
+  "Return non-nil when the native Org index matches `org-outline-regexp-bol'."
+  (and (fboundp 'org-romacs-engine--active-p)
+       (fboundp 'romacs-org--heading-nav)
+       (org-romacs-engine--active-p)
+       (not (stringp search-spaces-regexp))
+       (equal org-outline-regexp-bol "^\\*+ ")))
+
+(defun org--nav-next-heading-at-or-above (cur pmax)
+  "Return indexed heading tuple at CUR's subtree end within PMAX, or nil."
+  (let ((next-pos (nth 1 cur)))
+    (when (< next-pos pmax)
+      (let ((nxt (romacs-org--heading-nav 'at-or-before next-pos)))
+        (when (and nxt
+                   (= (car nxt) next-pos)
+                   (<= (+ next-pos (nth 2 nxt) 1) pmax))
+          nxt)))))
+
+(defun org--goto-sibling-search (previous pos level)
+  "Search for next or PREVIOUS sibling at LEVEL, restoring POS if none."
+  (let ((fun (if previous #'re-search-backward #'re-search-forward))
+        (re org-outline-regexp-bol)
+        l)
+    (catch 'exit
+      (or previous (forward-char 1))
+      (while (funcall fun re nil t)
+        (setq l (funcall outline-level))
+        (when (< l level) (goto-char pos) (throw 'exit nil))
+        (when (= l level) (goto-char (match-beginning 0)) (throw 'exit t)))
+      (goto-char pos)
+      nil)))
+
+(defun org--goto-next-sibling-indexed (cur-beg level pos)
+  "Move to next sibling from CUR-BEG at LEVEL via native index.
+Return t when found, nil after restoring POS when absent, or `fallback'."
+  (let ((cur (romacs-org--heading-nav 'at-or-before cur-beg)))
+    (if (not (and level cur (= (car cur) cur-beg) (= (nth 2 cur) level) (< level 255)))
+        'fallback
+      (let ((nxt (org--nav-next-heading-at-or-above cur (point-max))))
+        (if (and nxt (= (nth 2 nxt) level))
+            (progn (goto-char (car nxt)) t)
+          (goto-char pos)
+          nil)))))
+
 (defun org-goto-sibling (&optional previous)
   "Goto the next sibling heading, even if it is invisible.
 When PREVIOUS is set, go to the previous sibling instead.  Returns t
 when a sibling was found.  When none is found, return nil and don't
 move point."
-  (let ((fun (if previous 're-search-backward 're-search-forward))
-	(pos (point))
-	(re org-outline-regexp-bol)
-	level l)
+  (let ((pos (point)))
     (when (ignore-errors (org-back-to-heading t))
-      (when (org-element-type-p (org-element-at-point) 'inlinetask)
-        (org-up-heading-safe))
-      (setq level (funcall outline-level))
-      (catch 'exit
-	(or previous (forward-char 1))
-	(while (funcall fun re nil t)
-	  (setq l (funcall outline-level))
-	  (when (< l level) (goto-char pos) (throw 'exit nil))
-	  (when (= l level) (goto-char (match-beginning 0)) (throw 'exit t)))
-	(goto-char pos)
-	nil))))
+      (if (and (not previous)
+               (org--nav-index-eligible-p)
+               (eq outline-level #'org-outline-level))
+          (let* ((cur-beg (point))
+                 (level (funcall outline-level))
+                 (res (org--goto-next-sibling-indexed cur-beg level pos)))
+            (if (not (eq res 'fallback))
+                res
+              (org--goto-sibling-search previous pos level)))
+        (when (org-element-type-p (org-element-at-point) 'inlinetask)
+          (org-up-heading-safe))
+        (org--goto-sibling-search previous pos (funcall outline-level))))))
 
 (defun org-goto-first-child (&optional element)
   "Goto the first child, even if it is invisible.
@@ -21522,16 +21532,49 @@ return nil."
               (progn (goto-char (match-beginning 0)) t)
             (goto-char pos) nil))))))
 
+(defun org--get-next-sibling-indexed ()
+  "Move to next same-level heading via native index.
+Return new point when found, nil after moving to superior heading or
+`point-max' when absent, or `fallback'."
+  (let ((cur (romacs-org--heading-nav 'at-or-before (point)))
+        (pmax (point-max)))
+    (cond
+     ((null cur)
+      (goto-char pmax)
+      nil)
+     ((>= (nth 2 cur) 255)
+      'fallback)
+     (t
+      (let ((nxt (org--nav-next-heading-at-or-above cur pmax)))
+        (cond
+         ((null nxt)
+          (goto-char pmax)
+          nil)
+         ((= (nth 2 nxt) (nth 2 cur))
+          (goto-char (car nxt))
+          (point))
+         (t
+          (goto-char (car nxt))
+          nil)))))))
+
 (defun org-get-next-sibling ()
   "Move to next heading of the same level, and return point.
 If there is no such heading, return nil.
 This is like outline-next-sibling, but invisible headings are ok."
-  (let ((level (funcall outline-level)))
-    (outline-next-heading)
-    (while (and (not (eobp)) (> (funcall outline-level) level))
-      (outline-next-heading))
-    (unless (or (eobp) (< (funcall outline-level) level))
-      (point))))
+  (let ((res (if (and (org--nav-index-eligible-p)
+                      (equal outline-regexp "\\*+ ")
+                      (null outline-search-function)
+                      (eq outline-level #'org-outline-level))
+                 (org--get-next-sibling-indexed)
+               'fallback)))
+    (if (not (eq res 'fallback))
+        res
+      (let ((level (funcall outline-level)))
+        (outline-next-heading)
+        (while (and (not (eobp)) (> (funcall outline-level) level))
+          (outline-next-heading))
+        (unless (or (eobp) (< (funcall outline-level) level))
+          (point))))))
 
 (defun org-get-previous-sibling ()
   "Move to previous heading of the same level, and return point.
@@ -21558,29 +21601,20 @@ When INVISIBLE-OK is non-nil, ignore visibility.
 
 When before first heading, goto `point-max' minus blank lines.
 When TO-HEADING is non-nil, go to the next heading or `point-max'."
-  (when element
-    (setq element (org-element-lineage
-                   element
-                   '(headline)
-                   'include-self))
-    (goto-char (org-element-begin element)))
-  (unless (and invisible-ok element)
-    (org-back-to-heading-or-point-min invisible-ok)
-    (setq element
-          (org-element-lineage
-           (org-element-at-point)
-           '(headline)
-           'include-self)))
-  (if (org-element-type-p element 'headline)
-      (goto-char (org-element-end element))
-    (goto-char (point-max)))
-  (unless to-heading
-    (when (memq (preceding-char) '(?\n ?\^M))
-      ;; Go to end of line before heading
-      (forward-char -1)
-      ;; Skip blank lines
-      (skip-chars-backward "\n\r\t ")))
-  (point))
+  (if (and (not element) (fboundp 'org-romacs-engine--active-p) (org-romacs-engine--active-p))
+      (org-romacs-engine--end-of-subtree invisible-ok to-heading)
+    (when element
+      (setq element (org-element-lineage element '(headline) 'include-self))
+      (goto-char (org-element-begin element)))
+    (unless (and invisible-ok element)
+      (org-back-to-heading-or-point-min invisible-ok)
+      (setq element (org-element-lineage (org-element-at-point) '(headline) 'include-self)))
+    (if (org-element-type-p element 'headline) (goto-char (org-element-end element)) (goto-char (point-max)))
+    (unless to-heading
+      (when (memq (preceding-char) '(?\n ?\^M))
+        (forward-char -1)
+        (skip-chars-backward "\n\r\t ")))
+    (point)))
 
 (defun org-end-of-meta-data (&optional full)
   "Skip planning line and properties drawer in current entry.
@@ -21628,6 +21662,43 @@ properties, clocking lines, logbook drawers, and blank lines."
       (setq line-pos (1- line-pos)))
     is-invisible))
 
+(defun org--forward-heading-same-level-indexed (cur-beg level count invisible-ok)
+  "Find COUNT-th forward same-level heading from CUR-BEG at LEVEL via index.
+Respect narrowing and INVISIBLE-OK.  Return target position, or nil."
+  (let ((cur (romacs-org--heading-nav 'at-or-before cur-beg)))
+    (when (and level cur (= (car cur) cur-beg) (= (nth 2 cur) level) (< level 255))
+      (let ((pmax (point-max))
+            (result cur-beg))
+        (while (and (> count 0) cur)
+          (let ((nxt (org--nav-next-heading-at-or-above cur pmax)))
+            (if (and nxt (= (nth 2 nxt) level))
+                (progn
+                  (when (or invisible-ok
+                            (progn
+                              (goto-char (car nxt))
+                              (not (org--line-fully-invisible-p))))
+                    (cl-decf count)
+                    (setq result (car nxt)))
+                  (setq cur nxt))
+              (setq cur nil))))
+        result))))
+
+(defun org--forward-heading-same-level-search (backward? level count invisible-ok)
+  "Search for COUNT-th same-level heading at LEVEL, respecting INVISIBLE-OK."
+  (unless backward? (end-of-line))
+  (let ((f (if backward? #'re-search-backward #'re-search-forward))
+        (result (point)))
+    (while (and (> count 0)
+                (funcall f org-outline-regexp-bol nil 'move))
+      (let ((l (- (match-end 0) (match-beginning 0) 1)))
+        (cond ((< l level) (setq count 0))
+              ((and (= l level)
+                    (or invisible-ok
+                        (not (org--line-fully-invisible-p))))
+               (cl-decf count)
+               (when (= l level) (setq result (point)))))))
+    (goto-char result)))
+
 (defun org-forward-heading-same-level (arg &optional invisible-ok)
   "Move forward to the ARG'th subheading at same level as this one.
 Stop at the first and last subheadings of a superior heading.
@@ -21638,28 +21709,17 @@ non-nil it will also look at invisible ones."
     (if (org-before-first-heading-p)
 	(if backward? (goto-char (point-min)) (outline-next-heading))
       (org-back-to-heading invisible-ok)
-      (unless backward? (end-of-line))	;do not match current headline
-      (let ((level (org-current-level))
-	    (f (if backward? #'re-search-backward #'re-search-forward))
-	    (count (if arg (abs arg) 1))
-	    (result (point)))
-	(while (and (> count 0)
-		    (funcall f org-outline-regexp-bol nil 'move))
-	  (let ((l (- (match-end 0) (match-beginning 0) 1)))
-	    (cond ((< l level) (setq count 0))
-		  ((and (= l level)
-			(or invisible-ok
-			    ;; FIXME: See commit a700fadd72 and the
-			    ;; related discussion on why using
-			    ;; `org--line-fully-invisible-p' is needed
-			    ;; here, which is to serve the needs of an
-			    ;; external package.  If the change is
-			    ;; wrong regarding Org itself, it should
-			    ;; be removed.
-			    (not (org--line-fully-invisible-p))))
-		   (cl-decf count)
-		   (when (= l level) (setq result (point)))))))
-	(goto-char result))
+      (let* ((cur-beg (point))
+             (level (org-current-level))
+             (count (if arg (abs arg) 1))
+             (indexed (and (not backward?)
+                           (org--nav-index-eligible-p)
+                           (org--forward-heading-same-level-indexed
+                            cur-beg level count invisible-ok))))
+        (if indexed
+            (goto-char indexed)
+          (org--forward-heading-same-level-search
+           backward? level count invisible-ok)))
       (forward-line 0))))
 
 (defun org-backward-heading-same-level (arg &optional invisible-ok)
@@ -22293,6 +22353,9 @@ Started from `gnus-info-find-node'."
 
 
 ;;; Finish up
+
+(add-hook 'org-mode-hook #'org-display-refresh 90)
+(add-hook 'org-agenda-finalize-hook #'org-display-refresh 90)
 
 (add-hook 'org-mode-hook     ;remove folds when changing major mode
 	  (lambda () (add-hook 'change-major-mode-hook

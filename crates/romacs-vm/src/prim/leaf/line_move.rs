@@ -31,13 +31,13 @@ impl Leaf<'_> {
     /// `next-line` passes it, without its signal: true when it moved ARG
     /// lines or stepped through a tall row by vscroll.
     pub(crate) fn line_move(&mut self, arg: i64, try_vscroll: bool) -> std::result::Result<bool, Fault> {
-        let buffer = self.current_buffer_value()?;
+        let buffer = self.current_buffer()?;
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let o = self.line_move_options()?;
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
         if o.interactive && o.vscroll && try_vscroll && matches!(arg, 1 | -1) && self.vscroll_step(window, arg)? { return Ok(true); }
         self.vm.set_window_vscroll_px(window, 0).map_err(Fault::Error)?;
-        let hscrolled = self.vm.window(window).map_err(Fault::Error)?.hscroll > 0;
+        let hscrolled = self.vm.window(window).map_err(Fault::Error)?.viewport.hscroll > 0;
         if o.visual && o.goal_column.is_none() && !hscrolled && o.interactive { self.visual_lines(window, &o, arg) }
         else { self.logical_lines(window, &o, arg) }
     }
@@ -50,14 +50,9 @@ impl Leaf<'_> {
         let (last, this, auto, defining, executing, batch) = (get(Known::LastCommand)?, get(Known::ThisCommand)?,
             get(Known::AutoWindowVscroll)?, get(Known::DefiningKbdMacro)?, get(Known::ExecutingKbdMacro)?, get(Known::Noninteractive)?);
         Ok(Options {
-            visual: on(visual), goal_column: self.number(goal), temporary, track_eol: on(track_eol), hide_invisible: on(hide),
+            visual: on(visual), goal_column: self.number_value(goal), temporary, track_eol: on(track_eol), hide_invisible: on(hide),
             last, this, vscroll: on(auto) && !on(defining) && !on(executing), interactive: !on(batch),
         })
-    }
-
-    #[expect(clippy::cast_precision_loss, reason = "a column is far below 2^52")]
-    fn number(&self, v: Value) -> Option<f64> {
-        v.integer_value().map(|n| n as f64).or_else(|| self.float_value(v).ok())
     }
 
     /// GNU's `line-move-visual`: ARG screen rows to the goal x a run of
@@ -84,10 +79,10 @@ impl Leaf<'_> {
     /// with no layout host, its column.
     #[expect(clippy::cast_precision_loss, reason = "a column and its width are far below 2^24")]
     fn point_columns(&mut self, window: Value) -> std::result::Result<Value, Fault> {
-        let (buffer, point) = (self.current_buffer_value()?, self.point()?);
+        let (buffer, point) = (self.current_buffer()?, self.point()?);
         let byte = self.byte_of(buffer, point)?;
         let column = self.windows().text_area(window, "line-move")?.column.max(1) as f32;
-        let place = self.vm.showing(window, buffer, |vm| vm.point_place(window, byte)).map_err(|e| self.rows_fault(e))?;
+        let place = self.vm.showing(window, buffer, |vm| vm.point_place(window, byte)).map_err(|e| self.vm.rows_fault(e))?;
         let cols = match place {
             Some(p) => f64::from(if p.truncated_right { p.line_x } else { p.x - p.gutter } / column),
             None => self.native_current_column()?.integer_value().unwrap_or(0) as f64,
@@ -101,10 +96,10 @@ impl Leaf<'_> {
     fn logical_lines(&mut self, window: Value, o: &Options, arg: i64) -> std::result::Result<bool, Fault> {
         let mut goal = o.temporary;
         if let Some((col, hscroll)) = self.pair(goal) {
-            goal = self.float(self.number(col).unwrap_or(0.0) + self.number(hscroll).unwrap_or(0.0));
+            goal = self.float(self.number_value(col).unwrap_or(0.0) + self.number_value(hscroll).unwrap_or(0.0));
         }
         let lines = [Known::NextLine, Known::PreviousLine].map(|k| self.known_symbol(k));
-        let (buffer, opoint) = (self.current_buffer_value()?, self.point()?);
+        let (buffer, opoint) = (self.current_buffer()?, self.point()?);
         let byte = self.byte_of(buffer, opoint)?;
         let ends = self.known_value(Known::MostPositiveFixnum)?.unwrap_or(Value::NIL);
         if !lines.contains(&o.last) {
@@ -113,7 +108,7 @@ impl Leaf<'_> {
                 else { self.native_current_column()? };
         }
         self.assign_unwatched(Known::TemporaryGoalColumn, goal)?;
-        let (at, moved) = self.vm.visible_line_motion(window, buffer, byte, arg, o.hide_invisible).map_err(|e| self.rows_fault(e))?;
+        let (at, moved) = self.vm.visible_line_motion(window, buffer, byte, arg, o.hide_invisible).map_err(|e| self.vm.rows_fault(e))?;
         self.goto_char_position(self.position_of(buffer, at)?)?;
         if moved != arg {
             if arg > 0 {
@@ -122,7 +117,7 @@ impl Leaf<'_> {
             }
             return Ok(false);
         }
-        let column = o.goal_column.or_else(|| self.number(goal)).unwrap_or(0.0);
+        let column = o.goal_column.or_else(|| self.number_value(goal)).unwrap_or(0.0);
         let to_eol = o.goal_column.is_none() && goal == ends;
         let rows = o.visual && o.interactive && self.vm.window_options_wrap(window, buffer).map_err(Fault::Error)? != romacs_layout_input::LineWrap::Truncate;
         let place = if to_eol { Place::Column(Value::MAX_FIXNUM) } else if rows { Place::Row(column) } else { Place::Column(column.max(0.0) as i64) };
@@ -177,7 +172,7 @@ impl Leaf<'_> {
     /// accessible end.
     fn newline_from(&mut self, at: i64) -> std::result::Result<i64, Fault> {
         use crate::text::Newlines as _;
-        let buffer = self.current_buffer_value()?;
+        let buffer = self.current_buffer()?;
         let byte = self.byte_of(buffer, at)?;
         let b = self.vm.shown_text(buffer).map_err(Fault::Error)?;
         let end = b.accessible().end.0;
@@ -191,7 +186,7 @@ impl Leaf<'_> {
     /// it is passed when that reaches a later column, toward GOAL again;
     /// else point goes back before the hidden text, as far as the line's
     /// start.
-    fn line_move_to_column(&mut self, mut goal: i64, ignore: bool) -> std::result::Result<(), Fault> {
+    pub(crate) fn line_move_to_column(&mut self, mut goal: i64, ignore: bool) -> std::result::Result<(), Fault> {
         loop {
             self.native_poll()?;
             if goal == 0 { self.beginning_of_line()?; } else { self.scan_to_column(usize::try_from(goal).unwrap_or(0))?; }
@@ -280,19 +275,19 @@ impl Leaf<'_> {
     #[expect(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "pixel heights, the hidden part positive")]
     fn vscroll_step(&mut self, window: Value, arg: i64) -> std::result::Result<bool, Fault> {
         let (buffer, vscroll, step) = { let w = self.vm.window(window).map_err(Fault::Error)?; (w.buffer, w.vscroll_px, self.vm.min_row_height()) };
-        if buffer != self.current_buffer_value()? { return Ok(false); }
+        if buffer != self.current_buffer()? { return Ok(false); }
         if arg < 0 {
             if vscroll <= step { return Ok(false); }
             self.vm.set_window_vscroll_px(window, vscroll - step).map_err(Fault::Error)?;
             return Ok(true);
         }
         let body = self.vm.window_text_body_height(window).map_err(Fault::Error)?;
-        if self.vm.rows_line_height(window).map_err(|e| self.rows_fault(e))?.is_none_or(|h| h <= body) { return Ok(false); }
+        if self.vm.rows_line_height(window).map_err(|e| self.vm.rows_fault(e))?.is_none_or(|h| h <= body) { return Ok(false); }
         let (begv, zv) = self.accessible_positions(buffer)?;
         let start = self.window_start_position(window)?.clamp(begv, zv);
         let point = self.point()?;
         let (start, point) = (self.byte_of(buffer, start)?, self.byte_of(buffer, point)?);
-        let Some(p) = self.vm.scroll_visible_place(window, buffer, start, point, body).map_err(|e| self.rows_fault(e))? else { return Ok(false) };
+        let Some(p) = self.vm.scroll_visible_place(window, buffer, start, point, body).map_err(|e| self.vm.rows_fault(e))? else { return Ok(false) };
         let hidden = p.row_y + p.row_height - body as f32;
         if hidden <= 0.0 { return Ok(false); }
         if p.vpos > 0 {
@@ -306,11 +301,11 @@ impl Leaf<'_> {
     /// Moved up above WINDOW's start onto a row taller than its text area:
     /// that row starts the window, scrolled to show its last row height.
     fn enter_tall_row(&mut self, window: Value) -> std::result::Result<(), Fault> {
-        let buffer = self.current_buffer_value()?;
+        let buffer = self.current_buffer()?;
         if self.vm.window(window).map_err(Fault::Error)?.buffer != buffer { return Ok(()); }
         if self.point()? >= self.window_start_position(window)? { return Ok(()); }
         let body = self.vm.window_text_body_height(window).map_err(Fault::Error)?;
-        let Some(height) = self.vm.rows_line_height(window).map_err(|e| self.rows_fault(e))?.filter(|&h| h > body) else { return Ok(()) };
+        let Some(height) = self.vm.rows_line_height(window).map_err(|e| self.vm.rows_fault(e))?.filter(|&h| h > body) else { return Ok(()) };
         self.start_at_point_row(window)?;
         let step = self.vm.min_row_height();
         self.vm.set_window_vscroll_px(window, height.saturating_sub(step)).map_err(Fault::Error)

@@ -505,7 +505,7 @@ set in, and the ruler shows over a derived float and gives it back."
   "`C-x w' binds `romacs-browser-prefix-map' with all 8 commands and `C-x W' binds `window-prefix-map'."
   (let ((test-ctl-x (copy-keymap ctl-x-map)))
     (unless (eq (lookup-key test-ctl-x "W") window-prefix-map)
-      (let ((win-el (expand-file-name "../../../lisp/window.el" romacs-browser-tests--dir))
+      (let ((win-el (expand-file-name "../../../lisp/ui/windows/window.el" romacs-browser-tests--dir))
             (ctl-x-map test-ctl-x))
         (load win-el nil t)))
     (should (eq (lookup-key test-ctl-x "W") window-prefix-map)))

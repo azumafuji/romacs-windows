@@ -1,0 +1,316 @@
+//! Coarse list kernels shared by sealed handlers and indirect primitive calls.
+#![forbid(unsafe_code)]
+use super::{Primitive, Result, Value, Vm, prim};
+
+impl Vm {
+    /// GNU `Fget` (fns.c): KEY of SYMBOL's entry in
+    /// `overriding-plist-environment`, where the byte compiler keeps the
+    /// properties a file being compiled puts, unless nil there; else KEY on
+    /// SYMBOL's own plist.
+    pub(crate) fn get_property(&mut self, symbol: Value, key: Value) -> std::result::Result<Value, prim::Fault> {
+        let slot = self.known_slot(crate::known::Known::OverridingPlistEnvironment);
+        let environment = self.change_value(slot)?;
+        let conses = self.conses();
+        if let Some(entry) = conses.find_in_list(environment, |entry| {
+            conses.pair_if(entry).is_some_and(|(head, _)| self.lisp_eq(head, symbol))
+        })? {
+            let (_, plist) = self.cons_pair(entry).map_err(prim::Fault::Error)?;
+            let value = self.plist_lookup(plist, key);
+            if value != Value::NIL { return Ok(value); }
+        }
+        self.symbol_property(symbol, key).map_err(prim::Fault::Error)
+    }
+    /// `get_property` for a caller whose faults are text.
+    pub(crate) fn get_property_text(&mut self, symbol: Value, key: Value) -> Result<Value> {
+        self.get_property(symbol, key).map_err(|fault| match fault {
+            prim::Fault::Error(text) => text,
+            prim::Fault::Wrong(predicate, _) => format!("wrong type argument: {predicate}"),
+            _ => "circular list".into(),
+        })
+    }
+    pub(crate) fn traversal_primitive(
+        &mut self,
+        p: Primitive,
+        start: usize,
+        n: usize,
+    ) -> Result<Value> {
+        let arity = if matches!(p, Primitive::Car | Primitive::Cdr | Primitive::Null) {
+            1
+        } else {
+            2
+        };
+        if n != arity {
+            return Err("wrong primitive arity".into());
+        }
+        let x = self.mutator.stack[start];
+        let y = if n > 1 {
+            self.mutator.stack[start + 1]
+        } else {
+            Value::NIL
+        };
+        self.traversal(p, x, y)
+    }
+    #[inline(always)]
+    pub(crate) fn traversal(&mut self, p: Primitive, x: Value, y: Value) -> Result<Value> {
+        use Primitive::{Assq, Car, Cdr, Eq, Memq, Nth, Null, Setcar, Setcdr};
+        match p {
+            Null => Ok(Value::from_bool(x == Value::NIL)),
+            Eq => Ok(Value::from_bool(self.lisp_eq(x, y))),
+            Car | Cdr => {
+                if x == Value::NIL {
+                    return Ok(x);
+                }
+                let pair = self.cons_pair(x)?;
+                Ok(if p == Car { pair.0 } else { pair.1 })
+            }
+            Setcar | Setcdr => {
+                let i = self.writable_cons(x)?;
+                if p == Setcar {
+                    self.conses.set_car(i, y);
+                } else {
+                    self.conses.set_cdr(i, y);
+                }
+                Ok(y)
+            }
+            Nth => nth(self, x, y),
+            Memq | Assq => search_list(p, y, self.list_limit(), |v| self.cons_pair(v),
+                |v| self.lisp_eq(v, x), || "circular list".into()),
+            _ => unreachable!("traversal dispatch"),
+        }
+    }
+}
+
+fn nth(vm: &Vm, index: Value, list: Value) -> Result<Value> {
+    let count = match vm.bigint_value(index).filter(|_| index.integer_value().is_none()) {
+        Some(big) => prim::prims::fns::big_nth_count(&big, list, |t| vm.cons_pair(t).ok().map(|p| p.1)),
+        None => index.as_integer()?.max(0).cast_unsigned(),
+    };
+    let mut tail = list;
+    // Brent's cycle detector is needed only for counts larger than
+    // the heap's possible proper-list length. Reduce the remaining
+    // count modulo the cycle, rather than rejecting a valid nth.
+    let mut anchor = tail;
+    let mut power = 1u64;
+    let mut period = 0u64;
+    let mut remaining = count;
+    while remaining != 0 {
+        if tail == Value::NIL {
+            return Ok(tail);
+        }
+        tail = vm.cons_pair(tail)?.1;
+        remaining -= 1;
+        if count > vm.list_limit() as u64 {
+            period += 1;
+            if tail == anchor {
+                remaining %= period;
+            } else if period == power {
+                anchor = tail;
+                power = power.saturating_mul(2);
+                period = 0;
+            }
+        }
+    }
+    Ok(if tail == Value::NIL {
+        tail
+    } else {
+        vm.cons_pair(tail)?.0
+    })
+}
+
+/// memq returns the matching tail, assq its first pair. The fast path
+/// declines malformed lists and positioned symbols, leaving diagnosis
+/// and symbol comparison to the primitive.
+#[inline]
+fn search_list<E>(
+    p: Primitive,
+    mut tail: Value,
+    limit: usize,
+    read: impl Fn(Value) -> std::result::Result<(Value, Value), E>,
+    matches: impl Fn(Value) -> bool,
+    circular: impl FnOnce() -> E,
+) -> std::result::Result<Value, E> {
+    let mut steps = 0;
+    while tail != Value::NIL {
+        let (item, next) = read(tail)?;
+        if p == Primitive::Memq {
+            if matches(item) { return Ok(tail); }
+        } else if item.tag_is(3) && matches(read(item)?.0) {
+            return Ok(item);
+        }
+        tail = next;
+        steps += 1;
+        if steps > limit { return Err(circular()); }
+    }
+    Ok(Value::NIL)
+}
+
+impl Vm {
+    /// The length of the proper list LIST, else UNBOUND: a dotted or
+    /// circular list is the primitive's to report.
+    #[inline(never)]
+    pub(super) fn list_length_kernel(&self, list: Value) -> Value {
+        let (mut tail, mut length, limit) = (list, 0usize, self.list_limit());
+        while let Some((_, next)) = pair(self, tail) {
+            tail = next;
+            length += 1;
+            if length > limit {
+                return Value::UNBOUND;
+            }
+        }
+        if tail == Value::NIL { Value::integer(length).unwrap_or(Value::UNBOUND) } else { Value::UNBOUND }
+    }
+    /// `nthcdr` of a count below GNU's `SMALL_LIST_LEN_MAX` on a plain walk,
+    /// else UNBOUND.
+    #[inline(never)]
+    pub(super) fn nthcdr_kernel(&self, count: Value, list: Value) -> Value {
+        let Some(count) = count.integer_value().filter(|&n| n <= 127) else { return Value::UNBOUND };
+        let mut tail = list;
+        for _ in 0..count.max(0) {
+            match pair(self, tail) {
+                Some((_, next)) => tail = next,
+                None if tail == Value::NIL => return Value::NIL,
+                None => return Value::UNBOUND,
+            }
+        }
+        tail
+    }
+    /// `member` over a proper list, else UNBOUND.
+    #[inline(never)]
+    pub(super) fn member_kernel(&self, element: Value, list: Value) -> Value {
+        let (mut tail, mut steps, limit) = (list, 0usize, self.list_limit());
+        while let Some((item, next)) = pair(self, tail) {
+            match self.equal_kernel(element, item) {
+                Value::TRUE => return tail,
+                Value::UNBOUND => return Value::UNBOUND,
+                _ => {}
+            }
+            tail = next;
+            steps += 1;
+            if steps > limit {
+                return Value::UNBOUND;
+            }
+        }
+        if tail == Value::NIL { Value::NIL } else { Value::UNBOUND }
+    }
+    /// An unwatched `get` can read the symbol's own plist once its built-in
+    /// properties are ready and the forwarded override is known to be nil.
+    #[inline(never)]
+    pub(super) fn get_kernel(&self, symbol: Value, property: Value) -> Value {
+        let slot = self.known_captured(crate::known::Known::OverridingPlistEnvironment);
+        if super::global_now(self, slot) != Value::NIL {
+            return Value::UNBOUND;
+        }
+        match self.plist_owner(symbol) {
+            Ok(Some(slot)) if self.slots[slot].builtin_plist_pending => Value::UNBOUND,
+            Ok(owner) => self.plist_lookup(owner.map_or(Value::NIL, |slot| self.slots[slot].plist), property),
+            Err(_) => Value::UNBOUND,
+        }
+    }
+}
+
+// Keep error formatting and image-authentication stack addresses out of the
+// tail-threaded handler. Even a cold address escape can inhibit LLVM tail
+// calls, so the pair comes back in two registers, not through a pointer to
+// the handler's frame an Option would need: UNBOUND twice for no pair,
+// which no cons holds (`threaded/dispatch_tests.rs`).
+#[inline(never)]
+fn mapped_pair(vm: &Vm, value: Value) -> (Value, Value) {
+    vm.cons_pair(value).unwrap_or((Value::UNBOUND, Value::UNBOUND))
+}
+#[inline]
+pub(super) fn pair(vm: &Vm, value: Value) -> Option<(Value, Value)> {
+    // A cons's index is its payload, so the image test is the index's bit.
+    let index = value.index_if(3)?;
+    if index & crate::frozen::IMAGE != 0 {
+        let pair = mapped_pair(vm, value);
+        return (pair != (Value::UNBOUND, Value::UNBOUND)).then_some(pair);
+    }
+    vm.conses.get(index).copied()
+}
+#[inline(always)]
+fn kernel<const P: usize>(vm: &Vm, x: Value, y: Value) -> Option<Value> {
+    use Primitive::{Assq, Car, Cdr, Memq, Nth};
+    let p = prim::descriptor(P)?.legacy()?;
+    match p {
+        Car | Cdr => {
+            if x == Value::NIL {
+                return Some(x);
+            }
+            let (car, cdr) = pair(vm, x)?;
+            Some(if p == Car { car } else { cdr })
+        }
+        Nth => {
+            let count = usize::try_from(x.integer_value()?.max(0)).ok()?;
+            if count > vm.list_limit() {
+                return None;
+            }
+            let mut tail = y;
+            for _ in 0..count {
+                // Nil or malformed tails take the shared diagnostic path.
+                tail = pair(vm, tail)?.1;
+            }
+            Some(if tail == Value::NIL {
+                tail
+            } else {
+                pair(vm, tail)?.0
+            })
+        }
+        Memq | Assq => {
+            // Positioned symbols take the general path.
+            if vm.symbols_with_pos_enabled() { return None; }
+            search_list(p, y, vm.list_limit(), |v| pair(vm, v).ok_or(()), |v| v == x, || ()).ok()
+        }
+        _ => unreachable!("traversal handler"),
+    }
+}
+
+/// Dispatch a list-traversal kernel op for `hot`, returning UNBOUND
+/// when the general primitive path must run.
+#[inline(always)]
+pub(super) fn op(vm: &Vm, op: super::audited::TraversalOp, x: Value, y: Value) -> Value {
+    use super::audited::TraversalOp::{Assq, Car, Cdr, Memq, Nth, PlistGet};
+    match op {
+        Car => kernel::<{ Primitive::Car as usize }>(vm, x, Value::NIL),
+        Cdr => kernel::<{ Primitive::Cdr as usize }>(vm, x, Value::NIL),
+        Memq => kernel::<{ Primitive::Memq as usize }>(vm, x, y),
+        Assq => kernel::<{ Primitive::Assq as usize }>(vm, x, y),
+        Nth => kernel::<{ Primitive::Nth as usize }>(vm, x, y),
+        PlistGet => plist_get_eq(vm, x, y),
+    }
+    .unwrap_or(Value::UNBOUND)
+}
+
+#[inline]
+fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
+    if vm.symbols_with_pos_enabled() {
+        return None;
+    }
+    let limit = vm.list_limit();
+    let mut steps = 0;
+    while tail.tag_is(3) {
+        let (item, next) = pair(vm, tail)?;
+        if !next.tag_is(3) {
+            return Some(Value::NIL);
+        }
+        let (value, rest) = pair(vm, next)?;
+        if item == key {
+            return Some(value);
+        }
+        tail = rest;
+        steps += 1;
+        if steps > limit {
+            return Some(Value::NIL);
+        }
+    }
+    Some(Value::NIL)
+}
+
+/// `setcar` (0) or `setcdr` (1) of a private cons, making no call.
+#[inline]
+pub(super) fn store_half(vm: &mut Vm, x: Value, field: usize, y: Value) -> bool {
+    if vm.private_cons(x).is_none() {
+        return false;
+    }
+    vm.conses.set_half_unflagged(x.payload(), field, y);
+    true
+}

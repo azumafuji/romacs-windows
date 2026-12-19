@@ -1,48 +1,53 @@
-//! GNU's overlay orders: buffer.c sort_overlays/compare_overlays, which
-//! decide which overlay's property wins (`overlays-at' SORTED, character
-//! properties, faces), and xdisp.c load_overlay_strings, the order of the
+//! GNU's overlay orders: buffer.c `sort_overlays`/`compare_overlays`, which
+//! decide which overlay's property wins (`overlays-at` SORTED, character
+//! properties, faces), and xdisp.c `load_overlay_strings`, the order of the
 //! overlay strings shown at one buffer position, shared by measurement
-//! (prim/leaf/display_elements.rs) and the mini-window's display
-//! (mini_window.rs).
+//! (`prim/leaf/display_elements.rs`) and the mini-window's display
+//! (`display/mini_window.rs`).
 use crate::Value;
 
-/// buffer.c struct sortvec: an overlay's range and its `priority',
-/// (PRIMARY . SECONDARY) or PRIMARY, as make_sortvec_item reads it.
+/// buffer.c struct sortvec: an overlay's range and its `priority`,
+/// (PRIMARY . SECONDARY) or PRIMARY, as `make_sortvec_item` reads it.
 #[derive(Clone, Copy)]
 pub(crate) struct SortItem {
     pub overlay: Value,
-    pub start: u32,
-    pub end: u32,
+    pub start: usize,
+    pub end: usize,
     pub priority: i64,
     pub secondary: i64,
-    /// Overlay::inserted, which orders equal starts.
+    /// `Overlay::inserted`, which orders equal starts.
     pub inserted: u64,
 }
 
-/// ITREE_FOREACH's ascending order: by start, and among equal starts the
-/// latest inserted first (itree_insert_node goes left on a tie).
-fn tree_order<T>(items: &mut [T], key: impl Fn(&T) -> SortItem) {
+/// `ITREE_FOREACH`'s ascending order: by start, and among equal starts the
+/// latest inserted first (`itree_insert_node` goes left on a tie).
+pub(crate) fn tree_order<T>(items: &mut [T], key: impl Fn(&T) -> SortItem) {
     items.sort_by_key(|item| { let k = key(item); (k.start, std::cmp::Reverse(k.inserted)) });
 }
 
-/// ITEMS in increasing precedence of their KEY, as sort_overlays leaves
+/// ITEMS in increasing precedence of their KEY, as `sort_overlays` leaves
 /// them. The comparator is not transitive, so its input is GNU's:
-/// overlays_in's tree order.
+/// `overlays_in`'s tree order.
 pub(crate) fn sort_overlays<T: Copy>(mut items: Vec<T>, key: impl Fn(&T) -> SortItem) -> Vec<T> {
     tree_order(&mut items, &key);
+    sort_tree_items(items, key)
+}
+
+/// GNU's precedence merge for items already in `tree_order`.
+pub(crate) fn sort_tree_items<T: Copy>(items: Vec<T>, key: impl Fn(&T) -> SortItem) -> Vec<T> {
     merge_sort(items, &|a: &T, b: &T| compare_overlays(&key(a), &key(b)))
 }
 
 /// The item of highest precedence by the running comparison that
-/// textprop.c get_char_property_and_overlay and editfns.c
-/// get_pos_property make over the overlays with the property, in tree
+/// textprop.c `get_char_property_and_overlay` and editfns.c
+/// `get_pos_property` make over the overlays with the property, in tree
 /// order.
 pub(crate) fn highest_overlay<T: Copy>(mut items: Vec<T>, key: impl Fn(&T) -> SortItem) -> Option<T> {
     tree_order(&mut items, &key);
     items.into_iter().reduce(|best, this| if compare_overlays(&key(&best), &key(&this)).is_lt() { this } else { best })
 }
 
-/// compare_overlays: Greater when A takes precedence over B. At equal
+/// `compare_overlays`: Greater when A takes precedence over B. At equal
 /// priority the overlay not covered by the other wins; where neither
 /// covers the other the secondary priority decides. Not a total order.
 /// GNU breaks a full tie by object address; Romacs by heap index.
@@ -58,7 +63,7 @@ pub(crate) fn compare_overlays(a: &SortItem, b: &SortItem) -> std::cmp::Ordering
     else { a.overlay.index(0).unwrap_or(0).cmp(&b.overlay.index(0).unwrap_or(0)) }
 }
 
-/// An overlay string recorded by load_overlay_strings.
+/// An overlay string recorded by `load_overlay_strings`.
 #[derive(Clone, Copy)]
 pub(crate) struct OverlayEntry {
     pub overlay: Value,
@@ -74,7 +79,7 @@ pub(crate) fn display_order(entries: Vec<OverlayEntry>) -> Vec<Value> {
     merge_sort(entries, &compare_overlay_entries).into_iter().map(|e| e.string).collect()
 }
 
-/// compare_overlay_entries: after-strings before before-strings, except
+/// `compare_overlay_entries`: after-strings before before-strings, except
 /// within one overlay; after-strings by decreasing and before-strings by
 /// increasing priority. Not a total order across overlays.
 fn compare_overlay_entries(a: &OverlayEntry, b: &OverlayEntry) -> std::cmp::Ordering {
@@ -100,4 +105,16 @@ fn merge_sort<T: Copy>(mut items: Vec<T>, compare: &impl Fn(&T, &T) -> std::cmp:
     out.extend_from_slice(&left[i..]);
     out.extend_from_slice(&right[j..]);
     out
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn the_shorter_overlay_wins_even_when_the_other_extends_past_four_gib() {
+    let item = |end| SortItem {
+        overlay: Value::NIL, start: 0, end, priority: 0, secondary: 0, inserted: 0,
+    };
+    let short = item(9);
+    let long = item((1_usize << 32) + 2);
+    assert!(compare_overlays(&short, &long).is_gt());
+    assert!(compare_overlays(&long, &short).is_lt());
 }

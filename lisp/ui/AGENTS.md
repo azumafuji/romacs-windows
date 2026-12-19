@@ -6,20 +6,19 @@ the in-buffer UI kit.  Full UI language and `7+1` surface contract: `doc/ui.org`
 
 ## Boundary
 
-- Chrome & themes: `lisp/ui/romacs-faces.el`, `lisp/ui/romacs-chrome.el`, `lisp/ui/romacs-theme.el`,
-  `lisp/ui/romacs-theme-roles.el`, `lisp/ui/romacs-pane-header.el` (windows' tab lines, no mode lines).
-- Layers & popups: `lisp/ui/romacs-layer.el` (placement, glass, toasts,
-  workspace window), `lisp/ui/romacs-floater.el` (kinds, focus, the hide
-  seam, key-taking), `lisp/ui/romacs-popup.el` (menus, hints, cards,
-  drawers), `lisp/ui/romacs-input.el` (floating inputs).
-- Buffer UI: `lisp/ui/romacs-key-hint.el`, `lisp/ui/romacs-list.el`,
-  `lisp/ui/romacs-sections.el`, `lisp/ui/romacs-grid.el`, `lisp/ui/romacs-truncate.el`,
-  `lisp/ui/romacs-working.el`, `lisp/ui/romacs-search-floater.el`.
-- In-buffer kit: `lisp/ui/romacs-ui.el` (rules, pills, chips, callouts),
-  `lisp/ui/romacs-ui-faces.el` (its derived faces), `lisp/ui/romacs-ui-motion.el`
-  (GPU marks, sweeps, beacons, flashes, badge), `lisp/ui/romacs-ui-showcase.el`.
-- Reusable UI mechanisms only; never imports domain packages (`lisp/agents/`,
-  `lisp/packages/gnosis/`, `lisp/mail/`, `lisp/browser/`).
+- Chrome, themes, icons & menus: `lisp/ui/romacs-faces.el`, `lisp/ui/romacs-chrome.el`,
+  `lisp/ui/romacs-pane-header.el` (tab lines, no mode lines), `lisp/ui/themes/romacs-theme.el`,
+  `lisp/ui/themes/romacs-theme-roles.el`, `lisp/ui/icons/`, `lisp/ui/menus/`.
+- Layers & popups: `lisp/ui/romacs-layer.el` (glass, toasts, workspace window),
+  `lisp/ui/romacs-floater.el` (kinds, focus, hide seam, key-taking),
+  `lisp/ui/romacs-popup.el` (menus, hints, cards, drawers), `lisp/ui/romacs-popup-view.el`,
+  `lisp/ui/romacs-input.el`.
+- Buffer UI: `lisp/ui/romacs-key-hint.el`, `lisp/ui/romacs-list.el`, `lisp/ui/romacs-sections.el`,
+  `lisp/ui/romacs-grid.el`, `lisp/ui/romacs-truncate.el`, `lisp/ui/romacs-working.el`.
+- In-buffer kit: `lisp/ui/romacs-ui.el`, `lisp/ui/romacs-ui-faces.el`,
+  `lisp/ui/romacs-ui-motion.el`, `lisp/ui/romacs-ui-showcase.el`.
+- Reusable UI only; never imports domains (`lisp/agents/`, `lisp/packages/gnosis/`,
+  `lisp/mail/`, `lisp/browser/`, `lisp/search/`).
 
 ## Contracts
 
@@ -45,8 +44,7 @@ the in-buffer UI kit.  Full UI language and `7+1` surface contract: `doc/ui.org`
 
 ## Traps
 
-- `lisp/ui/romacs-popup.el` (over 800 lines) and `lisp/ui/romacs-layer.el`
-  (at it) must not grow; new floater mechanism goes in `lisp/ui/romacs-floater.el`.
+- `lisp/ui/romacs-layer.el` must not grow. Add floater mechanisms to `lisp/ui/romacs-floater.el`.
 - Window-anchored layers derive frame, metrics and clamp rect from the anchor
   window's root frame, decide focus by `romacs-floater-focused-frame`, and hide
   their frame regardless of selection.

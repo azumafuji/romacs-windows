@@ -37,7 +37,7 @@
 (require 'romacs-rows)
 (require 'romacs-list-rows)
 (require 'romacs-key-hint)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'vc-change)
 (require 'vc-commit)
 (require 'vc-log-filter)

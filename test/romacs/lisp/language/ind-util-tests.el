@@ -128,4 +128,31 @@ table's, none checked against IS 13194:1991 itself.")
       (should (equal (list (car case) (buffer-substring-no-properties (point-min) (point-max)))
                      (list (car case) (cdr case)))))))
 
+;; Explicit and soft halant (romacs#339): virama and ZWNJ, virama and
+;; ZWJ, matched before a single virama or nukta in either direction.
+
+(defun ind-util-tests--round-trips (cases)
+  "Check each (TEXT BYTES) of CASES encodes to BYTES and decodes back."
+  (pcase-dolist (`(,text ,bytes) cases)
+    (should (equal (list text (ind-util-tests--encode text)) (list text bytes)))
+    (should (equal (list bytes (ind-util-tests--decode bytes)) (list bytes text)))))
+
+(ert-deftest ind-util-iscii-codes-explicit-and-soft-halant ()
+  (ind-util-tests--round-trips '(((#x094d #x200c) (#xe8 #xe8))
+                                 ((#x094d #x200d) (#xe8 #xe9)))))
+
+(ert-deftest ind-util-iscii-codes-halant-forms-between-consonants ()
+  (ind-util-tests--round-trips '(((#x0915 #x094d #x200c #x0932) (#xb3 #xe8 #xe8 #xd1))
+                                 ((#x0915 #x094d #x200d #x0932) (#xb3 #xe8 #xe9 #xd1))
+                                 ((#x0915 #x094d #x0932) (#xb3 #xe8 #xd1))
+                                 ((#x0915 #x093c) (#xb3 #xe9)))))
+
+(ert-deftest ind-util-iscii-keeps-single-halant-and-nukta ()
+  ;; One #xe8 or #xe9 is still virama or nukta, and a ZWJ after no
+  ;; virama is no ISCII: it stays as it is.
+  (ind-util-tests--round-trips '(((#x094d) (#xe8))
+                                 ((#x093c) (#xe9))))
+  (should (equal (ind-util-tests--encode '(#x0915 #x200d #x0932))
+                 '(#xb3 #xe2 #x80 #x8d #xd1))))
+
 ;;; ind-util-tests.el ends here

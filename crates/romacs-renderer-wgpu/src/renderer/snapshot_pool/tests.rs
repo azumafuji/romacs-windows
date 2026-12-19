@@ -54,8 +54,8 @@ fn a_lease_returns_its_slot_to_the_pool_once_the_last_holder_drops_it() {
 
 #[test]
 fn a_second_lease_of_the_same_size_reuses_the_slot_the_first_one_freed() {
-    // If this fails, a full-frame lease taken every frame (the frame post
-    // source, the native content target) allocates a fresh texture (14.75 MB
+    // If this fails, a full-frame lease taken every frame (the native
+    // content target) allocates a fresh texture (14.75 MB
     // at 2560x1440) each time instead of reusing its slot.
     let mut pool = pool(1 << 30);
     let first = acquire(&mut pool, size(16, 16)).expect("the first lease fits");
@@ -92,9 +92,9 @@ fn the_pool_refuses_a_lease_that_would_cross_the_ceiling_rather_than_allocating_
 
 #[test]
 fn a_texture_the_render_thread_owns_outside_the_pool_shrinks_what_the_pool_may_allocate() {
-    // If this fails, the atlas and the retained static scene are free as far
-    // as leasing is concerned, and the "budget" only ever bounds the smaller
-    // half of the render thread's GPU memory.
+    // If this fails, the atlas is free as far as leasing is concerned, and
+    // the "budget" only ever bounds the smaller half of the render thread's
+    // GPU memory.
     let bytes = texture_bytes(size(8, 8), FORMAT);
     let mut pool = pool(bytes * 2);
     pool.budget_mut().record_glyph_atlas_bytes(

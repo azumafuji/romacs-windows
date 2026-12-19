@@ -1,34 +1,11 @@
 //! What the matcher asks its host about syntax and categories (`\w`,
-//! `\sC`, `\cC`, word and symbol boundaries), and the cache keys that
-//! identify a syntax table.
+//! `\sC`, `\cC`, word and symbol boundaries).
 //!
 //! GNU: the `SYNTAX` macro (syntax.h) and `CHAR_HAS_CATEGORY` (category.h)
-//! as regex-emacs.c reads them, and search.c's `regexp_cache.syntax_table`.
+//! as regex-emacs.c reads them.
 
 use crate::emacs_char;
 use crate::syntax_class::SyntaxClass;
-
-/// Identity of a syntax lookup for the compiled-pattern caches.
-///
-/// GNU `search.c` keeps this as `regexp_cache.syntax_table` — the actual
-/// syntax-table object for `used_syntax` patterns, `Qt` for
-/// table-independent ones — and compares it with `BASE_EQ` against the
-/// current buffer's table on every cache probe (search.c:222-224).
-/// The `epoch` component stands in for GNU's `clear_regexp_cache` call
-/// on `modify-syntax-entry`: bumping it strands every entry baked
-/// against the old table contents.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SyntaxCacheKey {
-    /// The immutable built-in standard mapping (`DefaultSyntaxLookup`).
-    Standard,
-    /// A host syntax table: its identity (romacs-core: the char-table's
-    /// Value bits, which core's pattern caches root) + the host's
-    /// syntax-table mutation epoch.  Opaque to the engine.
-    Table { id: usize, epoch: u64 },
-    /// Identity supplied by a Rust-owned synthetic lookup, with no Lisp object.
-    #[cfg(test)]
-    External { id: usize, epoch: u64 },
-}
 
 pub trait SyntaxLookup {
     /// Return the syntax class of character `c` in the current syntax table.
@@ -61,45 +38,8 @@ pub trait SyntaxLookup {
         )
     }
 
-    fn emacs_word_boundary_between(
-        &self,
-        c1: emacs_char::EmacsChar,
-        c2: emacs_char::EmacsChar,
-    ) -> bool {
-        match (c1.as_rust_char(), c2.as_rust_char()) {
-            (Some(c1), Some(c2)) => self.word_boundary_between(c1, c2),
-            _ => false,
-        }
-    }
-
     /// Return true if character `c` belongs to category `cat`.
     fn char_has_category(&self, c: char, cat: u8) -> bool;
-
-    /// Return true when two adjacent word constituents have a GNU word
-    /// boundary between them because of their scripts/categories.
-    fn word_boundary_between(&self, _c1: char, _c2: char) -> bool {
-        false
-    }
-
-    /// Cache identity of this lookup (see [`SyntaxCacheKey`]).  Used by
-    /// the front-end pattern caches to key `used_syntax` entries by
-    /// syntax table, mirroring GNU `compile_pattern`.
-    fn cache_key(&self) -> SyntaxCacheKey;
-
-    /// Identity of the tables behind [`Self::char_syntax`] and
-    /// [`Self::char_has_category`], for caches of per-character results (the
-    /// existence DFA's classes), which stay valid while this identity and the
-    /// char-table write tick hold.  `None`: no such identity; do not cache.
-    fn class_cache_key(&self) -> Option<LookupClassKey> {
-        None
-    }
-
-    /// A counter that moves whenever the tables behind
-    /// [`Self::class_cache_key`] may have changed (romacs-core: the global
-    /// char-table write tick).  The existence DFA's per-character class memo
-    /// is valid while both the key and this tick hold.  Required, so that no
-    /// lookup with mutable tables can silently answer a constant.
-    fn table_write_tick(&self) -> u64;
 
     /// Whether [`Self::char_syntax_at`] can answer differently from
     /// [`Self::char_syntax`] somewhere (`syntax-table` text properties).
@@ -122,24 +62,6 @@ pub trait SyntaxLookup {
             usize::MAX
         }
     }
-
-    /// The first input position at which a syntax read is recorded for lazy
-    /// `syntax-propertize` ([`PropertizeFrontier`](super::regex::PropertizeFrontier)),
-    /// or `usize::MAX` when reads are not recorded.
-    fn syntax_read_limit(&self) -> usize {
-        usize::MAX
-    }
-}
-
-/// The identity of a syntax lookup's tables (see
-/// [`SyntaxLookup::class_cache_key`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LookupClassKey {
-    /// GNU's standard classification and the default categories: constant.
-    Standard,
-    /// A syntax table and a category table (0: the default categories), by
-    /// object identity.
-    Tables { syntax: usize, category: usize },
 }
 
 /// Default syntax lookup — uses GNU's standard syntax-table definitions.
@@ -154,22 +76,6 @@ impl SyntaxLookup for DefaultSyntaxLookup {
 
     fn char_has_category(&self, c: char, cat: u8) -> bool {
         default_char_has_category(c, cat)
-    }
-
-    fn cache_key(&self) -> SyntaxCacheKey {
-        // `standard_syntax_class_for_char` is a hardwired mapping — no
-        // chartable, no mutation — so entries baked against it stay
-        // valid forever (GNU `Qt` for the standard-classification case).
-        SyntaxCacheKey::Standard
-    }
-
-    fn class_cache_key(&self) -> Option<LookupClassKey> {
-        Some(LookupClassKey::Standard)
-    }
-
-    fn table_write_tick(&self) -> u64 {
-        // The standard classification and default categories are constants.
-        0
     }
 
     fn position_dependent(&self) -> bool {
@@ -191,6 +97,7 @@ impl SyntaxLookup for DefaultSyntaxLookup {
 /// Audit finding #6 in `drafts/regex-search-audit.md` flagged that
 /// only `\c|` worked. This implementation covers the categories the
 /// CJK font-lock and bidi paths actually use.
+#[must_use]
 pub fn default_char_has_category(c: char, cat: u8) -> bool {
     let cp = c as u32;
     match cat {
@@ -216,12 +123,8 @@ pub fn default_char_has_category(c: char, cat: u8) -> bool {
                 || matches!(cp, 0x00C0..=0x00FF | 0x0100..=0x024F | 0x1E00..=0x1EFF)
         }
 
-        // g  -- Greek (Greek and Coptic block).
-        b'g' => matches!(cp, 0x0370..=0x03FF | 0x1F00..=0x1FFF),
-
-        // G  -- 2-byte Greek (fullwidth Greek). Rare; use the
-        // same practical bounds as `g` for now.
-        b'G' => matches!(cp, 0x0370..=0x03FF | 0x1F00..=0x1FFF),
+        // Greek and Coptic. The two-byte Greek category shares the range.
+        b'g' | b'G' => matches!(cp, 0x0370..=0x03FF | 0x1F00..=0x1FFF),
 
         // y  -- Cyrillic.
         b'y' | b'Y' => matches!(cp, 0x0400..=0x052F),
@@ -254,6 +157,28 @@ pub fn default_char_has_category(c: char, cat: u8) -> bool {
         // v  -- Vietnamese (Latin Extended Additional).
         b'v' => matches!(cp, 0x1E00..=0x1EFF),
 
+        // Base characters and combining marks.
+        b'.' if c.is_ascii() => c.is_ascii_graphic() || c == ' ',
+        b'.' | b'^' => {
+            let mark = matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F);
+            mark == (cat == b'^')
+        }
+
+        // Treat Hebrew and Arabic as strongly right-to-left.
+        b'R' | b'L' => {
+            let rtl =
+                matches!(cp, 0x0590..=0x05FF | 0x0600..=0x06FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF);
+            rtl == (cat == b'R')
+        }
+        // 6  -- digit (numeric).
+        b'6' => c.is_numeric(),
+
+        _ => east_asian_category(cp, cat),
+    }
+}
+
+fn east_asian_category(cp: u32, cat: u8) -> bool {
+    match cat {
         // h  -- Korean (Hangul Syllables + Jamo).
         // N  -- 2-byte Korean (same range here).
         b'h' | b'N' => {
@@ -292,31 +217,6 @@ pub fn default_char_has_category(c: char, cat: u8) -> bool {
                 | 0x30A0..=0x30FF
                 | 0xFF00..=0xFFEF
         ),
-
-        // .  -- Base (Unicode L,N,P,S,Zs).
-        b'.' => match c.is_ascii() {
-            true => c.is_ascii_graphic() || c == ' ',
-            false => {
-                !matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
-            }
-        },
-
-        // ^  -- Combining diacritic / mark (Unicode M).
-        b'^' => {
-            matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
-        }
-
-        // R  -- Strong R2L (right-to-left). Practical heuristic:
-        // Hebrew and Arabic ranges.
-        b'R' => matches!(cp, 0x0590..=0x05FF | 0x0600..=0x06FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF),
-
-        // L  -- Strong L2R (everything else).
-        b'L' => {
-            !matches!(cp, 0x0590..=0x05FF | 0x0600..=0x06FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
-        }
-
-        // 6  -- digit (numeric).
-        b'6' => c.is_numeric(),
 
         // Categories we don't recognize fall through as "no
         // membership" — same as GNU's behavior for an unset bit.

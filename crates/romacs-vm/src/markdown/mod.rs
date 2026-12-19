@@ -16,7 +16,7 @@
 //!
 //! The buffer side (reading a region, writing faces) is
 //! `crate::prim::leaf::markdown`; the kinds' faces are Lisp's
-//! (`romacs-markdown-faces`, lisp/textmodes/romacs-markdown.el).
+//! (`romacs-markdown-faces`, lisp/text/markdown/romacs-markdown.el).
 mod blocks;
 mod index;
 mod runs;
@@ -24,6 +24,8 @@ mod spans;
 mod table;
 
 pub(crate) use blocks::{blocks, Block, BlockKind};
+pub(crate) use runs::{runs_in, RunSet};
+#[cfg(test)]
 pub(crate) use runs::runs;
 pub(crate) use index::Index;
 pub(crate) use spans::{label_key, spans, spans_with, Code, Parsed, Span};

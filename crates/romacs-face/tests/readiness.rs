@@ -94,6 +94,30 @@ fn remapping_onto_inheriting_face_is_valid() {
     );
 }
 #[test]
+fn live_and_immutable_views_share_alias_precedence_and_cycle_detection() {
+    let mut defs = registry(&[("a", "((t :height 123))"), ("b", "((t :inherit a))")]);
+    defs.alias("old", "a").unwrap();
+    let base = base(113);
+    let mut live = LiveView::new(&base);
+    let theme = Theme::build(Arc::new(defs), None, Background::Dark, base).unwrap();
+    for name in ["default", "a", "b"] {
+        live.define(name.into(), theme.definition(name).cloned());
+    }
+    live.alias("old".into(), "a".into());
+    let remap = Remap::from_alist(&d("((old (:weight bold) b) (a (:weight light)))")).unwrap();
+    live.bind(&remap).unwrap();
+    let expected = View::bind(&theme, &remap).unwrap().realize("a").unwrap();
+    assert_eq!(attrs_get(&expected, A::Weight), d("bold"));
+    assert_eq!(attrs_get(&expected, A::Height), d("123"));
+    assert_eq!(live.realize("old"), expected);
+
+    let cycle = Remap::from_alist(&d("((a b) (b old))")).unwrap();
+    let error = View::bind(&theme, &cycle).unwrap_err();
+    assert_eq!(live.bind(&cycle), Err(error));
+    assert_eq!(live.realize("a"), expected);
+}
+
+#[test]
 fn aliases_resolve_in_inheritance_and_lookup() {
     let mut df = registry(&[
         ("real", "((t :foreground \"green\"))"),
@@ -135,6 +159,34 @@ fn alias_cycles_fail_before_publishing() {
     df.alias("a", "b").unwrap();
     assert!(df.alias("b", "a").is_err(), "alias cycles must be rejected");
 }
+#[test]
+fn absolute_height_scaling_uses_double_precision_then_truncates() {
+    let scale = |factor, height| Height::Relative(factor).merge(Some(Height::Absolute(height)));
+    assert_eq!(scale(1.5, 105), Height::Absolute(157));
+    assert_eq!(scale(-1.5, 105), Height::Absolute(-157));
+    assert_eq!(scale(1.0, (1 << 53) + 1), Height::Absolute(1 << 53));
+    assert_eq!(scale(2.0, i64::MAX), Height::Absolute(i64::MAX));
+    assert_eq!(scale(2.0, i64::MIN), Height::Absolute(i64::MIN));
+    assert_eq!(scale(f64::NAN, 105), Height::Absolute(0));
+}
+
+#[test]
+fn rejected_live_attributes_leave_the_definition_intact() {
+    let mut def = FaceDef::default();
+    def.set("default", ":height", &d("120")).unwrap();
+    def.set("default", ":inherit", &d("(one two)")).unwrap();
+    let original = def.clone();
+    for (key, bad) in [
+        (":height", "1.5"),
+        (":inherit", "(one 2)"),
+        (":extend", "bad"),
+        (":family", "\"\""),
+    ] {
+        assert!(def.set("default", key, &d(bad)).is_err());
+        assert_eq!(def, original, "{key}");
+    }
+}
+
 #[test]
 fn c_height_merge_truncates_each_inheritance_step() {
     let t = theme(&[
@@ -346,7 +398,7 @@ fn graph_atoms_are_borrowed_until_budget_check() {
     struct Atom(String);
     impl LispGraph for Atom {
         type Node = ();
-        fn view(&self, _: ()) -> NodeView<'_, ()> {
+        fn view(&self, (): ()) -> NodeView<'_, ()> {
             NodeView::Str(&self.0)
         }
     }
@@ -380,7 +432,7 @@ fn owner_preferences_compose_over_bundled_modus() {
         d("italic")
     );
     assert_eq!(
-        attrs_get(&t.realize("org-modern-symbol").unwrap(), A::Family),
+        attrs_get(&t.realize("gnosis-face-hint").unwrap(), A::Family),
         d("\"Iosevka Aile\"")
     );
     assert_eq!(
@@ -553,8 +605,8 @@ fn duplicate_preference_and_alias_keys_are_explicit_errors() {
     );
 }
 
-/// Repeated `set-face-attribute' edits keep only a keyword's latest value,
-/// and the slot `:bold' and `:weight' share still ends as the last edit to
+/// Repeated `set-face-attribute` edits keep only a keyword's latest value,
+/// and the slot `:bold` and `:weight` share still ends as the last edit to
 /// either set it, whatever order they came in.
 #[test]
 fn repeated_attribute_edits_keep_the_last_word() {

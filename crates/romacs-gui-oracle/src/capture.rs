@@ -12,6 +12,7 @@ pub struct Capture {
 }
 
 impl Capture {
+    #[must_use]
     pub fn new(width: u32, height: u32, fill: Rgb) -> Capture {
         Capture {
             width,
@@ -22,6 +23,9 @@ impl Capture {
 
     /// Decode a PNG written by `grim`. Alpha, when present, is dropped: a
     /// compositor capture of an opaque toplevel is opaque.
+    ///
+    /// # Errors
+    /// Reports file and decoding failures, oversized images and unsupported colour types.
     pub fn load_png(path: &Path) -> Result<Capture, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
@@ -57,26 +61,17 @@ impl Capture {
         })
     }
 
-    pub fn save_png(&self, path: &Path) -> Result<(), String> {
-        let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
-        enc.set_color(png::ColorType::Rgb);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut w = enc.write_header().map_err(|e| e.to_string())?;
-        let bytes: Vec<u8> = self.px.iter().flat_map(|c| c.0).collect();
-        w.write_image_data(&bytes).map_err(|e| e.to_string())
-    }
-
+    #[must_use]
     pub fn get(&self, x: i32, y: i32) -> Option<Rgb> {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+        if x < 0 || y < 0 || x >= self.width.cast_signed() || y >= self.height.cast_signed() {
             return None;
         }
-        Some(self.px[(y as u32 * self.width + x as u32) as usize])
+        Some(self.px[(y.cast_unsigned() * self.width + x.cast_unsigned()) as usize])
     }
 
     pub fn set(&mut self, x: i32, y: i32, c: Rgb) {
-        if x >= 0 && y >= 0 && x < self.width as i32 && y < self.height as i32 {
-            self.px[(y as u32 * self.width + x as u32) as usize] = c;
+        if x >= 0 && y >= 0 && x < self.width.cast_signed() && y < self.height.cast_signed() {
+            self.px[(y.cast_unsigned() * self.width + x.cast_unsigned()) as usize] = c;
         }
     }
 }

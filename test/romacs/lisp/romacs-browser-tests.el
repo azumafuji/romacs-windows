@@ -22,6 +22,38 @@
 (declare-function romacs--call-deadline "prims/keyboard.rs" (generation &optional milliseconds))
 (declare-function romacs--idle-round "prims/keyboard.rs" (&optional auto-save))
 
+(ert-deftest romacs-browser-forgotten-world-cannot-publish-a-late-answer ()
+  "A close during installation or evaluation invalidates the whole call."
+  (dolist (stage '(install call))
+    (let ((romacs-browser--worlds (make-hash-table :test #'equal)))
+      (cl-letf (((symbol-function 'romacs-browser-call)
+                 (lambda (_page method &rest _)
+                   (if (equal method "Page.getFrameTree") '(:frameTree (:frame (:id "f")))
+                     '(:executionContextId 7))))
+                ((symbol-function 'romacs-browser--world-eval)
+                 (lambda (page _context expression &rest _)
+                   (when (eq stage (if (equal expression "install") 'install 'call))
+                     (romacs-browser-world-forget page))
+                   "answer")))
+        (should-error (romacs-browser-world-call 1 '("name" "global" "install") "read" nil))
+        (should (= (hash-table-count romacs-browser--worlds) 0))))))
+
+(ert-deftest romacs-browser-overlapping-world-installers-survive-a-short-probe ()
+  "A short probe can time out while a longer read is still installing."
+  (let ((romacs-browser--worlds (make-hash-table :test #'equal))
+        (world '("name" "global" "install"))
+        (calls 0))
+    (cl-letf (((symbol-function 'romacs-browser--world-make)
+               (lambda (page spec _deadline)
+                 (when (= 2 (cl-incf calls)) (error "Probe timed out"))
+                 (should-error (romacs-browser-world-call page spec "head" nil 0.5))
+                 (cons 7 "token")))
+              ((symbol-function 'romacs-browser--world-eval)
+               (lambda (_page context &rest _) context)))
+      (should (= (romacs-browser-world-call 1 world "read" nil) 7))
+      (should (= (romacs-browser-world-call 1 world "head" nil) 7))
+      (should (= calls 2)))))
+
 (defconst romacs-browser-tests--resources
   (expand-file-name "romacs-browser-resources" (file-name-directory (or load-file-name buffer-file-name)))
   "The tests' own files.")

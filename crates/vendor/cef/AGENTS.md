@@ -1,5 +1,5 @@
 # crates/vendor/cef
-cef-rs's `cef` at CEF 151, cut to x86-64 Linux and the CEF API floor
+cef-rs's `cef` at CEF 151, cut to x86-64 and aarch64 Linux and the CEF API floor
 (15100); `ROMACS.md` says what was taken and changed.
 
 ## Boundary

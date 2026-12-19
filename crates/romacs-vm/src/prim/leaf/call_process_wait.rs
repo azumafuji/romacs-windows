@@ -5,9 +5,9 @@
 //! reaping, made in place; and the quit raised again once the output read
 //! before it is inserted. Between parks the child's descriptors and the
 //! output read so far are a `subprocess::ChildWait`, kept by the id its
-//! continuation saves beside the call's token. `process.rs` spawns the child.
-use super::{Fault, Leaf, Value};
-use crate::prim::{Next, Step};
+//! continuation saves beside the call's token. `process/spawn.rs` spawns the child.
+use super::{CallSpec, Fault, Leaf, Value};
+use crate::prim::{Next, Out, Step};
 use crate::quit::{Quit, WaitRecord};
 use crate::subprocess::{self as sp, ChildWait};
 use crate::subprocess::endpoint::{Endpoint, Held, READABLE, WaitSource};
@@ -18,8 +18,6 @@ use std::time::Duration;
 /// nor retired: a list in a hidden variable, which the collector traces.
 const REQUITS: &str = "#:vm2-call-process-quits";
 
-type Result<T> = std::result::Result<T, Fault>;
-
 /// What became of call-process's child when its quit's stop ended: reaped
 /// (dead, its status taken), or handed, still alive, to the reaper of deleted
 /// children, which reports its death by no longer owning it
@@ -29,10 +27,6 @@ pub(crate) enum ChildEnd {
     Reaped,
     HandedOff,
 }
-
-/// A call-process child's spawn from the primitive's arguments: its pid and
-/// the pipe its output comes from, or None when the call does not wait.
-pub(crate) type Spawn = fn(&mut Leaf<'_>, &[Value]) -> Result<Option<(i32, Option<Endpoint>)>>;
 
 /// How long a quit waits for a killed child to end before it leaves
 /// the child to the reaper and returns.
@@ -45,11 +39,10 @@ const CANCEL_GRACE: Duration = Duration::from_millis(200);
 /// How often a wait without a pidfd asks whether the child has ended.
 const CHILD_TICK: Duration = Duration::from_millis(10);
 
-/// `romacs--call-process-run` on ARGS, its last the call's token: the child
-/// SPAWN makes, waited for (`wait_child`).
-pub(crate) fn call_process(cx: &mut Leaf<'_>, args: &[Value], spawn: Spawn) -> Next {
-    let Some((pid, reader)) = spawn(cx, args)? else { return Ok(Step::Done(Value::NIL)) };
-    wait_child(cx, pid, reader, args[args.len() - 1])
+/// Spawn the child and keep its caller's quit token across parks.
+pub(crate) fn call_process(cx: &mut Leaf<'_>, call: CallSpec, token: Value) -> Next {
+    let Some((pid, reader)) = cx.call_process_spawn(call)? else { return Ok(Step::Done(Value::NIL)) };
+    wait_child(cx, pid, reader, token)
 }
 
 /// The wait for child PID: what it writes to READER until the pipe closes,
@@ -66,19 +59,12 @@ pub(crate) fn wait_child(cx: &mut Leaf<'_>, pid: i32, reader: Option<Endpoint>, 
 /// A round of the wait for child ID: its quit looked at, then a park on its
 /// output pipe, else its pidfd, else a tick.
 fn round(cx: &mut Leaf<'_>, id: u64, token: Value) -> Next {
-    let child = cx.vm.subprocesses.wait_mut(id);
-    let expired = child.budget_expired;
-    let bytes = std::mem::take(&mut child.bytes);
-    let looked = look(cx, &bytes, token, expired);
-    cx.vm.subprocesses.wait_mut(id).bytes = bytes;
-    let active = match looked {
-        Ok((active, expired)) => {
-            cx.vm.subprocesses.wait_mut(id).budget_expired = expired;
-            active
-        }
-        Err((outcome, grace)) => {
+    let active = match look(cx, id) {
+        Ok(active) => active,
+        Err((quit, grace)) => {
             let child = cx.vm.subprocesses.take_wait(id);
-            stop_after_quit(cx, child.pid, child.pidfd.as_ref(), grace.then_some(CANCEL_GRACE));
+            let outcome = cx.call_process_quit_result(child.bytes, quit, token);
+            stop_after_quit(cx, child.pid, child.pidfd.as_ref(), grace);
             return outcome.map(Step::Done);
         }
     };
@@ -110,20 +96,14 @@ fn polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
         }
     };
     if revents.first().is_none_or(|&r| r == 0) { return round(cx, id, token); }
-    if cx.vm.subprocesses.wait_mut(id).reader.is_none() { return finish(cx, id); }
-    // Read into the output's own tail, no buffer kept between parks.
     let child = cx.vm.subprocesses.wait_mut(id);
+    let Some(reader) = &child.reader else { return finish(cx, id) };
+    // Read into the output's own tail, no buffer kept between parks.
     let start = child.bytes.len();
     child.bytes.resize(start + 64 * 1024, 0);
-    let read = child.reader.as_ref().expect("a reader, checked above");
-    let read = sp::read(read.lend(), &mut child.bytes[start..]);
-    match read {
-        Ok(n) if n > 0 => child.bytes.truncate(start + n),
-        Ok(_) | Err(_) => {
-            child.bytes.truncate(start);
-            child.reader = None;
-        }
-    }
+    let n = sp::read(reader.lend(), &mut child.bytes[start..]).unwrap_or(0);
+    child.bytes.truncate(start + n);
+    if n == 0 { child.reader = None; }
     round(cx, id, token)
 }
 
@@ -133,7 +113,7 @@ fn finish(cx: &mut Leaf<'_>, id: u64) -> Next {
     match sp::wait_blocking(child.pid) {
         Ok(status) => {
             let text = cx.make_string(child.bytes, false);
-            Ok(Step::Done(cx.cons(Value::integer(status.into()).expect("a wait status is a fixnum"), text)))
+            Ok(Step::Done(cx.cons(Value::integer(status).expect("a wait status is a fixnum"), text)))
         }
         Err(e) => Err(cx.file_errno("Waiting for process", &e)),
     }
@@ -148,27 +128,25 @@ fn stop_after_quit(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&Endpoint>, grace:
     cx.vm.mutator.quit_unwinding = unwinding;
 }
 
-/// The wait's look at its quit before it parks: a worker's interrupt or
-/// termination (one an `inhibit-quit' since unbound held, or one whose wake
-/// ended the last wait), then a C-g or the call's budget, EXPIRED saying it
-/// expired at an earlier look. Ok((whether the wait quits for a press, the
-/// budget's expiry)) to wait; or the quit taken, the call's outcome with the
-/// BYTES read before it and TOKEN, and whether the stop gives the child its
-/// grace.
-fn look(cx: &mut Leaf<'_>, bytes: &[u8], token: Value, expired: bool) -> std::result::Result<(bool, bool), (Result<Value>, bool)> {
+/// Before parking, take a worker cancellation or one C-g. Keep any spent
+/// budget across parks so a later quit still bounds the child's cleanup.
+/// On success, report whether a physical press should wake this wait.
+fn look(cx: &mut Leaf<'_>, id: u64) -> std::result::Result<bool, (Fault, Option<Duration>)> {
     let vm = &mut *cx.vm;
     let outer = std::mem::replace(&mut vm.mutator.native_quit, true);
-    let (quit, grace, expired) = match vm.worker_quit() {
-        Some(quit) => (Some(quit), true, expired),
-        None => {
-            let (quit, now) = vm.native_poll_child();
-            (quit, expired || now, expired || now)
-        }
+    let (quit, cancel) = match vm.worker_quit() {
+        Some(quit) => (Some(quit), true),
+        None => vm.native_poll_child(),
     };
     let active = vm.native_quit_reached();
     vm.mutator.native_quit = outer;
-    let Some(quit) = quit else { return Ok((active, expired)) };
-    Err((cx.call_process_quit_result(bytes.to_vec(), quit, token), grace))
+    let child = vm.subprocesses.wait_mut(id);
+    if let Some(quit) = quit {
+        let grace = (child.budget_expired || cancel).then_some(CANCEL_GRACE);
+        return Err((quit, grace));
+    }
+    child.budget_expired |= cancel;
+    Ok(active)
 }
 
 /// `call_process_cleanup` for a quit: SIGINT to the child's process group
@@ -239,6 +217,30 @@ pub(crate) fn call_process_reap(cx: &mut Leaf<'_>, pid: i32, fds: &[(WaitSource,
 }
 
 impl Leaf<'_> {
+    /// The outcome of a call-process wait that QUIT ended with BYTES read:
+    /// ((quit . TOKEN) . BYTES), TOKEN then outstanding, or the quit.
+    fn call_process_quit_result(&mut self, bytes: Vec<u8>, quit: Fault, token: Value) -> Out {
+        // What the child wrote before the quit is the caller's to insert,
+        // all of it, where GNU's call_process can drop a partly filled
+        // block (VM2-CALLPROC-QUIT-OUTPUT): ((quit . TOKEN) . BYTES), after
+        // which the caller raises the quit again with its TOKEN
+        // (`romacs--call-process-quit`). Until then it is no quit
+        // unwinding: the Lisp that inserts the output runs as any other,
+        // a catch in it takes nothing, and a call-process it runs has
+        // tokens of its own.
+        let quit_symbol = self.intern("quit");
+        match quit {
+            Fault::Signal(condition, _) if condition == quit_symbol && !bytes.is_empty() => {
+                self.vm.mutator.quit_unwinding = false;
+                self.issue_requit(token);
+                let quit = self.cons(quit_symbol, token);
+                let text = self.make_string(bytes, false);
+                Ok(self.cons(quit, text))
+            }
+            quit => Err(quit),
+        }
+    }
+
     /// The quit call-process's wait took, raised again once the output read
     /// before it is inserted (`romacs--call-process-quit`): C-g's, as
     /// `maybe_quit` raised it, so the expansion it leaves defers it
@@ -247,8 +249,8 @@ impl Leaf<'_> {
     /// token already raised) signals a plain quit, which an expansion treats
     /// as any error.
     pub(crate) fn call_process_requit(&mut self, token: Value) -> Fault {
-        if self.take_requit(token) { self.vm.mutator.quit_unwinding = true; }
-        Fault::Signal(self.sym("quit"), Value::NIL)
+        if self.take_requit(token) { self.vm.mutator.mark_quit(); }
+        Fault::Signal(self.intern("quit"), Value::NIL)
     }
 
     /// TOKEN, outstanding (in [`REQUITS`]) until raised again or retired,

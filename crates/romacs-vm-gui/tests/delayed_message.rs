@@ -2,7 +2,7 @@
 //! GNU in batch: FUNCTION's value, the type checks, and MESSAGE shown (batch
 //! prints it to stderr) once FUNCTION has waited past TIMEOUT and not for a
 //! call that ends first. Romacs shows it when FUNCTION waits, as a timer
-//! runs (lisp/romacs-eval.el, romacs#245); these calls wait.
+//! runs (lisp/elisp/romacs-eval.el, romacs#245); these calls wait.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

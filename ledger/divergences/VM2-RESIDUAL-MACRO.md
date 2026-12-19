@@ -1,5 +1,13 @@
-## Residual interpreted macro calls — KNOWN, PARKED and UNFIXED
+## Macro expansion in source functions
 
 | # | Mechanism | GNU | Romacs | Why |
 |---|---|---|---|---|
-| VM2-RESIDUAL-MACRO | Execution-time residual macro recognition | Interpreted execution recognises residual macro calls on every execution, without caching expansions: expansion counts at definition/first/second call are `(0 1 2)` non-eager and `(1 1 1)` eager. See `src/eval.c:3449-3473`, `433-448`, `2763-2787`; original body/call/argument cons identities remain unchanged; weak-reference probes reclaim expansion-created strings and subsequent executions produce distinct closures. | `force_lazy` compiles the whole body at first call, permanently freezing unresolved calls including untaken branches: `(0 1 1)` non-eager. Under eager loading, or after a previously skipped branch, GNU returns 42 where Romacs signals `invalid-function`. Observable, KNOWN, PARKED and UNFIXED. | Reached-call-thunk prototype preserved on `vm2/lazy-macroexpand`, evidence `crates/romacs-vm/evidence/lazy-macroexpand/` on that branch. Rejected on MEASURED cost, not principle: STANDARD WARM 165/6847 → 123/3768 (42 lost files, 3079 lost forms), 165 regressed prefixes, zero gains, 35 real breakages versus one frozen-model expectation, and earlier real-ERT failure. Apparent mule-util 18/18 gain was an artefact of an earlier subr.el form 284 line 3536 preload failure causing non-eager target loading. No fix claimed. | <!-- symbols: load macroexpand -->
+| VM2-RESIDUAL-MACRO | Late macro definitions and live edits | GNU interprets residual calls at reach and may expand them again on every call. An eagerly expanded body can keep its original expansion. | A source call with an unresolved head waits until reached, before any argument runs. A forward reference can compile directly when an ordinary function becomes available. A source function with recorded expansions checks its dependencies on a call cache miss. After a macro cell changes, the next entry recompiles that body. An active frame keeps its code and catch targets. | This lets an agent redefine a macro without resubmitting callers. Expansion counts and object identity can differ from GNU. The VM retains the original arguments and visible lexical cells where re-expansion may use them. | <!-- symbols: load macroexpand defmacro -->
+
+An ordinary call already compiled as a function does not track a later
+conversion into a macro. Pre-expanded syntax, compiled Lisp artifacts and
+code transferred to another VM keep the expansions they received. A change
+to data consulted by a macro does not write its function cell. Re-evaluate
+the definition in these cases. The tests in
+`crates/romacs-vm/tests/macro_record.rs` exercise late loading, redefinition,
+lexical mutation and recursive entry.

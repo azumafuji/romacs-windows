@@ -4,14 +4,23 @@
 //! handler they expand through into one stack of scopes; a function keeps
 //! its scope's uses as its record (`Function::macros`). The queries read
 //! the records: who expanded a cell (`romacs-who-macroexpands`) and what a
-//! write to it would make stale. A write to a recorded cell is logged
-//! (`define_function`) and changes nothing yet; what it would make stale is
-//! scanned when the log is read.
+//! write to it would make stale. A write changes the cell's stamp.
+//! Callers check their own stamps on entry after a cache miss. The
+//! diagnostic scan runs only when a user queries the log.
 use crate::{HashSet, Op, Value, Vm};
 
 /// A function cell a compile expanded through: its symbol's slot, and the
 /// cell's version (`Slot::version`) as the expansion read it.
 pub(crate) type MacroUse = (usize, u64);
+
+/// A forward call stays deferred until it can compile as an ordinary
+/// call. An intervening macro must be resolved at the site, after the
+/// preceding Lisp has run. The reached form itself checks cell stamps.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, romacs_snapshot::Snapshot)]
+pub(crate) enum Dependency {
+    Forward(usize),
+    Cell(MacroUse),
+}
 
 /// How many writes `Invalidations::writes` keeps.
 const LOG_LIMIT: usize = 64;
@@ -21,6 +30,7 @@ const LOG_LIMIT: usize = 64;
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct MacroRecord {
     uses: Vec<MacroUse>,
+    refreshing: Vec<usize>,
     scopes: Vec<Scope>,
     /// `expand_macro`'s expansions since the runaway count was last reset:
     /// its own counter, which the deduplicated uses cannot be.
@@ -43,6 +53,7 @@ pub(crate) struct MacroRecord {
 /// The macro expansions and compilation records open on one turn.
 pub(super) struct MacroActive {
     uses: Vec<MacroUse>,
+    refreshing: Vec<usize>,
     scopes: Vec<Scope>,
     expansions: usize,
     pre_expanded: usize,
@@ -53,6 +64,7 @@ pub(super) struct MacroActive {
 impl MacroRecord {
     pub(super) fn take_active(&mut self) -> MacroActive {
         MacroActive {
+            refreshing: std::mem::take(&mut self.refreshing),
             uses: std::mem::take(&mut self.uses),
             scopes: std::mem::take(&mut self.scopes),
             expansions: std::mem::take(&mut self.expansions),
@@ -63,6 +75,7 @@ impl MacroRecord {
     }
 
     pub(super) fn restore_active(&mut self, active: MacroActive) {
+        self.refreshing = active.refreshing;
         self.uses = active.uses;
         self.scopes = active.scopes;
         self.expansions = active.expansions;
@@ -81,9 +94,10 @@ struct Capture {
     cells: Vec<MacroUse>,
 }
 
-#[derive(Clone, Copy, Debug, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
 struct Scope {
     start: usize,
+    late: HashSet<Dependency>,
     kind: ScopeKind,
 }
 
@@ -102,7 +116,7 @@ enum ScopeKind {
     /// load): it records nothing, and no scope above it reaches past it.
     Detached,
     /// One top-level load form while it is expanded and run. It records
-    /// only while HEADING, as its head is expanded (`Vm::set_heading`), so
+    /// only while HEADING, as its head is expanded (`MacroRecord::set_heading`), so
     /// it holds that form's own expansions, never its functions' or what its
     /// run expands. Pre-expanded once it records an expansion made while an
     /// expander deeper than EXPANDING ran (a `cl-macrolet` expanding its
@@ -142,6 +156,7 @@ pub(crate) struct RecordMark {
     uses: usize,
     expansions: usize,
     captures: usize,
+    refreshing: usize,
 }
 
 /// One logged write as it reads now: the live functions it would make
@@ -216,65 +231,81 @@ fn dedup_sorted(sorted: &mut [MacroUse]) -> usize {
 impl MacroRecord {
     #[inline]
     fn open(&mut self, kind: ScopeKind) -> usize {
-        self.scopes.push(Scope { start: self.uses.len(), kind });
+        self.scopes.push(Scope { start: self.uses.len(), late: HashSet::default(), kind });
         self.scopes.len() - 1
     }
-    /// Close the scope at DEPTH and any left above it: a function's uses
-    /// stay for its parent function, every other scope's go.
+    /// An eager nested function contributes its uses to its parent.
     #[inline]
-    fn close(&mut self, depth: usize) {
-        let Some(scope) = self.scopes.get(depth).copied() else { return };
+    pub(super) fn open_function(&mut self) -> usize {
+        self.open(ScopeKind::Function)
+    }
+    /// A nested load or forced lazy body compiles independently.
+    pub(super) fn open_detached(&mut self) -> usize {
+        self.open(ScopeKind::Detached)
+    }
+    /// Only a load form's own request inherits its expansions.
+    pub(super) fn open_request(&mut self, expanding: usize) -> usize {
+        let own = matches!(self.scopes.last(),
+            Some(Scope { kind: ScopeKind::Toplevel { expanding: base, .. }, .. }) if *base == expanding);
+        self.open(ScopeKind::Request { detached: !own })
+    }
+    pub(super) fn open_toplevel(&mut self, expanding: usize) -> usize {
+        self.open(ScopeKind::Toplevel { expanding, pre_expanded: false, heading: false })
+    }
+    /// Close the scope at DEPTH and any left above it. A function's uses
+    /// stay for its parent function or request. All others leave the stack.
+    #[inline]
+    pub(super) fn close(&mut self, depth: usize) {
+        let Some(&Scope { kind, start, .. }) = self.scopes.get(depth) else { return };
         if self.pre_expanded != 0 {
             let flagged = self.scopes[depth..].iter().filter(|s| matches!(s.kind, ScopeKind::Toplevel { pre_expanded: true, .. })).count();
             self.pre_expanded -= flagged;
         }
         self.scopes.truncate(depth);
-        let merges = scope.kind == ScopeKind::Function
-            && self.scopes.last().is_some_and(|parent| matches!(parent.kind, ScopeKind::Function | ScopeKind::Request { .. }));
-        if !merges {
-            if matches!(scope.kind, ScopeKind::Request { .. }) {
-                let tail = &mut self.uses[scope.start..];
-                tail.sort_unstable();
-                let kept = dedup_sorted(tail);
-                self.request.clear();
-                self.request.extend_from_slice(&self.uses[scope.start..scope.start + kept]);
-            }
-            self.uses.truncate(scope.start);
+        if kind == ScopeKind::Function
+            && self.scopes.last().is_some_and(|parent| matches!(parent.kind, ScopeKind::Function | ScopeKind::Request { .. }))
+        {
+            return;
         }
+        if matches!(kind, ScopeKind::Request { .. }) {
+            self.sort_uses_from(start);
+            self.request.clear();
+            self.request.extend_from_slice(&self.uses[start..]);
+        }
+        self.uses.truncate(start);
     }
     /// Whether the innermost scope is a request's root function's.
     fn compiles_request_root(&self) -> bool {
         let n = self.scopes.len();
         n >= 2 && self.scopes[n - 1].kind == ScopeKind::Function && matches!(self.scopes[n - 2].kind, ScopeKind::Request { .. })
     }
-    /// Record ENTRY in the innermost scope, EXPANDING expanders deep
-    /// (`Vm::expanding`): nowhere in a detached scope or none.
+    /// Record the cells one expansion read. A local macro may read none.
     #[inline]
-    fn push(&mut self, entry: MacroUse, expanding: usize) {
+    pub(super) fn record_uses(&mut self, cells: &[MacroUse], expanding: usize) {
+        if cells.is_empty() {
+            return;
+        }
         match self.scopes.last_mut() {
-            Some(Scope { kind: ScopeKind::Function, .. }) => self.uses.push(entry),
+            Some(Scope { kind: ScopeKind::Function, .. }) => {}
             Some(Scope { kind: ScopeKind::Toplevel { expanding: base, pre_expanded, heading: true }, .. }) => {
                 if !*pre_expanded && expanding > *base {
                     *pre_expanded = true;
                     self.pre_expanded += 1;
                 }
-                self.uses.push(entry);
             }
             Some(Scope { kind: ScopeKind::Detached | ScopeKind::Request { .. } | ScopeKind::Toplevel { heading: false, .. }, .. })
-            | None => {}
+            | None => return,
         }
+        self.uses.extend_from_slice(cells);
     }
-    /// The innermost function scope's uses, sorted and deduplicated in
-    /// place; empty when the innermost scope is no function's.
-    fn own_uses(&mut self) -> &[MacroUse] {
-        let Some(&Scope { start, kind: ScopeKind::Function }) = self.scopes.last() else { return &[] };
+    /// Sort and deduplicate only the closing scope's uses in place.
+    fn sort_uses_from(&mut self, start: usize) {
         let tail = &mut self.uses[start..];
         if tail.len() > 1 {
             tail.sort_unstable();
             let kept = dedup_sorted(tail);
             self.uses.truncate(start + kept);
         }
-        &self.uses[start..]
     }
     /// The uses of the pre-expanded top-level forms around the innermost
     /// scope, out to the nearest detached one.
@@ -294,6 +325,48 @@ impl MacroRecord {
             }
         }
         inherited
+    }
+    fn function_scope(&mut self) -> Option<&mut Scope> {
+        self.scopes.last_mut().filter(|s| s.kind == ScopeKind::Function)
+    }
+    /// A reached call depends on the exact cell that failed. A forward
+    /// call waits for an ordinary function to become available.
+    pub(super) fn record_late(&mut self, slot: usize, reached: Option<u64>) {
+        if let Some(scope) = self.function_scope() {
+            scope.late.insert(match reached {
+                Some(version) => Dependency::Cell((slot, version)),
+                None => Dependency::Forward(slot),
+            });
+        }
+    }
+    /// Inherit only the expander's observed cells, never its forward calls.
+    fn record_expander(&mut self, macros: &[MacroUse], late: &[Dependency]) {
+        let Some(scope) = self.function_scope() else { return };
+        scope.late.extend(macros.iter().copied().map(Dependency::Cell));
+        scope.late.extend(late.iter().copied().filter(|dep| matches!(dep, Dependency::Cell(_))));
+    }
+    /// A request root runs once. Its uses stay on the stack for the source
+    /// cache. Other functions keep their own and inherited uses and late calls.
+    pub(super) fn function_record(&mut self) -> (Box<[MacroUse]>, Box<[Dependency]>) {
+        if self.compiles_request_root() {
+            return Default::default();
+        }
+        let Some(scope) = self.function_scope() else { return Default::default() };
+        let start = scope.start;
+        let mut late: Vec<_> = scope.late.drain().collect();
+        late.sort_unstable();
+        self.sort_uses_from(start);
+        let macros = union(&self.uses[start..], &self.inherited_uses());
+        self.mark_named(&macros);
+        (macros, late.into_boxed_slice())
+    }
+    /// A lazy body inherits only pre-expanded uses until it is forced.
+    pub(super) fn lazy_record(&mut self) -> Box<[MacroUse]> {
+        let mut inherited = self.inherited_uses();
+        inherited.sort_unstable();
+        inherited.dedup();
+        self.mark_named(&inherited);
+        inherited.into_boxed_slice()
     }
     fn mark_named(&mut self, record: &[MacroUse]) {
         for &(slot, _) in record {
@@ -316,18 +389,19 @@ impl MacroRecord {
         }
         log.writes.push(Write { slot, version, symbol });
     }
-    fn set_heading(&mut self, on: bool) {
+    pub(super) fn set_heading(&mut self, on: bool) {
         if let Some(Scope { kind: ScopeKind::Toplevel { heading, .. }, .. }) = self.scopes.last_mut() {
             *heading = on;
         }
     }
     pub(crate) fn mark(&self) -> RecordMark {
-        RecordMark { scopes: self.scopes.len(), uses: self.uses.len(), expansions: self.expansions, captures: self.captures.len() }
+        RecordMark { refreshing: self.refreshing.len(), scopes: self.scopes.len(), uses: self.uses.len(), expansions: self.expansions, captures: self.captures.len() }
     }
     /// Back to MARK, dropping the scopes a panic left open.
     pub(crate) fn restore(&mut self, mark: &RecordMark) {
         self.scopes.truncate(mark.scopes);
         self.uses.truncate(mark.uses);
+        self.refreshing.truncate(mark.refreshing);
         self.expansions = mark.expansions;
         self.captures.truncate(mark.captures);
         self.pre_expanded = self.scopes.iter().filter(|s| matches!(s.kind, ScopeKind::Toplevel { pre_expanded: true, .. })).count();
@@ -335,53 +409,11 @@ impl MacroRecord {
 }
 
 impl Vm {
-    /// Open the scope of one function's compile (`Vm::function`).
-    #[inline]
-    pub(super) fn open_function_scope(&mut self) -> usize {
-        self.macro_record.open(ScopeKind::Function)
-    }
-    /// Open a compile's scope that nothing around it sees.
-    pub(super) fn open_detached_scope(&mut self) -> usize {
-        self.macro_record.open(ScopeKind::Detached)
-    }
-    /// Open a request compile's scope (`compile_entry`): detached unless it
-    /// is a load form's own compile.
-    pub(super) fn open_request_scope(&mut self) -> usize {
-        let own = matches!(self.macro_record.scopes.last(),
-            Some(Scope { kind: ScopeKind::Toplevel { expanding, .. }, .. }) if *expanding == self.mutator.expanding.len());
-        self.macro_record.open(ScopeKind::Request { detached: !own })
-    }
-    /// Open one top-level load form's scope (`eval_toplevel`).
-    pub(super) fn open_toplevel_scope(&mut self) -> usize {
-        let kind = ScopeKind::Toplevel { expanding: self.mutator.expanding.len(), pre_expanded: false, heading: false };
-        self.macro_record.open(kind)
-    }
-    /// Whether the innermost top-level form's head is being expanded now:
-    /// only then does its scope record.
-    pub(super) fn set_heading(&mut self, on: bool) {
-        self.macro_record.set_heading(on);
-    }
     /// A write to SLOT's cell, which replaced VERSION, that a record names
     /// (`MacroRecord::named`): logged, its symbol kept as it is now.
     pub(super) fn log_macro_write(&mut self, slot: usize, version: u64) {
         let symbol = if self.in_initial_obarray(slot) { Named::Interned(slot) } else { Named::Name(self.symbol_names[slot].clone()) };
         self.macro_record.log_write(slot, version, symbol);
-    }
-    #[inline]
-    pub(super) fn close_scope(&mut self, depth: usize) {
-        self.macro_record.close(depth);
-    }
-    /// Record that the compile in the innermost scope expanded through
-    /// SLOT's cell as it is now.
-    pub(super) fn record_macro_use(&mut self, slot: usize) {
-        self.record_macro_uses(&[(slot, self.slots[slot].version)]);
-    }
-    /// Record that the compile in the innermost scope expanded through each
-    /// of USES, the cells and versions it read.
-    pub(super) fn record_macro_uses(&mut self, uses: &[MacroUse]) {
-        for &entry in uses {
-            self.macro_record.push(entry, self.mutator.expanding.len());
-        }
     }
     /// Open a capture of the cells a call through SYMBOLS (slots) resolves
     /// through: its depth, for `close_macro_capture`.
@@ -393,10 +425,12 @@ impl Vm {
     /// Close the capture at DEPTH and any left above it; when RECORD, the
     /// compile now running expanded through its cells.
     pub(crate) fn close_macro_capture(&mut self, depth: usize, record: bool) {
-        let Some(capture) = self.macro_record.captures.get(depth) else { return };
-        let cells = if record { capture.cells.clone() } else { Vec::new() };
+        let Some(capture) = self.macro_record.captures.get_mut(depth) else { return };
+        let cells = std::mem::take(&mut capture.cells);
         self.macro_record.captures.truncate(depth);
-        self.record_macro_uses(&cells);
+        if record {
+            self.macro_record.record_uses(&cells, self.mutator.expanding.len());
+        }
     }
     /// A call of FUNCTION has just autoloaded its definition and is about
     /// to run it: each open capture through FUNCTION reads its cells again.
@@ -415,30 +449,79 @@ impl Vm {
     fn capture_cells(&self, symbols: &[usize]) -> Vec<MacroUse> {
         symbols.iter().flat_map(|&slot| self.alias_cells(slot)).collect()
     }
-    /// The record of the function the innermost scope compiles, as it is
-    /// installed: its own uses and those of the pre-expanded forms it came from.
-    pub(super) fn function_record(&mut self) -> Box<[MacroUse]> {
-        if self.macro_record.compiles_request_root() {
-            return Box::default();
+    /// Only code that ran during expansion can contribute indirect
+    /// stamps. A captured callback may be stale and never get called.
+    /// A helper rebuilding itself deliberately runs its previous code.
+    #[inline]
+    pub(super) fn record_expander_entry(&mut self, id: usize) {
+        if !self.mutator.expanding.is_empty() {
+            self.record_expander_cells(id);
         }
-        let inherited = self.macro_record.inherited_uses();
-        let record = union(self.macro_record.own_uses(), &inherited);
-        if record.is_empty() {
-            return record;
+    }
+
+    #[inline(never)]
+    fn record_expander_cells(&mut self, id: usize) {
+        let f = &self.functions[id];
+        if f.macros.is_empty() && f.late.is_empty() || self.macro_record.compiles_request_root()
+            || self.macro_record.refreshing.iter().any(|&anchor| self.current_code(anchor) == id)
+        {
+            return;
         }
-        self.macro_record.mark_named(&record);
-        record
+        self.macro_record.record_expander(&f.macros, &f.late);
     }
-    /// The record of a lazily held body installed now: only what the
-    /// pre-expanded forms it came from expanded, until it is forced.
-    pub(super) fn lazy_record(&mut self) -> Box<[MacroUse]> {
-        let mut inherited = self.macro_record.inherited_uses();
-        inherited.sort_unstable();
-        inherited.dedup();
-        let record = inherited.into_boxed_slice();
-        self.macro_record.mark_named(&record);
-        record
+
+    #[inline]
+    pub(crate) fn current_code(&self, id: usize) -> usize {
+        self.functions[id].current.unwrap_or(id)
     }
+
+    pub(crate) fn needs_compile(&self, id: usize) -> bool {
+        let f = &self.functions[self.current_code(id)];
+        let changed = |&(slot, stamp): &MacroUse| self.slots[slot].version != stamp;
+        f.lazy.is_some() || f.source.is_some() && (
+            f.macros.iter().any(changed) || f.late.iter().any(|dep| match *dep {
+                Dependency::Forward(slot) => !self.function_void(slot) && !self.call_is_macro(slot),
+                Dependency::Cell(cell) => changed(&cell),
+            })
+        )
+    }
+
+    /// The direct-call caches already test the world's function-cell epoch.
+    /// On a miss, validate just this callee. There is no global scan on
+    /// either a definition or an entry, and an unrelated edit runs no Lisp.
+    pub(crate) fn resolve_live(&mut self, id: usize) -> crate::Result<usize> {
+        let version = self.current_code(id);
+        let f = &self.functions[version];
+        if f.lazy.is_some() {
+            // REENTRY(force_lazy, held): the open compiler builder holds collection.
+            self.force_lazy(version)?;
+            return Ok(self.current_code(id));
+        }
+        let Some(source) = &f.source else { return Ok(version) };
+        if !self.needs_compile(id) || self.macro_record.refreshing.contains(&id) {
+            return Ok(version);
+        }
+
+        // Compile in a fresh request slot. A failure leaves the old stamps
+        // stale for retry. A recursive expansion may already have published
+        // a newer version, in which case its result wins.
+        let replacement = f.unexpanded(source);
+        let next = self.request_code.install_request(&mut self.functions, replacement);
+        // A self-hosted expander may call this definition while rebuilding
+        // it. Such a call uses the last published body on this turn.
+        self.macro_record.refreshing.push(id);
+        // REENTRY(force_lazy, held): the builder holds collection and the replacement owns its source.
+        let result = self.force_lazy(next);
+        self.macro_record.refreshing.pop();
+        result?;
+        let current = self.current_code(id);
+        if current != version {
+            return Ok(current);
+        }
+        self.request_code.publish_replacement(&mut self.functions, id, next);
+        Ok(next)
+    }
+
     /// The ids of the functions whose record names one of SLOTS, each at
     /// its version when it has one.
     fn functions_naming(&self, slots: &[(usize, Option<u64>)]) -> Vec<usize> {
@@ -456,6 +539,7 @@ impl Vm {
         walk.closures.clear();
         walk.values.push(value);
         while let Some(value) = walk.values.pop() {
+            let value = value.index_if(5).map_or(value, |cell| self.read_capture_cell(cell));
             let Some(index) = value.index_if(4) else { continue };
             let Some(closure) = self.closures.get(index) else { continue };
             if walk.closures.contains(&index) {
@@ -469,6 +553,7 @@ impl Vm {
                     continue;
                 }
                 walk.seen[id] = walk.stamp;
+                let id = self.current_code(id);
                 if targets.contains(&id) {
                     return true;
                 }
@@ -496,7 +581,7 @@ impl Vm {
             }
             let walk = walk.get_or_insert_with(|| Walk::new(self.functions.len()));
             frontier = self.slots.iter().enumerate()
-                .filter(|&(m, cell)| !self.macros_inhibited && cell.is_macro && !joined.contains(&m))
+                .filter(|&(m, cell)| !self.macros_inhibited && cell.is_macro() && !joined.contains(&m))
                 .filter(|&(_, cell)| self.reaches(cell.function, &stale, walk))
                 .map(|(m, cell)| (m, Some(cell.version)))
                 .collect();
@@ -564,20 +649,20 @@ mod tests {
     #[test]
     fn a_function_scope_closes_into_its_parent_function_only() {
         let mut record = MacroRecord::default();
-        let outer = record.open(ScopeKind::Function);
-        record.push((1, 0), 0);
-        let inner = record.open(ScopeKind::Function);
-        record.push((2, 0), 0);
-        record.push((2, 0), 0);
-        assert_eq!(record.own_uses(), &[(2, 0)]);
+        let outer = record.open_function();
+        record.record_uses(&[(1, 0)], 0);
+        let inner = record.open_function();
+        record.record_uses(&[(2, 0)], 0);
+        record.record_uses(&[(2, 0)], 0);
+        assert_eq!(record.function_record().0.as_ref(), &[(2, 0)]);
         record.close(inner);
-        assert_eq!(record.own_uses(), &[(1, 0), (2, 0)]);
-        let detached = record.open(ScopeKind::Detached);
-        let forced = record.open(ScopeKind::Function);
-        record.push((9, 0), 0);
+        assert_eq!(record.function_record().0.as_ref(), &[(1, 0), (2, 0)]);
+        let detached = record.open_detached();
+        let forced = record.open_function();
+        record.record_uses(&[(9, 0)], 0);
         record.close(forced);
         record.close(detached);
-        assert_eq!(record.own_uses(), &[(1, 0), (2, 0)]);
+        assert_eq!(record.function_record().0.as_ref(), &[(1, 0), (2, 0)]);
         record.close(outer);
         assert!(record.uses.is_empty() && record.scopes.is_empty());
     }
@@ -585,12 +670,14 @@ mod tests {
     #[test]
     fn a_top_level_form_records_only_while_its_head_expands() {
         let mut record = MacroRecord::default();
-        record.open(ScopeKind::Toplevel { expanding: 0, pre_expanded: false, heading: false });
-        record.push((1, 0), 0);
+        record.open_toplevel(0);
+        record.record_uses(&[(1, 0)], 0);
         record.set_heading(true);
-        record.push((2, 0), 1);
+        record.record_uses(&[], 1);
+        assert_eq!(record.pre_expanded, 0, "a local macro read no cells");
+        record.record_uses(&[(2, 0)], 1);
         record.set_heading(false);
-        record.push((3, 0), 1);
+        record.record_uses(&[(3, 0)], 1);
         assert_eq!(record.uses, vec![(2, 0)], "its run records nothing");
         assert_eq!(record.pre_expanded, 1);
     }
@@ -599,8 +686,8 @@ mod tests {
     fn a_panic_leaves_the_record_as_it_was() {
         let mut vm = Vm::new();
         let caught = vm.catching(|vm| {
-            vm.open_function_scope();
-            vm.macro_record.push((1, 0), 0);
+            vm.macro_record.open_function();
+            vm.macro_record.record_uses(&[(1, 0)], 0);
             vm.macro_record.expansions = 7;
             std::panic::panic_any("in a compile")
         });
@@ -611,15 +698,25 @@ mod tests {
     #[test]
     fn a_request_keeps_its_root_s_uses_as_its_own() {
         let mut record = MacroRecord::default();
-        let request = record.open(ScopeKind::Request { detached: true });
-        record.push((4, 0), 0);
-        let root = record.open(ScopeKind::Function);
+        let request = record.open_request(0);
+        record.record_uses(&[(4, 0)], 0);
+        let root = record.open_function();
         assert!(record.compiles_request_root());
-        record.push((3, 1), 0);
-        let lambda = record.open(ScopeKind::Function);
+        record.record_uses(&[(3, 1)], 0);
+        record.record_late(4, None);
+        let lambda = record.open_function();
         assert!(!record.compiles_request_root());
-        record.push((2, 0), 0);
+        record.record_uses(&[(2, 0)], 0);
+        record.record_late(7, Some(1));
+        record.record_late(6, None);
+        record.record_expander(&[(7, 1)], &[Dependency::Forward(9), Dependency::Cell((5, 3))]);
+        let (macros, late) = record.function_record();
+        assert_eq!(macros.as_ref(), &[(2, 0)]);
+        assert_eq!(late.as_ref(), &[Dependency::Forward(6), Dependency::Cell((5, 3)), Dependency::Cell((7, 1))]);
         record.close(lambda);
+        let (macros, late) = record.function_record();
+        assert!(macros.is_empty() && late.is_empty());
+        assert!(record.named(2) && !record.named(3));
         record.close(root);
         record.close(request);
         assert_eq!(record.request, vec![(2, 0), (3, 1)], "the request's own scope records nothing");
@@ -629,15 +726,25 @@ mod tests {
     #[test]
     fn only_pre_expanded_top_level_forms_are_inherited() {
         let mut record = MacroRecord::default();
-        let plain = record.open(ScopeKind::Toplevel { expanding: 0, pre_expanded: false, heading: true });
-        record.push((5, 0), 0);
-        record.open(ScopeKind::Toplevel { expanding: 0, pre_expanded: false, heading: true });
-        record.push((6, 1), 1);
-        record.open(ScopeKind::Function);
-        record.push((7, 0), 1);
+        let plain = record.open_toplevel(0);
+        record.set_heading(true);
+        record.record_uses(&[(5, 0)], 0);
+        record.open_toplevel(0);
+        record.set_heading(true);
+        record.record_uses(&[(6, 1)], 1);
+        record.set_heading(false);
+        let nested = record.open_request(1);
+        assert!(record.lazy_record().is_empty(), "the expander's request is detached");
+        record.close(nested);
+        record.open_request(0);
+        record.open_function();
+        record.open_function();
+        record.record_uses(&[(7, 0)], 1);
         assert_eq!(record.inherited_uses(), vec![(6, 1)], "only the form an expander's expansion ran in");
-        record.open(ScopeKind::Detached);
-        record.push((8, 0), 1);
+        assert_eq!(record.lazy_record().as_ref(), &[(6, 1)]);
+        assert_eq!(record.function_record().0.as_ref(), &[(6, 1), (7, 0)]);
+        record.open_detached();
+        record.record_uses(&[(8, 0)], 1);
         assert!(record.inherited_uses().is_empty());
         record.close(plain);
         assert!(record.uses.is_empty() && record.scopes.is_empty() && record.pre_expanded == 0);

@@ -34,12 +34,47 @@
 use crate::syntax_scan::{self as scan, ParseState, R, Scanner, Text};
 use crate::syntax_summary::{self as summary, Key, Span, Summary};
 use crate::syntax_summary::lists::{self as list_summary, Exact, Excursion, Mode};
+use crate::syntax_summary::lists::backward::{BwdExact, BwdExcursion, BwdKey, BwdMode};
 
-/// A served parse of at least one part in this many of a text cuts all of
-/// it into leaves, if nothing has.
+/// Identities shared by every buffer's syntax scanner. A switch of buffers
+/// must neither revive an old defun start nor join an unrelated leaf read.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(crate) struct ScanIds {
+    defun_epoch: u64,
+    last_suspension: u64,
+}
+
+impl ScanIds {
+    pub(crate) fn defun_start(&self, cached: Option<(u64, scan::DefunStart)>) -> Option<scan::DefunStart> {
+        cached.filter(|&(owner, _)| owner == self.defun_epoch).map(|(_, start)| start)
+    }
+
+    pub(crate) fn stamp_defun(&mut self, start: scan::DefunStart) -> (u64, scan::DefunStart) {
+        self.defun_epoch += 1;
+        (self.defun_epoch, start)
+    }
+
+    /// The next id is reserved only if this run stores a new leaf read.
+    pub(crate) fn suspension(&self, saved: Option<i64>, max_id: u64) -> Suspension {
+        Suspension {
+            resumed: saved.and_then(|id| u64::try_from(id).ok()),
+            fresh: self.last_suspension.checked_add(1).filter(|&id| id <= max_id),
+            stored: false,
+        }
+    }
+
+    pub(crate) fn settle(&mut self, suspension: Suspension) {
+        if let Some(id) = suspension.fresh.filter(|_| suspension.stored) {
+            self.last_suspension = id;
+        }
+    }
+}
+
+/// A parse without a depth stop covering at least one part in this many
+/// of a fresh text cuts it into leaves.
 const WHOLE: usize = 16;
-/// Any served parse cuts all of a text of this many leaves or fewer (1 MB),
-/// which costs about 1.1 instructions a character.
+/// Without a depth stop even a short served parse cuts all of a text of
+/// this many leaves or fewer (1 MB), about 1.1 instructions a character.
 const WHOLE_LEAVES: usize = 1024;
 
 /// Characters in a leaf the index cuts; a leaf grown past twice this splits.
@@ -68,19 +103,25 @@ enum Entry {
     Parse(u8, Slot, Span),
     Excursion(u8, Mode, Option<Excursion>),
     Exact(u8, list_summary::Key, Option<Exact>),
+    BwdExcursion(u8, BwdMode, Option<BwdExcursion>),
+    BwdExact(u8, BwdKey, Option<BwdExact>),
 }
 impl Entry {
     fn context(&self) -> u8 {
         match self {
-            Self::Parse(context, ..) | Self::Excursion(context, ..) | Self::Exact(context, ..) => *context,
+            Self::Parse(context, ..)
+            | Self::Excursion(context, ..)
+            | Self::Exact(context, ..)
+            | Self::BwdExcursion(context, ..)
+            | Self::BwdExact(context, ..) => *context,
         }
     }
-    /// Its kind, as `Stats::evictions' counts them.
+    /// Its kind, as `Stats::evictions` counts them.
     fn kind(&self) -> usize {
         match self {
             Self::Parse(..) => 0,
-            Self::Exact(..) => 1,
-            Self::Excursion(..) => 2,
+            Self::Exact(..) | Self::BwdExact(..) => 1,
+            Self::Excursion(..) | Self::BwdExcursion(..) => 2,
         }
     }
 }
@@ -91,10 +132,14 @@ impl Entry {
 /// `comment-end-can-be-escaped', and whether `syntax-table' properties are
 /// honoured. All but the writes name it; the writes say whether what was
 /// kept under it still holds.
-#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Context {
     pub table: u64,
     pub writes: u64,
+    /// Changing a descriptor through an alias leaves the table version unchanged.
+    pub descriptor_writes: u64,
+    /// Independent `(char_table_writes, syntax_cons_writes)` when `properties` is true.
+    pub prop_writes: (u64, u64),
     pub escaped_ends: bool,
     pub properties: bool,
 }
@@ -149,6 +194,21 @@ impl Node {
     fn drop_entries(&mut self, context: u8) {
         self.spans.retain(|entry| entry.context() != context);
     }
+    /// Drop only backward list summaries on this node.
+    fn drop_backward_entries(&mut self) {
+        self.spans.retain(|entry| !matches!(entry, Entry::BwdExcursion(..) | Entry::BwdExact(..)));
+    }
+
+    fn reset_context(&mut self, slot: u8) {
+        self.drop_entries(slot);
+        if self.is_leaf() {
+            self.unchecked |= 1 << slot;
+            if !self.raw { self.unsafe_ends &= !(1 << slot); }
+        } else {
+            for child in &mut self.children { child.reset_context(slot); }
+            self.sum();
+        }
+    }
 
     fn is_leaf(&self) -> bool {
         self.children.is_empty()
@@ -172,7 +232,7 @@ impl Node {
     }
 }
 
-/// Counts of what the index did, for `romacs-syntax-summaries-stats'.
+/// Counts of what the index did, for `romacs-syntax-summaries-stats`.
 #[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Stats {
     /// Parses served, and parses the plain scanner took, by reason.
@@ -209,18 +269,18 @@ pub(crate) struct Stats {
 /// Why a scan took the plain scanner.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Decline {
-    /// `romacs-inhibit-syntax-summaries'.
+    /// `romacs-inhibit-syntax-summaries`.
     Inhibited,
-    /// TARGETDEPTH, STOPBEFORE or COMMENTSTOP.
+    /// STOPBEFORE or COMMENTSTOP.
     Arguments,
     /// Too few leaves between FROM and TO to pay.
     Short,
-    /// `syntax-table' properties honoured but not yet propertized past TO;
+    /// `syntax-table` properties honoured but not yet propertized past TO;
     /// for a list scan, a leaf it reached that the frontier lies inside.
     Properties,
     /// A state no key resumes as the scan that made it would continue: an
     /// OLDSTATE both in a string and in a comment, or a nested comment an
-    /// escaped end used up (forw_comment then never ends it).
+    /// escaped end used up (`forw_comment` then never ends it).
     Unresumable,
     /// A quit poll stopped the list scan.
     Quit,
@@ -244,7 +304,7 @@ impl Decline {
 
 /// Whether a state at a leaf's end is one a key resumes: the scan that
 /// made it reads on as one in its key's control state would. Not a
-/// `spent' comment, nor a Lisp state both in a comment and in a string,
+/// `spent` comment, nor a Lisp state both in a comment and in a string,
 /// whose stale string GNU's resume keeps.
 fn resumable(state: &ParseState) -> bool {
     let spent = state.continuation.is_some_and(|c| c.spent);
@@ -253,11 +313,11 @@ fn resumable(state: &ParseState) -> bool {
 
 /// The character position of character offset AT.
 fn position(at: usize) -> i64 {
-    i64::try_from(at).expect("a text's length fits a position") + 1
+    crate::coordinates::CharOffset(at).position()
 }
 /// The character offset of position AT (at least 1).
 fn offset(at: i64) -> usize {
-    usize::try_from(at - 1).expect("a position in the text")
+    crate::coordinates::CharOffset::from_position(at).expect("a position in the text").0
 }
 
 /// A text's summaries: a B-tree over its leaves, absent until a parse
@@ -277,12 +337,17 @@ pub(crate) struct SyntaxIndex {
     /// A forward list scan's leaf read a stop for Lisp cut, kept for the
     /// scan's rerun (`forward`).
     joining: Option<forward::Joining>,
+    /// Whether any leaf has recorded a backward summary needing top-level parse state.
+    has_bwd_top_level: bool,
+    /// `TextBody::syntax_prop_gen` last watched for mutable `syntax-table` cons properties.
+    #[snapshot(fresh)]
+    pub(crate) watched_prop_gen: u64,
     pub(crate) stats: Stats,
 }
 impl Default for SyntaxIndex {
     fn default() -> Self {
         Self { leaf: LEAF, root: None, contexts: Default::default(), tick: 0, current: None,
-               cut_whole: false, joining: None, stats: Stats::default() }
+               cut_whole: false, joining: None, has_bwd_top_level: false, watched_prop_gen: 0, stats: Stats::default() }
     }
 }
 #[cfg(test)]
@@ -290,7 +355,8 @@ impl SyntaxIndex {
     /// A copy with its summaries, which `Clone` does not keep.
     pub(crate) fn clone_for_test(&self) -> Self {
         Self { leaf: self.leaf, root: self.root.clone(), contexts: self.contexts.clone(), tick: self.tick, current: self.current,
-               cut_whole: self.cut_whole, joining: self.joining.clone(), stats: self.stats }
+               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level,
+               watched_prop_gen: self.watched_prop_gen, stats: self.stats }
     }
 }
 impl Clone for SyntaxIndex {
@@ -315,7 +381,7 @@ impl SyntaxIndex {
         let kept = |slot: u8| self.contexts[usize::from(slot)].as_ref();
         let found = SLOTS.into_iter().find(|&slot| kept(slot).is_some_and(|(kept, _)| same(kept)));
         let slot = match found {
-            Some(slot) if kept(slot).is_some_and(|(kept, _)| kept.writes == context.writes) => slot,
+            Some(slot) if kept(slot).is_some_and(|(kept, _)| kept == &context) => slot,
             Some(slot) => {
                 self.stats.context_invalidations += 1;
                 self.reset_context(slot);
@@ -348,20 +414,8 @@ impl SyntaxIndex {
     /// is unchecked for it.
     fn reset_context(&mut self, slot: u8) {
         self.joining = None;
-        fn reset(node: &mut Node, slot: u8) {
-            node.drop_entries(slot);
-            if node.is_leaf() {
-                node.unchecked |= 1 << slot;
-                if !node.raw {
-                    node.unsafe_ends &= !(1 << slot);
-                }
-            } else {
-                node.children.iter_mut().for_each(|child| reset(child, slot));
-                node.sum();
-            }
-        }
         if let Some(root) = &mut self.root {
-            reset(root, slot);
+            root.reset_context(slot);
         }
     }
 
@@ -404,9 +458,10 @@ impl SyntaxIndex {
             *root = Self::build(Self::cut(leaf, root.chars));
         }
         self.uncheck_before(start);
+        self.invalidate_after(start + inserted);
     }
 
-    /// The `syntax-table' property of the characters START..END changed:
+    /// The `syntax-table` property of the characters START..END changed:
     /// the leaves holding them lose their summaries.
     pub(crate) fn touch(&mut self, start: usize, end: usize) {
         if self.joining.as_ref().is_some_and(|joining| joining.touched_by((start, end))) {
@@ -417,6 +472,24 @@ impl SyntaxIndex {
             touch_node(root, 0, start, end);
         }
         self.uncheck_before(start);
+        self.invalidate_after(end);
+    }
+
+    /// Drop backward summaries on the leaf immediately following offset AT
+    /// (and any leaf starting within two characters of AT), leaving forward
+    /// parse and forward list summaries untouched.
+    fn invalidate_after(&mut self, at: usize) {
+        let Some(root) = &mut self.root else { return };
+        if at < root.chars {
+            drop_backward_path(root, at);
+        }
+        if at + 2 < root.chars {
+            let (start, chars, _) = locate(root, at, 0);
+            let next = start + chars;
+            if next < root.chars && at + 2 >= next {
+                drop_backward_path(root, next);
+            }
+        }
     }
 
     /// The leaf ending at START, whose end pairs its last character with
@@ -436,80 +509,10 @@ impl SyntaxIndex {
 
     pub(crate) fn forget(&mut self) {
         self.joining = None;
+        self.has_bwd_top_level = false;
         if let Some(root) = &mut self.root {
             forget(root);
         }
-    }
-
-    /// NODE's summary entered in KEY, for a state with LEVELS levels open:
-    /// the general one where it fits that count, else the one exact for
-    /// it; with no count, the general one. A kept one first; a general one
-    /// is made before an exact one, since it outlives an edit before NODE
-    /// that changes the count. NODE starts at character offset START.
-    fn span<'a, T: Text>(counts: &mut Stats, scanner: &mut Scanner<'_, T>, (node, start, context): (&'a mut Node, usize, u8),
-                         key: Key, levels: Option<u32>) -> &'a Span {
-        let wanted = |span: &Span| levels.is_none_or(|open| matches!(span, Span::Exact(summary) if summary.fits(open as usize)));
-        let kept = |node: &Node, slot: Slot| node.spans.iter()
-            .position(|entry| matches!(entry, Entry::Parse(owner, kept, _) if *owner == context && *kept == slot));
-        let general = kept(node, (key, None));
-        if let Some(at) = general.filter(|&at| wanted(node.parse_span(at))) {
-            let at = node.hit(at);
-            return node.parse_span(at);
-        }
-        if let Some(at) = levels.and_then(|_| kept(node, (key, levels))) {
-            let at = node.hit(at);
-            return node.parse_span(at);
-        }
-        if general.is_none() && wanted(Self::make(counts, scanner, (node, start, context), (key, None))) {
-            return node.parse_span(0);
-        }
-        Self::make(counts, scanner, (node, start, context), (key, levels))
-    }
-
-    /// NODE's summary for SLOT, made and kept first of those it keeps: a
-    /// leaf's by its scan, an inner node's from its children's.
-    fn make<'a, T: Text>(counts: &mut Stats, scanner: &mut Scanner<'_, T>, (node, start, context): (&'a mut Node, usize, u8),
-                         slot: Slot) -> &'a Span {
-        let span = if node.is_leaf() && (node.raw || node.unsafe_ends & (1 << context) != 0) {
-            Span::Deep
-        } else if node.is_leaf() {
-            counts.leaf_scans += 1;
-            summary::summarize(scanner, scanner.text.pos(position(start)), position(start + node.chars), slot.0, slot.1)
-        } else {
-            Self::composed(counts, scanner, (node, start, context), slot).map_or(Span::Deep, Span::Exact)
-        };
-        if let Some(kind) = node.remember(Entry::Parse(context, slot, span)) {
-            counts.evictions[kind] += 1;
-        }
-        node.parse_span(0)
-    }
-
-    /// The summaries of NODE's children as one, the first child entered as
-    /// SLOT says and each next one as the one before leaves it: exact for
-    /// SLOT's count, which every child's was chosen for.
-    fn composed<T: Text>(counts: &mut Stats, scanner: &mut Scanner<'_, T>, (node, start, context): (&mut Node, usize, u8),
-                         slot: Slot) -> Option<Summary> {
-        let (mut at, mut entry, mut whole) = (start, slot, None::<Summary>);
-        for child in &mut node.children {
-            let chars = child.chars;
-            let Span::Exact(next) = Self::span(counts, scanner, (child, at, context), entry.0, entry.1) else { return None };
-            entry = (next.exit(), match entry.1 {
-                Some(open) => Some(next.levels_after(open)?),
-                None => None,
-            });
-            whole = Some(match whole {
-                None => next.clone(),
-                Some(so_far) => {
-                    counts.composed += 1;
-                    summary::compose(&so_far, next, u32::try_from(at - start).ok()?)?
-                }
-            });
-            at += chars;
-        }
-        Some(match slot.1 {
-            Some(levels) => whole?.exact_for(levels),
-            None => whole?,
-        })
     }
 
     /// Visit nodes in order, descending where the caller cannot cross
@@ -539,86 +542,25 @@ impl SyntaxIndex {
         end.min(to)
     }
 
-    /// `parse-partial-sexp` from FROM to TO (character positions) in a
-    /// text of CHARS characters, starting in STATE: what the scanner alone
-    /// gives, reading the leaves FROM and TO are in, and those of a run of
-    /// unsafe ends between. From a leaf whose scan leaves a state that is
-    /// not `resumable` it scans to TO. False, with STATE as it was, where
-    /// the summaries do not serve it: no leaf with a safe start and end
-    /// lies between, or STATE or the state after FROM's leaf is not
-    /// `resumable`.
-    pub(crate) fn parse<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, chars: usize, context: Context,
-                                 from: i64, to: i64, state: &mut ParseState) -> R<bool> {
-        let context = self.prepare(chars, context);
-        let bit = 1 << context;
-        self.ready_parse(scanner, context, (chars, from, to));
-        let Self { root: Some(root), stats, .. } = self else { unreachable!("built above") };
-        let (first_end, _) = safe_end(root, offset(from), bit);
-        let (last_start, ..) = locate(root, offset((to - 1).max(from)), bit);
-        if last_start <= first_end {
-            stats.declined[Decline::Short as usize] += 1;
-            return Ok(false);
+    /// Visit nodes in reverse order over `from..to`, descending where the
+    /// caller cannot cross under that node. Stop at the first leaf it cannot cross.
+    fn fold_backward(node: &mut Node, start: usize, (from, to): (usize, usize),
+                     visit: &mut impl FnMut(&mut Node, usize) -> bool) -> usize {
+        let end = start + node.chars;
+        if from <= start && end <= to {
+            if visit(node, start) { return start; }
+            if node.is_leaf() { return end; }
         }
-        let mut carried = state.clone();
-        // The caller's state resumes as GNU's does; every later step continues it.
-        let resumed = resumable(state) && {
-            scanner.scan_sexps_forward(&mut carried, scanner.text.pos(from), position(first_end), i64::MIN, false, 0)?;
-            resumable(&carried)
-        };
-        if !resumed {
-            stats.declined[Decline::Unresumable as usize] += 1;
-            return Ok(false);
-        }
-        let mut at = first_end;
-        loop {
-            at = Self::fold(root, 0, (at, last_start), &mut |node, start| {
-                let levels = u32::try_from(carried.levelstarts.len()).ok();
-                if let Span::Exact(span) = Self::span(stats, scanner, (node, start, context), Key::of(&carried), levels) {
-                    summary::apply(&mut carried, span, position(start))
-                } else {
-                    false
-                }
-            });
-            if at == last_start {
-                break;
+        let mut at = end;
+        for child in node.children.iter_mut().rev() {
+            let child_start = at - child.chars;
+            if from < at && child_start < to {
+                let reached = Self::fold_backward(child, child_start, (from, to), visit);
+                if reached > child_start.max(from) { return reached; }
             }
-            // The fold stopped before a leaf with an unsafe end, or one whose
-            // scan leaves a state no key resumes: the first is scanned with
-            // the leaves after it to a safe end, the second on to TO.
-            let (next, leaves) = safe_end(root, at, bit);
-            if next > last_start {
-                break;
-            }
-            let mut across = carried.clone();
-            summary::scan(scanner, &mut across, position(at), position(next))?;
-            if !resumable(&across) {
-                break;
-            }
-            stats.plain_leaves += leaves;
-            (carried, at) = (across, next);
+            at = child_start;
         }
-        summary::scan(scanner, &mut carried, position(at), to)?;
-        *state = carried;
-        stats.served += 1;
-        Ok(true)
-    }
-
-    /// Make the leaves a served parse of FROM..TO in a text of CHARS reads
-    /// ready for context slot CONTEXT. Parses come back over the whole text
-    /// (`syntax-ppss', font-lock): a fresh tree is cut and checked whole, as
-    /// the cost of the first one that reads a part of the text worth that,
-    /// not leaf by leaf as later ones reach them. A cut tree checks a
-    /// context's leaf ends over the parse's own range, as one of a small
-    /// part of a fresh text does: a second context must not check every
-    /// leaf, nor a short parse of 1 GB cut it all.
-    fn ready_parse<T: Text>(&mut self, scanner: &Scanner<'_, T>, context: u8, (chars, from, to): (usize, i64, i64)) {
-        let read = (offset(from), offset(to.max(from)));
-        let whole = !self.cut_whole && chars <= (WHOLE * (read.1 - read.0)).max(WHOLE_LEAVES * self.leaf);
-        if whole {
-            self.cut_fresh(scanner, context);
-        }
-        self.ready(scanner, context, if whole { (0, chars) } else { read });
-        self.cut_whole |= whole;
+        start.max(from)
     }
 
     /// Bytes the index holds, for memory accounting.
@@ -651,7 +593,7 @@ impl SyntaxIndex {
 }
 
 /// An edit of a text: START..END became INSERTED characters, inserted in
-/// the leaf holding START, or the last leaf when AT_END.
+/// the leaf holding START, or the last leaf when `AT_END`.
 #[derive(Clone, Copy)]
 struct Edit {
     start: usize,
@@ -718,6 +660,20 @@ fn reshape(node: &mut Node, leaf: usize) {
     }).collect();
 }
 
+/// Drop backward list summaries along the path to offset AT under NODE.
+fn drop_backward_path(node: &mut Node, at: usize) {
+    node.drop_backward_entries();
+    if node.is_leaf() {
+        return;
+    }
+    let (last, mut start, mut i) = (node.children.len() - 1, 0, 0);
+    while i < last && at >= start + node.children[i].chars {
+        start += node.children[i].chars;
+        i += 1;
+    }
+    drop_backward_path(&mut node.children[i], at - start);
+}
+
 /// Apply F to the leaf holding offset AT under NODE, then recount the
 /// path, dropping its summaries when CLEAR, and remove the leaf if F
 /// emptied it (and any node that loses its last child).
@@ -741,7 +697,7 @@ fn update(node: &mut Node, at: usize, clear: bool, f: &mut impl FnMut(&mut Node)
     node.sum();
 }
 
-/// The leaves holding the characters START..END under NODE (at NODE_START)
+/// The leaves holding the characters START..END under NODE (at `NODE_START`)
 /// lose their summaries and their checked ends, and so do their ancestors.
 fn touch_node(node: &mut Node, node_start: usize, start: usize, end: usize) {
     node.spans.clear();
@@ -800,8 +756,10 @@ fn forget(node: &mut Node) {
     }
 }
 
+mod backward;
 mod forward;
 pub(crate) use forward::Suspension;
+mod parse;
 mod partition;
 
 #[cfg(test)]

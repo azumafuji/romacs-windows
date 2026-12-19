@@ -108,6 +108,20 @@ runs inside an admission."
   "How many of SESSION's waiting messages are named ID."
   (cl-count id (romacs-agent-queue session) :key #'romacs-agent-item-id :test #'equal))
 
+(ert-deftest romacs-agent-submit-reopens-with-fresh-settlement-permission ()
+  (romacs-agent-submit-admission-tests--with
+   (lambda (session)
+     (require 'romacs-agent-settle)
+     (let ((romacs-agent-event-functions '(romacs-agent-settle--event)))
+       (romacs-agent-settle session)
+       (should (romacs-agent-settled-p session))
+       (let* ((intent (romacs-agent-submit-admission-tests--intent "again\n/settle"))
+              (answers (romacs-agent-submit-admission-tests--submit session intent)))
+         (romacs-agent-submit-admission-tests--await (lambda () (car answers)))
+         (should (equal (romacs-agent-submit-admission-tests--inputs session) '("again\n/settle")))
+         (should-not (romacs-agent-settled-p session))
+         (should (eq (gethash session romacs-agent-settle--grants) 'allowed)))))))
+
 ;;; A chat whose draft is sent
 
 (defun romacs-agent-submit-admission-tests--chat (session text body)
@@ -840,7 +854,7 @@ newest first."
   (let ((session (romacs-agent--make :id "ended" :harness 'claude :state 'ended :title "done"))
         (refused nil) (said nil))
     (should (equal (should-error (romacs-agent--message-ended session) :type 'user-error)
-                   '(user-error "Session done has ended: resume it (r) to go on")))
+                   '(user-error "Session done has ended. Resume it to continue.")))
     (cl-letf (((symbol-function 'romacs-mcp--available-tools)
                (lambda () (list (list "ended_tool" :schema (romacs-mcp--object "type" "object")
                                       :handler (lambda (_) (romacs-agent--message-ended session))))))
@@ -848,7 +862,7 @@ newest first."
                (list (lambda (_peer _tool _arguments message reason) (setq refused reason said message)))))
       (romacs-mcp--call (romacs-mcp--object "name" "ended_tool" "arguments" (romacs-mcp--object)) nil))
     (should refused)
-    (should (equal said "Session done has ended: resume it (r) to go on"))))
+    (should (equal said "Session done has ended. Resume it to continue."))))
 
 (ert-deftest romacs-agent-submit-admission-older-peer-interrupt-is-let-go ()
   ;; At the deadline a 1.0 service's send stops waiting on its interrupt
@@ -1385,7 +1399,7 @@ newest first."
   ;; while drafts are admitted, but those named as run directly.
   (let* ((dir (file-name-directory (locate-library "romacs-agent.el")))
          (stray nil))
-    (dolist (file (directory-files dir t "\\`romacs-\\(?:agent\\|mcp\\).*\\.el\\'"))
+    (dolist (file (directory-files-recursively dir "\\`romacs-\\(?:agent\\|mcp\\).*\\.el\\'"))
       (with-temp-buffer
         (insert-file-contents file)
         (goto-char (point-min))

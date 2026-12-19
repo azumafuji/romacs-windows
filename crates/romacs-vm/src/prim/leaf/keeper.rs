@@ -1,5 +1,7 @@
 //! The keeper from a leaf (`crate::keeper`).
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Out, Value};
+#[cfg(unix)]
+use super::natural_number;
 #[cfg(unix)]
 use romacs_keeper::proto::Row;
 #[cfg(unix)]
@@ -11,43 +13,31 @@ use romacs_keeper::Client;
 #[cfg(unix)]
 use romacs_record::Handle;
 
-type Out = std::result::Result<Value, Fault>;
-
 fn failed(message: String) -> Fault { Fault::Error(message) }
 
 #[cfg(unix)]
-fn natural(value: Value) -> std::result::Result<u64, Fault> {
-    value.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
+fn done(result: std::result::Result<(), Fault>) -> Out {
+    result.map(|()| Value::NIL)
 }
 
 /// A natural number that fits T: a slot, a signal, a size.
 #[cfg(unix)]
 fn small<T: TryFrom<u64>>(value: Value) -> std::result::Result<T, Fault> {
-    T::try_from(natural(value)?).map_err(|_| Fault::Wrong("natnump", value))
+    T::try_from(natural_number(value)?).map_err(|_| Fault::Wrong("natnump", value))
 }
 
 #[cfg(unix)]
 fn handle(value: Value) -> std::result::Result<Handle, Fault> {
-    Handle::from_raw(natural(value)?).ok_or_else(|| Fault::Wrong("romacs-keeper-handle-p", value))
+    Handle::from_raw(natural_number(value)?).ok_or_else(|| Fault::Wrong("romacs-keeper-handle-p", value))
 }
 
 #[cfg(unix)]
 fn integer(value: impl TryInto<i64>) -> Value {
-    Value::integer(value.try_into().unwrap_or(i64::MAX)).expect("fits a fixnum")
+    Value::integer(value).expect("fits a fixnum")
 }
 
 #[cfg(unix)]
 fn path(bytes: &[u8]) -> std::path::PathBuf { std::path::PathBuf::from(String::from_utf8_lossy(bytes).into_owned()) }
-
-impl Leaf<'_> {
-    pub(super) fn plist(&mut self, items: &[(&str, Value)]) -> Value {
-        items.iter().rev().fold(Value::NIL, |tail, (key, value)| {
-            let key = self.intern(key);
-            let tail = self.cons(*value, tail);
-            self.cons(key, tail)
-        })
-    }
-}
 
 #[cfg(unix)]
 impl Leaf<'_> {
@@ -100,7 +90,6 @@ impl Leaf<'_> {
 
     /// A handle's row as a property list.
     fn keeper_row(&mut self, row: &Row) -> Value {
-        let boolean = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let process = |pid: u32| if pid == 0 { Value::NIL } else { integer(pid) };
         let slots: Vec<Value> = (0..64i64).filter(|slot| row.open >> slot & 1 == 1).map(|slot: i64| integer(slot)).collect();
         let items = [
@@ -108,12 +97,12 @@ impl Leaf<'_> {
             (":kind", self.string(&row.tag)),
             (":version", integer(row.version)),
             (":metadata", self.make_string(row.metadata.clone(), false)),
-            (":kept", boolean(row.kept)),
+            (":kept", Value::from_bool(row.kept)),
             (":deadline", if row.deadline == 0 { Value::NIL } else { self.float(std::time::Duration::from_millis(row.deadline).as_secs_f64()) }),
             (":pid", process(row.pid)),
             (":status", self.keeper_status(row.status)),
             (":owner", process(row.owner)),
-            (":owner-alive", boolean(row.owner_alive)),
+            (":owner-alive", Value::from_bool(row.owner_alive)),
             (":open", self.vm.list_value(&slots)),
         ];
         self.plist(&items)
@@ -134,7 +123,7 @@ impl Leaf<'_> {
             slots.push((small(number)?, end));
         }
         Ok(Spec { argv: self.byte_strings(*argv)?, env: self.byte_strings(*env)?, cwd: self.string_bytes(*directory)?,
-                  umask: small(*umask)?, limits: Vec::new(), sigmask: natural(*sigmask)?,
+                  umask: small(*umask)?, limits: Vec::new(), sigmask: natural_number(*sigmask)?,
                   setsid: *setsid != Value::NIL, fds: slots, pty_size: (80, 24) })
     }
 
@@ -159,18 +148,18 @@ impl Leaf<'_> {
     }
 
     /// The operations on the link itself and on the keeper as a whole.
-    fn keeper_session_op(&mut self, name: &str, args: &[Value]) -> Option<Out> {
+    fn keeper_session_op(&mut self, op: Value, name: &str, args: &[Value]) -> Out {
         let arg = |index: usize| args.get(index).copied().unwrap_or(Value::NIL);
-        let done = |result: std::result::Result<(), Fault>| result.map(|()| Value::NIL);
-        Some((|| match name {
+        match name {
             "attach" => self.keeper_attach(arg(0)),
             "attached" => Ok(self.vm.keeper.as_ref().map_or(Value::NIL, |link| integer(link.client.keeper.pid))),
             "socket" => {
                 // The session's own environment, `process-environment', as every
                 // primitive that resolves a variable reads it (GNU egetenv).
-                let runtime = crate::prim::prims::environment::egetenv(self, "XDG_RUNTIME_DIR")?
-                    .map(|bytes| std::path::PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes)))
-                    .ok_or_else(|| failed("XDG_RUNTIME_DIR is not set: no place for a keeper's socket".into()))?;
+                let mut path = |name: &str| crate::prim::prims::environment::egetenv(self, name)
+                    .map(|bytes| bytes.map(|bytes| std::path::PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes))));
+                let (runtime, temporary) = (path("XDG_RUNTIME_DIR")?, path("TMPDIR")?);
+                let runtime = romacs_keeper::run::runtime_base(runtime, temporary, crate::host::euid());
                 let session = String::from_utf8_lossy(&self.string_bytes(arg(0))?).into_owned();
                 let socket = romacs_keeper::run::socket_path(&runtime, &session);
                 Ok(self.string(&socket.to_string_lossy()))
@@ -181,7 +170,7 @@ impl Leaf<'_> {
                 done(result)
             }
             "list" => self.keeper_list(arg(0)),
-            "configure" => { let idle = natural(arg(0))?; done(self.keeper(|client| client.configure(idle))) }
+            "configure" => { let idle = natural_number(arg(0))?; done(self.keeper(|client| client.configure(idle))) }
             "close-orphans" => Ok(integer(self.keeper(Client::close_orphans)?)),
             "exec" => { let program = path(&self.string_bytes(arg(0))?); done(self.keeper(|client| crate::host::keeper_exec(client, &program))) }
             "shutdown" => { let result = self.keeper(Client::shutdown); self.vm.keeper = None; done(result) }
@@ -208,8 +197,8 @@ impl Leaf<'_> {
                 }).collect();
                 Ok(self.vm.list_value(&events))
             }
-            _ => Err(Fault::Wrong("", Value::NIL)),
-        })()).filter(|out| !matches!(out, Err(Fault::Wrong("", _))))
+            _ => self.keeper_handle_op(op, name, args),
+        }
     }
 
     /// The keeper's rows, the wait over within SECONDS when they are not nil.
@@ -231,10 +220,9 @@ impl Leaf<'_> {
     }
 
     /// The operations on one handle.
-    fn keeper_handle_op(&mut self, name: &str, args: &[Value]) -> Option<Out> {
+    fn keeper_handle_op(&mut self, op: Value, name: &str, args: &[Value]) -> Out {
         let arg = |index: usize| args.get(index).copied().unwrap_or(Value::NIL);
-        let done = |result: std::result::Result<(), Fault>| result.map(|()| Value::NIL);
-        Some((|| match name {
+        match name {
             "spawn" => {
                 let (kind, metadata) = (String::from_utf8_lossy(&self.string_bytes(arg(0))?).into_owned(), self.string_bytes(arg(2))?);
                 let spec = self.keeper_spec(args.get(4..).unwrap_or(&[]))?;
@@ -252,7 +240,7 @@ impl Leaf<'_> {
             "release" => self.keeper_release(arg(0)),
             "read" => {
                 let timeout = self.keeper_seconds(arg(3))?;
-                match self.link()?.read(natural(arg(0))?, small(arg(1))?, small(arg(2))?, timeout).map_err(failed)? {
+                match self.link()?.read(natural_number(arg(0))?, small(arg(1))?, small(arg(2))?, timeout).map_err(failed)? {
                     None => Ok(Value::TRUE),
                     Some(bytes) if bytes.is_empty() => Ok(Value::NIL),
                     Some(bytes) => Ok(self.make_string(bytes, false)),
@@ -260,7 +248,7 @@ impl Leaf<'_> {
             }
             "write" => {
                 let (bytes, timeout) = (self.string_bytes(arg(2))?, self.keeper_seconds(arg(3))?);
-                Ok(integer(self.link()?.write(natural(arg(0))?, small(arg(1))?, &bytes, timeout).map_err(failed)?))
+                Ok(integer(self.link()?.write(natural_number(arg(0))?, small(arg(1))?, &bytes, timeout).map_err(failed)?))
             }
             "close-slot" => {
                 let (kept, slot) = (handle(arg(0))?, small::<u32>(arg(1))?);
@@ -274,16 +262,22 @@ impl Leaf<'_> {
             "signal" => { let (kept, signal) = (handle(arg(0))?, small(arg(1))?); done(self.keeper(|client| client.signal(kept, signal, arg(2) != Value::NIL))) }
             "set-kept" => { let kept = handle(arg(0))?; done(self.keeper(|client| client.set_kept(kept, arg(1) != Value::NIL))) }
             "set-metadata" => { let (kept, metadata) = (handle(arg(0))?, self.string_bytes(arg(1))?); done(self.keeper(|client| client.set_metadata(kept, &metadata))) }
-            "set-deadline" => {
-                let at = if arg(1) == Value::NIL { 0 } else {
-                    let since = std::time::Duration::try_from_secs_f64(self.float_value(arg(1))?).map_err(|_| Fault::Wrong("natnump", arg(1)))?;
-                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(1)
-                };
-                let kept = handle(arg(0))?;
-                done(self.keeper(|client| client.set_deadline(kept, at)))
-            }
-            _ => Err(Fault::Wrong("", Value::NIL)),
-        })()).filter(|out| !matches!(out, Err(Fault::Wrong("", _))))
+            "set-deadline" => self.keeper_set_deadline(arg(0), arg(1)),
+            _ => Err(Fault::Wrong("romacs-keeper-operation-p", op)),
+        }
+    }
+
+    fn keeper_set_deadline(&mut self, raw: Value, seconds: Value) -> Out {
+        // Zero clears the deadline. Even a submillisecond time must stay positive.
+        let at = if seconds == Value::NIL {
+            0
+        } else {
+            let since = std::time::Duration::try_from_secs_f64(self.float_value(seconds)?)
+                .map_err(|_| Fault::Wrong("natnump", seconds))?;
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX).max(1)
+        };
+        let kept = handle(raw)?;
+        done(self.keeper(|client| client.set_deadline(kept, at)))
     }
 
     fn keeper_release(&mut self, raw: Value) -> Out {
@@ -308,8 +302,7 @@ impl Leaf<'_> {
                 .map_or(Value::NIL, integer));
         }
         // Every wait on the keeper is one a quit may end (`Self::keeper`).
-        self.quittable(|cx| cx.keeper_session_op(&name, args).or_else(|| cx.keeper_handle_op(&name, args))
-            .unwrap_or_else(|| Err(Fault::Wrong("romacs-keeper-operation-p", op))))
+        self.quittable(|cx| cx.keeper_session_op(op, &name, args))
     }
 }
 

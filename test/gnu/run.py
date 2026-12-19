@@ -73,25 +73,26 @@ REFERENCE = ROOT / 'ledger/parity-reference.toml'
 EXTRACT = HERE / 'tools' / 'extract-forms.el'
 GNU_RUN = HERE / 'tools' / 'gnu-run.el'
 # GNU lisp/loadup.el order, loaded as far as it reaches (same list and rule as
-# the WARM census, tools/lisp-census BOOTSTRAP_CHAIN; a test pins them).
-BOOTSTRAP_CHAIN = ['emacs-lisp/debug-early', 'emacs-lisp/byte-run', 'emacs-lisp/backquote', 'subr',
-                   'keymap', 'version', 'widget', 'custom', 'emacs-lisp/map-ynp', 'international/mule',
-                   'international/mule-conf', 'env', 'format', 'bindings', 'window', 'files',
-                   'emacs-lisp/macroexp']
+# the WARM census, tools/lisp-census BOOTSTRAP_CHAIN; a test pins them).  The
+# names are library names on the runtime load path.
+BOOTSTRAP_CHAIN = ['debug-early', 'byte-run', 'backquote', 'subr',
+                   'keymap', 'version', 'widget', 'custom', 'map-ynp', 'mule',
+                   'mule-conf', 'env', 'format', 'bindings', 'window', 'files',
+                   'macroexp']
 # MEASUREMENT REGIME: retains bindings.el's failed prefix before easy-mmode.
 # Not an accepted bootstrap; never replace the STANDARD WARM census chain.
 ORDERED_BOOTSTRAP_CHAIN = [
-    'emacs-lisp/debug-early', 'emacs-lisp/byte-run', 'emacs-lisp/backquote',
-    'subr', 'keymap', 'emacs-lisp/pcase', 'emacs-lisp/gv',
-    'emacs-lisp/inline', 'custom', 'bindings', 'emacs-lisp/easy-mmode', 'emacs-lisp/cl-lib',
+    'debug-early', 'byte-run', 'backquote',
+    'subr', 'keymap', 'pcase', 'gv',
+    'inline', 'custom', 'bindings', 'easy-mmode', 'cl-lib',
     'faces', 'cus-face', 'button',
-    'emacs-lisp/debug', 'emacs-lisp/backtrace', 'emacs-lisp/ewoc',
-    'emacs-lisp/find-func', 'emacs-lisp/pp', 'emacs-lisp/map', 'help-mode',
+    'debug', 'backtrace', 'ewoc',
+    'find-func', 'pp', 'map', 'help-mode',
 ]
 # The gnu-ert regime: GNU's whole preloaded world, as the dumped Emacs the
-# GNU tests assume has it (lisp/session/romacs-loadup-bootstrap.el).
-ERT_SOURCE_BOOTSTRAP = ['lisp/session/romacs-loadup-bootstrap.el']
-ERT_REPORT_BOOTSTRAP = ['lisp/help-fns.el', 'lisp/emacs-lisp/romacs-cl-print.el']
+# GNU tests assume has it (romacs-loadup-bootstrap).
+ERT_SOURCE_BOOTSTRAP = ['romacs-loadup-bootstrap']
+ERT_REPORT_BOOTSTRAP = ['help-fns', 'romacs-cl-print']
 
 
 def source_bootstrap_chain(args):
@@ -558,23 +559,32 @@ def source_directory() -> pathlib.Path:
         return made_source_directory()
 
 
+# The libraries GNU's tests read as files of source-directory/lisp
+# (dired-tests, ls-lisp-tests, em-ls-tests), where GNU's tree keeps them.
+SOURCE_LISP = ('dired', 'simple', 'subr')
+
+
 @functools.cache
 def made_source_directory() -> pathlib.Path:
     """GNU's `source-directory' for a test: the repository's top-level entries,
     which hold crates/romacs-vm/src/prims as Romacs's own source-directory
     must, and nextstep/, the image fixture GNU's tree has at its top and this
-    one keeps under test/gnu/.  Its test/ holds the repository's test/
-    entries, and its test/data is a copy of the suite's own test/data/ (the
-    images and archives GNU's tests read, and arc-mode's write beside),
-    whatever a checkout keeps at test/data, so the pinned import stays
-    untouched.  Links and that copy in a scratch directory, made once per run
-    and removed at exit."""
+    one keeps under test/gnu/.  Its lisp/ holds SOURCE_LISP at GNU's flat
+    paths, each linked to this tree's library.  Its test/ holds the
+    repository's test/ entries, and its test/data is a copy of the suite's own
+    test/data/ (the images and archives GNU's tests read, and arc-mode's write
+    beside), whatever a checkout keeps at test/data, so the pinned import
+    stays untouched.  Links and that copy in a scratch directory, made once
+    per run and removed at exit."""
     scratch = pathlib.Path(tempfile.mkdtemp(prefix='gnu-source-'))
     atexit.register(shutil.rmtree, scratch, True)
     for entry in ROOT.iterdir():
-        if entry.name != 'test':
+        if entry.name not in ('lisp', 'test'):
             (scratch / entry.name).symlink_to(entry)
     (scratch / 'nextstep').symlink_to(HERE / 'nextstep')
+    (scratch / 'lisp').mkdir()
+    for name in SOURCE_LISP:
+        (scratch / 'lisp' / f'{name}.el').symlink_to(lisp_layout.library(ROOT, name))
     (scratch / 'test').mkdir()
     for entry in (ROOT / 'test').iterdir():
         if entry.name != 'data':
@@ -646,17 +656,20 @@ def load_baseline(rel: str) -> dict:
 # romacs
 
 def load_path() -> list[str]:
-    """GNU's installed load-path: the Lisp root, then the immediate
-    subdirectories named by its generated subdirs.el (build-aux/update-subdirs):
-    reverse name order, obsolete last, term and VCS/backup names omitted."""
-    lisp = ROOT / 'lisp'
-    # Which names are Romacs's own is this checkout's layout, whatever tree ROOT is.
-    own = lisp_layout.own_directories(HERE.parents[1])
-    names = sorted(p.name for p in lisp.iterdir() if p.is_dir() and p.name not in own
-                   and p.name not in ('term', 'RCS', 'CVS', 'Old')
-                   and not p.name.startswith('=') and not p.name.endswith(('~', '.orig', '.rej')))
-    ordered = [n for n in reversed(names) if n != 'obsolete'] + (['obsolete'] if 'obsolete' in names else [])
-    return [str(lisp)] + [str(lisp / name) for name in ordered]
+    """The runtime's load-path for this tree (lisp/bundled.json): the Lisp root,
+    its directories in order, then each bundled package."""
+    return [str(directory) for directory in lisp_layout.load_path(ROOT)]
+
+
+def load_path_args(*extra: str) -> list[str]:
+    """`--load-path' arguments for load_path(), then EXTRA directories."""
+    return [arg for directory in (*load_path(), *extra) for arg in ('--load-path', directory)]
+
+
+def preload_args(libraries: list[str]) -> list[str]:
+    """`--preload' arguments for LIBRARIES, each found in this tree by its base name."""
+    return [arg for name in libraries
+            for arg in ('--preload', str(lisp_layout.library(ROOT, pathlib.PurePosixPath(name).name)))]
 
 
 def pristine_gnu_file(rel: str, directory: pathlib.Path) -> pathlib.Path:
@@ -695,19 +708,11 @@ def run_romacs(binary: pathlib.Path, rel: str, plan: dict, scratch: pathlib.Path
     fatal = None
     for attempt in range(1, 10_000):
         cmd = [str(binary), '--harness', str(HARNESS), '--audit', str(HARNESS_AUDIT), '--plan', plan['path']]
-        for d in load_path():
-            cmd += ['--load-path', d]
-        for d in [str((RUN_TESTS / rel).parent)]:
-            cmd += ['--load-path', d]
+        cmd += load_path_args(str((RUN_TESTS / rel).parent))
         if bootstrap == 'ert':
-            cmd += ['--bootstrap-regime', 'gnu-ert']
-            for d in lisp_layout.romacs_load_path(ROOT):
-                cmd += ['--load-path', str(d)]
-            for link in ERT_SOURCE_BOOTSTRAP:
-                cmd += ['--preload', str(ROOT / link)]
+            cmd += ['--bootstrap-regime', 'gnu-ert', *preload_args(ERT_SOURCE_BOOTSTRAP)]
         else:
-            for link in BOOTSTRAP_CHAIN:
-                cmd += ['--preload', str(ROOT / 'lisp' / f'{link}.el')]
+            cmd += preload_args(BOOTSTRAP_CHAIN)
         for name in skip:
             cmd += ['--skip-test', name]
         cmd += list(extra_args)  # the runner's own tests only
@@ -1138,7 +1143,7 @@ def cmd_scoreboard(args) -> int:
     with ScratchTree(), tempfile.TemporaryDirectory(prefix='gts-real-') as tmp:
         scratch = pathlib.Path(tmp)
         # Both sides run GNU's ert.el at the commit the oracle and the suite are pinned to, so the
-        # harness is GNU ERT by construction; our editable lisp/emacs-lisp/ert.el is the subject's.
+        # harness is GNU ERT by construction; our editable ert library is the subject's.
         ert = pristine_gnu_file('lisp/emacs-lisp/ert.el', scratch / 'reference')
 
         def one(rel):
@@ -1160,15 +1165,12 @@ def cmd_scoreboard(args) -> int:
                            '--plan', plan['path'], '--selector', getattr(args, 'selector', 't')]
                     if getattr(args, 'ert_adapter', 'none') != 'none':
                         cmd += ['--ert-adapter', args.ert_adapter]
-                    for directory in load_path() + [str(d) for d in lisp_layout.romacs_load_path(ROOT)] + [str(target.parent)]:
-                        cmd += ['--load-path', directory]
+                    cmd += load_path_args(str(target.parent))
                     if getattr(args, 'bootstrap', 'standard') == 'ordered':
                         cmd += ['--measurement-regime', 'retained-bindings-prefix']
                     if getattr(args, 'bootstrap', 'standard') == 'ert':
                         cmd += ['--bootstrap-regime', 'gnu-ert']
-                    for link in source_bootstrap_chain(args):
-                        path = ROOT / link if getattr(args, 'bootstrap', 'standard') == 'ert' else ROOT / 'lisp' / f'{link}.el'
-                        cmd += ['--preload', str(path)]
+                    cmd += preload_args(source_bootstrap_chain(args))
                     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                           text=True, errors='replace',
                                           env=dict(gnu_env(home), ROMACS_SOURCE_DIRECTORY=str(source_directory())),
@@ -1216,7 +1218,7 @@ def cmd_scoreboard(args) -> int:
     summary = {'harness': 'gnu-ert', 'is_gnu_ert': True, 'engine': engine,
                'is_unmodified_gnu_ert': getattr(args, 'ert_adapter', 'none') == 'none',
                'ert_adapter': {'name': getattr(args, 'ert_adapter', 'none'),
-                               'sha256': hashlib.sha256((ROOT / 'lisp/emacs-lisp/romacs-ert-batch.el').read_bytes()).hexdigest()
+                               'sha256': hashlib.sha256(lisp_layout.library(ROOT, 'romacs-ert-batch').read_bytes()).hexdigest()
                                if getattr(args, 'ert_adapter', 'none') == 'romacs-batch' else None,
                                'condition_format': 'native-prin1' if getattr(args, 'ert_adapter', 'none') == 'romacs-batch' else 'gnu-pp',
                                'automatic_window_isolation': getattr(args, 'ert_adapter', 'none') == 'none'},

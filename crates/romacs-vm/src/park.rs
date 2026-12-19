@@ -31,8 +31,7 @@ impl Vm {
     pub fn run_turn(&mut self, id: TurnId, source: &str) -> Result<Step> {
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
-        self.claims_run(id);
-        let outcome = self.run_parkable(source);
+        let outcome = self.run_parkable(id, source);
         match self.settle_turn(id, outer)? {
             Some(wait) => Ok(Step::Waiting(wait)),
             // REENTRY(finish_request, collector): the turn ended and its value is not kept
@@ -47,10 +46,39 @@ impl Vm {
     /// # Errors
     /// As `run_turn`'s.
     pub fn run_timer_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        self.run_background_turn(id, "(romacs--timer-run-ripe)")
+    }
+
+    /// One round of process output between keys. Run filters and sentinels
+    /// on the turn's engine so their own waits give the host control back.
+    ///
+    /// # Errors
+    /// As `run_turn`'s. A quit that ends the pass is the next key.
+    pub fn run_process_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        if !crate::command_loop::process_idle(self) { return Ok(None); }
+        let mut cx = Leaf::new(self);
+        if !cx.process_ticks_pending() {
+            if cx.reaped_status() { return Ok(Some(Step::Done)); }
+            if cx.process_channels_quiet() { return Ok(None); }
+        }
+        self.as_wait(|vm| vm.run_background_turn(id, "(let ((romacs--process-turn t)) (romacs--process-idle))"))
+            .map(|pass| pass.unwrap_or(Some(Step::Done)))
+    }
+
+    /// Deliver one queued batch of page events as a turn. A page hook can
+    /// itself wait for a browser reply. None when no batch was delivered.
+    ///
+    /// # Errors
+    /// As `run_turn`'s.
+    pub fn run_browser_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        if !self.browser_events_pending() { return Ok(None); }
+        self.run_background_turn(id, "(and (fboundp 'romacs--browser-dispatch) (romacs--browser-dispatch))")
+    }
+
+    fn run_background_turn(&mut self, id: TurnId, source: &str) -> Result<Option<Step>> {
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
-        self.claims_run(id);
-        let outcome = self.run_parkable("(romacs--timer-run-ripe)");
+        let outcome = self.run_parkable(id, source);
         match self.settle_turn(id, outer)? {
             Some(wait) => Ok(Some(Step::Waiting(wait))),
             // REENTRY(finish_request, collector): t or nil, plain
@@ -68,12 +96,11 @@ impl Vm {
     pub fn run_redisplay_turn(&mut self, id: TurnId) -> Result<Option<Wait>> {
         if self.redisplay_inhibited()? { return Ok(None); }
         self.run_pre_redisplay()?;
-        self.owner_turns.redisplay_hosted = true;
+        self.display_state.hooks_ran_as_turn = true;
         if self.window_change_unchanged()? { return Ok(None); }
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
-        self.claims_run(id);
-        let outcome = self.run_parkable("(and (fboundp 'romacs--run-window-change-functions)
+        let outcome = self.run_parkable(id, "(and (fboundp 'romacs--run-window-change-functions)
                                              (condition-case err (romacs--run-window-change-functions)
                                                (error (message \"Error in window change functions: %S\" err))))");
         let wait = self.settle_turn(id, outer)?;
@@ -103,15 +130,15 @@ impl Vm {
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
         // As `host_command`'s run, its engine outermost so that it may park.
-        self.claims_run(id);
-        let outcome = self.run_parkable("(romacs--run-host-command)");
+        let outcome = self.run_parkable(id, "(romacs--run-host-command)");
         let ran = host_outcome(self, (), outcome);
         self.settle_command(id, outer, ran)
     }
 
     /// The one form SOURCE, compiled once (the source cache), run with
     /// its engine outermost: it ends, or parks at a wait (`settle_turn`).
-    fn run_parkable(&mut self, source: &str) -> Result<Value> {
+    fn run_parkable(&mut self, id: TurnId, source: &str) -> Result<Value> {
+        self.turn_claims.set_running(Some(id));
         // REENTRY(read_source_raw, clean): the source is text and nothing is held
         let (value, used) = self.read_source_raw(source)?.ok_or("a turn runs one form")?;
         let form = self.source_form(value, 0)?;
@@ -148,7 +175,7 @@ impl Vm {
     /// Whether a waiting turn is due a wake the host has not taken: its
     /// loop must not block on input then.
     pub fn turn_wakes_pending(&self) -> bool {
-        !self.owner_turns.quits.is_empty() || self.claims_handed_pending()
+        !self.owner_turns.quits.is_empty() || self.turn_claims.handoffs_pending()
     }
 
     /// Resume turn ID, parked at its wait, with what woke it: a C-g quits it
@@ -166,45 +193,65 @@ impl Vm {
         }
     }
 
+    /// Recompute before swapping windows on every resume: the user may
+    /// have switched buffers in the same window, or back to this command.
+    fn resumes_in_background(&mut self, id: TurnId) -> bool {
+        if self.owner_turns.waiting[&id].owner().is_none() { return false; }
+        let Ok(window) = self.window(self.selected_window_peek()) else { return false };
+        self.waiting_quit_target(window.buffer) != Some(id)
+    }
+
     /// Turn ID back in place and run on from its wait with WOKE: the host's
     /// busy state it replaced, and what the run came to.
     fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
         self.begin_turn()?;
-        let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_buffer();
+        let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_claim();
         match (&woke, buffer) {
             (Woke::Claimed(claimed), Some(buffer)) if *claimed == buffer => {}
-            (Woke::Claimed(_), _) => return Err("the turn waits on no claim of that buffer".into()),
+            (Woke::Claimed(_), _) => return Err("the turn waits on no claim of that resource".into()),
             (Woke::Polled(_), Some(_)) => return Err("the turn waits on a claim, not a poll".into()),
             _ => {}
         }
+        let background = self.resumes_in_background(id);
+        if self.parked_prompt() == Some(id) { self.owner_turns.input_owner = None; }
         let mut turn = self.owner_turns.waiting.remove(&id).expect("looked up above");
         let outer = self.mutator.quit.busy_state();
-        let busy = turn.busy.take();
-        self.record_buried(&turn);
+        // Defer one press for the selected buffer. A second press in a
+        // stuck background slice still interrupts, just as for a timer.
+        let busy = match turn.busy.take() {
+            idle @ (Some(BusyState::Idle) | None) => idle,
+            Some(_) if background => Some(BusyState::NonCommand { defer_first: true }),
+            Some(_) if turn.owner().is_some() => Some(BusyState::Command),
+            other => other,
+        };
+        let call_deadline = turn.call_deadline.take();
+        self.owner_turns.record_buried(&turn);
         let own = turn.selection;
+        let presses = turn.quit_presses;
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
-        self.put_turn(turn);
+        self.put_turn(id, turn);
+        if let Some(deadline) = call_deadline { crate::host::call_deadline::resume(self.mutator.quit.clone(), deadline); }
         // It runs in its own window again, the user's selection kept to give
         // back; that window is the one it may park in (`turn_blocks_at`).
         // With its window gone and none to stand in, it wakes as a C-g does,
         // each wait's own cleanup run, and its quit look signals the loss.
-        let woke = if self.swap_in_selection(own) { woke } else {
-            self.owner_turns.window_lost = true;
-            Woke::Quit
-        };
+        let woke = if self.swap_in_selection(own, background) { woke } else { Woke::Quit };
+        if self.owner_turns.owner.is_some() { self.mutator.quit.resume_owner(id.0, self.selected_root_id()); }
         self.mutator.turn_window = self.selected_window_id_peek();
         if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }
         let parked = self.mutator_rest.parked_engine.take().expect("a waiting turn's parked engine");
         let events = match woke {
             Woke::Polled(events) => events,
             Woke::Quit => {
-                self.set_var(self.known_captured(Known::QuitFlag), Value::TRUE);
+                // Count routed presses on the resumed mutator, including
+                // the third press that breaks inhibit-quit.
+                for _ in 0..presses.max(1) { self.handle_interrupt(); }
                 vec![0; parked.wait.fds.len()]
             }
             Woke::Claimed(_) => Vec::new(),
         };
-        self.claims_run(id);
+        self.turn_claims.set_running(Some(id));
         // REENTRY(resume_parked, clean): the parked engine's Values are its turn's registers and suspended record
         let outcome = self.parkable(|vm| threaded::resume_parked(vm, parked, Ok(events)));
         Ok((outer, outcome))
@@ -225,21 +272,41 @@ impl Vm {
         Ok(())
     }
 
-    /// Where the running turn's wait blocks in place instead of parking:
-    /// inside a minibuffer (one is active, or the selection has left the
-    /// window the turn began or resumed in), or holding a window
-    /// configuration it took to restore (`save-window-excursion'). Neither
-    /// is a parked turn's to keep: the frame shows the minibuffer, the next
-    /// turn would run in its windows, and a restore after the park would
-    /// undo the windows later commands made. There a refused claim writes
-    /// through.
+    /// Only the command reading the selected, outermost minibuffer may
+    /// leave its prompt with the host at an I/O wait. A peer can never
+    /// acquire the first reader's input by selecting that window.
+    fn owns_prompt(&self) -> bool {
+        self.owner_turns.owner.is_some() && self.host_parks() && self.parked_prompt().is_none()
+            && self.selected_window_peek() == self.mini_window()
+            && self.window(self.selected_window_peek()).is_ok_and(|w| w.live() && w.mini)
+    }
+
+    fn minibuffer_level(&self) -> i64 {
+        self.known_slot_peek(Known::RomacsMinibufLevel).and_then(|slot| self.var(slot).integer_value()).unwrap_or(0)
+    }
+
+    /// Keep a recursive prompt, a temporary selection and a saved window
+    /// configuration in place. Restoring one across another command could
+    /// undo the windows it made. The host can keep a single prompt's keys.
     pub(crate) fn turn_blocks_at(&self) -> Option<&'static str> {
-        let level = self.known_slot_peek(Known::RomacsMinibufLevel).map(|slot| self.var(slot));
-        if level.and_then(Value::integer_value).is_some_and(|level| level > 0)
-            || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek()) {
+        let level = self.minibuffer_level();
+        if !(level == 1 && self.owns_prompt())
+            && (level > 1 || (level == 1 && self.parked_prompt().is_none())
+                || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek())) {
             return Some("minibuffer");
         }
         (self.mutator.window_configs > 0).then_some("window-excursion")
+    }
+
+    fn parked_input(&self, id: TurnId, site: crate::owner_turn::WaitSite) -> Option<crate::owner_turn::InputOwner> {
+        use crate::owner_turn::{InputOwner, WaitSite};
+        if site == WaitSite::Prompt {
+            Some(InputOwner::Reading(id))
+        } else if self.minibuffer_level() == 1 && self.owns_prompt() {
+            Some(InputOwner::Waiting(id, self.selected_root_id()))
+        } else {
+            self.owner_turns.input_owner
+        }
     }
 
     fn parkable<T>(&mut self, run: impl FnOnce(&mut Vm) -> T) -> T {
@@ -261,24 +328,34 @@ impl Vm {
         // Its owner is published before the evaluator's idle, which wakes a
         // shown busy mark to look again: the mark stays on a turn that parks
         // and goes once it ends.
-        if self.mutator_rest.parked_engine.is_none() {
+        if let Some(engine) = &self.mutator_rest.parked_engine {
+            match engine.wait.site {
+                crate::owner_turn::WaitSite::Block(site) => {
+                    if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
+                        self.mutator.quit.set_waiting_owner(id.0, owner, site);
+                    }
+                }
+                crate::owner_turn::WaitSite::Prompt | crate::owner_turn::WaitSite::Prefix(_) => self.mutator.quit.end_waiting(id.0),
+            }
+            self.mutator.quit.command_owner(None, 0);
+        } else {
+            self.store_stream(crate::command_loop::Store::EndCommand);
             self.mutator.quit.end_waiting(id.0);
-        } else if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
-            self.mutator.quit.set_waiting_owner(id.0, owner);
         }
         let busy = self.mutator.quit.busy_state();
         if busy != outer { self.restore_busy_state(outer); }
-        self.owner_turns.window_lost = false;
         let Some(parked) = &self.mutator_rest.parked_engine else {
             self.swap_out_selection();
-            self.end_turn_blocks(id);
-            self.claims_end(id);
+            self.owner_turns.take_blocks(id);
+            self.turn_claims.end(id);
             return Ok(None);
         };
         let record = parked.wait.clone();
         let current = self.buffer_cell();
         let variables = self.turn_command_variables();
+        let input = self.parked_input(id, record.site);
         let bindings = self.park_bindings(0)?;
+        self.owner_turns.input_owner = input;
         let mut turn = self.take_turn(bindings, current, variables, Some(&record));
         self.swap_out_selection();
         // The process's signals stay with the state that runs: the one quit
@@ -287,13 +364,20 @@ impl Vm {
         // signal back at its resume.
         std::mem::swap(&mut self.mutator.quit, &mut turn.mutator.quit);
         self.mutator.process_signals = turn.mutator.process_signals;
+        // Only the process owner can take the call's deadline, and only
+        // after the shared quit signal is back in place.
+        if self.mutator.process_signals {
+            turn.call_deadline = crate::host::call_deadline::suspend(&self.mutator.quit);
+        }
+        let deadline = [record.deadline, turn.call_deadline.map(|d| d.at())].into_iter().flatten().min();
         turn.busy = Some(busy);
-        self.claims_park(id, turn.owner());
+        let owner = turn.owner().and_then(|buffer| self.buffer_claim(buffer));
+        self.turn_claims.park(id, owner);
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);
-        Ok(Some(match record.buffer {
-            Some(buffer) => Wait::Buffer(buffer),
-            None => Wait::Poll { fds: record.fds, deadline: record.deadline },
+        Ok(Some(match record.claim {
+            Some(buffer) => Wait::Claim(buffer),
+            None => Wait::Poll { fds: record.fds, deadline },
         }))
     }
 }
@@ -303,7 +387,7 @@ impl Vm {
 pub(crate) fn woke_value(vm: &mut Vm, woke: std::result::Result<Vec<i16>, i32>) -> Value {
     match woke {
         Ok(events) => {
-            let items: Vec<Value> = events.iter().map(|&e| Value::integer(i64::from(e)).expect("poll events")).collect();
+            let items: Vec<Value> = events.iter().map(|&e| Value::integer(e).expect("poll events")).collect();
             vm.list_value(&items)
         }
         Err(errno) => Value::integer(-i64::from(errno)).expect("an errno"),

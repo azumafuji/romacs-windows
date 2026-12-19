@@ -10,6 +10,7 @@ use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 #[derive(Default)]
 struct Log {
@@ -51,10 +52,7 @@ fn session(available: bool) -> (Vm, Rc<RefCell<Log>>) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 const CREATE: &str = r#"(romacs-model--create '(("/m/a.obj" nil) ("/m/b.obj" nil)) '(10 -20 1.5) '(0 0.5 1) 64 48)"#;
@@ -164,6 +162,30 @@ fn a_surface_spec_shows_its_live_surface_and_then_its_text() {
     eval(&mut vm, "(romacs-surface-destroy 1)");
     let snapshot = vm.frame_snapshot(800, 600).unwrap().windows[0].snapshot.clone();
     assert!(snapshot.images.is_empty(), "a freed surface shows its text");
+}
+
+/// `:fit`, `:aspect` and `:filter` ride on the surface glyph; nil or
+/// absent is the default, and a value none of them takes shows the text.
+#[test]
+fn a_surface_spec_carries_its_presentation() {
+    use romacs_display_protocol::{SurfaceFilter, SurfaceFit, SurfacePresentation};
+    let (mut vm, _) = session(true);
+    assert_eq!(eval(&mut vm, CREATE), "1");
+    let mut shown = |keys: &str| {
+        eval(&mut vm, &format!(r#"(with-current-buffer (window-buffer (selected-window))
+                                     (erase-buffer)
+                                     (insert (propertize "M" 'display '(surface :id 1 :width 64 :height 48 {keys}))))"#));
+        vm.frame_snapshot(800, 600).unwrap().windows[0].snapshot.images.first().map(|g| g.presentation)
+    };
+    assert_eq!(shown(""), Some(SurfacePresentation::default()));
+    assert_eq!(shown(":fit nil :aspect nil :filter linear"), Some(SurfacePresentation::default()));
+    let console = SurfacePresentation { fit: SurfaceFit::Contain, aspect: Some(1.5), filter: SurfaceFilter::Nearest };
+    assert_eq!(shown(":fit contain :aspect 1.5 :filter nearest"), Some(console));
+    assert_eq!(shown(":fit native").map(|p| p.fit), Some(SurfaceFit::Native));
+    assert_eq!(shown(":fit fill :aspect 2").map(|p| (p.fit, p.aspect)), Some((SurfaceFit::Fill, Some(2.0))));
+    for bad in [":fit stretch", ":fit \"fill\"", ":filter bilinear", ":aspect 0", ":aspect -1", ":aspect fill"] {
+        assert_eq!(shown(bad), None, "{bad} shows the text");
+    }
 }
 
 /// A browser page or document fills its window, so a surface glyph takes

@@ -1,24 +1,21 @@
-//! A text animation (romacs_display_protocol::text_animation) drawn over a
+//! A text animation (`romacs_display_protocol::text_animation`) drawn over a
 //! frame romacs-layout laid out: every cell of its block shows the animation's
 //! character in its colour, wherever the window sits in the frame.
-use romacs_display_protocol::text_animation::{clear, paint, TextAnimation, TextAnimationKind};
-use romacs_display_protocol::{Color, FrameGlyph, FrameGlyphBuffer};
-use romacs_layout_input::{Face, FaceHandle, FaceRun, TextSlice, WindowSnapshot};
+pub mod support;
+
+use romacs_display_protocol::text_animation::{LogoColours, TextAnimation, TextAnimationKind, clear, paint};
+use romacs_display_protocol::{Color, FrameGlyph, FrameGlyphBuffer, Px};
+use romacs_layout_input::{Face, FaceRun, TextSlice, WindowSnapshot};
 
 fn window(text: &str, face_runs: Vec<FaceRun>) -> WindowSnapshot {
-    let face = |foreground| Face { decor: Default::default(), foreground, background: [0; 3], family: "Liberation Mono".into(), pixel_size: 20.0, weight: 400, italic: false, width: 5 };
-    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-        id: 7, width: 600, height: 400, start_byte: 0, point_byte: 0, buffer_version: 1,
-        mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: true, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None,
-        chrome: Default::default(),
-        text: TextSlice { extends: vec![], raw: vec![], utf8: text.into(), face_runs },
-        faces: vec![face([200; 3]), face([0x75, 0x6b, 0x59]), face([0xf4, 0xe7, 0xc3])],
-    }
+    let face = |foreground| Face { foreground, ..support::face("Liberation Mono", 20.0) };
+    let faces = vec![face([200; 3]), face([0x75, 0x6b, 0x59]), face([0xf4, 0xe7, 0xc3])];
+    let text = TextSlice { face_runs, ..support::slice(text) };
+    WindowSnapshot { id: 7, cursor_off: true, ..support::window(600, 400, text, faces) }
 }
 
 fn glyph<T>(frame: &FrameGlyphBuffer, row: u32, col: u16, f: impl Fn(&FrameGlyph) -> Option<T>) -> T {
-    frame.glyphs.iter().find(|g| matches!(g, FrameGlyph::Char { slot_id, .. } if slot_id.window_id.get() == 7 && slot_id.row == row && slot_id.col == col))
+    frame.glyph_list().iter().find(|g| matches!(g, FrameGlyph::Char { slot_id, .. } if slot_id.window_id.get() == 7 && slot_id.row == row && slot_id.col == col))
         .and_then(f).unwrap()
 }
 
@@ -27,22 +24,22 @@ fn face(g: &FrameGlyph) -> Option<romacs_display_protocol::FaceId> {
 }
 
 fn shown(frame: &FrameGlyphBuffer, row: u32) -> String {
-    let mut cells: Vec<(u16, char)> = frame.glyphs.iter().filter_map(|g| match g {
+    let mut cells: Vec<(u16, char)> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { slot_id, char, .. } if slot_id.window_id.get() == 7 && slot_id.row == row => Some((slot_id.col, *char)),
         _ => None,
     }).collect();
-    cells.sort();
+    cells.sort_unstable();
     cells.into_iter().map(|(_, c)| c).collect()
 }
 
 fn logo(top: i32, cols: u32, rows: u32) -> TextAnimation {
     TextAnimation { window: 7, top, cols, rows, anchor: None, rise: None, row_byte: None, fps: 25, moving: true, still: false,
-                    kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch: 0, colours: Default::default() } }
+                    kind: TextAnimationKind::Logo { cell_aspect: 0.5, epoch: 0, colours: LogoColours::default() } }
 }
 
 /// CELLS from a string: each character red, a space empty.
 fn cells(text: &str) -> Vec<(char, Option<u32>)> {
-    text.chars().map(|c| (c, (c != ' ').then_some(0xff5f59))).collect()
+    text.chars().map(|c| (c, (c != ' ').then_some(0xff_5f_59))).collect()
 }
 
 fn foreground(frame: &FrameGlyphBuffer, row: u32, col: u16) -> Color {
@@ -59,11 +56,11 @@ fn the_block_shows_the_animation_cells_in_their_colours() {
     assert_eq!(shown(&frame, 0), "\u{2847}\u{28ff} a");
     assert_eq!(shown(&frame, 1), "b  c");
     assert_eq!(shown(&frame, 2), "below");
-    assert_eq!(foreground(&frame, 0, 0), Color::from_pixel(0xff5f59));
+    assert_eq!(foreground(&frame, 0, 0), Color::from_pixel(0xff_5f_59));
     assert_eq!(glyph(&frame, 0, 2, face), plain, "an empty cell keeps the evaluator's face");
     // A cell row 1 had no glyph for is placed on the grid like its row's.
     let x = |row, col| glyph(&frame, row, col, |g| match g { FrameGlyph::Char { x, .. } => Some(*x), _ => None });
-    assert_eq!(x(1, 3), x(0, 3));
+    assert_eq!(Px(x(1, 3)), Px(x(0, 3)));
 }
 
 #[test]
@@ -71,12 +68,12 @@ fn a_scene_takes_its_blocks_cells_out_and_leaves_the_rest() {
     // The block's cells draw nothing past the frame's background: a scene
     // over the block covers them, and they go rather than being blanked.
     let mut frame = romacs_layout::layout(&window("abcd\n x\nbelow", vec![]), 1).unwrap();
-    let before = frame.glyphs.len();
+    let before = frame.len();
     clear(&mut frame, &logo(0, 4, 2));
     assert_eq!(shown(&frame, 0), "");
     assert_eq!(shown(&frame, 1), "");
     assert_eq!(shown(&frame, 2), "below");
-    assert!(frame.glyphs.len() < before);
+    assert!(frame.len() < before);
     // A cell that paints something of its own (a background, a box) stays,
     // blanked: the scene may not cover it.
     for decorate in [|f: &mut romacs_display_protocol::Face| f.background = Color::rgb(0.5, 0.0, 0.0),
@@ -104,21 +101,17 @@ fn a_window_below_and_right_of_the_frame_corner_shows_its_block() {
     // frame's corner, the block from the window's.
     let mut snapshot = window("xxxx\nyyyy\nzzzz", vec![]);
     snapshot.id = 9;
-    let frame_snapshot = romacs_layout_input::FrameSnapshot {
-        font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width: 1200, height: 900,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None,
-        windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 300, y: 400, snapshot }],
-    };
-    let (mut frame, _) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&frame_snapshot, 1, None).unwrap();
+    let frame_snapshot = support::frame(1200, 900, vec![support::placed(300, 400, snapshot)]);
+    let (mut frame, _) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame_snapshot), 1, None).unwrap();
     let mut animation = logo(0, 4, 2);
     animation.window = 9;
     paint(&mut frame, &animation, &cells("@@@@::::"));
     let rows: Vec<String> = {
-        let mut cells: Vec<(u32, u16, char)> = frame.glyphs.iter().filter_map(|g| match g {
+        let mut cells: Vec<(u32, u16, char)> = frame.glyph_list().iter().filter_map(|g| match g {
             FrameGlyph::Char { slot_id, char, .. } if slot_id.window_id.get() == 9 => Some((slot_id.row, slot_id.col, *char)),
             _ => None,
         }).collect();
-        cells.sort();
+        cells.sort_unstable();
         let first = cells[0].0;
         (0..3).map(|r| cells.iter().filter(|c| c.0 == first + r).map(|c| c.2).collect()).collect()
     };

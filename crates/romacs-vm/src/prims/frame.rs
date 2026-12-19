@@ -1,14 +1,17 @@
 //! Frame and INITIAL-terminal primitives; no TTY backend is implied.
-use super::*; use crate::frame::ChildGeometry;
+use super::{Fault, HashSet, Leaf, Next, Out, Step, Value, leaf};
+use super::frame_parameters::frame_alist;
+use crate::frame::ChildGeometry;
+use romacs_display_protocol::px;
 
 defsubr! { name = "framep", gnu = "frame.c:286", effect = Reads,
-fn framep(cx, object: Value) { Ok(cx.windows().frame_p(object)) }}
+fn framep(cx, object: Value) -> Value { cx.windows().frame_p(object) }}
 defsubr! { name = "frame-list", gnu = "frame.c:2161", effect = Reads,
-fn frame_list(cx) { cx.windows().frame_list() }}
+fn frame_list(cx) -> Value { cx.windows().frame_list() }}
 defsubr! { name = "frame-terminal", gnu = "terminal.c:424", effect = Reads,
 fn frame_terminal(cx; optional frame: Value) { cx.windows().frame_terminal(frame) }}
 defsubr! { name = "terminal-live-p", gnu = "terminal.c:443", effect = Reads,
-fn terminal_live_p(cx, object: Value) { Ok(cx.windows().terminal_live_p(object)) }}
+fn terminal_live_p(cx, object: Value) -> Value { cx.windows().terminal_live_p(object) }}
 // terminal.c:536-585: the parameter alist of a live terminal.
 fn assq(cx: &Leaf<'_>, key: Value, mut alist: Value) -> Value {
     while let Some((entry, rest)) = cx.pair(alist) {
@@ -46,10 +49,10 @@ fn set_terminal_parameter(cx, terminal: Value, parameter: Value, value: Value) {
     }
     let entry = cx.cons(parameter, value);
     let params = cx.cons(entry, params);
-    cx.windows().set_terminal_params(terminal, params)?;
+    cx.windows().set_terminal_params(terminal, params);
     Ok(Value::NIL)
 }}
-// term.c:2284-2311: VM2's terminals are never text terminals
+// term.c:2284-2311: Romacs's terminals are never text terminals
 // (decode_tty_terminal is NULL for them), so no tty colours.
 defsubr! { name = "tty-display-color-p", gnu = "term.c:2284", effect = Reads,
 fn tty_display_color_p(cx; optional terminal: Value) {
@@ -69,11 +72,11 @@ defsubr! { name = "tty-top-frame", gnu = "term.c:2517", effect = Reads,
 fn tty_top_frame(cx; optional terminal: Value) { cx.windows().tty_top_frame(terminal) }}
 defsubr! { name = "window-list", gnu = "window.c:3056", effect = Reads,
 fn window_list(cx; optional frame: Value, minibuf: Value, window: Value) {
-    cx.windows().window_list(frame, minibuf, window)
+    cx.quittable(|cx| cx.windows().window_list(frame, minibuf, window))
 }}
 defsubr! { name = "get-buffer-window", gnu = "window.c:3309", effect = Reads,
 fn get_buffer_window(cx; optional buffer: Value, all_frames: Value) {
-    cx.windows().get_buffer_window(buffer, all_frames)
+    cx.quittable(|cx| cx.windows().get_buffer_window(buffer, all_frames))
 }}
 defsubr! { name = "window-combination-limit", gnu = "window.c:731", effect = Reads,
 fn window_combination_limit(cx, window: Value) { cx.windows().window_combination_limit(window) }}
@@ -88,9 +91,9 @@ fn scroll_left(cx; optional arg: Value, set_minimum: Value) { scroll_horizontall
 defsubr! { name = "scroll-right", gnu = "window.c:7127", effect = Global,
 fn scroll_right(cx; optional arg: Value, set_minimum: Value) { scroll_horizontally(cx, arg, set_minimum, false) }}
 fn scroll_horizontally(cx: &mut Leaf<'_>, arg: Value, set_minimum: Value, left: bool) -> std::result::Result<Value, Fault> {
-    let columns = match arg {
-        Value::NIL => None,
-        _ => { let n = super::callint::prefix_numeric(cx, arg); Some(n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?) }
+    let columns = if arg == Value::NIL { None } else {
+        let n = super::callint::prefix_numeric(cx, arg);
+        Some(n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?)
     };
     cx.windows().scroll_horizontally(columns, set_minimum, left)
 }
@@ -105,158 +108,49 @@ fn recent_auto_save_p(cx) {
     let state = cx.buffer_modification(Value::NIL)?;
     Ok(if state.save_modiff < state.autosave_modiff { Value::TRUE } else { Value::NIL })
 }}
-/// The parameters only the frame's font gives, which realizing the default
-/// face computes: what `frame-parameter' computes the font for.
-const FONT_PARAMETERS: [&str; 3] = ["font", "font-backend", "window-system"];
-
-/// Fframe_parameters for a frame without a window system: the stored alist
-/// plus the entries GNU computes, each added as store_in_alist would; the
-/// font's entries (FONT_PARAMETERS) only when FONT, since realizing the
-/// default face applies every pending face edit.
-fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Result<Vec<(Value, Value)>, Fault> {
-    let stored = cx.windows().frame_parameter_entries(frame)?;
-    let name_key = cx.intern("name");
-    let name = stored.iter().find(|(k, _)| *k == name_key).map_or(Value::NIL, |(_, v)| *v);
-    let mut alist: Vec<(Value, Value)> = stored.into_iter().filter(|(k, _)| *k != name_key).collect();
-    let mut store = |alist: &mut Vec<(Value, Value)>, key: Value, value: Value| match alist.iter_mut().find(|(k, _)| *k == key) {
-        Some(entry) => entry.1 = value,
-        None => alist.insert(0, (key, value)),
-    };
-    // A child frame showing another's faces has that frame's default
-    // colours; else tty_color_name of the initial terminal's unspecified
-    // default pixels.
-    let live = cx.windows().decode_live_frame(frame)?;
-    let owner = cx.face_owner(live)?;
-    let shown = if owner == live { vec![] } else { cx.windows().frame_parameter_entries(owner)? };
-    for (key, unspecified) in [("foreground-color", "unspecified-fg"), ("background-color", "unspecified-bg")] {
-        let key = cx.intern(key);
-        let colour = |cx: &Leaf<'_>, (k, v): &(Value, Value)| *k == key && matches!(cx.kind(*v), leaf::Kind::String | leaf::Kind::Bytes);
-        if !alist.iter().any(|e| colour(cx, e)) {
-            let value = match shown.iter().find(|e| colour(cx, e)) { Some(&(_, v)) => v, None => cx.string(unspecified) };
-            store(&mut alist, key, value);
-        }
-    }
-    // The frame's font: the initial terminal's "tty", else the display's
-    // font for the default face, named as GNU's pgtk names it.
-    if font {
-        match super::font::frame_font(cx)? {
-            Some(name) => {
-                let name = cx.string(&name);
-                store(&mut alist, cx.intern("font"), name);
-                let backend = cx.intern(super::font::BACKEND);
-                let backends = cx.cons(backend, Value::NIL);
-                store(&mut alist, cx.intern("font-backend"), backends);
-                let window_system = cx.windows().window_system(Value::NIL)?;
-                store(&mut alist, cx.intern("window-system"), window_system);
-            }
-            None => { let tty = cx.string("tty"); store(&mut alist, cx.intern("font"), tty); }
-        }
-    }
-    store(&mut alist, name_key, name);
-    let (cols, lines) = cx.windows().frame_text_size(frame)?;
-    store(&mut alist, cx.intern("height"), Value::integer(lines).unwrap());
-    store(&mut alist, cx.intern("width"), Value::integer(cols).unwrap());
-    store(&mut alist, cx.intern("modeline"), Value::TRUE);
-    if let Some(geometry) = cx.windows().child_geometry(frame)? {
-        // A child frame's place in its parent and the parameters GNU
-        // computes for it (pgtkfns.c x-create-frame).
-        let child = cx.windows().decode_live_frame(frame)?;
-        let parent = cx.windows().frame_parent(child)?;
-        store(&mut alist, cx.intern("parent-frame"), parent);
-        store(&mut alist, cx.intern("left"), Value::integer(i64::from(geometry.left)).unwrap());
-        store(&mut alist, cx.intern("top"), Value::integer(i64::from(geometry.top)).unwrap());
-        let mini = minibuffer_window(cx, child)?;
-        store(&mut alist, cx.intern("minibuffer"), mini);
-        let visible = if cx.windows().frame_visible(child)? { Value::TRUE } else { Value::NIL };
-        store(&mut alist, cx.intern("visibility"), visible);
-        for key in ["child-frame-border-width", "internal-border-width"] {
-            let key = cx.intern(key);
-            if !alist.iter().any(|(k, v)| *k == key && v.integer_value().is_some()) {
-                store(&mut alist, key, Value::integer(i64::from(geometry.border)).unwrap());
-            }
-        }
-        for key in ["no-accept-focus", "unsplittable"] {
-            let key = cx.intern(key);
-            if !alist.iter().any(|(k, _)| *k == key) { store(&mut alist, key, Value::NIL); }
-        }
-        store(&mut alist, cx.intern("menu-bar-lines"), Value::integer(0).unwrap());
-        store(&mut alist, cx.intern("tab-bar-lines"), Value::integer(0).unwrap());
-        store(&mut alist, cx.intern("buffer-list"), Value::NIL);
-        store(&mut alist, cx.intern("buried-buffer-list"), Value::NIL);
-        return Ok(alist);
-    }
-    store(&mut alist, cx.intern("unsplittable"), Value::NIL);
-    // VM2 keeps no per-frame buffer selection history (VM2-FRAME1).
-    store(&mut alist, cx.intern("buffer-list"), Value::NIL);
-    store(&mut alist, cx.intern("buried-buffer-list"), Value::NIL);
-    // make_initial_frame: one menu-bar line while menu-bar-mode is on.
-    let menu = cx.intern("menu-bar-mode");
-    let lines = if cx.variable_value(menu)?.is_some_and(|v| v != Value::NIL) { 1 } else { 0 };
-    store(&mut alist, cx.intern("menu-bar-lines"), Value::integer(lines).unwrap());
-    let ([left, right], tab_bar_lines) = cx.windows().frame_chrome(frame)?;
-    store(&mut alist, cx.intern("tab-bar-lines"), Value::integer(i64::from(tab_bar_lines)).unwrap());
-    // Fframe_parameters: t for a mini-window of its own, else the window
-    // it borrows.
-    let mini = minibuffer_window(cx, frame)?;
-    let own = cx.windows().window_frame_of(mini)? == cx.windows().decode_live_frame(frame)?;
-    store(&mut alist, cx.intern("minibuffer"), if own { Value::TRUE } else { mini });
-    let visibility = if cx.windows().frame_visible(frame)? { Value::TRUE }
-                     else if cx.windows().frame_iconified(frame)? { cx.intern("icon") } else { Value::NIL };
-    store(&mut alist, cx.intern("visibility"), visibility);
-    store(&mut alist, cx.intern("no-accept-focus"), Value::NIL);
-    // A window-system frame stores every parameter it has a handler for,
-    // nil when unset (pgtkfns.c:1599 gui_default_parameter), and reports
-    // its fringes' widths (gui_report_frame_params).
-    if cx.windows().window_system(frame)? != Value::NIL {
-        store(&mut alist, cx.intern("left-fringe"), Value::integer(i64::from(left)).unwrap());
-        store(&mut alist, cx.intern("right-fringe"), Value::integer(i64::from(right)).unwrap());
-        for key in ["alpha", "alpha-background", "borders-respect-alpha-background"] {
-            let key = cx.intern(key);
-            if !alist.iter().any(|(k, _)| *k == key) { alist.insert(0, (key, Value::NIL)); }
-        }
-    }
-    Ok(alist)
-}
-
-/// One opacity as gui_set_alpha_background reads it (frame.c:6098): nil is
+/// One opacity as `gui_set_alpha_background` reads it (frame.c:6098): nil is
 /// None, else a float in [0, 1] or a percentage fixnum in [0, 100].
 fn opacity(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Option<f32>, Fault> {
     if value == Value::NIL { return Ok(None); }
     if let Ok(alpha) = cx.float_value(value) {
         if !(0.0..=1.0).contains(&alpha) { return Err(Fault::Range(cx.float(0.0), cx.float(1.0))); }
-        return Ok(Some(alpha as f32));
+        return Ok(Some(px::narrow(alpha)));
     }
     match value.as_integer() {
-        Ok(percent) if (0..=100).contains(&percent) => Ok(Some(percent as f32 / 100.0)),
-        Ok(_) => Err(Fault::Range(Value::integer(0).unwrap(), Value::integer(100).unwrap())),
+        Ok(percent) if (0..=100).contains(&percent) => Ok(Some(px::signed(percent) / 100.0)),
+        Ok(_) => Err(Fault::Range(Value::expect_fixnum(0), Value::expect_fixnum(100))),
         Err(_) => Err(Fault::Wrong("numberp", value)),
     }
 }
 
-/// The opacity `frame-alpha-lower-limit' lets `alpha' reach, as
-/// pgtk_set_frame_alpha reads it (pgtkterm.c:4677): above 1 none applies.
+/// The opacity `frame-alpha-lower-limit` lets `alpha` reach, as
+/// `pgtk_set_frame_alpha` reads it (pgtkterm.c:4677): above 1 none applies.
 fn alpha_lower_limit(cx: &mut Leaf<'_>) -> std::result::Result<f32, Fault> {
     let symbol = cx.intern("frame-alpha-lower-limit");
     let limit = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
     Ok(match (cx.float_value(limit), limit.as_integer()) {
-        (Ok(limit), _) => limit as f32,
-        (_, Ok(percent)) => percent as f32 / 100.0,
+        (Ok(limit), _) => px::narrow(limit),
+        (_, Ok(percent)) => px::signed(percent) / 100.0,
         _ => 1.0,
     })
 }
 
+/// Clamp a nonnegative dimension to the host's signed size limit.
+fn capped(n: u64) -> u32 {
+    i32::try_from(n).unwrap_or(i32::MAX).cast_unsigned()
+}
+
 /// The window system's handler for KEY, run after FRAME stores VALUE
-/// (frame.c gui_set_frame_parameters_1): `alpha' (gui_set_alpha,
+/// (frame.c `gui_set_frame_parameters_1`): `alpha` (`gui_set_alpha`,
 /// frame.c:6047) is an opacity or a cons of the active and inactive ones,
-/// nil leaving the window's alone; `alpha-background' (frame.c:6098) the
-/// opacity of the backgrounds the frame paints; `left-fringe' and
-/// `right-fringe' its fringes; `right-divider-width', `bottom-divider-width'
-/// and `internal-border-width' the gaps between and around its windows;
-/// `tab-bar-lines' its tab bar; `romacs-pane-header' its panes' headers,
-/// `pill' or `strip', else none (VM2-PANE-HEADER), and
-/// `romacs-pane-header-header-line' where their header lines go. Other parameters, and every parameter of a
-/// frame without a window system, are only stored; but an owner's frames,
-/// laid out for its master's display, take their fringes.
+/// nil leaving the window's alone; `alpha-background` (frame.c:6098) the
+/// opacity of the backgrounds the frame paints; `left-fringe` and
+/// `right-fringe` its fringes; `right-divider-width`, `bottom-divider-width`
+/// and `internal-border-width` the gaps between and around its windows;
+/// `tab-bar-lines` its tab bar; `romacs-pane-header` its panes' headers, `pill` or `strip`, else
+/// none (VM2-PANE-HEADER), and `romacs-pane-header-header-line` where their header lines go;
+/// `fullscreen` its native window's state. Other parameters, and every parameter of a frame
+/// without a window system, are only stored; but an owner's frames, laid out for its master's display, take their fringes.
 fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
     if cx.kind(key) != leaf::Kind::Symbol { return Ok(()); }
     let fringe = [cx.intern("left-fringe"), cx.intern("right-fringe")].iter().position(|&k| k == key);
@@ -264,15 +158,17 @@ fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Va
     if !shown { return Ok(()); }
     if let Some(side) = fringe {
         // gui_set_left_fringe (frame.c:5800): a fixnum's magnitude, else 8.
-        let width = value.integer_value().map_or(crate::frame::DEFAULT_FRINGE, |n| n.unsigned_abs().min(i32::MAX as u64) as u32);
+        let width = value.integer_value().map_or(crate::frame::DEFAULT_FRINGE, |n| capped(n.unsigned_abs()));
         cx.windows().set_frame_fringe(frame, side, width)
     } else if let Some(side) = [cx.intern("right-divider-width"), cx.intern("bottom-divider-width")].iter().position(|&k| k == key) {
         cx.windows().set_frame_divider(frame, side, natnum(value)?)
     } else if key == cx.intern("internal-border-width") {
         cx.windows().set_frame_internal_border(frame, natnum(value)?)
+    } else if key == cx.intern("fullscreen") {
+        cx.windows().set_frame_fullscreen(frame, value)
     } else if key == cx.intern("tab-bar-lines") {
         // pgtk_set_tab_bar_lines (pgtkfns.c:444): an integer >= 0, else 0.
-        let lines = value.integer_value().filter(|&n| n >= 0).map_or(0, |n| n.min(i64::from(i32::MAX)) as u32);
+        let lines = value.integer_value().and_then(|n| u64::try_from(n).ok()).map_or(0, capped);
         cx.windows().set_frame_tab_bar_lines(frame, lines)
     } else if key == cx.intern("romacs-pane-header") || key == cx.intern("romacs-pane-header-header-line") {
         cx.windows().set_frame_pane_header(frame, key, value)
@@ -280,8 +176,7 @@ fn handle_frame_parameter(cx: &mut Leaf<'_>, frame: Value, key: Value, value: Va
         let background = opacity(cx, value)?.unwrap_or(1.0);
         cx.windows().set_frame_background_alpha(frame, background)
     } else if key == cx.intern("alpha") {
-        let alpha = alpha_pair(cx, value)?;
-        let limit = alpha_lower_limit(cx)?;
+        let (alpha, limit) = (alpha_pair(cx, value)?, alpha_lower_limit(cx)?);
         cx.windows().set_frame_alpha(frame, alpha, limit)
     } else if let Some(attribute) = [(cx.intern("foreground-color"), ":foreground"), (cx.intern("background-color"), ":background")]
         .iter().find(|(k, _)| *k == key).map(|&(_, attribute)| attribute)
@@ -303,14 +198,14 @@ fn unspecified_colour(cx: &Leaf<'_>, value: Value) -> bool {
     cx.string_view(value).is_ok_and(|s| matches!(s.bytes(), b"unspecified-fg" | b"unspecified-bg"))
 }
 
-/// check_int_nonnegative (bignum.c:506): an integer, 0 when negative.
+/// `check_int_nonnegative` (bignum.c:506): an integer, 0 when negative.
 fn natnum(value: Value) -> std::result::Result<u32, Fault> {
     let n = value.integer_value().ok_or_else(|| Fault::Wrong("integerp", value))?;
-    u32::try_from(n.max(0)).ok().filter(|&n| n <= i32::MAX as u32)
-        .ok_or_else(|| Fault::Range(Value::integer(0).unwrap(), Value::integer(i64::from(i32::MAX)).unwrap()))
+    i32::try_from(n.max(0)).map(i32::cast_unsigned)
+        .map_err(|_| Fault::Range(Value::expect_fixnum(0), Value::expect_fixnum(i32::MAX)))
 }
 
-/// `alpha' VALUE as gui_set_alpha reads it: the opacity while active and
+/// `alpha` VALUE as `gui_set_alpha` reads it: the opacity while active and
 /// inactive, from a number or a cons's car and cdr, -1 for nil.
 fn alpha_pair(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<[f32; 2], Fault> {
     let (mut rest, mut alpha) = (value, [-1.0; 2]);
@@ -324,15 +219,12 @@ fn alpha_pair(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<[f32; 2], 
 defsubr! { name = "frame-parameters", gnu = "frame.c:4083", effect = Reads,
 fn frame_parameters(cx; optional frame: Value) {
     // A fresh alist with fresh conses.
-    let entries = frame_alist(cx, frame, true)?;
+    let entries = frame_alist(cx, frame, None)?;
     Ok(entries.into_iter().rev().fold(Value::NIL, |tail, (k, v)| { let entry = cx.cons(k, v); cx.cons(entry, tail) }))
 }}
 defsubr! { name = "frame-parameter", gnu = "frame.c:4172", effect = Reads,
 fn frame_parameter(cx, frame: Value, parameter: Value) {
-    cx.windows().frame_parameter_entries(frame)?;
-    if cx.kind(parameter) != leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", parameter)); }
-    let font = cx.symbol_name(parameter).is_ok_and(|name| FONT_PARAMETERS.contains(&name.as_str()));
-    Ok(frame_alist(cx, frame, font)?.into_iter().find(|(k, _)| *k == parameter).map_or(Value::NIL, |(_, v)| v))
+    Ok(frame_alist(cx, frame, Some(parameter))?.into_iter().find(|(k, _)| *k == parameter).map_or(Value::NIL, |(_, v)| v))
 }}
 defsubr! { name = "modify-frame-parameters", gnu = "frame.c:4243", effect = Global,
 fn modify_frame_parameters(cx, frame: Value, alist: Value) {
@@ -368,24 +260,19 @@ fn modify_frame_parameters(cx, frame: Value, alist: Value) {
     Ok(Value::NIL)
 }}
 
-/// The minibuffer window FRAME uses.
-fn minibuffer_window(cx: &mut Leaf<'_>, frame: Value) -> std::result::Result<Value, Fault> {
-    cx.windows().frame_minibuffer_window(frame)
-}
-
-/// A size parameter (frame.c gui_figure_window_size): an integer in
-/// UNITs, `(text-pixels . N)' in pixels, a float a fraction of PARENT.
+/// A size parameter (frame.c `gui_figure_window_size`): an integer in
+/// UNITs, `(text-pixels . N)` in pixels, a float a fraction of PARENT.
 fn size_param(cx: &Leaf<'_>, value: Value, unit: u32, parent: u32) -> Option<u32> {
     let (head, tail) = cx.pair(value).unzip();
     let text_pixels = head.filter(|&h| cx.symbol_name(h).is_ok_and(|name| name == "text-pixels")).and(tail);
-    if let Some(n) = text_pixels.and_then(|n| n.integer_value()) { return u32::try_from(n).ok(); }
+    if let Some(n) = text_pixels.and_then(Value::integer_value) { return u32::try_from(n).ok(); }
     if let Some(n) = value.integer_value() { return u32::try_from(n).ok().map(|n| n * unit); }
-    cx.float_value(value).ok().filter(|f| (0.0..=1.0).contains(f)).map(|f| (f * f64::from(parent)) as u32)
+    cx.float_value(value).ok().filter(|f| (0.0..=1.0).contains(f)).map(|f| px::extent64(f * f64::from(parent)))
 }
 
-/// A position parameter (frame.c gui_figure_window_size): pixels from
-/// the parent's left (top) edge, a negative integer or `(- N)' from its
-/// right (bottom) edge, `(+ N)' from the left even when negative, a float
+/// A position parameter (frame.c `gui_figure_window_size`): pixels from
+/// the parent's left (top) edge, a negative integer or `(- N)` from its
+/// right (bottom) edge, `(+ N)` from the left even when negative, a float
 /// a fraction of the room the parent leaves.
 fn position_param(cx: &Leaf<'_>, value: Value, room: i64) -> Option<i32> {
     let from_far = |n: i64| room + n;
@@ -393,7 +280,7 @@ fn position_param(cx: &Leaf<'_>, value: Value, room: i64) -> Option<i32> {
     else if let Some((head, rest)) = cx.pair(value) {
         let n = cx.pair(rest)?.0.integer_value()?;
         match cx.symbol_name(head).ok()?.as_str() { "+" => n, "-" => from_far(-n), _ => return None }
-    } else { (cx.float_value(value).ok().filter(|f| (0.0..=1.0).contains(f))? * room as f64) as i64 };
+    } else { px::truncate64(cx.float_value(value).ok().filter(|f| (0.0..=1.0).contains(f))? * px::signed64(room)) };
     i32::try_from(n).ok()
 }
 
@@ -403,7 +290,7 @@ fn requested_geometry(cx: &mut Leaf<'_>, parent: Value, mut geometry: ChildGeome
     let (column, line) = (char_size(cx, true)?, char_size(cx, false)?);
     let (parent_width, parent_height) = (native(cx, parent, true)?, native(cx, parent, false)?);
     let border = ["child-frame-border-width", "internal-border-width"].iter()
-        .find_map(|name| lookup(cx, name).and_then(|v| v.integer_value()).and_then(|n| u32::try_from(n).ok()));
+        .find_map(|name| lookup(cx, name).and_then(Value::integer_value).and_then(|n| u32::try_from(n).ok()));
     if let Some(border) = border { geometry.border = border; }
     if let Some(width) = lookup(cx, "width").and_then(|v| size_param(cx, v, column, parent_width)) { geometry.width = width; }
     if let Some(height) = lookup(cx, "height").and_then(|v| size_param(cx, v, line, parent_height)) { geometry.height = height; }
@@ -485,12 +372,12 @@ fn romacs_create_frame(cx, parms: Value) {
     Ok(frame)
 }}
 
-/// x_create_frame without a `parent-frame' (pgtkfns.c:1197): a visible
+/// `x_create_frame` without a `parent-frame` (pgtkfns.c:1197): a visible
 /// top-level frame on the one display, PAIRS its parameters and STORED
-/// what it keeps of them. Its mini-window is its own unless `minibuffer'
+/// what it keeps of them. Its mini-window is its own unless `minibuffer`
 /// is nil (the default minibuffer frame's) or a minibuffer window; its
-/// faces are copies of the selected frame's; its size is `width' columns
-/// by `height' lines of text, GNU's 80 by 36 by default, with its
+/// faces are copies of the selected frame's; its size is `width` columns
+/// by `height` lines of text, GNU's 80 by 36 by default, with its
 /// fringes, internal border and tab bar around them.
 fn create_top_frame(cx: &mut Leaf<'_>, pairs: &[(Value, Value)], stored: Vec<(Value, Value)>) -> Out {
     if !cx.windows().host_top_level_frames() {
@@ -500,7 +387,7 @@ fn create_top_frame(cx: &mut Leaf<'_>, pairs: &[(Value, Value)], stored: Vec<(Va
     let mini = match lookup(cx, "minibuffer") {
         Some(v) if v == cx.intern("only") => return Err(Fault::Error("Romacs makes no minibuffer-only frame".into())),
         Some(Value::NIL) => Some(cx.windows().default_minibuffer_window()?),
-        Some(v) if cx.windows().is_minibuffer_window(v)? => Some(v),
+        Some(v) if cx.windows().is_minibuffer_window(v) => Some(v),
         _ => None,
     };
     let selected = cx.windows().selected_top_frame();
@@ -519,8 +406,8 @@ fn create_top_frame(cx: &mut Leaf<'_>, pairs: &[(Value, Value)], stored: Vec<(Va
     let visibility = lookup(cx, "visibility");
     let icon = cx.intern("icon");
     match visibility {
-        Some(Value::NIL) => cx.windows().set_top_frame_visibility(frame, false, false)?,
-        Some(v) if v == icon => cx.windows().set_top_frame_visibility(frame, false, true)?,
+        Some(Value::NIL) => cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Hidden)?,
+        Some(v) if v == icon => cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Iconified)?,
         _ => {}
     }
     Ok(frame)
@@ -541,7 +428,7 @@ fn romacs_minibuffer_host(cx; optional frame: Value) {
 // frame.c Fdelete_frame: delete_frame's checks, hooks and deletion.
 // Descendants are deleted without running theirs (VM2-CHILD-FRAME).
 defsubr! { name = "delete-frame", gnu = "frame.c:3150", effect = Global,
-fn delete_frame(cx; optional frame: Value, force: Value) -> Step {
+fn delete_frame(cx; optional frame: Value, force: Value) -> Next {
     let target = if frame == Value::NIL { cx.windows().decode_live_frame(Value::NIL)? } else { frame };
     if cx.windows().frame_p(target) == Value::NIL { return Err(Fault::Wrong("framep", target)); }
     if cx.windows().frame_live_p(target) == Value::NIL { return Ok(Step::Done(Value::NIL)); }
@@ -553,7 +440,7 @@ fn delete_frame(cx; optional frame: Value, force: Value) -> Step {
     }
     run_frame_hook(cx, "delete-frame-functions", target, delete_after_hook, vec![target, force])
 }}
-/// frame.c delete_frame: at least one other visible or iconified
+/// frame.c `delete_frame`: at least one other visible or iconified
 /// top-level frame must remain, or with FORCE some other frame.
 fn check_top_deletable(cx: &mut Leaf<'_>, frame: Value, force: Value) -> std::result::Result<(), Fault> {
     if cx.windows().other_frames(frame, force != Value::NIL)? { return Ok(()); }
@@ -572,7 +459,7 @@ fn delete_after_hook(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if cx.windows().frame_live_p(frame) == Value::NIL { return Ok(Step::Done(Value::NIL)); }
     if cx.windows().is_child_frame(frame)? {
         cx.windows().delete_frame(frame, force)?;
-        return run_frame_hook(cx, "after-delete-frame-functions", frame, deleted, vec![]);
+        return run_frame_hook(cx, "after-delete-frame-functions", frame, super::RETURN_NIL, vec![]);
     }
     check_top_deletable(cx, frame, force)?;
     // Don't let the frame remain selected: with `delete-frame-choose-selected'
@@ -586,15 +473,14 @@ fn delete_after_hook(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
         cx.windows().select_frame(next, Value::TRUE)?;
     }
     cx.windows().delete_top_frame(frame)?;
-    run_frame_hook(cx, "after-delete-frame-functions", frame, deleted, vec![])
+    run_frame_hook(cx, "after-delete-frame-functions", frame, super::RETURN_NIL, vec![])
 }
-fn deleted(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 // frame.c Fframe_id: the frame's display identity, unique in the session.
 defsubr! { name = "frame-id", gnu = "frame.c:345", effect = Reads,
 fn frame_id(cx; optional frame: Value) {
     let frame = cx.windows().decode_live_frame(frame)?;
-    Ok(Value::integer(cx.windows().frame_display_id(frame)? as i64).unwrap())
+    Ok(Value::integer(cx.windows().frame_display_id(frame)?.cast_signed()).unwrap())
 }}
 defsubr! { name = "frame-parent", gnu = "frame.c:2180", effect = Reads,
 fn frame_parent(cx; optional frame: Value) { cx.windows().frame_parent(frame) }}
@@ -616,7 +502,7 @@ fn frame_set_was_invisible(cx, frame: Value, was_invisible: Value) {
 defsubr! { name = "frame-position", gnu = "frame.c:4644", effect = Reads,
 fn frame_position(cx; optional frame: Value) {
     let (left, top) = cx.windows().child_geometry(frame)?.map_or((0, 0), |g| (g.left, g.top));
-    Ok(cx.cons(Value::integer(i64::from(left)).unwrap(), Value::integer(i64::from(top)).unwrap()))
+    Ok(cx.cons(Value::integer(left).unwrap(), Value::integer(top).unwrap()))
 }}
 defsubr! { name = "set-frame-position", gnu = "frame.c:4662", effect = Global,
 fn set_frame_position(cx, frame: Value, x: Value, y: Value) {
@@ -674,7 +560,7 @@ fn text_extent(cx: &mut Leaf<'_>, frame: Value, horizontal: bool, chars: bool) -
     let (width, height) = cx.windows().frame_text_area(frame)?;
     let pixels = if horizontal { width } else { height };
     let unit = if chars { char_size(cx, horizontal)? } else { 1 };
-    Ok(Value::integer(i64::from(pixels / unit)).unwrap())
+    Ok(Value::integer(pixels / unit).unwrap())
 }
 defsubr! { name = "frame-text-width", gnu = "frame.c:4475", effect = Reads,
 fn frame_text_width(cx; optional frame: Value) { text_extent(cx, frame, true, false) }}
@@ -687,12 +573,12 @@ fn frame_text_lines(cx; optional frame: Value) { text_extent(cx, frame, false, t
 defsubr! { name = "frame-total-cols", gnu = "frame.c:4461", effect = Reads,
 fn frame_total_cols(cx; optional frame: Value) {
     cx.windows().decode_live_frame(frame)?;
-    Ok(Value::integer(i64::from(native(cx, frame, true)? / char_size(cx, true)?)).unwrap())
+    Ok(Value::integer(native(cx, frame, true)? / char_size(cx, true)?).unwrap())
 }}
 defsubr! { name = "frame-total-lines", gnu = "frame.c:4468", effect = Reads,
 fn frame_total_lines(cx; optional frame: Value) {
     cx.windows().decode_live_frame(frame)?;
-    Ok(Value::integer(i64::from(native(cx, frame, false)? / char_size(cx, false)?)).unwrap())
+    Ok(Value::integer(native(cx, frame, false)? / char_size(cx, false)?).unwrap())
 }}
 defsubr! { name = "window-system", gnu = "frame.c:415", effect = Reads,
 fn window_system(cx; optional frame: Value) { cx.windows().window_system(frame) }}
@@ -701,8 +587,8 @@ fn current_message(cx) { cx.current_message() }}
 
 // Return non-nil if the host can establish that echo sync has nothing to show.
 defsubr! { name = "romacs--echo-current-p", gnu = "romacs:echo", effect = Reads,
-fn romacs_echo_current_p(cx) {
-    Ok(if cx.echo_current() { Value::TRUE } else { Value::NIL })
+fn romacs_echo_current_p(cx) -> Value {
+    if cx.echo_current() { Value::TRUE } else { Value::NIL }
 }}
 defsubr! { name = "internal-handle-focus-in", gnu = "keyboard.c:7891", effect = Reads,
 fn internal_handle_focus_in(cx, event: Value) {
@@ -718,19 +604,19 @@ fn internal_handle_focus_in(cx, event: Value) {
 }}
 // keyboard.c read_char's `unread_switch_frame', taken (lisp/vm/keyboard.el).
 defsubr! { name = "romacs--take-unread-switch-frame", gnu = "keyboard.c:2683", effect = Global,
-fn romacs_take_unread_switch_frame(cx) {
-    Ok(cx.windows().take_unread_switch_frame())
+fn romacs_take_unread_switch_frame(cx) -> Value {
+    cx.windows().take_unread_switch_frame()
 }}
 // Whether read_char's `unread_switch_frame' holds an event.
 defsubr! { name = "romacs--unread-switch-frame-p", gnu = "keyboard.c:2683", effect = Reads,
-fn romacs_unread_switch_frame_p(cx) {
-    Ok(if cx.windows().unread_switch_frame_pending() { Value::TRUE } else { Value::NIL })
+fn romacs_unread_switch_frame_p(cx) -> Value {
+    if cx.windows().unread_switch_frame_pending() { Value::TRUE } else { Value::NIL }
 }}
 // read_key_sequence's `delayed_switch_frame', left for read_char.
 defsubr! { name = "romacs--set-unread-switch-frame", gnu = "keyboard.c:11874", effect = Global,
-fn romacs_set_unread_switch_frame(cx, event: Value) {
+fn romacs_set_unread_switch_frame(cx, event: Value) -> Value {
     cx.windows().set_unread_switch_frame(event);
-    Ok(event)
+    event
 }}
 defsubr! { name = "internal-show-cursor", gnu = "dispnew.c:7428", effect = Global,
 fn internal_show_cursor(cx, window: Value, show: Value) {
@@ -751,7 +637,7 @@ const FRAME_BUFFER_STATE: &str = "#:vm2-frame-and-buffer-state";
 fn frame_buffer_entries(cx: &mut Leaf<'_>) -> std::result::Result<(Vec<Value>, usize), Fault> {
     let mut entries = Vec::new();
     let name_key = cx.intern("name");
-    let mut frames = cx.windows().frame_list()?;
+    let mut frames = cx.windows().frame_list();
     while let Some((frame, rest)) = cx.pair(frames) {
         let name = cx.windows().frame_parameter_entries(frame)?.into_iter().find(|(k, _)| *k == name_key).map_or(Value::NIL, |(_, v)| v);
         entries.extend([frame, name]);
@@ -792,7 +678,7 @@ fn frame_or_buffer_changed_p(cx; optional variable: Value) {
         && old.len() > entries.len() && old.iter().zip(&entries).all(|(a, b)| a == b) && old[entries.len()] == lambda {
         return Ok(Value::NIL);
     }
-    let frame_count = { let mut n = 0; let mut f = cx.windows().frame_list()?; while let Some((_, r)) = cx.pair(f) { n += 1; f = r; } n };
+    let frame_count = { let mut n = 0; let mut f = cx.windows().frame_list(); while let Some((_, r)) = cx.pair(f) { n += 1; f = r; } n };
     let needed = 1 + 2 * frame_count + 3 * buffers;
     let size = old.as_ref().map_or(0, Vec::len);
     if old.is_none() || needed > size || needed + 20 < size / 2 {
@@ -801,16 +687,16 @@ fn frame_or_buffer_changed_p(cx; optional variable: Value) {
         else { cx.variable_set(variable, state)?; }
     }
     for (i, &entry) in entries.iter().enumerate() {
-        cx.vector_set(state, Value::integer(i as i64).unwrap(), entry)?;
+        cx.vector_set(state, Value::integer(i).unwrap(), entry)?;
     }
     for i in entries.len()..cx.vector_len(state)? {
-        cx.vector_set(state, Value::integer(i as i64).unwrap(), lambda)?;
+        cx.vector_set(state, Value::integer(i).unwrap(), lambda)?;
     }
     Ok(Value::TRUE)
 }}
 
 defsubr! { name = "frame-initial-p", gnu = "terminal.c:482", effect = Reads,
-fn frame_initial_p(cx; optional frame: Value) { cx.windows().frame_initial_p(frame) }}
+fn frame_initial_p(cx; optional frame: Value) -> Value { cx.windows().frame_initial_p(frame) }}
 
 // frame.c:3772 Fframe_after_make_frame: FRAME may run its window change
 // functions from now on; Romacs runs none for a frame (VM2-CHILD-FRAME).
@@ -826,7 +712,7 @@ defsubr! { name = "tab-bar-height", gnu = "xdisp.c:15013", effect = Reads,
 fn tab_bar_height(cx; optional frame: Value, pixelwise: Value) {
     let frame = cx.windows().decode_live_frame(frame)?;
     let lines = if cx.windows().is_child_frame(frame)? { 0 } else { i64::from(cx.windows().tab_bar_lines(frame)) };
-    let unit = if pixelwise != Value::NIL { i64::from(char_size(cx, false)?) } else { 1 };
+    let unit = if pixelwise == Value::NIL { 1 } else { i64::from(char_size(cx, false)?) };
     Ok(Value::integer(lines * unit).unwrap())
 }}
 
@@ -844,7 +730,7 @@ fn terminal_name(cx; optional terminal: Value) {
     let (name, _) = cx.windows().terminal_name(terminal)?;
     Ok(cx.string(&name))
 }}
-// term.c:2452-2625: decode_tty_terminal is NULL for every VM2 terminal,
+// term.c:2452-2625: decode_tty_terminal is NULL for every Romacs terminal,
 // so none has a tty type, none is the controlling tty and none
 // suspends or resumes.
 defsubr! { name = "controlling-tty-p", gnu = "term.c:2465", effect = Reads,
@@ -871,13 +757,13 @@ fn resume_tty(cx; optional tty: Value) {
 // a window-system terminal is not a termcap device.
 defsubr! { name = "send-string-to-terminal", gnu = "dispnew.c:6807", effect = Global,
 fn send_string_to_terminal(cx, string: Value; optional terminal: Value) {
-    let (_, initial) = cx.windows().terminal_name(terminal)?;
-    let bytes = cx.string_view(string)?.bytes().to_vec();
-    if !initial { return Err(Fault::Error("Device 0 is not a termcap terminal device".into())); }
     use std::io::Write;
+    let (_, initial) = cx.windows().terminal_name(terminal)?;
+    let text = cx.string_view(string)?;
+    if !initial { return Err(Fault::Error("Device 0 is not a termcap terminal device".into())); }
     // HOST(escape): terminal output: stdout is a send
     let mut out = std::io::stdout().lock();
     // HOST(escape): terminal output: stdout is a send
-    out.write_all(&bytes).and_then(|()| out.flush()).map_err(|e| Fault::Error(e.to_string()))?;
+    out.write_all(text.bytes()).and_then(|()| out.flush()).map_err(|e| Fault::Error(e.to_string()))?;
     Ok(Value::NIL)
 }}

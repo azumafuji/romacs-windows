@@ -4,6 +4,11 @@
 //! copies only the nodes on its path (`Arc::make_mut`), so a snapshot taken
 //! before the write keeps its own. Nothing a reader does mutates a node.
 
+mod cover;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use cover::{Branch, Cover, WeakBranch};
 #[cfg(test)]
 use crate::live::Seen;
 use std::sync::Arc;
@@ -63,8 +68,8 @@ where
     fn fix_summary(
         &self,
         dst: &mut Self::Summary,
-        left: Option<&Self::Summary>,
-        right: Option<&Self::Summary>,
+        left: Option<Branch<'_, Self>>,
+        right: Option<Branch<'_, Self>>,
     );
     /// The item cut at AT, 0 < AT < `summary().len()`: before and after.
     fn split(&self, at: usize) -> (Self, Self);
@@ -96,18 +101,22 @@ where
 }
 
 type Link<T> = Option<Arc<Node<T>>>;
+/// An item and the offset it starts at.
+pub(crate) type Placed<'a, T> = (&'a T, usize);
+/// The edge byte a range search stopped at, and the item there unless a whole subtree matched.
+pub(crate) type Hit<'a, T> = (usize, Option<Placed<'a, T>>);
 
-#[inline(always)]
+#[inline]
 fn total<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.summary.len())
 }
 
-#[inline(always)]
+#[inline]
 fn item_len<T: Summarized>(n: &Node<T>) -> usize {
     n.item.item_len()
 }
 
-#[inline(always)]
+#[inline]
 fn count<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.count)
 }
@@ -120,8 +129,8 @@ where
     fn fix(&mut self) {
         self.item.fix_summary(
             &mut self.summary,
-            self.left.as_deref().map(|n| &n.summary),
-            self.right.as_deref().map(|n| &n.summary),
+            self.left.as_ref().map(Branch),
+            self.right.as_ref().map(Branch),
         );
         self.count = count(self.left.as_ref()) + 1 + count(self.right.as_ref());
     }
@@ -170,9 +179,18 @@ where
 /// same first priority, and appending those built a spine.
 static NEXT_PRIO: AtomicU32 = AtomicU32::new(1);
 
-/// A treap priority: a well-mixed hash of the next number in the stream.
+const PRIORITY_STEP: u32 = 0x9E37_79B9;
+
 fn next_prio() -> u32 {
-    let n = NEXT_PRIO.fetch_add(0x9E37_79B9, Ordering::Relaxed);
+    mix_priority(NEXT_PRIO.fetch_add(PRIORITY_STEP, Ordering::Relaxed))
+}
+
+/// The anchor and overlay trees recompute each priority from its arena slot.
+pub(crate) fn slot_priority(slot: u32) -> u32 {
+    mix_priority(slot.wrapping_mul(PRIORITY_STEP))
+}
+
+fn mix_priority(n: u32) -> u32 {
     let mut x = n ^ 0x85EB_CA6B;
     x ^= x >> 16;
     x = x.wrapping_mul(0x7FEB_352D);
@@ -180,7 +198,7 @@ fn next_prio() -> u32 {
 }
 
 /// LINK cut at AT, an item AT falls inside cut too: its second half heads the
-/// right tree with SPLIT_PRIO, merged in at the top. Hung where the cut was,
+/// right tree with `SPLIT_PRIO`, merged in at the top. Hung where the cut was,
 /// under a lower priority, it broke the heap order, and edits made a spine.
 fn split_with_prio<T: Item>(link: Link<T>, at: usize, split_prio: u32) -> (Link<T>, Link<T>)
 where
@@ -238,18 +256,18 @@ fn insert_interior<T: Item>(
     let Some(node) = link.as_mut() else { return };
     if node.prio < p1.max(p2) {
         let (left, mut rest) = split_with_prio(link.take(), at, p2);
-        shrink_first(&mut rest, -(len as isize), shrink);
+        shrink_first(&mut rest, -len.cast_signed(), shrink);
         let with_now = merge(Some(single(now, p1)), rest);
         *link = merge(left, with_now);
         return;
     }
     let n = Arc::make_mut(node);
     let before = total(n.left.as_ref());
-    let ilen = item_len(n);
+    let item_bytes = item_len(n);
     if at < before {
         insert_interior(&mut n.left, at, len, now, p1, p2, shrink, update);
-    } else if at >= before + ilen {
-        insert_interior(&mut n.right, at - before - ilen, len, now, p1, p2, shrink, update);
+    } else if at >= before + item_bytes {
+        insert_interior(&mut n.right, at - before - item_bytes, len, now, p1, p2, shrink, update);
     } else {
         let (left_part, mut tail) = n.item.split(at - before);
         shrink(&mut tail);
@@ -261,41 +279,29 @@ fn insert_interior<T: Item>(
     update(&mut n.summary);
 }
 
-/// Mutate the item holding offset AT, given AT within it: UNIQUE requires
-/// `Arc::get_mut` along the path; BUMP then brings each node's summary up to date.
-fn update_node<T: Item, const UNIQUE: bool>(
+/// Copy a shared path while descending to AT. A successful edit returns
+/// the adjustment to each ancestor. Weak readers keep only the old identity.
+fn update_node<T: Item, D: Copy>(
     link: &mut Link<T>,
     at: usize,
-    bump: &impl Fn(&mut Node<T>),
-    f: impl FnOnce(&mut T, usize) -> bool,
-) -> bool
+    bump: &impl Fn(&mut Node<T>, D),
+    f: impl FnOnce(&mut T, usize) -> Option<D>,
+) -> Option<D>
 where
     T::Summary: MonoidSummary,
 {
-    let Some(node) = link.as_mut() else { return false };
-    let n = if UNIQUE { let Some(n) = Arc::get_mut(node) else { return false }; n } else { Arc::make_mut(node) };
+    let node = link.as_mut()?;
+    let n = Arc::make_mut(node);
     let (before, len) = (total(n.left.as_ref()), item_len(n));
-    let ok = if at < before {
-        update_node::<T, UNIQUE>(&mut n.left, at, bump, f)
+    let delta = if at < before {
+        update_node(&mut n.left, at, bump, f)
     } else if at < before + len || n.right.is_none() {
         f(&mut n.item, at - before)
     } else {
-        update_node::<T, UNIQUE>(&mut n.right, at - before - len, bump, f)
-    };
-    if ok { bump(n); }
-    ok
-}
-
-/// Whether every node on the path to offset AT is uniquely owned (`Arc::strong_count == 1`).
-fn path_unique<T: Summarized>(mut link: Option<&Arc<Node<T>>>, mut at: usize) -> bool {
-    while let Some(n) = link {
-        if Arc::strong_count(n) != 1 { return false; }
-        let (before, len) = (total(n.left.as_ref()), item_len(n));
-        if at < before { link = n.left.as_ref(); }
-        else if at < before + len || n.right.is_none() { return true; }
-        else { at -= before + len; link = n.right.as_ref(); }
-    }
-    false
+        update_node(&mut n.right, at - before - len, bump, f)
+    }?;
+    bump(n, delta);
+    Some(delta)
 }
 
 /// Adjust ONLY the length of the leftmost item in place without calling `fix()`.
@@ -363,15 +369,15 @@ pub(crate) enum SubtreeDecision {
         base: usize,
         start: usize,
         end: usize,
-        classify: &impl Fn(&T::Summary) -> SubtreeDecision,
+        classify: &impl Fn(&T::Summary, &T) -> SubtreeDecision,
         item_ok: &impl Fn(&T) -> bool,
         visits: &mut usize,
-    ) -> Option<(usize, Option<(&'a T, usize)>)> {
+    ) -> Option<Hit<'a, T>> {
         let n = link?;
         let sub_end = base + n.summary.len();
         if sub_end <= start || base >= end { return None; }
         *visits += 1;
-        match classify(&n.summary) {
+        match classify(&n.summary, &n.item) {
             SubtreeDecision::Skip => return None,
             SubtreeDecision::AllMatch => return Some((if FORWARD { base.max(start) } else { sub_end.min(end) }, None)),
             SubtreeDecision::Descend => {}
@@ -412,13 +418,18 @@ impl<T: Summarized> Default for Tree<T> {
 }
 
 impl<T: Summarized> Tree<T> {
+    #[inline]
+    pub(crate) fn branch(&self) -> Option<Branch<'_, T>> {
+        self.root.as_ref().map(Branch)
+    }
+
     /// Borrow the root summary without cloning.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn summary_ref(&self) -> Option<&T::Summary> {
         self.root.as_ref().map(|n| &n.summary)
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         self.root.as_ref().map_or(0, |n| n.summary.len())
     }
@@ -452,20 +463,15 @@ impl<T: Summarized> Tree<T> {
         }
     }
 
-    /// Whether every node on the path to AT is uniquely owned.
-    pub(crate) fn path_unique(&self, at: usize) -> bool {
-        path_unique(self.root.as_ref(), at)
-    }
-
     /// One directional range search serving presence queries and monoid byte searches.
     pub(crate) fn find_in(
         &self,
         forward: bool,
         start: usize,
         end: usize,
-        classify: impl Fn(&T::Summary) -> SubtreeDecision,
+        classify: impl Fn(&T::Summary, &T) -> SubtreeDecision,
         item_ok: impl Fn(&T) -> bool,
-    ) -> (Option<(usize, Option<(&T, usize)>)>, usize) {
+    ) -> (Option<Hit<'_, T>>, usize) {
         if start >= end { return (None, 0); }
         let mut visits = 0;
         let hit = if forward {
@@ -478,7 +484,7 @@ impl<T: Summarized> Tree<T> {
 
     /// Byte descent with optional compile-time successor tracking (`NEXT`).
     #[inline]
-    fn seek_inner<const NEXT: bool>(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
+    fn seek_inner<const NEXT: bool>(&self, at: usize) -> Option<(Placed<'_, T>, Option<Placed<'_, T>>)> {
         let mut link = &self.root;
         let mut base = 0usize;
         let mut next_anc: Option<(&Node<T>, usize)> = None;
@@ -521,7 +527,7 @@ impl<T: Summarized> Tree<T> {
 
     /// The item holding offset AT and its in-order successor in one descent.
     #[inline]
-    pub(crate) fn seek_pair(&self, at: usize) -> Option<((&T, usize), Option<(&T, usize)>)> {
+    pub(crate) fn seek_pair(&self, at: usize) -> Option<(Placed<'_, T>, Option<Placed<'_, T>>)> {
         self.seek_inner::<true>(at)
     }
 
@@ -639,15 +645,12 @@ where
     }
 
     pub(crate) fn update_at(&mut self, at: usize, f: impl FnOnce(&mut T)) {
-        update_node::<T, false>(&mut self.root, at, &Node::fix, |t, _| { f(t); true });
+        update_node(&mut self.root, at, &|n, ()| n.fix(), |t, _| { f(t); Some(()) });
     }
 
-    pub(crate) fn try_update_unique(&mut self, at: usize, f: impl FnOnce(&mut T) -> bool) -> bool {
-        update_node::<T, true>(&mut self.root, at, &Node::fix, |t, _| f(t))
-    }
-
-    pub(crate) fn update_len_unique(&mut self, at: usize, delta: isize, f: impl FnOnce(&mut T)) {
-        update_node::<T, true>(&mut self.root, at, &|n| n.summary.add_len(delta), |t, _| { f(t); true });
+    /// Change one length without joining unchanged values into new summaries.
+    pub(crate) fn update_len(&mut self, at: usize, delta: isize, f: impl FnOnce(&mut T)) {
+        update_node(&mut self.root, at, &|n, ()| n.summary.add_len(delta), |t, _| { f(t); Some(()) });
     }
 }
 
@@ -655,10 +658,13 @@ impl<T: Item> Tree<T>
 where
     T::Summary: CumulativeSummary,
 {
-    /// Grow the item holding AT by what F, given AT within it, adds when it
-    /// can: GROWN, added to each summary on the path; false, changing nothing.
-    pub(crate) fn grow_at(&mut self, at: usize, grown: &T::Summary, f: impl FnOnce(&mut T, usize) -> bool) -> bool {
-        update_node::<T, false>(&mut self.root, at, &|n| n.summary = n.summary.add(grown), f)
+    /// Grow one item and update its path by the change the item reports.
+    /// A refused insertion leaves every summary unchanged.
+    pub(crate) fn grow_at<D: Copy>(
+        &mut self, at: usize, insert: impl FnOnce(&mut T, usize) -> Option<D>,
+        grow: impl Fn(&mut T::Summary, D),
+    ) -> bool {
+        update_node(&mut self.root, at, &|n, d| grow(&mut n.summary, d), insert).is_some()
     }
 
     /// The first item whose cumulative summary satisfies `reached` (or the
@@ -738,16 +744,15 @@ impl<'a, T: Summarized> Iter<'a, T> {
         }
         None
     }
-}
 
-impl<'a, T: Summarized> Iterator for Iter<'a, T> {
-    type Item = (&'a T, usize);
-
-    fn next(&mut self) -> Option<Self::Item> {
+    /// Return the next item, omitting right subtrees whose summaries
+    /// prove they contain no candidates. The initial seek path stays.
+    pub(crate) fn next_descending(&mut self, descend: impl Fn(&T::Summary) -> bool) -> Option<(&'a T, usize)> {
         let (node, start) = self.pop()?;
         let mut link = &node.right;
         let base = start + item_len(node);
         while let Some(n) = link {
+            if !descend(&n.summary) { break; }
             self.push((n, base + total(n.left.as_ref())));
             link = &n.left;
         }
@@ -755,71 +760,10 @@ impl<'a, T: Summarized> Iterator for Iter<'a, T> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl<'a, T: Summarized> Iterator for Iter<'a, T> {
+    type Item = (&'a T, usize);
 
-    #[derive(Clone, Debug, PartialEq)]
-    struct Span(usize, char);
-    impl Summarized for Span {
-        type Summary = usize;
-        fn item_len(&self) -> usize {
-            self.0
-        }
-    }
-    impl Item for Span {
-        fn summary(&self) -> usize {
-            self.0
-        }
-        fn fix_summary(&self, dst: &mut usize, left: Option<&usize>, right: Option<&usize>) {
-            *dst = left.copied().unwrap_or(0) + self.0 + right.copied().unwrap_or(0);
-        }
-        fn split(&self, at: usize) -> (Self, Self) {
-            (Span(at, self.1), Span(self.0 - at, self.1))
-        }
-    }
-
-    fn spans(t: &Tree<Span>) -> Vec<(usize, char)> {
-        t.items().map(|s| (s.0, s.1)).collect()
-    }
-
-    #[test]
-    fn split_inside_an_item_cuts_it() {
-        let mut t = Tree::from_items([Span(3, 'a'), Span(4, 'b'), Span(2, 'c')]);
-        let rest = t.split_off(5);
-        assert_eq!(spans(&t), vec![(3, 'a'), (2, 'b')]);
-        assert_eq!(spans(&rest), vec![(2, 'b'), (2, 'c')]);
-        t.append(rest);
-        assert_eq!((t.len(), t.count()), (9, 4));
-    }
-
-    #[test]
-    fn a_clone_keeps_its_items_across_writes() {
-        let mut t = Tree::from_items((0..100).map(|i| Span(i % 7 + 1, 'x')));
-        let snapshot = t.clone();
-        let before = spans(&t);
-        t.update_at(50, |s| s.0 += 10);
-        let _ = t.split_off(30);
-        assert_eq!(spans(&snapshot), before);
-        assert_eq!(t.len(), 30);
-    }
-
-    #[test]
-    fn seek_and_iterate_from_an_offset() {
-        let t = Tree::from_items([Span(3, 'a'), Span(4, 'b'), Span(2, 'c')]);
-        assert_eq!(t.seek(0).map(|(s, at)| (s.1, at)), Some(('a', 0)));
-        assert_eq!(t.seek(3).map(|(s, at)| (s.1, at)), Some(('b', 3)));
-        assert_eq!(t.seek(9).map(|(s, at)| (s.1, at)), Some(('c', 7)));
-        let from: Vec<_> = t.iter_from(4).map(|(s, at)| (s.1, at)).collect();
-        assert_eq!(from, vec![('b', 3), ('c', 7)]);
-    }
-
-    #[test]
-    fn linear_build_keeps_order_and_shallow_depth() {
-        let items: Vec<_> = (0..10_000).map(|i| Span(i % 5 + 1, 'a')).collect();
-        let expected: Vec<_> = items.iter().map(|s| (s.0, s.1)).collect();
-        let t = Tree::from_items(items);
-        assert_eq!(spans(&t), expected);
-        assert!(t.depth() < 60, "depth {}", t.depth());
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_descending(|_| true)
     }
 }

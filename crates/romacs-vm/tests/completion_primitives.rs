@@ -1,9 +1,10 @@
 //! The C primitives GNU's minibuffer completion calls, against pinned GNU in
 //! batch: the same forms must print the same. `completion--flex-cost-gotoh`
 //! (minibuf.c) scores the `flex` style, case-sensitively and with
-//! `completion-ignore-case'; `read-file-name' asks
-//! `next-read-file-uses-dialog-p' (fileio.c) first.
+//! `completion-ignore-case`; `read-file-name` asks
+//! `next-read-file-uses-dialog-p` (fileio.c) first.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const CASES: &[&str] = &[
     // minibuf.c's worked example: the scattered match loses to the tight one.
@@ -25,13 +26,13 @@ const CASES: &[&str] = &[
     r#"(completion--flex-cost-gotoh "f" "")"#,
     r#"(completion--flex-cost-gotoh "f" (make-string 511 ?f))"#,
     r#"(completion--flex-cost-gotoh "f" (make-string 40000 ?f))"#,
-    r#"(completion--flex-cost-gotoh (make-string 127 ?a) (make-string 511 ?a))"#,
-    r#"(completion--flex-cost-gotoh (make-string 128 ?a) (make-string 511 ?a))"#,
+    r"(completion--flex-cost-gotoh (make-string 127 ?a) (make-string 511 ?a))",
+    r"(completion--flex-cost-gotoh (make-string 128 ?a) (make-string 511 ?a))",
     r#"(completion--flex-cost-gotoh "a\377" (string-to-unibyte "xa\377"))"#,
     r#"(completion--flex-cost-gotoh 'fin "find-file")"#,
     r#"(completion--flex-cost-gotoh "fin" nil)"#,
-    r#"(next-read-file-uses-dialog-p)"#,
-    r#"(let ((last-nonmenu-event nil) (use-dialog-box t) (use-file-dialog t)) (next-read-file-uses-dialog-p))"#,
+    r"(next-read-file-uses-dialog-p)",
+    r"(let ((last-nonmenu-event nil) (use-dialog-box t) (use-file-dialog t)) (next-read-file-uses-dialog-p))",
 ];
 
 #[test]
@@ -46,7 +47,7 @@ fn completion_primitives_match_pinned_gnu() {
             .args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

@@ -3,8 +3,6 @@
 //! These methods own `FrameCompositor::hidden_child_frames`, which is why they
 //! live inside this module rather than in `frame_windows`.
 
-use std::collections::HashSet;
-
 use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
 use crate::render_thread::frame_windows::GuiFrameRenderState;
 
@@ -34,35 +32,11 @@ impl GuiFrameRenderState {
     }
 
     /// The child frames shown changed without an ingest (a frame removed,
-    /// its ghost gone): the retained-static texture still holds the
-    /// departed pixels, so bump the generation for the next eligible frame
-    /// to rewrite it, and draw again.
+    /// its ghost gone): bump the scene generation and draw again.
     pub(in crate::render_thread) fn note_child_scene_change(&mut self) {
         self.compositor.current_scene_generation =
             crate::render_thread::frame_state::next_scene_generation();
         self.compositor.dirty = true;
-    }
-
-    pub(in crate::render_thread) fn displayed_presentations(&self) -> HashSet<u64> {
-        let mut presentations = HashSet::new();
-        if let Some(presentation) = self
-            .compositor
-            .current_frame
-            .as_ref()
-            .map(|frame| frame.presentation_id.get())
-            .filter(|presentation| *presentation != 0)
-        {
-            presentations.insert(presentation);
-        }
-        presentations.extend(
-            self.compositor
-                .child_frames
-                .frames
-                .values()
-                .map(|entry| entry.frame.presentation_id.get())
-                .filter(|presentation| *presentation != 0),
-        );
-        presentations
     }
 
     #[cfg(test)]
@@ -73,10 +47,6 @@ impl GuiFrameRenderState {
             .get(&frame_id)
             .map(|entry| entry.frame.presentation_id.get())
             .filter(|presentation| *presentation != 0)
-    }
-
-    pub(in crate::render_thread) fn child_subtree_presentations(&self, frame_id: u64) -> Vec<u64> {
-        self.compositor.child_frames.subtree_presentations(frame_id)
     }
 
     pub(in crate::render_thread) fn show_child_frame(&mut self, frame_id: u64) -> bool {

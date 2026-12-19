@@ -1,4 +1,4 @@
-use super::*;
+use super::{Entry, Form, Result, SourceCache, Value, Vm, key, threaded};
 /// Opaque and VM-local. Dropping/clearing caches never recycles a handle.
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedHandle(pub usize);
@@ -8,6 +8,32 @@ pub(super) struct Prepared {
     pub(super) function: usize,
     guard: Option<Entry>,
 }
+
+impl SourceCache {
+    fn prepared(&self, handle: PreparedHandle) -> Result<&Prepared> {
+        self.prepared.get(handle.0).ok_or_else(|| "invalid prepared handle".into())
+    }
+
+    /// The entry compiled the lambda, whose body is FUNCTION. A lambda
+    /// with mutable literals keeps its guard even without a lookup entry.
+    fn prepared_lambda(&self, source: &str, entry: usize, function: usize) -> Prepared {
+        let guard = self.entries.get(&key(source))
+            .or_else(|| self.last_guard.as_ref().filter(|guard| guard.function == entry));
+        Prepared { source: source.into(), function, guard: guard.cloned() }
+    }
+}
+
+fn check_lambda(form: &Form) -> Result<()> {
+    let parts = form.list()?;
+    if parts.len() < 3 || parts[0].sym()? != "lambda" {
+        return Err("lambda required".into());
+    }
+    if parts[1].list()?.iter().any(|arg| arg.sym().is_ok_and(|s| s.starts_with('&'))) {
+        return Err("prepared handles require fixed arity".into());
+    }
+    Ok(())
+}
+
 impl Vm {
     fn prepared_function(&mut self, source: &str) -> Result<Prepared> {
         // REENTRY(read_source_raw, clean): the source text only; the form is made before the second read
@@ -18,17 +44,7 @@ impl Vm {
         if self.read_source_raw(&source[used..])?.is_some() {
             return Err("exactly one lambda required".into());
         }
-        let a = form.list()?;
-        if a.len() < 3 || a[0].sym()? != "lambda" {
-            return Err("lambda required".into());
-        }
-        if a[1]
-            .list()?
-            .iter()
-            .any(|f| f.sym().is_ok_and(|s| s.starts_with('&')))
-        {
-            return Err("prepared handles require fixed arity".into());
-        }
+        check_lambda(&form)?;
         // REENTRY(cached_source_form, held): an open compiler builder holds collection
         let entry = self.cached_source_form(source, &form)?;
         // REENTRY(execute_raw, clean): FORM's objects are rooted
@@ -37,23 +53,16 @@ impl Vm {
         if !c.captures.is_empty() || self.functions[c.function].arity > 4096 {
             return Err("prepared lambda cannot capture".into());
         }
-        Ok(Prepared {
-            source: source.into(),
-            function: c.function,
-            guard: self
-                .source_cache
-                .entries
-                .get(&key(source))
-                .cloned()
-                .or_else(|| {
-                    self.source_cache
-                        .last_guard
-                        .as_ref()
-                        .filter(|e| e.function == entry)
-                        .cloned()
-                }),
-        })
+        Ok(self.source_cache.prepared_lambda(source, entry, c.function))
     }
+
+    /// Prepare one fixed-arity lambda for repeated calls in this VM.
+    ///
+    /// # Errors
+    ///
+    /// Fails if reading, compiling or evaluating the lambda fails, if the
+    /// source has extra forms, or if the closure captures values or needs
+    /// more than 4096 arguments.
     pub fn prepare_source(&mut self, source: &str) -> Result<PreparedHandle> {
         // REENTRY(prepared_function, clean): no caller Values
         let prepared = self.prepared_function(source)?;
@@ -71,26 +80,20 @@ impl Vm {
         self.invoke_prepared_with(handle, args, false)
     }
     fn invoke_prepared_with(&mut self, handle: PreparedHandle, args: &[Value], propagate: bool) -> Result<Value> {
-        let p = self
-            .source_cache
-            .prepared
-            .get(handle.0)
-            .ok_or("invalid prepared handle")?;
-        if !p.guard.as_ref().is_some_and(|e| self.cache_valid(e)) {
-            let source = p.source.clone();
-            // Remaking the lambda runs Lisp: ARGS are rooted across it and
-            // read back before the call.
+        let prepared = self.source_cache.prepared(handle)?;
+        let forwarded;
+        let args = if prepared.guard.as_ref().is_some_and(|e| self.cache_valid(e)) {
+            args
+        } else {
+            let source = prepared.source.clone();
             let frame = self.root_frame(args);
             // REENTRY(prepared_function, rooted): ARGS are a frame across the refresh, read back for the call
             let updated = self.prepared_function(&source);
-            let args: Vec<Value> = (0..args.len()).map(|i| self.rooted(&frame, i)).collect();
+            forwarded = self.rooted_values(&frame).to_vec();
             self.drop_frame(frame);
             self.source_cache.prepared[handle.0] = updated?;
-            return self.call_prepared(handle, &args, propagate);
-        }
-        self.call_prepared(handle, args, propagate)
-    }
-    fn call_prepared(&mut self, handle: PreparedHandle, args: &[Value], propagate: bool) -> Result<Value> {
+            &forwarded
+        };
         let function = self.source_cache.prepared[handle.0].function;
         if args.len() != self.functions[function].arity {
             return Err("wrong number of arguments".into());
@@ -109,8 +112,8 @@ impl Vm {
         // REENTRY(call_prepared_source, clean): ARGS are passed on, never used after the call
         self.call_prepared_source(source, args, false)
     }
-    /// `call_prepared_source_raw' for Lisp a primitive runs with no handler of
-    /// its own: what it signals stays structured in `propagated_escape', for
+    /// `call_prepared_source_raw` for Lisp a primitive runs with no handler of
+    /// its own: what it signals stays structured in `propagated_escape`, for
     /// the calling engine to raise, so a quit stays a quit.
     pub(crate) fn call_prepared_source_propagating(&mut self, source: &str, args: &[Value]) -> Result<Value> {
         // REENTRY(call_prepared_source, clean): ARGS are passed on, never used after the call
@@ -125,17 +128,17 @@ impl Vm {
         let frame = self.root_frame(args);
         // REENTRY(prepare_source, rooted): ARGS are a frame across the preparation, read back for the call
         let handle = self.prepare_source(source);
-        let args: Vec<Value> = (0..args.len()).map(|i| self.rooted(&frame, i)).collect();
+        let args = self.rooted_values(&frame).to_vec();
         self.drop_frame(frame);
         // REENTRY(invoke_prepared_with, clean): ARGS are passed on, never used after the call
         self.invoke_prepared_with(handle?, &args, propagate)
     }
+    /// Dump the IR of the handle's current function.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the handle is invalid or its function cannot be inspected.
     pub fn prepared_ir(&self, handle: PreparedHandle) -> Result<String> {
-        let p = self
-            .source_cache
-            .prepared
-            .get(handle.0)
-            .ok_or("invalid prepared handle")?;
-        self.dump_ir(p.function)
+        self.dump_ir(self.source_cache.prepared(handle)?.function)
     }
 }

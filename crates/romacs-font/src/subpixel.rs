@@ -16,6 +16,7 @@ pub enum FontconfigSubpixelOrder {
 }
 
 impl FontconfigSubpixelOrder {
+    #[must_use]
     pub fn allows_horizontal_subpixel(self) -> bool {
         matches!(self, Self::Rgb | Self::Bgr | Self::Unknown)
     }
@@ -26,30 +27,45 @@ impl FontconfigSubpixelOrder {
 /// Cached until [`invalidate_cache`]; the native catalog owner calls that on
 /// a catalog change, as it does for every other Fontconfig answer.
 pub fn default_subpixel_order() -> FontconfigSubpixelOrder {
-    let cache = subpixel_cache();
-    if let Some(order) = *cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-    {
-        return order;
-    }
-    let order = query_default_subpixel_order();
-    *cache
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(order);
-    order
+    cached_order(subpixel_cache(), query_default_subpixel_order)
 }
 
 /// Forget the cached order so the next query observes a new catalog.
 pub fn invalidate_cache() {
-    *subpixel_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    invalidate(subpixel_cache());
 }
 
-fn subpixel_cache() -> &'static std::sync::Mutex<Option<FontconfigSubpixelOrder>> {
-    static CACHE: std::sync::Mutex<Option<FontconfigSubpixelOrder>> = std::sync::Mutex::new(None);
+/// The cached order: its epoch, which each invalidation moves, and the
+/// order last queried in that epoch, if any.
+type Cache = std::sync::Mutex<(u64, Option<FontconfigSubpixelOrder>)>;
+
+fn subpixel_cache() -> &'static Cache {
+    static CACHE: Cache = std::sync::Mutex::new((0, None));
     &CACHE
+}
+
+/// CACHE's order, else QUERY's, kept only if no invalidation came while
+/// QUERY ran (on another thread, a font registered meanwhile): an answer
+/// from before it must not outlive it.
+fn cached_order(cache: &Cache, query: impl FnOnce() -> FontconfigSubpixelOrder) -> FontconfigSubpixelOrder {
+    let epoch = {
+        let guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(order) = guard.1 {
+            return order;
+        }
+        guard.0
+    };
+    let order = query();
+    let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard.0 == epoch {
+        guard.1 = Some(order);
+    }
+    order
+}
+
+fn invalidate(cache: &Cache) {
+    let mut guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = (guard.0.wrapping_add(1), None);
 }
 
 /// Windows: no Fontconfig answers for the display, so the order is unknown,
@@ -89,5 +105,27 @@ fn query_default_subpixel_order() -> FontconfigSubpixelOrder {
         Some(FC_RGBA_VRGB) => FontconfigSubpixelOrder::VRgb,
         Some(FC_RGBA_VBGR) => FontconfigSubpixelOrder::VBgr,
         _ => FontconfigSubpixelOrder::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_from_before_an_invalidation_is_not_kept() {
+        let cache: Cache = std::sync::Mutex::new((0, None));
+        // The invalidation lands while the query runs: its answer is
+        // returned, not cached.
+        let stale = cached_order(&cache, || {
+            invalidate(&cache);
+            FontconfigSubpixelOrder::Rgb
+        });
+        assert_eq!(stale, FontconfigSubpixelOrder::Rgb);
+        assert_eq!(cache.lock().unwrap().1, None);
+        assert_eq!(cached_order(&cache, || FontconfigSubpixelOrder::Bgr), FontconfigSubpixelOrder::Bgr);
+        assert_eq!(cached_order(&cache, || FontconfigSubpixelOrder::None), FontconfigSubpixelOrder::Bgr);
+        invalidate(&cache);
+        assert_eq!(cached_order(&cache, || FontconfigSubpixelOrder::VRgb), FontconfigSubpixelOrder::VRgb);
     }
 }

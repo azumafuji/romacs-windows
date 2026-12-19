@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
-;; lisp/ui/romacs-theme.el's themes under GNU's Custom, in a `--loadup'
+;; lisp/ui/themes/romacs-theme.el's themes under GNU's Custom, in a `--loadup'
 ;; session, which starts in the stock theme `default'
 ;; (gnu_completion.rs `romacs_theme_lisp_tests_pass').  The colour engine
 ;; and palettes alone: test/romacs/romacs-test/romacs-theme-test.el.
@@ -44,7 +44,7 @@
       (mapc #'enable-theme (reverse themes)))))
 
 (romacs-deftest romacs-theme-the-modus-generator-is-modus-s ()
-  ;; lisp/ui/romacs-theme-modus.el's generator, on the stock theme's
+  ;; lisp/ui/themes/romacs-theme-modus.el's generator, on the stock theme's
   ;; reference palette, answers as GNU with modus-themes 5.3.0 does, entry
   ;; for entry (fixture rum-generator.eld).
   (require 'romacs-theme-modus)
@@ -641,5 +641,68 @@ frame shows them."
                 (("defvar" "Modus-themes-b") . "(defvar Modus-themes-b nil)"))))
       (romacs-should (equal (romacs-theme-modus--adapt '("defvar" "x") "(defvar x '(Modus-themes-b modus-themes-b))")
                             '(defvar x '(Modus-themes-b romacs-theme-modus-b)))))))
+
+;; `romacs-chrome--set-faces' runs once a switch has settled: a standalone
+;; `disable-theme' once, at once; `load-theme' once though its theme enables
+;; `user' and its hook disables the stock theme; and once is its fixed point.
+(romacs-deftest romacs-theme-a-switch-derives-the-chrome-faces-once ()
+  (require 'romacs-chrome)
+  (let* ((themes custom-enabled-themes) (calls 0)
+         (count (lambda (&rest _) (setq calls (1+ calls))))
+         (derived (lambda () (mapcar (lambda (row) (cons (car row) (get (car row) 'face-defface-spec)))
+                                     (romacs-chrome-derived-faces)))))
+    (advice-add 'romacs-chrome--set-faces :before count)
+    (unwind-protect
+        (progn
+          (romacs-should (memq 'default custom-enabled-themes))
+          (load-theme 'rum t)
+          (romacs-should (equal (list calls custom-enabled-themes) '(1 (rum))))
+          (let ((faces (funcall derived)))
+            (romacs-chrome--set-faces)
+            (romacs-should (equal (funcall derived) faces)))
+          (setq calls 0)
+          (disable-theme 'rum)
+          (romacs-should (equal (list calls custom-enabled-themes) '(1 nil))))
+      (advice-remove 'romacs-chrome--set-faces count)
+      (mapc #'disable-theme custom-enabled-themes)
+      (mapc #'enable-theme (reverse themes)))))
+
+;; Reloading the enabled theme derives the chrome's faces once, though it
+;; disables the old copy first; a theme whose style dims inactive panes
+;; otherwise runs `romacs-chrome-faces-functions' once, after the new dim
+;; is published.
+(romacs-deftest romacs-theme-a-reload-and-a-new-dim-derive-once ()
+  (require 'romacs-chrome)
+  (let* ((themes custom-enabled-themes) (calls 0) (runs 0)
+         (count (lambda (&rest _) (setq calls (1+ calls))))
+         (run (lambda () (setq runs (1+ runs)))))
+    (advice-add 'romacs-chrome--set-faces :before count)
+    (add-hook 'romacs-chrome-faces-functions run)
+    (unwind-protect
+        (progn
+          (load-theme 'rum t)
+          (setq calls 0 runs 0)
+          (load-theme 'rum t)
+          (romacs-should (equal (list calls runs custom-enabled-themes) '(1 1 (rum))))
+          (deftheme romacs-test-dim "Dims inactive panes more." :kind 'color-scheme)
+          (custom-theme-set-faces 'romacs-test-dim '(default ((t :background "#202020" :foreground "#d0d0d0"))))
+          (put 'romacs-test-dim 'romacs-style '(:dim-inactive 0.42))
+          (setq calls 0 runs 0)
+          (enable-theme 'romacs-test-dim)
+          (romacs-should (equal (list calls runs romacs-chrome--last-dim) '(1 1 0.42)))
+          ;; A theme's `romacs-pane-dim' (its `:set' applies the chrome).
+          (custom-theme-set-variables 'romacs-test-dim '(romacs-pane-dim 0.21))
+          (disable-theme 'romacs-test-dim)
+          (put 'romacs-test-dim 'romacs-style nil)
+          (dolist (step (list (lambda () (enable-theme 'romacs-test-dim))
+                              (lambda () (disable-theme 'romacs-test-dim))
+                              (lambda () (load-theme 'rum t))))
+            (setq calls 0 runs 0)
+            (funcall step)
+            (romacs-should (equal (list calls runs) '(1 1)))))
+      (advice-remove 'romacs-chrome--set-faces count)
+      (remove-hook 'romacs-chrome-faces-functions run)
+      (mapc #'disable-theme custom-enabled-themes)
+      (mapc #'enable-theme (reverse themes)))))
 
 ;;; romacs-theme-custom-test.el ends here

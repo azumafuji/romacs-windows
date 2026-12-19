@@ -55,6 +55,6 @@ Chromium runs it again as each subprocess.
 - 2026-12-03: headless is `--ozone-platform=headless --use-angle=swiftshader`;
   without the second the GPU process fails, retried, on a missing X display.
 - 2026-12-04: popups are real pages linked to their opener (`popups.rs`), ids
-  past each helper's own `PopupIds` base; widgets: `crates/romacs-display-runtime/src/browser_frames/popup.rs`.
+  past each helper's own `PopupIds` base; widgets: `crates/romacs-display-runtime/src/external_frames/popup.rs`.
 - 2026-12-03: `WAYLAND_DISPLAY` is set before any thread runs: it alone
   points Chromium at the endpoint. `DISPLAY` and the session bus stay.

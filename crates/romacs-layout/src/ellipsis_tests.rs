@@ -9,12 +9,6 @@ use romacs_layout_input::{BandMarks, BandStretches, CursorKinds, Decor, Face, Fa
     PaneHeaderSnapshot, PaneHeaders, PlacedWindowSnapshot, TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
 use std::sync::Arc;
 
-fn register_icons() {
-    // The GUI host registers Romacs Icons at startup (vm-gui fonts.rs).
-    let file = romacs_icon_font::file_in(&std::env::temp_dir().join("romacs-layout-icons")).unwrap();
-    assert!(romacs_font::register_font_file(&file));
-}
-
 fn face(family: &str) -> Face {
     Face { decor: Decor::default(), foreground: [220; 3], background: [10; 3], family: family.into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
 }
@@ -42,14 +36,14 @@ fn frame(utf8: &str, family: &str, fontsets: Arc<FontsetState>) -> FrameSnapshot
         stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: WindowChrome::default(), faces: vec![face(family)] };
     let header = PaneHeaderSnapshot { window: 1, x: 0, y: 100, width: 300, height: 20, text: text(utf8), face: FaceHandle(0),
         marks: BandMarks::default(), shape: romacs_layout_input::HeaderShape::Pill, rule: None, accent: None };
-    FrameSnapshot { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets, no_font: NoFont::default(),
+    FrameSnapshot { id: 1, font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(), fontsets, no_font: NoFont::default(),
         width: 300, height: 120, windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot }],
         background_alpha: 1.0, children: vec![], tab_bar: None, pane_headers: Some(PaneHeaders { faces: vec![face(family)], headers: vec![header] }), chrome: FrameChrome::default() }
 }
 
 /// Each character ROLE's row draws, with its x and advance.
 fn drawn(frame: &FrameGlyphBuffer, role: GlyphRowRole) -> Vec<(char, f32, f32)> {
-    frame.glyphs.iter().filter_map(|glyph| match glyph {
+    frame.glyph_list().iter().filter_map(|glyph| match glyph {
         FrameGlyph::Char { row_role, char, x, width, .. } if *row_role == role => Some((*char, *x, *width)),
         _ => None,
     }).collect()
@@ -71,11 +65,11 @@ fn measure(engine: &mut LayoutEngine, snapshot: &FrameSnapshot) -> Vec<(u32, u32
 
 #[test]
 fn an_ellipsis_painted_wider_than_its_column_takes_one() {
-    register_icons();
+    crate::test_fonts::icons();
     // Liberation Sans's ellipsis is an em wide, Liberation Mono's column 0.6.
     let snapshot = frame("a\u{2026}b", "Liberation Mono", ellipsis_from("Liberation Sans"));
     let mut engine = LayoutEngine::new().unwrap();
-    let (painted, _) = engine.layout_frame(&snapshot, 1, None).unwrap();
+    let (painted, _) = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     assert_eq!(ellipsis_family(&painted), romacs_icon_font::FAMILY);
     for role in [GlyphRowRole::Text, GlyphRowRole::TabLine] {
         let row = drawn(&painted, role);
@@ -91,11 +85,11 @@ fn an_ellipsis_painted_wider_than_its_column_takes_one() {
 
 #[test]
 fn an_ellipsis_its_font_paints_in_a_column_or_in_proportional_text_is_its_own() {
-    register_icons();
+    crate::test_fonts::icons();
     let mut engine = LayoutEngine::new().unwrap();
-    let (mono, _) = engine.layout_frame(&frame("a\u{2026}b", "Liberation Mono", Arc::default()), 1, None).unwrap();
+    let (mono, _) = engine.layout_frame(&std::rc::Rc::new(frame("a\u{2026}b", "Liberation Mono", Arc::default())), 1, None).unwrap();
     assert_eq!(ellipsis_family(&mono), "Liberation Mono");
-    let (sans, _) = engine.layout_frame(&frame("a\u{2026}b", "Liberation Sans", Arc::default()), 2, None).unwrap();
+    let (sans, _) = engine.layout_frame(&std::rc::Rc::new(frame("a\u{2026}b", "Liberation Sans", Arc::default())), 2, None).unwrap();
     assert_eq!(ellipsis_family(&sans), "Liberation Sans");
     let row = drawn(&sans, GlyphRowRole::Text);
     assert!(row[1].2 > 1.1 * row[0].2, "its own em: {row:?}");
@@ -105,15 +99,15 @@ fn an_ellipsis_its_font_paints_in_a_column_or_in_proportional_text_is_its_own() 
 /// 0.5 em, here 11 pixels. Romacs bundles it, as the GUI host registers it.
 #[test]
 fn iosevka_s_ellipsis_takes_one_column_and_no_taller_row() {
-    register_icons();
-    assert!(romacs_font::register_font_file(&std::path::Path::new(env!("CARGO_WORKSPACE_DIR")).join("assets/fonts/Iosevka-Regular.ttf")));
+    crate::test_fonts::icons();
+    crate::test_fonts::iosevka();
     let iosevka = |utf8: &str| {
         let mut snapshot = frame(utf8, "Iosevka", Arc::default());
         snapshot.windows[0].snapshot.faces[0].pixel_size = 22.0;
         snapshot
     };
     let mut engine = LayoutEngine::new().unwrap();
-    let (painted, _) = engine.layout_frame(&iosevka("a\u{2026}b"), 1, None).unwrap();
+    let (painted, _) = engine.layout_frame(&std::rc::Rc::new(iosevka("a\u{2026}b")), 1, None).unwrap();
     assert_eq!(ellipsis_family(&painted), romacs_icon_font::FAMILY);
     let row = drawn(&painted, GlyphRowRole::Text);
     assert!((row[1].2 - row[0].2).abs() < 1e-3, "one column: {row:?}");
@@ -123,8 +117,8 @@ fn iosevka_s_ellipsis_takes_one_column_and_no_taller_row() {
     assert!(measured[1].1 <= measured[0].1, "no taller than the face: {measured:?}");
     // The row is as tall, and its baseline where, as without the ellipsis,
     // and the ellipsis cell itself fills the full face height (no highlight notch).
-    let (plain, _) = LayoutEngine::new().unwrap().layout_frame(&iosevka("ab"), 1, None).unwrap();
-    let glyph_box = |frame: &FrameGlyphBuffer, target: char| frame.glyphs.iter().find_map(|glyph| match glyph {
+    let (plain, _) = LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(iosevka("ab")), 1, None).unwrap();
+    let glyph_box = |frame: &FrameGlyphBuffer, target: char| frame.glyph_list().iter().find_map(|glyph| match glyph {
         FrameGlyph::Char { row_role: GlyphRowRole::Text, char: ch, y, height, ascent, .. } if *ch == target => Some((*y, *height, *ascent)),
         _ => None,
     });

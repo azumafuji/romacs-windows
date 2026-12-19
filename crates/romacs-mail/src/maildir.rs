@@ -3,6 +3,8 @@
 use crate::db::schema::expand_tilde;
 use crate::model::MailError;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -194,8 +196,8 @@ pub fn stale_sibling_dirs(
 /// stay uncheckpointed for the next pass.
 pub fn defer_stale_removals(
     removed_paths: &mut Vec<String>,
-    failed_dirs: &mut FxHashSet<PathBuf>,
-    stale: &FxHashSet<PathBuf>,
+    failed_dirs: &mut HashSet<PathBuf, impl BuildHasher>,
+    stale: &HashSet<PathBuf, impl BuildHasher>,
 ) {
     let stale_maildirs: FxHashSet<&Path> = stale.iter().filter_map(|p| p.parent()).collect();
     removed_paths.retain(|p| {
@@ -276,6 +278,14 @@ pub fn tags_from_maildir_flags(path: &Path) -> Vec<&'static str> {
         tags.push("draft");
     }
     tags
+}
+
+/// Return true if `folder` is a top-level standalone archive export
+/// (e.g. `emacs-devel-archive`), as opposed to an account subfolder
+/// (such as `Acct/Archive` or `Acct/2025-archive`).
+#[must_use]
+pub fn is_archive_export_folder(folder: &str) -> bool {
+    !folder.contains('/') && folder.to_ascii_lowercase().ends_with("-archive")
 }
 
 /// Default initial tags for a message discovered on disk in `folder`.

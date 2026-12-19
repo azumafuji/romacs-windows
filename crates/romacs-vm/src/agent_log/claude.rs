@@ -131,6 +131,9 @@ impl Record {
                 let role = payload.and_then(|p| p.get("role")).and_then(Value::as_str);
                 (if role == Some("assistant") { Kind::Assistant } else { Kind::Other }, Vec::new(), Vec::new(), false)
             }
+            (Some("response_item"), Some("reasoning")) if codex_has_summary(&obj) => {
+                (Kind::Assistant, Vec::new(), Vec::new(), false)
+            }
             (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
                 (Kind::Assistant, call_id(), Vec::new(), false)
             }
@@ -219,6 +222,15 @@ impl Record {
     pub fn checked_parent(&self) -> Option<&str> {
         self.parent.as_deref().filter(|_| !self.sidechain && !self.joins())
     }
+}
+
+fn codex_has_summary(line: &Value) -> bool {
+    line.pointer("/payload/summary").and_then(Value::as_array).is_some_and(|parts| {
+        parts.iter().any(|part| {
+            part.get("type").and_then(Value::as_str) == Some("summary_text")
+                && part.get("text").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty())
+        })
+    })
 }
 
 /// Whether TEXT begins a user turn (non-blank, not injected XML/instructions).

@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
@@ -99,6 +98,38 @@ class ScopeTest(unittest.TestCase):
                            'crates/a/romacs-t.el') if lf.own(LAYOUT, p)]
         self.assertEqual(own, ['lisp/agents/x.el', 'lisp/vm/y.el', 'lisp/romacs-z.el', 'lisp/net/romacs-w.el'])
 
+    def test_own_lisp_handles_nested_directories_and_rejects_unlisted_subdirs(self):
+        nested = {
+            'directories': ['romacs/agents', 'romacs/ui', 'romacs/ui/themes'],
+            'off_path': ['vm'],
+            'packages': 'packages',
+            'owned': ['lisp/org/org-ours.el'],
+            'files': ['lisp/textmodes/romacs-borrowed.el'],
+        }
+        cases = [
+            'lisp/romacs/agents/a.el',
+            'lisp/romacs/ui/b.el',
+            'lisp/romacs/ui/themes/c.el',
+            'lisp/romacs/ui/deep/unlisted.el',
+            'lisp/romacs/unlisted/stray.el',
+            'lisp/romacs/loose.el',
+            'lisp/org/org-ours.el',
+            'lisp/textmodes/romacs-borrowed.el',
+            'lisp/packages/p/romacs-p.el',
+        ]
+        self.assertEqual(
+            [p for p in cases if lf.own(nested, p)],
+            ['lisp/romacs/agents/a.el', 'lisp/romacs/ui/b.el', 'lisp/romacs/ui/themes/c.el', 'lisp/org/org-ours.el'],
+        )
+
+    def test_own_lisp_in_a_mixed_directory_is_what_the_manifest_lists(self):
+        mixed = {'directories': ['ui', 'net'], 'off_path': ['vm'], 'packages': 'packages',
+                 'runtime': ['lisp/ui/warm.el'], 'owned': ['lisp/net/ours.el'], 'files': ['lisp/net/romacs-borrowed.el']}
+        cases = ['lisp/ui/warm.el', 'lisp/ui/romacs-x.el', 'lisp/net/ours.el', 'lisp/vm/y.el', 'lisp/ui/inherited.el',
+                 'lisp/net/romacs-borrowed.el', 'lisp/packages/p/romacs-p.el']
+        self.assertEqual([p for p in cases if lf.own(mixed, p)],
+                         ['lisp/ui/warm.el', 'lisp/ui/romacs-x.el', 'lisp/net/ours.el', 'lisp/vm/y.el'])
+
     def test_a_name_defined_twice_is_kept_twice(self):
         found, errors = lf.census(LAYOUT, [('lisp/ui/a.el', '(defun f () 1)\n'), ('lisp/vm/b.el', '(defun f () 2)\n'),
                                            ('lisp/ui/c.el', '(defun g (')])
@@ -157,15 +188,6 @@ class RisesTest(unittest.TestCase):
         (new,) = lf.rises(base, lf.long_functions(self.found(a=50, b=45, c=41)))
         self.assertIn('long_functions: 3 over 40 code lines, above the 2', new)
         self.assertIn('new: c (lisp/ui/a.el:96)', new)
-
-
-class HeldTest(unittest.TestCase):
-    def test_long_function_findings_warn_until_enforcing(self):
-        found = ['allows: 3, above the 2', 'long_functions: lisp/ui/a.el:1: f grew to 41 code lines from 40']
-        with mock.patch.object(lf, 'ENFORCING', False):
-            self.assertEqual(lf.held(found), (found[:1], found[1:]))
-        with mock.patch.object(lf, 'ENFORCING', True):
-            self.assertEqual(lf.held(found), (found, []))
 
 
 class GitTest(unittest.TestCase):

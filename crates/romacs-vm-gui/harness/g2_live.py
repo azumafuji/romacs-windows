@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import live_oracle as live
+import private_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
 specmod = importlib.util.spec_from_file_location('capture_scene', ROOT/'romacs-gui-oracle/harness/capture.py')
@@ -50,7 +51,7 @@ def run(args, variant, flags, metrics, gnu=False):
         config=runtime/'config';config.mkdir();(config/'rc.xml').write_text(live.RC_XML)
         home=runtime/'home';home.mkdir()
         env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(home),'LANG':'C.UTF-8','ROMACS_DIAGNOSTICS':'1',
-             'XDG_RUNTIME_DIR':str(runtime),'XDG_CONFIG_HOME':str(home/'config'),
+             **private_runtime.runtime_env(runtime),'XDG_CONFIG_HOME':str(home/'config'),
              'XDG_CACHE_HOME':str(home/'cache'),'XDG_DATA_HOME':str(home/'data'),
              'XDG_STATE_HOME':str(home/'state'),'TMPDIR':str(runtime),'WLR_BACKENDS':'headless',
              'WLR_HEADLESS_OUTPUTS':'1','WLR_RENDERER':'pixman','WLR_LIBINPUT_NO_DEVICES':'1',
@@ -58,9 +59,9 @@ def run(args, variant, flags, metrics, gnu=False):
         comp=keyboard=proc=None
         with (out/'compositor.log').open('w') as clog,(out/'binary.stderr').open('w') as blog:
             try:
-                comp=subprocess.Popen([live.LABWC,'-C',str(config)],env=env,stdout=clog,stderr=clog)
+                comp=subprocess.Popen([live.LABWC,'-C',str(config)],env=private_runtime.compositor_env(env,runtime),stdout=clog,stderr=clog)
                 capture_scene.wait_for(lambda:any(p.is_socket() for p in runtime.glob('wayland-*')),args.timeout,'compositor',comp)
-                socket=next(p for p in runtime.glob('wayland-*') if p.is_socket());env['WAYLAND_DISPLAY']=socket.name
+                socket=next(p for p in runtime.glob('wayland-*') if p.is_socket());env['WAYLAND_DISPLAY']=str(socket)
                 subprocess.run([live.RANDR,'--output','HEADLESS-1','--custom-mode','400x300'],env=env,check=True)
                 keyboard=subprocess.Popen(['/usr/bin/wtype','-s','120000','-k','Shift_L'],env=env,stdout=blog,stderr=blog)
                 time.sleep(.3)

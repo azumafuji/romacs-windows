@@ -11,6 +11,8 @@ impl RenderApp {
                 self.apply_requested_visual_config();
                 self.frame_windows.mark_top_level_dirty();
             }
+            ConfigCommand::KeyEdges(on) => self.key_edges = on,
+            ConfigCommand::Pointer(command) => self.handle_pointer_command(command),
         }
     }
 }

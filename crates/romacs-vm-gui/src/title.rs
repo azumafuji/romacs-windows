@@ -1,11 +1,9 @@
-//! The window title, as xdisp.c gui_consider_frame_title sets it at each
-//! redisplay: `frame-title-format' in the selected window's buffer, sent when
+//! The window title, as xdisp.c `gui_consider_frame_title` sets it at each
+//! redisplay: `frame-title-format` in the selected window's buffer, sent when
 //! it changes.  A format whose dependencies are known is expanded only when
-//! `Vm::frame_title_key' moves; any other at each redisplay, as GNU's.
+//! `Vm::frame_title_key` moves; any other at each redisplay, as GNU's.
 use romacs_vm::Vm;
 
-/// Forms with no string, so the source cache compiles each once.
-const FORM: &str = "(format-mode-line frame-title-format)";
 const STATIC: &str = "(romacs--title-format-static-p frame-title-format)";
 
 #[derive(Default)]
@@ -31,18 +29,27 @@ pub fn consider(vm: &mut Vm, sender: &romacs_display_runtime::paint_host::PaintS
         }
     };
     if known && host.borrow().title.key == Some(key) { return; }
-    host.borrow_mut().title.key = Some(key);
-    let Some(title) = title(vm) else { return };
+    host.borrow_mut().title.key = known.then_some(key);
+    let id = vm.selected_root_id();
+    let Ok(Some(title)) = vm.frame_title_for(id) else { return };
     if host.borrow().title.text.as_ref() == Some(&title) { return; }
     host.borrow_mut().title.text = Some(title.clone());
     let shown = host.borrow().window_shown();
-    if let Some(server) = host.borrow_mut().server.as_mut() { server.title = title.clone(); }
-    if crate::diagnostics() { eprintln!("{}", serde_json::json!({"window_title": title})); }
-    if shown { let _ = sender.set_title(romacs_display_runtime::paint_host::INITIAL_FRAME, title); }
+    if let Some(server) = host.borrow_mut().server.as_mut() { server.title.clone_from(&title); }
+    if shown {
+        host.borrow_mut().roots.update_title(id, &title);
+        publish(sender, id, title);
+    }
 }
 
-/// The title's text.  One that does not read back as text (raw bytes)
-/// leaves the window's as it is.
-fn title(vm: &mut Vm) -> Option<String> {
-    vm.eval_source(FORM).ok()?.as_str().map(str::to_owned)
+/// A peer whose snapshot changed also needs its own formatted title.
+pub fn peer(vm: &mut Vm, sender: &romacs_display_runtime::paint_host::PaintSender,
+            host: &std::cell::RefCell<crate::prompt::Shared>, id: u64) {
+    let Ok(Some(title)) = vm.frame_title_for(id) else { return };
+    if host.borrow_mut().roots.update_title(id, &title) { publish(sender, id, title); }
+}
+
+pub(super) fn publish(sender: &romacs_display_runtime::paint_host::PaintSender, id: u64, title: String) {
+    if crate::diagnostics() { crate::diagnostic_line(&serde_json::json!({"frame": id, "window_title": title})); }
+    let _ = sender.set_title(id, title);
 }

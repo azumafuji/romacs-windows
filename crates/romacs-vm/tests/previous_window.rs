@@ -1,9 +1,10 @@
-//! window.c `previous-window' against pinned GNU in batch: the cyclic
-//! order `next-window' walks, backwards, over three windows split from
-//! GNU's 80x25 batch frame with window.c's own `split-window-internal'
+//! window.c `previous-window` against pinned GNU in batch: the cyclic
+//! order `next-window` walks, backwards, over three windows split from
+//! GNU's 80x25 batch frame with window.c's own `split-window-internal`
 //! (A over B, B beside C), with and without the minibuffer.  Windows are
 //! named by letter, never printed.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 const SETUP: &str = "(let* ((a (selected-window)) (h (window-pixel-height a))
   (b (progn (set-window-new-pixel a (- h (/ h 2))) (split-window-internal a (/ h 2) nil 0.5)))
@@ -34,9 +35,7 @@ fn previous_window_matches_pinned_gnu() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_frame_geometry(80, 25, 1, 1).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }

@@ -1,8 +1,5 @@
-//! Copied from romacs-core's `tls_scope` (the `TlsScope` half, minus the
-//! entry points the engine does not use): a guard that installs a thread-local value and restores the previous one on
-//! drop, including on unwind.
-
-//! Thread-confined restoration of temporary thread-local state.
+//! The tests' guard that installs a thread-local value and restores the
+//! previous one on drop, including on unwind.
 //!
 //! Restoration during teardown is best effort: a destroyed TLS key or an
 //! outstanding `RefCell` borrow must not cause a second panic while unwinding.
@@ -22,13 +19,11 @@ mod sealed {
 
 /// The two supported TLS storage kinds; callers cannot supply restoration code.
 pub(crate) trait TlsSlot<T>: sealed::Sealed {
-    #[cfg(test)]
     fn replace(&self, value: T) -> T;
     fn try_replace(&self, value: T) -> Result<T, T>;
 }
 
 impl<T> TlsSlot<T> for Cell<T> {
-    #[cfg(test)]
     #[inline]
     fn replace(&self, value: T) -> T {
         Cell::replace(self, value)
@@ -41,7 +36,6 @@ impl<T> TlsSlot<T> for Cell<T> {
 }
 
 impl<T> TlsSlot<T> for RefCell<T> {
-    #[cfg(test)]
     #[inline]
     fn replace(&self, value: T) -> T {
         std::mem::replace(&mut *self.borrow_mut(), value)
@@ -77,8 +71,6 @@ impl<T: 'static, Slot: TlsSlot<T> + 'static> std::fmt::Debug for TlsScope<T, Slo
 
 impl<T: 'static, Slot: TlsSlot<T> + 'static> TlsScope<T, Slot> {
     /// Install `value`, restoring the previous value when the scope drops.
-    /// Only the engine's tests scope a value this way.
-    #[cfg(test)]
     #[inline]
     pub(crate) fn new(key: &'static LocalKey<Slot>, value: T) -> Self {
         Self {
@@ -88,19 +80,14 @@ impl<T: 'static, Slot: TlsSlot<T> + 'static> TlsScope<T, Slot> {
         }
     }
 
-    /// Return an owned value without constructing a temporary scope.
-    /// An unavailable key or borrowed slot drops the returned value instead.
-    #[inline]
-    pub(crate) fn restore_now(key: &'static LocalKey<Slot>, previous: T) {
-        let _ = key.try_with(|slot| slot.try_replace(previous));
-    }
 }
 
 impl<T: 'static, Slot: TlsSlot<T> + 'static> Drop for TlsScope<T, Slot> {
+    /// An unavailable key or borrowed slot drops the previous value instead.
     #[inline]
     fn drop(&mut self) {
         if let Some(previous) = self.previous.take() {
-            Self::restore_now(self.key, previous);
+            let _ = self.key.try_with(|slot| slot.try_replace(previous));
         }
     }
 }

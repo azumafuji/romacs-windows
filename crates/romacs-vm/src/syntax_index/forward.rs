@@ -7,16 +7,16 @@
 //!   the entry's depth is one too, so exact entries compose over both.
 //!
 //! Otherwise the scanner reads the leaf with its live count, floor and
-//! `last_good', and the loop consults the index again at the leaf's end.
+//! `last_good`, and the loop consults the index again at the leaf's end.
 //!
 //! A leaf's summaries are recorded by the scanner's own read of it, from
 //! its start to its end, whole (`record_leaf`): nothing is read to make a
 //! summary, and a leaf a scan ends in, or stops in, records nothing. An
 //! inner node's are composed only from what its children keep. Only text
 //! wholly before the accessible end and, where
-//! `syntax-table' properties are honoured, wholly below
-//! `syntax-propertize--done' folds: the scanner stops for
-//! `internal--syntax-propertize' where GNU's does, and after the call the
+//! `syntax-table` properties are honoured, wholly below
+//! `syntax-propertize--done` folds: the scanner stops for
+//! `internal--syntax-propertize` where GNU's does, and after the call the
 //! scan folds again up to the new frontier.
 //!
 //! The loop asks the quit probe on entry, after every fold, and at every
@@ -27,7 +27,10 @@
 //! way when one is asked, so what a run recorded before a stop for a poll
 //! stays, a derived cache made from the real text, and the scan goes on, if
 //! nothing quits, where its last fold or read left it.
-use super::*;
+use super::{
+    Context, Decline, Entry, Exact, Excursion, Mode, Node, Scanner, Stats, SyntaxIndex, Text,
+    list_summary, offset, position,
+};
 use crate::syntax_scan::{Halt, Scan, Stopped};
 use crate::syntax_summary::lists::{Flags, Key as ExactKey};
 
@@ -85,12 +88,12 @@ pub(crate) struct Suspension {
 
 /// Leaves a scan makes ready at once from where it is: what it costs the
 /// partition stays within a few leaves of what it reads.
-const READY: usize = 16;
+pub(super) const READY: usize = 16;
 
 /// How list entries are looked up and made in one run: its context slot.
 #[derive(Clone, Copy)]
-struct Look {
-    context: u8,
+pub(super) struct Look {
+    pub(super) context: u8,
 }
 
 impl SyntaxIndex {
@@ -121,14 +124,17 @@ impl SyntaxIndex {
             Some(scan) => scan,
             None => scanner.start_lists(from0, count, depth)?,
         };
-        if scan.count <= 0 {
+        if scan.count < 0 {
+            return self.scan_lists_backward(scanner, (chars, context), scan, sexpflag);
+        }
+        if scan.count == 0 {
             return scanner.lists(scan, sexpflag);
         }
         let mut segment = Segment { fresh: suspension.fresh, ..Segment::default() };
         if let Some(id) = suspension.resumed
             && let Some(joining) = self.joining.take().filter(|joining| joining.id == id)
         {
-            segment.carried = self.join(scanner, joining, (chars, &context), &mut scan);
+            segment.carried = self.join(scanner, &joining, (chars, &context), &mut scan);
             self.stats.joins += u64::from(segment.carried.is_some());
         }
         let run = self.drive(scanner, (chars, context), scan, sexpflag, &mut segment);
@@ -150,7 +156,7 @@ impl SyntaxIndex {
     fn drive<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, (chars, context): (usize, Context),
                       mut scan: Scan, sexpflag: bool, segment: &mut Segment) -> Run {
         let zv = scanner.zv.char;
-        let flags = (sexpflag, scanner.options.ignore_comments, scanner.options.multibyte_syntax_as_symbol);
+        let flags = Flags { sexpflag, ignore_comments: scanner.options.ignore_comments, multibyte_symbol: scanner.options.multibyte_syntax_as_symbol };
         let (before_zv, limit) = fold_limit(scanner);
         let mut slot = None;
         loop {
@@ -196,7 +202,7 @@ impl SyntaxIndex {
                 return scanner.lists(scan, sexpflag);
             }
             let entry = leaf_entry(&mut scan, recordable, segment);
-            scan = match self.read_leaf(scanner, scan, (leaf_start, next), (entry, &context), (flags, sexpflag), segment) {
+            scan = match self.read_leaf(scanner, scan, (leaf_start, next), (entry, &context), flags, segment) {
                 Ok(scan) => scan,
                 Err(run) => return run,
             };
@@ -212,11 +218,11 @@ impl SyntaxIndex {
     /// in for. A read the real frontier stops inside the leaf is kept for
     /// the rerun under SEGMENT's fresh id (`keep_read`).
     fn read_leaf<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, scan: Scan, (start, next): (usize, usize),
-                          (entry, context): (Option<(u8, Scan)>, &Context), (flags, sexpflag): (Flags, bool),
+                          (entry, context): (Option<(u8, Scan)>, &Context), flags: Flags,
                           segment: &mut Segment) -> Result<Scan, Run> {
         let done = scanner.options.propertize_done;
         scanner.options.propertize_done = Some(done.map_or(position(next), |done| done.min(position(next))));
-        let run = scanner.lists(scan, sexpflag);
+        let run = scanner.lists(scan, flags.sexpflag);
         scanner.options.propertize_done = done;
         let Err(Stopped { halt: Halt::Propertize(_, charpos), suspended: Some(suspended) }) = run else { return Err(run) };
         let whole = charpos == position(next) && suspended.reached().char == position(next);
@@ -253,7 +259,7 @@ impl SyntaxIndex {
     /// leaf's start, SCAN given the `low' and `assigned' it had reached.
     /// None where the context, its slot or its write count changed, or the
     /// leaf's cut moved or is not now checked safe for it.
-    fn join<T: Text>(&mut self, scanner: &Scanner<'_, T>, joining: Joining, (chars, context): (usize, &Context),
+    fn join<T: Text>(&mut self, scanner: &Scanner<'_, T>, joining: &Joining, (chars, context): (usize, &Context),
                      scan: &mut Scan) -> Option<(u8, Scan)> {
         let slot = self.prepare(chars, context.clone());
         let end = joining.start + joining.chars;
@@ -271,7 +277,7 @@ impl SyntaxIndex {
 
     /// Whether the leaf at offset START is cut, its end checked and safe
     /// for context slot SLOT.
-    fn leaf_ready(&self, slot: u8, start: usize) -> bool {
+    pub(super) fn leaf_ready(&self, slot: u8, start: usize) -> bool {
         let Some(root) = &self.root else { return false };
         let leaf = leaf_ref(root, start);
         !leaf.raw && (leaf.unchecked | leaf.unsafe_ends) & (1 << slot) == 0
@@ -294,7 +300,7 @@ impl SyntaxIndex {
         // leaf, an exact entry only where no excursion fits.
         Self::remember(stats, leaf, Entry::Exact(context, key, Some(exact)));
         if let Some(excursion) = excursion
-            && Self::kept_excursion(look, leaf, key.mode()).is_none()
+            && Self::excursion_slot(look, leaf, key.mode()).is_none()
         {
             Self::remember(stats, leaf, Entry::Excursion(context, key.mode(), Some(excursion)));
         }
@@ -302,7 +308,7 @@ impl SyntaxIndex {
 
     /// The leaf holding offset AT: its start, characters, and whether it
     /// is raw.
-    fn leaf_at(&self, at: usize) -> (usize, usize, bool) {
+    pub(super) fn leaf_at(&self, at: usize) -> (usize, usize, bool) {
         let Some(mut node) = self.root.as_ref() else { return (at, 0, false) };
         let mut start = 0;
         while !node.is_leaf() {
@@ -360,12 +366,12 @@ impl SyntaxIndex {
         let chars = node.chars;
         let (from, end) = (scan.reached(), scanner.text.pos(position(start + chars)));
         if scan.depth >= 1
-            && let Some(Some(span)) = Self::excursion(stats, look, &mut *node, mode)
+            && let Some(span) = Self::excursion(stats, look, &mut *node, mode)
             && span.fits(scan.depth)
         {
             span.apply(scan, end);
             stats.folds[0] += 1;
-        } else if let Some(Some(span)) = Self::exact(stats, look, (&mut *node, start), key)
+        } else if let Some(span) = Self::exact(stats, look, (&mut *node, start), key)
             && span.fits(scan.count)
         {
             span.apply(scan, from, end);
@@ -377,89 +383,67 @@ impl SyntaxIndex {
         true
     }
 
-    fn remember(stats: &mut Stats, node: &mut Node, entry: Entry) {
+    pub(super) fn remember(stats: &mut Stats, node: &mut Node, entry: Entry) {
         if let Some(kind) = node.remember(entry) {
             stats.evictions[kind] += 1;
         }
     }
 
-    /// NODE's excursion in MODE: a kept one, or an inner node's composed
-    /// from what its children keep. Some(None) where the span has none;
-    /// None where it is not known without reading a leaf.
-    fn excursion(stats: &mut Stats, look: Look, node: &mut Node, mode: Mode) -> Option<Option<Excursion>> {
-        let kept = node.spans.iter().position(|entry| {
+    /// Look up the slot without counting a hit. A cached absence also owns
+    /// its slot, so a later exact entry must leave it in place.
+    fn excursion_slot(look: Look, node: &Node, mode: Mode) -> Option<usize> {
+        node.spans.iter().position(|entry| {
             matches!(entry, Entry::Excursion(owner, kept, _) if *owner == look.context && *kept == mode)
-        });
-        if let Some(at) = kept {
-            let at = node.hit(at);
-            let Entry::Excursion(.., span) = &node.spans[at] else { unreachable!("an excursion") };
-            return Some(*span);
-        }
-        if node.is_leaf() {
-            return (node.unsafe_ends & (1 << look.context) != 0 && !node.raw).then_some(None);
-        }
-        let (mut entry, mut whole) = (mode, None::<Excursion>);
-        for child in &mut node.children {
-            let Some(next) = Self::excursion(stats, look, child, entry)? else { return Some(None) };
-            whole = Some(whole.map_or(next, |so_far| {
-                stats.composed += 1;
-                so_far.then(next)
-            }));
-            entry = next.exit();
-        }
-        Self::remember(stats, node, Entry::Excursion(look.context, mode, whole));
-        let Entry::Excursion(.., span) = &node.spans[0] else { unreachable!("remembered") };
-        Some(*span)
+        })
     }
 
-    /// NODE's exact summary at KEY: a kept one, its excursion in KEY's
-    /// mode where that fits KEY's depth, or an inner node's composed from
-    /// its children's. Some(None) where the span has none; None where it is
-    /// not known without reading a leaf.
-    fn exact(stats: &mut Stats, look: Look, (node, start): (&mut Node, usize), key: ExactKey) -> Option<Option<Exact>> {
+    /// The kept excursion, or one composed from the children. A missing
+    /// child or an unsafe cut both require the caller to scan the text.
+    fn excursion(stats: &mut Stats, look: Look, node: &mut Node, mode: Mode) -> Option<Excursion> {
+        if let Some(at) = Self::excursion_slot(look, node, mode) {
+            let at = node.hit(at);
+            let Entry::Excursion(.., span) = &node.spans[at] else { unreachable!("an excursion") };
+            return *span;
+        }
+        let (first, rest) = node.children.split_first_mut()?;
+        let mut whole = Self::excursion(stats, look, first, mode)?;
+        for child in rest {
+            let next = Self::excursion(stats, look, child, whole.exit())?;
+            stats.composed += 1;
+            whole = whole.then(next);
+        }
+        Self::remember(stats, node, Entry::Excursion(look.context, mode, Some(whole)));
+        Some(whole)
+    }
+
+    /// Use a kept exact summary, then an excursion that fits the depth,
+    /// then try composing the children without reading another leaf.
+    fn exact(stats: &mut Stats, look: Look, (node, start): (&mut Node, usize), key: ExactKey) -> Option<Exact> {
         let kept = node.spans.iter().position(|entry| {
-            matches!(entry, Entry::Exact(owner, kept, _) if *owner == look.context && *kept == key)
+            matches!(entry, Entry::Exact(owner, entry_key, _) if *owner == look.context && *entry_key == key)
         });
         if let Some(at) = kept {
             let at = node.hit(at);
             let Entry::Exact(.., span) = &node.spans[at] else { unreachable!("an exact entry") };
-            return Some(*span);
+            return *span;
         }
-        if let Some(Some(excursion)) = Self::kept_excursion(look, node, key.mode())
+        if let Some(at) = Self::excursion_slot(look, node, key.mode())
+            && let Entry::Excursion(.., Some(excursion)) = node.spans[at]
             && let Some(span) = excursion.at(key)
         {
-            return Some(Some(span));
+            return Some(span);
         }
-        if node.is_leaf() {
-            return (node.unsafe_ends & (1 << look.context) != 0 && !node.raw).then_some(None);
+        let (first, rest) = node.children.split_first_mut()?;
+        let mut whole = Self::exact(stats, look, (first, start), key)?;
+        let mut at = start + first.chars;
+        for child in rest {
+            let next = Self::exact(stats, look, (child, at), whole.exit())?;
+            stats.composed += 1;
+            whole = whole.then(next, u32::try_from(at - start).ok()?)?;
+            at += child.chars;
         }
-        let (mut at, mut entry, mut whole) = (start, key, None::<Exact>);
-        for child in &mut node.children {
-            let chars = child.chars;
-            let Some(next) = Self::exact(stats, look, (child, at), entry)? else { return Some(None) };
-            whole = match whole {
-                None => Some(next),
-                Some(so_far) => {
-                    stats.composed += 1;
-                    u32::try_from(at - start).ok().and_then(|offset| so_far.then(next, offset))
-                }
-            };
-            if whole.is_none() {
-                return Some(None);
-            }
-            entry = next.exit();
-            at += chars;
-        }
-        Self::remember(stats, node, Entry::Exact(look.context, key, whole));
+        Self::remember(stats, node, Entry::Exact(look.context, key, Some(whole)));
         Some(whole)
-    }
-
-    /// NODE's kept excursion in MODE, looked at without moving it.
-    fn kept_excursion(look: Look, node: &Node, mode: Mode) -> Option<Option<Excursion>> {
-        node.spans.iter().find_map(|entry| match entry {
-            Entry::Excursion(owner, kept, span) if *owner == look.context && *kept == mode => Some(*span),
-            _ => None,
-        })
     }
 }
 
@@ -478,7 +462,7 @@ fn leaf_ref(mut node: &Node, mut at: usize) -> &Node {
 }
 
 /// The leaf holding offset AT under NODE.
-fn leaf_mut(mut node: &mut Node, mut at: usize) -> &mut Node {
+pub(super) fn leaf_mut(mut node: &mut Node, mut at: usize) -> &mut Node {
     while !node.is_leaf() {
         let last = node.children.len() - 1;
         let mut i = 0;

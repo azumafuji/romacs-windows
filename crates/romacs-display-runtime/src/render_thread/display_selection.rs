@@ -38,6 +38,10 @@ enum Backend {
 impl DisplaySelection {
     /// Select the native display for this launch. An explicit socket is
     /// authoritative even when opening it will fail.
+    ///
+    /// # Errors
+    /// A relative explicit socket needs `XDG_RUNTIME_DIR`. Without an
+    /// explicit socket, either a Wayland socket or an X11 name must exist.
     #[cfg(unix)]
     pub fn from_env(explicit_wayland: Option<&OsStr>) -> Result<Self, String> {
         use std::os::unix::fs::FileTypeExt;
@@ -87,10 +91,12 @@ impl DisplaySelection {
         Ok(DisplaySelection { name: OsString::from("windows"), backend: Backend::Windows })
     }
 
+    #[must_use]
     pub fn name(&self) -> &OsStr {
         &self.name
     }
 
+    #[must_use]
     pub fn wayland_socket(&self) -> Option<&Path> {
         match &self.backend {
             Backend::Wayland(path) => Some(path),
@@ -100,6 +106,7 @@ impl DisplaySelection {
         }
     }
 
+    #[must_use]
     pub fn pgtk_display_class(&self) -> &'static str {
         match self.backend {
             Backend::Wayland(_) => "GdkWaylandDisplay",

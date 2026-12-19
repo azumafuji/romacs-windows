@@ -12,23 +12,22 @@
 
 ;;; Code:
 
-(defconst romacs-follow--directory
-  (expand-file-name "../" (file-name-directory (or load-file-name (locate-library "romacs-follow"))))
-  "The Lisp tree, lisp/, the following files' names are relative to.")
-
-(defun romacs-follow-gnu-file (library romacs-file)
-  "Load ROMACS-FILE after LIBRARY: now, if it is loaded, and after every
+(defun romacs-follow-gnu-file (library romacs-library)
+  "Load ROMACS-LIBRARY after LIBRARY: now, if it is loaded, and after every
 later load of it.  LIBRARY is the feature a GNU file provides, so the
 follow holds whatever name the file was loaded by (a renamed copy, a
 symlink); for a GNU file that provides none, such as subr.el, it is the
 file's name as `eval-after-load' takes one, and only that name follows.
-ROMACS-FILE is a file of Romacs's own Lisp, named relative to lisp/
-(\"international/romacs-mule\"), loaded from there whatever `load-path'
-holds then: a load of the GNU file under a
-`load-path' without that directory still gets Romacs's definition, and
-cannot fail for want of it."
-  (let ((file (expand-file-name romacs-file romacs-follow--directory)))
-    (eval-after-load library (lambda () (load file nil t)))))
+ROMACS-LIBRARY names a library of Romacs's own Lisp (\"romacs-mule\"),
+found on `load-path' now and loaded from that file afterwards: a load of
+the GNU file under a `load-path' without its directory still gets
+Romacs's definition, and cannot fail for want of it.  Signals when no
+directory of `load-path' holds ROMACS-LIBRARY."
+  (let* ((file (or (locate-file-internal romacs-library load-path '(".el"))
+                   (error "No library %s on load-path to follow %s" romacs-library library)))
+         ;; Keep the resolved directory, but let load choose compiled Lisp.
+         (name (substring file 0 -3)))
+    (eval-after-load library (lambda () (load name nil t)))))
 
 (provide 'romacs-follow)
 ;;; romacs-follow.el ends here

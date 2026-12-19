@@ -26,37 +26,22 @@ pub fn upgrade(conn: &mut Connection) -> Result<(), MailError> {
     let started = std::time::Instant::now();
     let senders = sender_addresses(conn)?;
     let shared = shared_dangling(conn)?;
-    let mut failed = 0usize;
-    let reread: Vec<(i64, Vec<String>, Vec<String>)> = load_suspects(conn, &senders, &shared.messages)?
-        .into_iter()
-        .filter_map(|s| {
-            if s.path.is_empty() {
-                // No file left to read: what can be kept, kept.
-                return Some((s.id, plausible_only(&s.in_reply_to), plausible_only(&s.references)));
-            }
-            match std::fs::read(&s.path) {
-                Ok(raw) => {
-                    let (irt, refs) = parse_thread_ids(&raw);
-                    Some((s.id, irt, refs))
-                }
-                Err(_) => {
-                    failed += 1;
-                    None
-                }
-            }
-        })
-        .collect();
+    let suspects = load_suspects(conn, &senders, &shared.messages)?;
+    let total = suspects.len();
+    let reread: Vec<_> = suspects.into_iter().filter_map(Suspect::reread).collect();
+    let failed = total - reread.len();
+
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if version(&tx)? >= THREAD_IDS_VERSION {
         return Ok(());
     }
-    let empty: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM messages)", [], |r| r.get(0))?;
-    if !empty {
+    let has_messages: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM messages)", [], |r| r.get(0))?;
+    if has_messages {
         {
             let mut upd =
                 tx.prepare_cached("UPDATE messages SET in_reply_to = ?1, references_ids = ?2 WHERE id = ?3")?;
             for (id, irt, refs) in &reread {
-                upd.execute(params![irt.join(" "), refs.join(" "), id])?;
+                upd.execute(params![irt, refs, id])?;
             }
         }
         drop_stored_authors(&tx)?;
@@ -66,7 +51,7 @@ pub fn upgrade(conn: &mut Connection) -> Result<(), MailError> {
         tx.pragma_update(None, "user_version", THREAD_IDS_VERSION)?;
     }
     tx.commit()?;
-    if !empty {
+    if has_messages {
         eprintln!(
             "romacs-mail: rethreaded index ({} messages re-read, {} shared dangling ids, {} files unreadable{}) in {} ms",
             reread.len(),
@@ -88,6 +73,18 @@ struct Suspect {
     in_reply_to: String,
     references: String,
     path: String,
+}
+
+impl Suspect {
+    fn reread(self) -> Option<(i64, String, String)> {
+        let (irt, refs) = if self.path.is_empty() {
+            // No file left to read. Keep plausible stored ids.
+            (plausible_only(&self.in_reply_to), plausible_only(&self.references))
+        } else {
+            parse_thread_ids(&std::fs::read(self.path).ok()?)
+        };
+        Some((self.id, irt.join(" "), refs.join(" ")))
+    }
 }
 
 /// Ids no indexed message has that two or more messages refer to, and

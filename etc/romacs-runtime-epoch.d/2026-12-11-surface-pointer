@@ -1,0 +1,1 @@
+romacs-surface-pointer-function, romacs-key-edge-function, romacs-surface-capture-pointer and romacs-surface-release-pointer: Lisp reads the pointer over surfaces, its dispatchers bound in special-event-map

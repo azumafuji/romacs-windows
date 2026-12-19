@@ -117,10 +117,6 @@ impl<T: Pod> FrameVertexArena<T> {
         })
     }
 
-    pub fn slice<'a>(&self, upload: &'a VertexUpload) -> wgpu::BufferSlice<'a> {
-        upload.buffer.slice(upload.byte_range())
-    }
-
     fn ensure_capacity(&mut self, device: &wgpu::Device, needed_bytes: wgpu::BufferAddress) {
         let Some(new_capacity) = grown_capacity(self.capacity_bytes, needed_bytes) else {
             return;

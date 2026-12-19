@@ -151,7 +151,6 @@ fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// One journal record of LINE under KEY, kept as JSON when it is JSON.
 /// The bytes of a harness's output read at a time, and the most of its
 /// lines journaled and sent in one write.
 const OUTPUT_READ: usize = 1 << 16;
@@ -292,15 +291,15 @@ impl Store {
         match self {
             Store::Ring(ring) => ring.ack_json(id, harness, "ring"),
             Store::Journal { ring: Some(ring), .. } if harness && cold => ring.ack_json(id, true, "coldSummary"),
-            _ if harness => json!({"attached": id}),
-            _ => json!({"attached": id, "notesOnly": true}),
+            Store::Journal { .. } if harness => json!({"attached": id}),
+            Store::Journal { .. } => json!({"attached": id, "notesOnly": true}),
         }
     }
 
-    fn chat_snapshot(&mut self) -> Option<(Vec<String>, Json)> {
+    fn chat_snapshot(&mut self, query: host_ring::SnapshotQuery) -> Option<(Vec<String>, Json)> {
         match self {
-            Store::Ring(ring) => Some(ring.chat_snapshot()),
-            _ => None,
+            Store::Ring(ring) => Some(ring.chat_snapshot_query(query)),
+            Store::Journal { .. } => None,
         }
     }
 
@@ -347,7 +346,7 @@ impl Shared {
     }
 
     /// Keep RECORDS with their metadata, then send them to the attached server
-    /// in one write: kept first, as `append' keeps one.
+    /// in one write: kept first, as `append` keeps one.
     fn append_all(&mut self, records: &[Record], sync: bool) {
         if records.is_empty() || self.closed { return; }
         {
@@ -415,15 +414,12 @@ impl Shared {
     }
 }
 
-/// Attach STREAM: replay the journal from FROM, then make it the attached
-/// server. Done under the lock, so no record is lost or sent twice.
-/// Attach a server to the session on STREAM, after replaying what it has
-/// not seen; a notes-only host (no HARNESS) says so in its acknowledgement,
-/// so a server that wants a supervisor lets it go and looks again.
-fn attach(shared: &Arc<Mutex<Shared>>, mut stream: Stream, request: &Json, harness: bool) -> Option<u64> {
+/// Replay and attach STREAM under one lock so no record is lost or sent twice.
+/// A notes-only host identifies itself so a server seeking a supervisor can retry.
+fn attach(shared: &Mutex<Shared>, mut stream: Stream, request: &Json, harness: bool) -> Option<u64> {
     let from = request.pointer("/attach/from").and_then(Json::as_u64).unwrap_or(0);
     let steal = request.pointer("/attach/steal").and_then(Json::as_bool).unwrap_or(false);
-    let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if shared.attached.is_some() && !steal {
         let _ = writeln!(stream, "{}", json!({"refused": "attached", "pid": std::process::id()}));
         return None;
@@ -484,15 +480,11 @@ impl Shared {
     }
 }
 
-/// Serve one connection: its attach line, then the lines it writes.
-/// Serve one attachment: its notes journaled, and with a HARNESS its
-/// other lines too, written to the harness; a notes-only host takes notes
-/// alone.
-/// Answer a read-only `{"ring":true}` request with the current turn's ring
-/// records and metadata without disturbing the active server attachment.
-fn serve_ring(shared: &Arc<Mutex<Shared>>, mut stream: Stream) {
+/// Answer a read-only `{"ring":true}` request with the requested ring
+/// snapshot or sequence delta without disturbing the active server attachment.
+fn serve_ring(shared: &Mutex<Shared>, mut stream: Stream, request: &Json) {
     if stream.set_write_timeout(Some(ATTACHED_WRITE)).is_err() { return; }
-    let snapshot = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.chat_snapshot();
+    let snapshot = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.chat_snapshot(host_ring::SnapshotQuery::from_json(request));
     match snapshot {
         Some((lines, meta)) => {
             for line in &lines {
@@ -505,20 +497,21 @@ fn serve_ring(shared: &Arc<Mutex<Shared>>, mut stream: Stream) {
     let _ = stream.flush();
 }
 
-fn serve(shared: Arc<Mutex<Shared>>, stream: Stream, harness: bool) {
+/// Journal notes and, with a harness, forward the attachment's other lines.
+fn serve(shared: &Mutex<Shared>, stream: Stream, harness: bool) {
     let Ok(reading) = stream.try_clone() else { return };
     let mut lines = BufReader::new(reading).lines();
     let Some(Ok(first)) = lines.next() else { return };
     let Ok(first_json) = serde_json::from_str::<Json>(&first) else { return };
     if first_json.get("ring").and_then(Json::as_bool) == Some(true) {
-        serve_ring(&shared, stream);
+        serve_ring(shared, stream, &first_json);
         return;
     }
-    let Some(id) = attach(&shared, stream, &first_json, harness) else { return };
+    let Some(id) = attach(shared, stream, &first_json, harness) else { return };
     for line in lines.map_while(Result::ok) {
         let Ok(request) = serde_json::from_str::<Json>(&line) else { continue };
         if let Some(note) = request.get("note") {
-            if !shared.lock().unwrap_or_else(|e| e.into_inner()).note(id, note) { return; }
+            if !shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note(id, note) { return; }
             continue;
         }
         if !harness { continue; }
@@ -526,10 +519,10 @@ fn serve(shared: Arc<Mutex<Shared>>, stream: Stream, harness: bool) {
         // The harness's stdin first, then the journal briefly: lines are
         // journaled in the order they are written, and a writer blocked on
         // a full stdin never holds the journal (the output, the exit).
-        let stdin = shared.lock().unwrap_or_else(|e| e.into_inner()).stdin.clone();
-        let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+        let stdin = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stdin.clone();
+        let mut stdin = stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let seq = {
-            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // A server whose attachment was stolen writes nothing more, nor
             // one whose harness's exit is journaled: a line written now
             // would have no record.
@@ -542,12 +535,12 @@ fn serve(shared: Arc<Mutex<Shared>>, stream: Stream, harness: bool) {
         let written = stdin.as_mut().map(|stdin| writeln!(stdin, "{text}").and_then(|()| stdin.flush()));
         // Still holding the stdin: the next line's records come after these.
         if matches!(written, Some(Ok(()))) {
-            shared.lock().unwrap_or_else(|e| e.into_inner()).written(seq);
+            shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).written(seq);
         } else {
             eprintln!("romacs-agent-host: harness stdin closed");
         }
     }
-    let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if shared.attached.as_ref().map(|(attached, _)| *attached) == Some(id) { shared.attached = None; }
 }
 
@@ -642,7 +635,7 @@ fn write_host_meta(config: &Config, harness_pid: u32, (seq, request): (u64, u64)
     store.publish_status()
 }
 
-fn run(config: Config) -> Result<i32, String> {
+fn run(config: &Config) -> Result<i32, String> {
     // A notes-only host writes to a session that is there: one whose
     // directory was removed is gone, and is not made again for a note.
     if config.notes_only && !config.dir.is_dir() {
@@ -653,19 +646,36 @@ fn run(config: Config) -> Result<i32, String> {
     // here, and never answers for it or numbers its records meanwhile.
     let _lock = lock_session(&config.dir)?;
     let listener = listen(config.socket.as_deref())?;
-    let (mut store, host_run) = open_store(&config)?;
+    let (mut store, host_run) = open_store(config)?;
     // A journal begun anew (its records in an old SQLite store) numbers on
     // from the editor's last seq: the session's seqs go on, never start again.
     let (seq, request) = store.tip(config.seq_floor);
-    if config.notes_only { return run_notes(&config, listener, store, seq); }
+    if config.notes_only { return run_notes(config, listener, store, seq); }
     let stderr = OpenOptions::new().create(true).append(true).open(config.dir.join("harness.stderr")).map_err(|e| e.to_string())?;
     let mut child = Command::new(&config.argv[0]).args(&config.argv[1..])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr)
         .spawn().map_err(|e| format!("{}: {e}", config.argv[0]))?;
-    write_host_meta(&config, child.id(), (seq, request), &host_run, &mut store)?;
+    write_host_meta(config, child.id(), (seq, request), &host_run, &mut store)?;
     let stdout = child.stdout.take().ok_or("harness stdout")?;
-    let mut stdin = child.stdin.take();
-    let mut shared = Shared { seq, store, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false };
+    let shared = start_input(config, store, seq, child.stdin.take())?;
+    accept_clients(listener, shared.clone(), true);
+    // Output is read on its own thread; the harness's exit is watched
+    // here, since a descendant that inherited its stdout may keep that
+    // open long after the harness itself ended.
+    let drained = read_output(stdout, shared.clone());
+    let status = wait_while_kept(&mut child, &config.dir)?;
+    // What the harness wrote before it ended, unless a descendant holds
+    // its stdout open.
+    let _ = drained.recv_timeout(std::time::Duration::from_secs(1));
+    let code = exit_code(status);
+    shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).exit(code);
+    close_endpoint(config.socket.as_deref());
+    Ok(0)
+}
+
+fn start_input(config: &Config, store: Store, seq: u64, mut stdin: Option<ChildStdin>) -> Result<Arc<Mutex<Shared>>, String> {
+    let ongoing = if config.input.is_none() { stdin.take() } else { None };
+    let mut shared = Shared { seq, store, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(ongoing)), closed: false };
     // The run's first record: its output is read only from here on.
     if let Some(note) = &config.note {
         shared.seq += 1;
@@ -683,7 +693,6 @@ fn run(config: Config) -> Result<i32, String> {
         }
         None => None,
     };
-    shared.stdin = Arc::new(Mutex::new(stdin));
     let shared = Arc::new(Mutex::new(shared));
     if let Some((seq, text, mut writer)) = input {
         // Its own thread: a harness slow to read never holds up the host.
@@ -691,23 +700,25 @@ fn run(config: Config) -> Result<i32, String> {
         let writing = shared.clone();
         std::thread::spawn(move || {
             if writer.as_mut().is_some_and(|w| w.write_all(text.as_bytes()).and_then(|()| w.flush()).is_ok()) {
-                writing.lock().unwrap_or_else(|e| e.into_inner()).written(seq);
+                writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).written(seq);
             }
             drop(writer);
         });
     }
-    let accepting = shared.clone();
+    Ok(shared)
+}
+
+fn accept_clients(listener: Listener, accepting: Arc<Mutex<Shared>>, harness: bool) {
     std::thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
             let shared = accepting.clone();
-            std::thread::spawn(move || serve(shared, stream, true));
+            std::thread::spawn(move || serve(&shared, stream, harness));
         }
     });
-    // Output is read on its own thread; the harness's exit is watched
-    // here, since a descendant that inherited its stdout may keep that
-    // open long after the harness itself ended.
+}
+
+fn read_output(stdout: std::process::ChildStdout, reading: Arc<Mutex<Shared>>) -> std::sync::mpsc::Receiver<()> {
     let (drained_tx, drained) = std::sync::mpsc::channel();
-    let reading = shared.clone();
     std::thread::spawn(move || {
         let mut reader = BufReader::with_capacity(OUTPUT_READ, stdout);
         let mut line = Vec::new();
@@ -723,20 +734,14 @@ fn run(config: Config) -> Result<i32, String> {
                 }
                 if batch.len() >= OUTPUT_BATCH || !reader.buffer().contains(&b'\n') { break; }
             }
-            reading.lock().unwrap_or_else(|e| e.into_inner()).output(&batch);
+            reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner).output(&batch);
             batch.clear();
             platform::throttle();
         }
-        if !batch.is_empty() { reading.lock().unwrap_or_else(|e| e.into_inner()).output(&batch); }
+        if !batch.is_empty() { reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner).output(&batch); }
         let _ = drained_tx.send(());
     });
-    let status = wait_while_kept(&mut child, &config.dir)?;
-    // What the harness wrote before it ended, unless a descendant holds
-    // its stdout open.
-    let _ = drained.recv_timeout(std::time::Duration::from_secs(1));
-    shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).exit(exit_code(status));
-    close_endpoint(config.socket.as_deref());
-    Ok(0)
+    drained
 }
 
 /// A host with no harness: it keeps the notes its server sends while that
@@ -745,17 +750,11 @@ fn run_notes(config: &Config, listener: Listener, store: Store, seq: u64) -> Res
     write_atomic(&config.dir.join("host.json"), &json!({"pid": std::process::id(), "harness": null,
         "socket": config.socket, "started": now(), "argv": [], "notesOnly": true}).to_string())?;
     let shared = Arc::new(Mutex::new(Shared { seq, store, attached: None, next_attachment: 0, stdin: Arc::new(Mutex::new(None)), closed: false }));
-    let accepting = shared.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().map_while(Result::ok) {
-            let shared = accepting.clone();
-            std::thread::spawn(move || serve(shared, stream, false));
-        }
-    });
+    accept_clients(listener, shared.clone(), false);
     let start = std::time::Instant::now();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let had = shared.next_attachment > 0;
         if shared.attached.is_none() && (had || start.elapsed() > NOTES_WAIT) { break; }
     }
@@ -789,7 +788,7 @@ fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::p
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = keep_editor_pipes().and_then(|()| parse(args)).and_then(run).unwrap_or_else(|error| {
+    let code = keep_editor_pipes().and_then(|()| parse(args)).and_then(|config| run(&config)).unwrap_or_else(|error| {
         eprintln!("romacs-agent-host: {error}");
         1
     });
@@ -882,7 +881,7 @@ mod tests {
             input_images: None, input_tag: None, ring: false, log: None, seq_floor: 0,
             notes_only: false, argv: vec!["cat".into(), input.to_str().unwrap().into()],
         };
-        assert_eq!(run(config).unwrap(), 0);
+        assert_eq!(run(&config).unwrap(), 0);
         let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
         let line: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(line["out"], json!({"text": "before � after"}));
@@ -899,7 +898,7 @@ mod tests {
             input_images: None, input_tag: None, ring: false, log: None, seq_floor: 80,
             notes_only: false, argv: vec!["cat".into(), input.to_str().unwrap().into()],
         };
-        assert_eq!(run(config).unwrap(), 0);
+        assert_eq!(run(&config).unwrap(), 0);
         let text = std::fs::read_to_string(dir.join("journal.jsonl")).unwrap();
         let line: Json = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(line["seq"], json!(81));
@@ -976,7 +975,7 @@ mod tests {
         let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None, next_attachment: 0,
                                                   stdin: Arc::new(Mutex::new(None)), closed: false }));
         let (server, mut ours) = UnixStream::pair().unwrap();
-        let serving = std::thread::spawn(move || serve(shared, server, false));
+        let serving = std::thread::spawn(move || serve(&shared, server, false));
         writeln!(ours, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         writeln!(ours, r#"{{"write":"{{\"type\":\"control_request\"}}"}}"#).unwrap();
         writeln!(ours, r#"{{"note":{{"type":"plan"}}}}"#).unwrap();
@@ -1010,7 +1009,7 @@ mod tests {
         let shared = Arc::new(Mutex::new(Shared { seq, store, attached: None, next_attachment: 0,
                                                   stdin: Arc::new(Mutex::new(None)), closed: false }));
         let (server, mut ours) = UnixStream::pair().unwrap();
-        let serving = std::thread::spawn(move || serve(shared, server, false));
+        let serving = std::thread::spawn(move || serve(&shared, server, false));
         writeln!(ours, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         writeln!(ours, r#"{{"note":{{"type":"plan","on":false}}}}"#).unwrap();
         ours.shutdown(std::net::Shutdown::Write).unwrap();
@@ -1032,7 +1031,7 @@ mod tests {
         let socket = std::env::temp_dir().join(format!("romacs-agent-host-gone-{}.sock", std::process::id()));
         let config = parse(["--dir", dir.to_str().unwrap(), "--socket", socket.to_str().unwrap(), "--notes-only"]
             .map(String::from).to_vec()).unwrap();
-        assert!(run(config).unwrap_err().contains("the session is gone"));
+        assert!(run(&config).unwrap_err().contains("the session is gone"));
         assert!(!dir.exists());
     }
 
@@ -1048,12 +1047,13 @@ mod tests {
         let attach_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":false}}"#).unwrap();
         let steal_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":true}}"#).unwrap();
         let (first, ours) = UnixStream::pair().unwrap();
+        // Before the steal closes the other end, which macOS then refuses.
+        ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         assert_eq!(attach(&shared, first, &attach_request, true), Some(1));
         let (second, theirs) = UnixStream::pair().unwrap();
         assert_eq!(attach(&shared, second, &steal_request, true), Some(2));
         // The first server reads its acknowledgement, then the end (not a
         // connection left open: the read would time out).
-        ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let mut lines = BufReader::new(ours).lines();
         let kept: Json = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(kept["attached"], 1);
@@ -1131,7 +1131,7 @@ mod tests {
             let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None,
                                                       next_attachment: 0, stdin: Arc::new(Mutex::new(stdin)), closed: false }));
             let (server, mut ours) = UnixStream::pair().unwrap();
-            let serving = std::thread::spawn(move || serve(shared, server, true));
+            let serving = std::thread::spawn(move || serve(&shared, server, true));
             // A record missing fails the test, never hangs it.
             ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
             writeln!(ours, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
@@ -1166,7 +1166,7 @@ mod tests {
         let shared = Arc::new(Mutex::new(Shared { seq: 0, store: Store::journal(journal, path.clone()).unwrap(), attached: None,
                                                   next_attachment: 0, stdin: Arc::new(Mutex::new(child.stdin.take())), closed: false }));
         let (server, mut ours) = UnixStream::pair().unwrap();
-        let serving = { let shared = shared.clone(); std::thread::spawn(move || serve(shared, server, true)) };
+        let serving = { let shared = shared.clone(); std::thread::spawn(move || serve(&shared, server, true)) };
         ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         writeln!(ours, r#"{{"attach":{{"from":1,"steal":false}}}}"#).unwrap();
         let mut lines = BufReader::new(ours.try_clone().unwrap()).lines();
@@ -1243,21 +1243,21 @@ mod tests {
         std::fs::create_dir_all(&session).unwrap();
         let lines = [r#"{"type":"assistant","n":1}"#, r#"{"type":"system","subtype":"thinking_tokens","tokens":5}"#,
                      r#"{"type":"assistant","n":2}"#, r#"{"type":"result","result":"done"}"#].map(String::from);
-        let kept = 4;
+        let kept = 4usize;
         let store = Store::open(&session).unwrap();
         let (server, client) = UnixStream::pair().unwrap();
         let mut shared = Shared { seq: 0, store, attached: Some((1, server)), next_attachment: 1,
                                   stdin: Arc::new(Mutex::new(None)), closed: false };
         shared.output(&lines);
-        assert_eq!(shared.store.tip(0).0, kept);
+        assert_eq!(shared.store.tip(0).0, kept as u64);
         let mut replayed = Vec::new();
         shared.store.replay(1, |line| { replayed.push(line.to_owned()); true });
         client.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
-        let sent: Vec<String> = BufReader::new(client).lines().take(kept as usize).map(Result::unwrap).collect();
+        let sent: Vec<String> = BufReader::new(client).lines().take(kept).map(Result::unwrap).collect();
         assert_eq!(sent, replayed);
         let seqs: Vec<u64> = sent.iter().map(|l| serde_json::from_str::<Json>(l).unwrap()["seq"].as_u64().unwrap()).collect();
-        assert_eq!(seqs, (1..=kept).collect::<Vec<_>>());
-        assert!(sent[0].contains(r#""n":1"#) && sent[kept as usize - 2].contains(r#""n":2"#));
+        assert_eq!(seqs, (1..=kept as u64).collect::<Vec<_>>());
+        assert!(sent[0].contains(r#""n":1"#) && sent[kept - 2].contains(r#""n":2"#));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1280,8 +1280,8 @@ mod tests {
         let config = parse(["--dir", "d", "--socket", "/s", "--", "claude", "-p"].map(String::from).to_vec()).unwrap();
         assert_eq!(config.argv, ["claude", "-p"]);
         assert!(parse(["--dir", "d", "--socket", "relative", "--", "x"].map(String::from).to_vec()).is_err());
-        let noted = parse(["--dir", "d", "--socket", "/s", "--note", r#"{"type":"run"}"#, "--", "x"].map(String::from).to_vec()).unwrap();
-        assert_eq!(noted.note, Some(json!({"type": "run"})));
+        let with_note = parse(["--dir", "d", "--socket", "/s", "--note", r#"{"type":"run"}"#, "--", "x"].map(String::from).to_vec()).unwrap();
+        assert_eq!(with_note.note, Some(json!({"type": "run"})));
         assert!(parse(["--dir", "d", "--socket", "/s", "--note", "not json", "--", "x"].map(String::from).to_vec()).is_err());
         let notes = parse(["--dir", "d", "--socket", "/s", "--notes-only"].map(String::from).to_vec()).unwrap();
         assert!(notes.notes_only && notes.argv.is_empty());
@@ -1297,7 +1297,13 @@ mod tests {
         let again = OpenOptions::new().write(true).open(dir.join("host.lock")).unwrap();
         assert!(matches!(again.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(held);
-        assert!(again.try_lock().is_ok());
+        // A child another test forks holds the lock's descriptor until it
+        // execs: the lock is free once that child has.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while again.try_lock().is_err() {
+            assert!(std::time::Instant::now() < end, "a dropped lock stays held");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1430,7 +1436,7 @@ mod tests {
         // Read-only ring snapshot does not steal attachment 1.
         let (ring_srv, ring_cli) = UnixStream::pair().unwrap();
         ring_cli.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
-        serve_ring(&shared, ring_srv);
+        serve_ring(&shared, ring_srv, &json!({"ring": true}));
         let snap: Vec<Json> = BufReader::new(ring_cli).lines().map(|l| serde_json::from_str(&l.unwrap()).unwrap()).collect();
         assert_eq!(snap.len(), 3);
         assert_eq!(snap[2]["ring"], true);

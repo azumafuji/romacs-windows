@@ -1,25 +1,20 @@
-//! Packed GNU bool vectors. All temporary storage is owned; leaves cannot collect.
-use super::*;
+//! Packed GNU bool vectors. A leaf can borrow operands until it stores
+//! the result, even if the destination aliases a source.
+use super::{Fault, Leaf, Out, Value};
 use crate::data::BoolVector;
 
-fn truth(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
-fn wrong_length(cx: &mut Leaf<'_>, a: Value, b: Value, c: Value) -> Fault {
-    let size = |v| cx.bool_vector(v).map(|b| Value::integer(b.len as i64).unwrap());
-    let a = match size(a) { Ok(n) => n, Err(e) => return e };
-    let b = match size(b) { Ok(n) => n, Err(e) => return e };
-    let c = if c == Value::NIL { None } else {
-        match size(c) { Ok(n) => Some(n), Err(e) => return e }
-    };
-    let data = c.map(|c| cx.cons(c, Value::NIL)).unwrap_or(Value::NIL);
-    let data = cx.cons(b, data);
-    let data = cx.cons(a, data);
-    let symbol = cx.intern("wrong-length-argument");
-    Fault::Signal(symbol, data)
+/// Report the checked operand lengths. Reading them again would copy
+/// every packed byte of the vectors just to signal a length error.
+fn wrong_length(cx: &mut Leaf<'_>, left: usize, right: usize, dest: Option<usize>) -> Fault {
+    let tail = dest.map_or(Value::NIL, |len| cx.cons(Value::expect_fixnum(len), Value::NIL));
+    let tail = cx.cons(Value::expect_fixnum(right), tail);
+    let data = cx.cons(Value::expect_fixnum(left), tail);
+    Fault::Signal(cx.intern("wrong-length-argument"), data)
 }
 
 defsubr! { name = "make-bool-vector", gnu = "alloc.c:2202", effect = Pure,
 fn make_bool_vector(cx, length: Value, init: Value) {
-    let n = length.integer_value().and_then(|n| usize::try_from(n).ok())
+    let n = length.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     let bits = BoolVector::new(n, init != Value::NIL).map_err(Fault::Error)?;
     Ok(cx.bool_vector_from(bits))
@@ -31,46 +26,48 @@ fn bool_vector(cx; rest values) {
     Ok(cx.bool_vector_from(bits))
 }}
 defsubr! { name = "bool-vector-p", gnu = "data.c:454", effect = Pure,
-fn bool_vector_p(cx, value: Value) { Ok(truth(cx.is_bool_vector(value))) }}
+fn bool_vector_p(cx, value: Value) -> Value { Value::from_bool(cx.is_bool_vector(value)) }}
 
-fn binary(cx: &mut Leaf<'_>, a: Value, b: Value, dest: Value, op: u8) -> Out {
-    let a_bits = cx.bool_vector(a)?;
-    let b_bits = cx.bool_vector(b)?;
-    if a_bits.len != b_bits.len { return Err(wrong_length(cx, a, b, dest)); }
-    let old = if dest != Value::NIL {
-        let bits = cx.bool_vector(dest)?;
-        if bits.len != a_bits.len { return Err(wrong_length(cx, a, b, dest)); }
-        Some(bits)
-    } else { None };
-    let mut result = a_bits;
-    for (x, y) in result.bytes.iter_mut().zip(b_bits.bytes) {
-        *x = match op { 0 => *x ^ y, 1 => *x | y, 2 => *x & y, _ => *x & !y };
+fn binary(cx: &mut Leaf<'_>, a: Value, b: Value, dest: Value, combine: impl Fn(u8, u8) -> u8) -> Out {
+    let left = cx.bool_vector_ref(a)?;
+    let right = cx.bool_vector_ref(b)?;
+    let old = if dest == Value::NIL { None } else { Some(cx.bool_vector_ref(dest)?) };
+    let (a_len, b_len, dest_len) = (left.len, right.len, old.map(|bits| bits.len));
+    if a_len != b_len || dest_len.is_some_and(|len| len != a_len) {
+        return Err(wrong_length(cx, a_len, b_len, dest_len));
     }
-    if old.as_ref() == Some(&result) { return Ok(Value::NIL); }
+    let mut result = left.clone();
+    for (x, &y) in result.bytes.iter_mut().zip(&right.bytes) {
+        *x = combine(*x, y);
+    }
+    if old == Some(&result) { return Ok(Value::NIL); }
     if dest == Value::NIL { Ok(cx.bool_vector_from(result)) }
     else { cx.bool_vector_store(dest, result)?; Ok(dest) }
 }
 defsubr! { name = "bool-vector-exclusive-or", gnu = "data.c:3824", effect = MutatesArgs,
-fn exclusive_or(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, 0) }}
+fn exclusive_or(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, |x, y| x ^ y) }}
 defsubr! { name = "bool-vector-union", gnu = "data.c:3835", effect = MutatesArgs,
-fn union(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, 1) }}
+fn union(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, |x, y| x | y) }}
 defsubr! { name = "bool-vector-intersection", gnu = "data.c:3846", effect = MutatesArgs,
-fn intersection(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, 2) }}
+fn intersection(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, |x, y| x & y) }}
 defsubr! { name = "bool-vector-set-difference", gnu = "data.c:3857", effect = MutatesArgs,
-fn difference(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, 3) }}
+fn difference(cx, a: Value, b: Value; optional dest: Value) { binary(cx, a, b, dest, |x, y| x & !y) }}
 defsubr! { name = "bool-vector-subsetp", gnu = "data.c:3868", effect = Pure,
 fn subsetp(cx, a: Value, b: Value) {
-    let x = cx.bool_vector(a)?;
-    let y = cx.bool_vector(b)?;
-    if x.len != y.len { return Err(wrong_length(cx, a, b, b)); }
-    Ok(truth(x.bytes.iter().zip(y.bytes).all(|(x,y)| x & !y == 0)))
+    let x = cx.bool_vector_ref(a)?;
+    let y = cx.bool_vector_ref(b)?;
+    let (left, right) = (x.len, y.len);
+    if left != right { return Err(wrong_length(cx, left, right, Some(right))); }
+    Ok(Value::from_bool(x.bytes.iter().zip(&y.bytes).all(|(&x, &y)| x & !y == 0)))
 }}
 defsubr! { name = "bool-vector-not", gnu = "data.c:3877", effect = MutatesArgs,
 fn complement(cx, a: Value; optional dest: Value) {
-    let mut bits = cx.bool_vector(a)?;
-    if dest != Value::NIL && cx.bool_vector(dest)?.len != bits.len {
-        return Err(wrong_length(cx, a, dest, Value::NIL));
+    let source = cx.bool_vector_ref(a)?;
+    if dest != Value::NIL {
+        let (source_len, dest_len) = (source.len, cx.bool_vector_ref(dest)?.len);
+        if source_len != dest_len { return Err(wrong_length(cx, source_len, dest_len, None)); }
     }
+    let mut bits = source.clone();
     for b in &mut bits.bytes { *b = !*b; }
     bits.mask_padding();
     if dest == Value::NIL { Ok(cx.bool_vector_from(bits)) }
@@ -78,17 +75,18 @@ fn complement(cx, a: Value; optional dest: Value) {
 }}
 defsubr! { name = "bool-vector-count-population", gnu = "data.c:3918", effect = Pure,
 fn population(cx, a: Value) {
-    let bits = cx.bool_vector(a)?;
-    Ok(Value::integer(bits.bytes.iter().map(|x| i64::from(x.count_ones())).sum()).unwrap())
+    let bits = cx.bool_vector_ref(a)?;
+    let population = bits.bytes.iter().map(|x| i64::from(x.count_ones())).sum::<i64>();
+    Value::integer(population).map_err(Fault::Error)
 }}
 defsubr! { name = "bool-vector-count-consecutive", gnu = "data.c:3943", effect = Pure,
 fn consecutive(cx, a: Value, b: Value, index: Value) {
-    let bits = cx.bool_vector(a)?;
-    let i = index.integer_value().and_then(|i| usize::try_from(i).ok())
+    let bits = cx.bool_vector_ref(a)?;
+    let i = index.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", index))?;
     if i > bits.len { return Err(Fault::Range(a, index)); }
     let count = (i..bits.len).take_while(|&i| bits.get(i) == Some(b != Value::NIL)).count();
-    Ok(Value::integer(count as i64).unwrap())
+    Value::integer(count).map_err(Fault::Error)
 }}
 
 #[cfg(test)]
@@ -99,6 +97,29 @@ mod tests {
         vm.set_collection_floor(1);
         let value = vm.eval_source_raw(source).unwrap();
         vm.display(value).unwrap()
+    }
+
+    #[test]
+    fn binary_destinations_can_alias_either_source() {
+        let source = "(let ((a (bool-vector t nil t)) (b (bool-vector nil t t)))
+                        (list (eq b (bool-vector-exclusive-or a b b))
+                              (append b nil)
+                              (eq a (bool-vector-union a b a))
+                              (bool-vector-union a b a)
+                              (bool-vector-subsetp b a)
+                              (eq a (bool-vector-not a a))
+                              (bool-vector-count-population a)))";
+        assert_eq!(printed(source), "(t (t t nil) t nil t t 0)");
+    }
+
+    #[test]
+    fn mismatches_report_the_operand_lengths_without_storing() {
+        let source = "(let ((a (bool-vector t)) (b (bool-vector nil t)) (dest (make-bool-vector 3 nil)))
+                        (list (condition-case err (bool-vector-union a b dest) (wrong-length-argument err))
+                              (condition-case err (bool-vector-subsetp a b) (wrong-length-argument err))
+                              (condition-case err (bool-vector-not a b) (wrong-length-argument err))
+                              (bool-vector-count-population dest)))";
+        assert_eq!(printed(source), "((wrong-length-argument 1 2 3) (wrong-length-argument 1 2 2) (wrong-length-argument 1 2) 0)");
     }
 
     #[test]

@@ -41,7 +41,7 @@ impl Book {
                 .or_insert_with(|| (Address { name: String::new(), address: address.to_owned(), count: 0 }, 0));
             slot.0.count += count;
             if !name.is_empty() && count > slot.1 {
-                slot.0.name = name.to_owned();
+                name.clone_into(&mut slot.0.name);
                 slot.1 = count;
             }
         };

@@ -1,13 +1,13 @@
-//! GNU gnutls.c's client primitives over rustls (crate::tls, VM2-TLS1):
+//! GNU gnutls.c's client primitives over rustls (`crate::tls`, VM2-TLS1):
 //! X.509 sessions on network processes, their stage, verification and
-//! peer status. The crypto primitives (`gnutls-hash-*', `gnutls-symmetric-*')
-//! are absent, and `gnutls-available-p' does not claim them.
-use super::*;
+//! peer status. The crypto primitives (`gnutls-hash-*`, `gnutls-symmetric-*`)
+//! are absent, and `gnutls-available-p` does not claim them.
+use super::{Fault, Kind, Value};
 
 defsubr! { name = "gnutls-available-p", gnu = "gnutls.c:2949", effect = Pure,
-fn gnutls_available_p(cx) {
+fn gnutls_available_p(cx) -> Value {
     let names = [cx.intern("gnutls"), cx.intern("gnutls3")];
-    Ok(cx.coding_list(&names))
+    cx.list(&names)
 }}
 
 defsubr! { name = "gnutls-boot", gnu = "gnutls.c:1915", effect = Global,
@@ -31,9 +31,9 @@ defsubr! { name = "romacs--gnutls-verify", gnu = "gnutls.c:1681", effect = Globa
 fn romacs_gnutls_verify(cx, proc: Value) { cx.gnutls_verify_boot(proc, Value::NIL) }}
 
 defsubr! { name = "gnutls-errorp", gnu = "gnutls.c:1002", effect = Pure,
-fn gnutls_errorp(cx, error: Value) {
+fn gnutls_errorp(cx, error: Value) -> Value {
     let again = cx.intern("gnutls-e-again");
-    Ok(if error == Value::TRUE || error == again { Value::NIL } else { Value::TRUE })
+    if error == Value::TRUE || error == again { Value::NIL } else { Value::TRUE }
 }}
 
 defsubr! { name = "gnutls-error-fatalp", gnu = "gnutls.c:1015", effect = Pure,

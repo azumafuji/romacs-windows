@@ -1,6 +1,6 @@
 //! OBJ geometry for the native model view.
 //!
-//! Parsing itself lives in [`romacs_display_protocol::model::obj`] so both
+//! Parsing itself lives in [`romacs_model::obj`] so both
 //! the GPU renderer and `romacs-vm`'s Gnosis scene validator share one parser
 //! with zero duplication. This module adds file-backed streaming reads with
 //! SHA-256 verification and loader phase probes.
@@ -8,11 +8,11 @@
 use std::io::Read;
 use std::path::Path;
 
-pub use romacs_display_protocol::model::obj::{
+pub use romacs_model::obj::{
     MAX_OBJ_FILE_BYTES, ObjError, ObjLimits, ObjMesh, ObjParser, READ_CHUNK,
 };
 #[cfg(test)]
-pub(crate) use romacs_display_protocol::model::obj::{
+pub(crate) use romacs_model::obj::{
     MAX_SIGNIFICANT, SCAN_WINDOW, parse_number, parse_obj, parse_obj_cancellable,
 };
 

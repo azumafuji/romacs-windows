@@ -13,17 +13,17 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
-use std::os::fd::OwnedFd;
 use std::path::Path;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 
-/// One expression per line, each with `default-directory' set to a private
+/// One expression per line, each with `default-directory` set to a private
 /// directory. Romacs runs them in order in one VM, so each leaves no process.
 /// A pty's name is compared by its shape, /dev/pts/N: its number is whichever
 /// pty the host had free when each side ran.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (list (processp 1) (process-list) (get-process "nope") (get-buffer-process "nope") (process-status "nope") (condition-case e (get-process 1) (error e)) (condition-case e (process-name 1) (error e)) (condition-case e (process-status nil) (error e)))
 (list (make-process) (make-pipe-process) (make-network-process) (condition-case e (make-process :command (list "true")) (error e)) (condition-case e (make-process :name 1 :command (list "true")) (error e)) (condition-case e (make-process :name "x" :command (list "true") :stop t) (error e)) (condition-case e (make-process :name "x" :foo) (error e)) (condition-case e (make-process :name "x" :command (list "romacs-no-such-program")) (error e)) (process-list))
 (let ((p (make-process :name "q" :command (list "sh" "-c" "exit 7") :connection-type 'pipe))) (romacs-test-wait p) (list (process-status p) (process-exit-status p) (integerp (process-id p)) (memq p (process-list)) (process-command p) (process-type p) (process-contact p) (process-contact p t) (process-tty-name p) (process-query-on-exit-flag p) (process-plist p) (process-sentinel p) (process-filter p) (process-buffer p) (format "%S|%s" p p) (type-of p)))
@@ -37,6 +37,8 @@ const CASES: &str = r###"
 (romacs-test-chunks "printf 'x\\r'; read x; printf 'y\\r'; read x; printf 'z'" 'utf-8-dos 2)
 (romacs-test-chunks "printf 'x\\r'; read x; printf '\\n'" 'undecided-dos 1)
 (romacs-test-chunks "printf 'x\\r'; read x; printf '\\n'" 'utf-8-unix 1)
+(let ((read-process-output-max 1)) (mapcar #'string-to-list (romacs-test-chunks "printf '\\377\\376\\377\\376=\\330\\000\\336A\\000=\\330\\376'" 'utf-16le-with-signature-unix 0)))
+(let ((read-process-output-max 1)) (mapcar #'string-to-list (romacs-test-chunks "printf '\\376\\377\\330=\\000A\\000B\\336\\000\\330\\000\\330=\\336\\000'" 'utf-16be-with-signature-unix 0)))
 (let ((p (make-process :name "tty" :command (list "sh" "-c" "tty >/dev/null && echo tty || echo notty") :buffer (get-buffer-create "romacs-ttybuf")))) (romacs-test-wait p) (list (with-current-buffer "romacs-ttybuf" (buffer-string)) (stringp (process-tty-name p)) (string-match-p "\\`/dev/pts/[0-9]+\\'" (process-tty-name p 'stderr))))
 (let ((p (make-process :name "sg" :command (list "sleep" "10") :connection-type 'pipe))) (list (signal-process p 'TERM) (progn (romacs-test-wait p) (process-status p)) (process-exit-status p) (condition-case e (signal-process 0 'NOSUCHSIG) (error e)) (signal-process "romacs-nope" 0)))
 (let ((p (make-pipe-process :name "pp" :noquery t))) (list (process-status p) (process-id p) (process-contact p) (process-contact p t) (process-type p) (buffer-name (process-buffer p)) (process-query-on-exit-flag p) (progn (stop-process p) (process-status p)) (progn (continue-process p) (process-status p)) (progn (delete-process p) (process-status p)) (process-list)))
@@ -75,7 +77,7 @@ const CASES: &str = r###"
 (let ((p (make-process :name "kb2" :noquery t :buffer "romacs-kb2" :command (list "sleep" "10") :connection-type 'pipe))) (kill-buffer "romacs-kb2") (romacs-test-wait p) (list (process-status p) (process-exit-status p)))
 (let* ((b (get-buffer-create "romacs-ub1")) (p (progn (with-current-buffer b (set-buffer-multibyte nil)) (make-process :name "ub1" :buffer b :coding 'utf-8 :sentinel #'ignore :connection-type 'pipe :command (list "printf" "a\\303\\251\\316\\261\\377z"))))) (romacs-test-wait p) (prog1 (with-current-buffer b (list (buffer-string) (point) (marker-position (process-mark p)))) (kill-buffer b)))
 (let* ((b (get-buffer-create "romacs-ub2")) (p (progn (with-current-buffer b (set-buffer-multibyte nil)) (make-process :name "ub2" :buffer b :coding 'utf-8 :sentinel #'ignore :connection-type 'pipe :command (list "printf" "a\\303\\251\\316\\261\\377z") :filter (lambda (proc s) (with-current-buffer (process-buffer proc) (goto-char (point-max)) (insert s))))))) (romacs-test-wait p) (prog1 (with-current-buffer b (list (buffer-string) (point))) (kill-buffer b)))
-"###;
+"#;
 
 /// The prologue both sides run: GNU's batch UTF-8 process coding, a wait
 /// for a process to finish, whether its child has exited (Linux drops a
@@ -101,7 +103,7 @@ const PROLOGUE: &str = r#"(progn
       (reverse chunks))))"#;
 
 /// Run each of EXPRESSIONS in Romacs's VM and in pinned GNU, each in a
-/// private `default-directory' under BASE; the mismatches.
+/// private `default-directory` under BASE; the mismatches.
 fn mismatches(vm: &mut Vm, expressions: &[&str], base: &Path) -> Vec<String> {
     let directory = |index: usize, side: &str| {
         let directory = base.join(format!("{index}-{side}"));
@@ -116,7 +118,7 @@ fn mismatches(vm: &mut Vm, expressions: &[&str], base: &Path) -> Vec<String> {
         .map(|(index, expression)| format!("(progn {PROLOGUE} (prin1 {}))", source(index, expression, "gnu"))).collect::<Vec<_>>());
     let mut failures = Vec::new();
     for ((index, expression), expected) in expressions.iter().enumerate().zip(answers) {
-        let actual = vm.eval_source(&source(index, expression, "romacs")).and_then(|v| v.display());
+        let actual = eval_display(vm, &source(index, expression, "romacs"));
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -145,7 +147,8 @@ fn processes_match_pinned_gnu() {
 /// A loopback listener with a full accept queue: a further connection's SYN
 /// is dropped, so it stays in progress. Returns the listener, the queued
 /// connections and the port.
-fn saturated_listener() -> (OwnedFd, Vec<std::net::TcpStream>, u16) {
+#[cfg(target_os = "linux")]
+fn saturated_listener() -> (std::os::fd::OwnedFd, Vec<std::net::TcpStream>, u16) {
     use rustix::net::{AddressFamily, SocketFlags, SocketType};
     let listener = rustix::net::socket_with(AddressFamily::INET, SocketType::STREAM, SocketFlags::CLOEXEC, None).unwrap();
     rustix::net::bind(&listener, &std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -169,6 +172,8 @@ fn saturated_listener() -> (OwnedFd, Vec<std::net::TcpStream>, u16) {
 
 // GNU's :nowait connect is nonblocking: it returns in `connect' status even
 // when the peer never answers, and stays there while the wait polls it.
+// Linux's: macOS's accept queue never fills, so the connect never waits.
+#[cfg(target_os = "linux")]
 #[test]
 fn nowait_connect_does_not_block_like_gnu() {
     let base = scratch("nowait");
@@ -183,12 +188,12 @@ fn nowait_connect_does_not_block_like_gnu() {
 }
 
 /// Local (Unix domain) sockets against pinned GNU: a server's contact and
-/// its socket file (which `delete-process' leaves, as GNU does), an echo
+/// its socket file (which `delete-process` leaves, as GNU does), an echo
 /// round trip with the accepted connection's name, contact and sentinels,
 /// :nowait connections that open or fail, GNU's errors, and the :local and
 /// :remote string address forms. @DIR@ is a short directory for the socket
-/// files (sun_path holds 108 bytes).
-const LOCAL_CASES: &str = r###"
+/// files (`sun_path` holds 108 bytes).
+const LOCAL_CASES: &str = r#"
 (let* ((f "@DIR@/a") (p (make-network-process :name "srv" :server t :family 'local :service f :noquery t))) (unwind-protect (list (process-contact p) (process-contact p :local) (process-contact p :service) (process-contact p :host) (process-contact p t) (file-exists-p f) (process-status p) (process-type p) (progn (delete-process p) (list (process-status p) (file-exists-p f) (process-list)))) (delete-file f)))
 (let* ((f "@DIR@/b") (log nil) (srv (make-network-process :name "srv" :server t :family 'local :service f :noquery t :log (lambda (s c m) (setq log (cons (list (process-name s) (string-match "\\`srv <[0-9]+>\\'" (process-name c)) m) log))) :filter (lambda (p s) (setq log (cons (list 'got s) log)) (process-send-string p (upcase s))) :sentinel (lambda (p m) (setq log (cons (list 'sentinel (process-status p) m) log))))) (got "") (c (make-network-process :name "cli" :family 'local :service f :noquery t :filter (lambda (_p s) (setq got (concat got s)))))) (unwind-protect (progn (process-send-string c "hello") (while (string= got "") (accept-process-output c 1)) (let ((peer (car (process-list)))) (delete-process c) (accept-process-output nil 0.05) (list got (reverse log) (process-status c) (process-status srv) (length (process-list)) (process-contact c) (process-contact c :remote) (process-contact c :local) (process-contact peer :host) (process-contact peer :service) (process-contact peer :remote) (process-contact peer :local) (process-contact peer :server) (process-buffer srv) (process-status peer)))) (mapc #'delete-process (process-list)) (delete-file f)))
 (let* ((f "@DIR@/c") (events nil) (srv (make-network-process :name "s3" :server t :family 'local :service f :noquery t)) (c (make-network-process :name "c3" :family 'local :service f :nowait t :noquery t :sentinel (lambda (p m) (setq events (cons (list (process-status p) m) events)))))) (unwind-protect (let ((first (process-status c))) (while (null events) (accept-process-output nil 1)) (list first events (process-status c) (process-contact c :remote) (process-contact c :local))) (mapc #'delete-process (process-list)) (delete-file f)))
@@ -196,7 +201,7 @@ const LOCAL_CASES: &str = r###"
 (list (format-network-address [127 0 0 1 80]) (format-network-address [127 0 0 1 80] t) (format-network-address [256 0 0 1]) (format-network-address [0 0 0 0 0 0 0 1 8080]) (format-network-address [0 0 0 0 0 0 0 1 8080] t) (format-network-address [1 2 3]) (format-network-address '(42 . [1 2])) (format-network-address [1 2 3 70000 1]) (format-network-address "x") (format-network-address nil))
 (let ((f "@DIR@/e")) (list (condition-case e (make-network-process :name "x" :family 'local :service f :noquery t) (error e)) (condition-case e (make-network-process :name "x" :family 'local :service 7) (error e)) (condition-case e (make-network-process :name "x" :family 'local :service (make-string 108 ?a)) (error e)) (condition-case e (make-network-process :name "x" :family 'local :service "@DIR@/nope" :server t :nowait t) (error e)) (let ((p (make-network-process :name "srv" :server t :family 'local :service f :noquery t))) (unwind-protect (list (condition-case e (make-network-process :name "x" :family 'local :service f :server t :noquery t) (error e)) (process-contact (make-network-process :name "h" :family 'local :host "h" :service f :noquery t) t) (process-contact (make-network-process :name "l" :family 'local :host 'local :service f :noquery t) t)) (mapc #'delete-process (process-list)) (delete-file f))) (process-list)))
 (let* ((f "@DIR@/f") (srv (make-network-process :name "srv" :server t :local f :noquery t :host "ignored" :service 99)) (c (make-network-process :name "cli" :remote f :noquery t))) (unwind-protect (list (process-contact srv t) (process-contact c t) (featurep 'make-network-process '(:family local)) (process-status c) (process-status srv) (format-network-address f)) (mapc #'delete-process (process-list)) (delete-file f)))
-"###;
+"#;
 
 #[test]
 fn local_sockets_match_pinned_gnu() {
@@ -231,7 +236,7 @@ fn busy_gnu_vm(name: &str) -> (Vm, std::sync::Arc<romacs_vm::QuitSignal>, std::p
 
 // The child observes its own pipe. The marker certifies the complete output
 // was read, with no descriptor lookup or exec between that check and readiness.
-const QUIT_OUTPUT_CHILD: &str = r#"
+const QUIT_OUTPUT_CHILD: &str = r"
 import array, fcntl, pathlib, signal, sys, termios, time
 
 if len(sys.argv) == 4:
@@ -253,7 +258,7 @@ while True:
     time.sleep(0.001)
 pathlib.Path(sys.argv[1]).touch()
 time.sleep(30)
-"#;
+";
 
 /// C-g on SIGNAL when the child has published MARKER after its last output
 /// was read, from another thread. Return the moment of the press.
@@ -332,8 +337,7 @@ fn a_quit_in_an_expansions_call_process_runs_its_child_once() {
                   (call-process "python3" nil t nil "-c" {QUIT_OUTPUT_CHILD:?} {marker_name:?} "4096" {count_name:?})))
               ''expanded))"#)).unwrap();
         let presser = press_once_drained(&signal, &marker);
-        let value = vm.eval_source("(condition-case nil (eval '(list (quit-expansion-child)) t) (quit 'quit))")
-            .and_then(romacs_vm::Local::display);
+        let value = eval_display(&mut vm, "(condition-case nil (eval '(list (quit-expansion-child)) t) (quit 'quit))");
         presser.join().unwrap();
         let runs = std::fs::read_to_string(&count).unwrap();
         assert_eq!((value.as_deref(), runs.trim()), (Ok("quit"), "1"), "hook {hook}: one C-g quits the call, its child run once");
@@ -355,18 +359,18 @@ fn a_quit_whose_output_is_not_inserted_leaves_no_c_g_quit_behind() {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("drained");
         let presser = press_once_drained(&signal, &marker);
-        let value = vm.eval_source(&format!(r#"(progn (setq default-directory "/")
+        let value = eval_display(&mut vm, &format!(r#"(progn (setq default-directory "/")
             (with-temp-buffer (setq buffer-read-only t) (let ((coding-system-for-read 'no-conversion))
               (condition-case nil (call-process "python3" nil t nil "-c" {QUIT_OUTPUT_CHILD:?} {:?} "4096") (buffer-read-only 'read-only) (quit 'quit)))))"#,
-            marker.display().to_string())).and_then(romacs_vm::Local::display);
+            marker.display().to_string()));
         presser.join().unwrap();
         assert_eq!(value.as_deref(), Ok("read-only"), "round {round}: the insertion's error ends the call");
     }
     std::fs::remove_dir_all(&base).unwrap();
-    let left = vm.eval_source("(length (symbol-value (intern \"#:vm2-call-process-quits\")))").and_then(romacs_vm::Local::display);
+    let left = outstanding_quits(&mut vm);
     assert_eq!(left.as_deref(), Ok("0"), "a token outlived its call");
     vm.eval_source("(defmacro quit-stale () (romacs--call-process-quit))").unwrap();
-    let value = vm.eval_source("(eval '(if nil (quit-stale) 'else) t)").and_then(romacs_vm::Local::display);
+    let value = eval_display(&mut vm, "(eval '(if nil (quit-stale) 'else) t)");
     assert_eq!(value.as_deref(), Ok("else"), "the unraised quit was taken by another caller");
 }
 
@@ -384,16 +388,16 @@ fn a_throw_out_of_call_process_s_run_leaves_no_token_behind() {
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("drained");
         let presser = press_once_drained(&signal, &marker);
-        let value = vm.eval_source(&format!(r#"(progn (setq default-directory "/")
+        let value = eval_display(&mut vm, &format!(r#"(progn (setq default-directory "/")
             (with-temp-buffer (let ((coding-system-for-read 'no-conversion))
               (catch 'quit-test-out (call-process "python3" nil t nil "-c" {QUIT_OUTPUT_CHILD:?} {:?} "4096")))))"#,
-            marker.display().to_string())).and_then(romacs_vm::Local::display);
+            marker.display().to_string()));
         presser.join().unwrap();
         assert_eq!(value.as_deref(), Ok("thrown"), "round {round}: the advice threw out of the quit's result");
     }
     std::fs::remove_dir_all(&base).unwrap();
     vm.eval_source("(advice-remove 'romacs--call-process-run #'quit-test-throw)").unwrap();
-    let left = vm.eval_source("(length (symbol-value (intern \"#:vm2-call-process-quits\")))").and_then(romacs_vm::Local::display);
+    let left = outstanding_quits(&mut vm);
     assert_eq!(left.as_deref(), Ok("0"), "a token outlived its call");
 }
 
@@ -402,23 +406,26 @@ fn a_throw_out_of_call_process_s_run_leaves_no_token_behind() {
 #[test]
 fn dropped_vm_children_are_reaped() {
     let mut vm = gnu_lisp(&[]);
-    let pids = vm.eval_source(r#"(progn (setq default-directory "/") (list (process-id (make-process :name "live" :command (list "sleep" "10") :connection-type 'pipe :noquery t))
-                                       (let ((p (make-process :name "dead" :command (list "sleep" "10") :connection-type 'pipe :noquery t))) (delete-process p) (process-id p))))"#)
-        .and_then(|v| v.display()).unwrap();
+    let pids = eval_display(&mut vm, r#"(progn (setq default-directory "/") (list (process-id (make-process :name "live" :command (list "sleep" "10") :connection-type 'pipe :noquery t))
+                                       (let ((p (make-process :name "dead" :command (list "sleep" "10") :connection-type 'pipe :noquery t))) (delete-process p) (process-id p))))"#).unwrap();
     let pids: Vec<u32> = pids.trim_matches(|c| c == '(' || c == ')').split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert_eq!(pids.len(), 2);
     drop(vm);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for pid in pids {
-        let entry = format!("/proc/{pid}");
-        while Path::new(&entry).exists() {
-            assert!(std::time::Instant::now() < deadline, "child {pid} was not reaped: {}",
-                    std::fs::read_to_string(format!("{entry}/stat")).unwrap_or_default());
+        while present(pid) {
+            assert!(std::time::Instant::now() < deadline, "child {pid} was not reaped");
             std::thread::yield_now();
         }
     }
 }
 
+/// Whether PID is still a process, a zombie included: kill(2)'s signal 0.
+fn present(pid: u32) -> bool {
+    rustix::process::Pid::from_raw(pid.try_into().unwrap()).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+#[cfg(target_os = "linux")]
 fn reaper_threads() -> usize {
     std::fs::read_dir("/proc/self/task").unwrap().flatten()
         .filter(|task| std::fs::read_to_string(task.path().join("comm")).is_ok_and(|comm| comm == "romacs-reaper\n"))
@@ -427,23 +434,26 @@ fn reaper_threads() -> usize {
 
 // Children that outlive their VM's hangup share the host's one reaper
 // thread, however many there are, and are each reaped once they exit.
+// Linux's: it counts the reaper threads in /proc/self/task.
+#[cfg(target_os = "linux")]
 #[test]
 fn dropped_vm_children_share_one_reaper() {
+    use std::io::Write;
     let base = scratch("reaper");
     std::fs::create_dir_all(&base).unwrap();
     let fifo = base.join("release");
-    rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
+    // mkfifo(1): macOS's rustix has no mknodat.
+    assert!(std::process::Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().unwrap().success());
     // Held open for writing, so each child's open of the FIFO returns.
     let release = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
     let mut vm = gnu_lisp(&[]);
     let script = format!("trap '' HUP; echo ready; read x < {}", fifo.display());
-    let pids = vm.eval_source(&format!(r#"(progn (setq default-directory "/") (let* ((out "")
+    let pids = eval_display(&mut vm, &format!(r#"(progn (setq default-directory "/") (let* ((out "")
             (ps (mapcar (lambda (_) (make-process :name "hup" :command (list "sh" "-c" {script:?}) :connection-type 'pipe :noquery t
                                                   :filter (lambda (_p s) (setq out (concat out s)))))
                         (number-sequence 1 8))))
        (while (< (length out) (* 8 (length "ready\n"))) (accept-process-output nil 1))
-       (mapcar #'process-id ps)))"#))
-        .and_then(|v| v.display()).unwrap();
+       (mapcar #'process-id ps)))"#)).unwrap();
     let pids: Vec<u32> = pids.trim_matches(|c| c == '(' || c == ')').split_whitespace().map(|n| n.parse().unwrap()).collect();
     assert_eq!(pids.len(), 8);
     drop(vm);
@@ -452,14 +462,12 @@ fn dropped_vm_children_share_one_reaper() {
         assert!(!stat.contains(") Z "), "child {pid} did not survive the hangup: {stat}");
     }
     assert_eq!(reaper_threads(), 1);
-    use std::io::Write;
     (&release).write_all(&b"\n".repeat(pids.len())).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for pid in &pids {
-        let entry = format!("/proc/{pid}");
-        while Path::new(&entry).exists() {
+        while present(*pid) {
             assert!(std::time::Instant::now() < deadline, "child {pid} was not reaped: {}",
-                    std::fs::read_to_string(format!("{entry}/stat")).unwrap_or_default());
+                    std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default());
             std::thread::yield_now();
         }
     }
@@ -468,30 +476,30 @@ fn dropped_vm_children_share_one_reaper() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// A C-g pressed while a timer or a filter runs under `inhibit-quit' is
-/// held in `quit-flag'; the wait it returns to quits at the top of its next
+/// A C-g pressed while a timer or a filter runs under `inhibit-quit` is
+/// held in `quit-flag`; the wait it returns to quits at the top of its next
 /// round, as GNU's does (process.c:5420), instead of waiting out its limit.
 /// Each trial presses once, 200-400 ms into a 20 s wait, while a 25 ms
 /// timer (or a stream's filter) spends most of the time in file primitives,
 /// and the wait must end in a quit within 250 ms of the press. The main
-/// VM's `isolate-await' must, with no timer, wake for the press itself.
+/// VM's `isolate-await` must, with no timer, wake for the press itself.
 /// Not in GNU: output the default filter puts in with no Lisp run spends one
-/// of `romacs--process-dispatches', the bound an owner's loop sets, as the
-/// Lisp filter call does (`fast-read-process-output' nil).
+/// of `romacs--process-dispatches`, the bound an owner's loop sets, as the
+/// Lisp filter call does (`fast-read-process-output` nil).
 #[test]
 fn default_filter_output_spends_a_dispatch() {
     let mut vm = gnu_lisp(&[]);
-    let mut spent = |fast: &str| vm.eval_source(&format!(r#"(let* ((fast-read-process-output {fast}) (buf (generate-new-buffer "spent"))
+    let mut spent = |fast: &str| eval_display(&mut vm, &format!(r#"(let* ((fast-read-process-output {fast}) (buf (generate-new-buffer "spent"))
              (p (make-process :name "spent" :buffer buf :command '("sh" "-c" "printf abc; sleep 30") :connection-type 'pipe :noquery t))
              (left (let ((romacs--process-dispatches 5))
                      (while (= romacs--process-dispatches 5) (accept-process-output p 5))
                      romacs--process-dispatches)))
-        (prog1 (list left (with-current-buffer buf (buffer-string))) (delete-process p) (kill-buffer buf)))"#))
-        .and_then(|v| v.display()).unwrap();
+        (prog1 (list left (with-current-buffer buf (buffer-string))) (delete-process p) (kill-buffer buf)))"#)).unwrap();
     assert_eq!(spent("t"), r#"(4 "abc")"#);
     assert_eq!(spent("nil"), r#"(4 "abc")"#);
 }
 
+#[cfg(target_os = "linux")] // Linux's: it waits on a worker VM, which macOS lacks.
 #[test]
 fn a_quit_held_by_a_timer_ends_the_wait() {
     use std::time::{Duration, Instant};
@@ -531,9 +539,9 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                         std::thread::sleep(Duration::from_millis(200 + 29 * trial));
-                        let pressed = Instant::now();
+                        let sent_at = Instant::now();
                         assert!(signal.interrupt(), "a busy evaluator takes the press");
-                        pressed
+                        sent_at
                     })
                 };
                 let value = vm.eval_source(&format!(
@@ -541,9 +549,9 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
                        (unwind-protect (condition-case nil (progn (held-quit-begun) {wait} 'finished) (quit 'quit))
                          (cond ((timerp source) (cancel-timer source)) ((processp source) (delete-process source)))))"));
                 let ended = Instant::now();
-                let pressed = presser.join().unwrap();
+                let sent_at = presser.join().unwrap();
                 let value = value.and_then(romacs_vm::Local::display);
-                let latency = ended.saturating_duration_since(pressed);
+                let latency = ended.saturating_duration_since(sent_at);
                 if value.as_deref() != Ok("quit") || latency > Duration::from_millis(250) {
                     failures.push(format!("{name} under {source}, trial {trial}: {value:?} {latency:?} after C-g"));
                 }
@@ -553,4 +561,12 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
     let _ = vm.eval_source("(delete-process held-quit-child)");
     std::fs::remove_dir_all(&base).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// How many call-process quit tokens are outstanding: the length of the
+/// VM's own `#:vm2-call-process-quits`, which no Lisp name reaches.
+fn outstanding_quits(vm: &mut romacs_vm::Vm) -> romacs_vm::Result<String> {
+    let quits = vm.private_symbol("#:vm2-call-process-quits").expect("a call made the quit list").root();
+    vm.declare_special_rooted("process-test-quits", &quits)?;
+    eval_display(vm, "(length (symbol-value process-test-quits))")
 }

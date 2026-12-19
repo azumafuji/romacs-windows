@@ -25,7 +25,7 @@
 ;;; Commentary:
 
 ;; This file implements links to open documents at a page, in the
-;; document viewer (lisp/documents/).
+;; document viewer (lisp/romacs/documents/).
 ;; Org mode loads this module by default - if this is not what you want,
 ;; configure the variable `org-modules'.
 
@@ -51,7 +51,7 @@
 (declare-function documents-open-link "documents" (path &optional argument))
 (declare-function documents-store-link "documents" (&optional interactive))
 
-;; Romacs: the document viewer (lisp/documents/) opens and stores these
+;; Romacs: the document viewer (lisp/romacs/documents/) opens and stores these
 ;; links; doc-view is gone.
 (org-link-set-parameters "docview"
 			 :follow #'documents-open-link

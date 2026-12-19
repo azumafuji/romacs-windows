@@ -3,6 +3,7 @@
 //! range at a time leaves them, and shares every other chunk: one walk
 //! over the spans' cover, where a range at a time splits and merges the
 //! tree twice for each.
+use super::seam::{append_joined, join_runs};
 use super::{Piece, Text};
 use crate::chunk::Chunk;
 use crate::tree::Tree;
@@ -13,7 +14,7 @@ impl Text {
     pub(crate) fn remove(&mut self, range: Range<usize>, keep: bool) -> Option<Piece> {
         let mut mid = self.tree.split_off(range.start);
         let rest = mid.split_off(range.end - range.start);
-        self.tree.append(rest);
+        append_joined(&mut self.tree, rest);
         keep.then(|| Piece::from_chunks(mid.items().cloned().collect(), self.multibyte))
     }
 
@@ -33,8 +34,8 @@ impl Text {
             }
             at = end;
         }
-        self.tree.append(Tree::from_items(kept));
-        self.tree.append(rest);
+        append_joined(&mut self.tree, Tree::from_items(join_runs(kept)));
+        append_joined(&mut self.tree, rest);
     }
 }
 

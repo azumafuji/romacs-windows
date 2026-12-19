@@ -287,6 +287,139 @@ period), `stopped' each session stopped and `asleep' each reaped to sleep;
     (romacs-agent-tools--reap-sweep)
     (should (equal (sort (mapcar #'romacs-agent-id asleep) #'string<) '("l" "r")))))
 
+;;; Defaults, live options, parents let go, late attachments
+
+(ert-deftest romacs-agent-reap-defaults-sleep-idle-harnesses ()
+  ;; Sleep is lossless, no cap: by default a task sleeps after ten idle
+  ;; minutes, a user's own session after an hour; nil stays "never".
+  (should (eql (eval (car (get 'romacs-agent-reap-after 'standard-value)) t) 600))
+  (should (eql (eval (car (get 'romacs-agent-sleep-after 'standard-value)) t) 3600))
+  (dolist (option '(romacs-agent-reap-after romacs-agent-sleep-after))
+    (should (equal (get option 'custom-type) '(choice (const :tag "Never" nil) number)))
+    (should (eq (get option 'custom-set) #'romacs-agent-tools--reap-option-set))))
+
+(ert-deftest romacs-agent-reap-an-option-set-sweeps-the-idle-at-once ()
+  ;; Set while tasks sit idle and no turn ends: the reaper runs anew, at
+  ;; the period the new time asks, and its first look puts them to sleep.
+  (romacs-agent-reap-tests--with
+    (let ((plist (copy-sequence (symbol-plist 'romacs-agent-reap-after)))
+          (romacs-agent-reap-after nil))
+      (unwind-protect
+          (progn
+            (romacs-agent-tools--reap-sweep)
+            (should-not asleep)
+            (customize-set-variable 'romacs-agent-reap-after 30)
+            (should (eql romacs-agent-reap-after 30))
+            (should (equal scheduled '(30)))
+            ;; Set again while it runs: the old timer goes, a new one at
+            ;; the new period, never two.
+            (let ((old romacs-agent-tools--reaper))
+              (customize-set-variable 'romacs-agent-reap-after 900)
+              (should-not (eq romacs-agent-tools--reaper old)))
+            (should (equal scheduled (list romacs-agent-tools--reap-every 30)))
+            (customize-set-variable 'romacs-agent-reap-after 30)
+            (romacs-agent-tools--reap-sweep)
+            (should (equal (sort (mapcar #'romacs-agent-id asleep) #'string<) '("l" "r"))))
+        (setplist 'romacs-agent-reap-after plist)))))
+
+(ert-deftest romacs-agent-reap-a-sweep-keeps-a-reaper-asked-for-meanwhile ()
+  ;; While its stops run Lisp, the reaper is asked to run: an option set
+  ;; puts a new timer in place, a task attached late asks for the one
+  ;; running.  The sweep, which found nothing left to watch before, leaves
+  ;; it running.
+  (dolist (meanwhile
+           (list (lambda (_late) (customize-set-variable 'romacs-agent-reap-after 30))
+                 (lambda (late)
+                   (setf (romacs-agent-connection late)
+                         (make-process :name "romacs-reap-late" :command '("cat") :noquery t))
+                   (romacs-agent-tools--reap-caught-up late))))
+    (romacs-agent-reap-tests--with
+      (let ((plist (copy-sequence (symbol-plist 'romacs-agent-reap-after)))
+            (late (romacs-agent--make :id "late" :harness 'claude :state 'idle :caught-up t
+                                      :last-time (float-time) :options '(:parent "lead")))
+            (once nil))
+        (puthash "late" late romacs-agent--sessions)
+        (unwind-protect
+            (cl-letf (((symbol-function 'romacs-agent-stop)
+                       (lambda (s &optional _)
+                         (push s stopped)
+                         (unless once (setq once t) (funcall meanwhile late)))))
+              (romacs-agent-tools--reap-watch)
+              (romacs-agent-tools--reap-sweep)
+              (should stopped)
+              (should (timerp romacs-agent-tools--reaper))
+              ;; Its next look, asked for by none, finds none left and stops.
+              (setf (romacs-agent-last-time late) 0)
+              (romacs-agent-tools--reap-sweep)
+              (should-not romacs-agent-tools--reaper))
+          (when (processp (romacs-agent-connection late)) (delete-process (romacs-agent-connection late)))
+          (setplist 'romacs-agent-reap-after plist))))))
+
+(ert-deftest romacs-agent-reap-a-let-go-parent-s-idle-tasks-sleep ()
+  ;; Its parent settled, cancelled or stopped by its user: its idle tasks
+  ;; sleep at the reaper's next look, even with no idle time set; a
+  ;; parent asleep, or not recorded, lets none go.
+  (romacs-agent-reap-tests--with
+    (let* ((romacs-agent-reap-after nil)
+           (dir (make-temp-file "romacs-reap-lead-" t))
+           (lead (romacs-agent--make :id "lead" :harness 'claude :state 'idle :dir dir :options nil)))
+      (unwind-protect
+          (progn
+            (should-not (romacs-agent-tools--reap-delay review))
+            (puthash "lead" lead romacs-agent--sessions)
+            (should-not (romacs-agent-tools--reap-delay review))
+            (romacs-agent--set-stopped lead 'reaped)
+            (should-not (romacs-agent-tools--let-go-p "lead"))
+            ;; Stopped by its user: the status its views are told arms it.
+            (romacs-agent--set-stopped lead t)
+            (should (eql (romacs-agent-tools--reap-delay review) 0))
+            (romacs-agent-tools--reap-on-event lead '(:type status :text "stopped"))
+            (should (equal scheduled (list romacs-agent-tools--reap-every)))
+            (romacs-agent-tools--reap-sweep)
+            (should (equal (sort (mapcar #'romacs-agent-id asleep) #'string<) '("l" "r")))
+            (romacs-agent--set-stopped lead nil)
+            (setf (romacs-agent-cancelled lead) t)
+            (should (romacs-agent-tools--let-go-p "lead"))
+            ;; Cancelled: its status arms the reaper as a stop's does.
+            (setq scheduled nil romacs-agent-tools--reaper nil)
+            (romacs-agent-tools--reap-on-event lead '(:type status :text "cancelled"))
+            (should (equal scheduled (list romacs-agent-tools--reap-every)))
+            ;; Settled, and not loaded: its row says so, never loaded.
+            (remhash "lead" romacs-agent--sessions)
+            (cl-letf (((symbol-function 'romacs-agent-index-session)
+                       (lambda (id) (and (equal id "lead")
+                                         (romacs-agent--make :id "lead" :settled-seq romacs-agent--inactive-settlement))))
+                      ((symbol-function 'romacs-agent-load-session) (lambda (id) (error "Loaded %s" id))))
+              (should (romacs-agent-tools--let-go-p "lead"))
+              (should (eql (romacs-agent-tools--reap-delay lane) 0))
+              ;; Unloaded, its supervisor running: its files say it is due.
+              (should (eq (romacs-agent-tools--time-up
+                           (romacs-mcp--object "options" (romacs-mcp--object "parent" "lead"))
+                           (romacs-mcp--object "updated" (float-time)))
+                          t))))
+        (delete-directory dir t)))))
+
+(ert-deftest romacs-agent-reap-a-parent-settled-runs-the-reaper ()
+  (romacs-agent-reap-tests--with
+    (let ((romacs-agent-reap-after nil)
+          (lead (romacs-agent--make :id "lead" :harness 'claude :state 'idle :options nil
+                                    :settled-seq romacs-agent--inactive-settlement)))
+      (puthash "lead" lead romacs-agent--sessions)
+      (romacs-agent-tools--reap-on-event lead '(:type settled))
+      (should (equal scheduled (list romacs-agent-tools--reap-every)))
+      (romacs-agent-tools--reap-sweep)
+      (should (equal (sort (mapcar #'romacs-agent-id asleep) #'string<) '("l" "r"))))))
+
+(ert-deftest romacs-agent-reap-a-task-attached-late-is-looked-at ()
+  ;; Loaded when asked for or reattached, its replay raising no turn end:
+  ;; its catching up runs the reaper; one no reaper watches runs none.
+  (romacs-agent-reap-tests--with
+    (should (memq #'romacs-agent-tools--reap-caught-up romacs-agent-caught-up-functions))
+    (romacs-agent-tools--reap-caught-up (romacs-agent--make :id "u" :state 'idle :options nil))
+    (should-not scheduled)
+    (romacs-agent-tools--reap-caught-up review)
+    (should (equal scheduled (list romacs-agent-tools--reap-every)))))
+
 (ert-deftest romacs-agent-reap-a-reaped-task-sleeps-idle-and-resumes-its-conversation ()
   ;; Reaped, its harness gone: idle, not ended, here and after a restart,
   ;; its task still completed; its next message (task_send, or what a

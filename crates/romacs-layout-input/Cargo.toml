@@ -10,3 +10,4 @@ workspace = true
 [dependencies]
 memchr.workspace = true
 romacs-snapshot = { path = "../romacs-snapshot" }
+romacs-display-protocol.workspace = true

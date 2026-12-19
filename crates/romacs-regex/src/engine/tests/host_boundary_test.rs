@@ -1,6 +1,5 @@
 //! The host boundary itself: what the engine reads through `host`,
-//! `SyntaxLookup::table_write_tick`, and `CaseTable`.  New with the
-//! extraction; everything else in `tests/` moved from romacs-core unchanged.
+//! `SyntaxLookup`, and `CaseTable`.
 
 use crate::CaseTable;
 use crate::SyntaxClass;
@@ -8,16 +7,14 @@ use crate::engine::compile::regex_compile;
 use crate::engine::dfa;
 use crate::engine::matcher::route::with_backtracker_forced;
 use crate::engine::search::re_search;
-use crate::engine::syntax::{
-    DefaultSyntaxLookup, LookupClassKey, SyntaxCacheKey, SyntaxLookup, default_char_has_category,
-};
+use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxLookup, default_char_has_category};
 use crate::engine::translate::CaseTranslation;
 use crate::host;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 /// `a*ab` over `aaab` matches only after backtracking out of the greedy
-/// `a*`, so the matcher reaches its quit poll at `goto_fail`.
+/// `a*`, so the matcher reaches its quit poll on retry.
 #[test]
 fn installed_quit_probe_aborts_a_backtracking_match() {
     let compiled = regex_compile("a*ab", false, false).unwrap();
@@ -29,7 +26,7 @@ fn installed_quit_probe_aborts_a_backtracking_match() {
                     &compiled,
                     text,
                     0,
-                    text.len() as isize,
+                    text.len().cast_signed(),
                     &DefaultSyntaxLookup,
                     0,
                 )
@@ -39,15 +36,36 @@ fn installed_quit_probe_aborts_a_backtracking_match() {
     };
     let previous = host::set_quit_probe(None);
     assert_eq!(run(), Some(0), "no probe: the match completes");
-    host::set_quit_probe(Some(|| true));
+    let _ = host::set_quit_probe(Some(|| true));
     assert_eq!(run(), None, "a pending quit aborts the match");
-    host::set_quit_probe(Some(|| false));
+    let _ = host::set_quit_probe(Some(|| false));
     assert_eq!(
         run(),
         Some(0),
         "a probe with no quit pending lets it complete"
     );
-    host::set_quit_probe(previous);
+    let _ = host::set_quit_probe(previous);
+}
+
+/// `^\\|$` matches at its first start after one jump and no failure, as
+/// each attempt of a counted `re-search-forward` does: that jump's poll is
+/// the attempt's only one, so it must read the host's quit.
+#[test]
+fn installed_quit_probe_aborts_a_match_that_polls_once() {
+    let compiled = regex_compile("^\\|$", false, false).unwrap();
+    let text = b"ab\ncd";
+    let run = || {
+        with_backtracker_forced(|| {
+            dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
+                re_search(&compiled, text, 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0).map(|(at, _)| at)
+            })
+        })
+    };
+    let previous = host::set_quit_probe(None);
+    assert_eq!(run(), Some(0), "no probe: the match completes");
+    let _ = host::set_quit_probe(Some(|| true));
+    assert_eq!(run(), None, "a pending quit aborts the one-jump match");
+    let _ = host::set_quit_probe(previous);
 }
 
 thread_local! {
@@ -65,34 +83,25 @@ fn a_quit_after_the_first_poll_aborts_a_backtracking_search() {
     let run = || {
         with_backtracker_forced(|| {
             dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
-                re_search(&compiled, text.as_bytes(), 0, text.len() as isize, &DefaultSyntaxLookup, 0).map(|(at, _)| at)
+                re_search(&compiled, text.as_bytes(), 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0).map(|(at, _)| at)
             })
         })
     };
     let previous = host::set_quit_probe(None);
     assert_eq!(run(), Some(21), "no probe: the match completes");
     PROBES.with(|n| n.set(0));
-    host::set_quit_probe(Some(|| PROBES.with(|n| { n.set(n.get() + 1); n.get() > 1 })));
+    let _ = host::set_quit_probe(Some(|| PROBES.with(|n| { n.set(n.get() + 1); n.get() > 1 })));
     assert_eq!(run(), None, "a quit pending from the second probe aborts the search");
     assert!(PROBES.with(Cell::get) >= 2, "the probe was read again");
-    host::set_quit_probe(previous);
+    let _ = host::set_quit_probe(previous);
 }
 
-/// A lookup over a mutable host table: `x` is a word constituent or not,
-/// and the tick moves on every change, as `table_write_tick` requires.
-struct TickedLookup {
+/// A lookup over a mutable host table: `x` is a word constituent or not.
+struct MutableLookup {
     x_is_word: Cell<bool>,
-    tick: Cell<u64>,
 }
 
-impl TickedLookup {
-    fn set_x_is_word(&self, word: bool) {
-        self.x_is_word.set(word);
-        self.tick.set(self.tick.get() + 1);
-    }
-}
-
-impl SyntaxLookup for TickedLookup {
+impl SyntaxLookup for MutableLookup {
     fn char_syntax(&self, c: char) -> SyntaxClass {
         if c == 'x' {
             if self.x_is_word.get() {
@@ -109,50 +118,36 @@ impl SyntaxLookup for TickedLookup {
         default_char_has_category(c, cat)
     }
 
-    fn cache_key(&self) -> SyntaxCacheKey {
-        SyntaxCacheKey::Standard
-    }
-
-    fn class_cache_key(&self) -> Option<LookupClassKey> {
-        // One table identity throughout: only the tick says it changed.
-        Some(LookupClassKey::Tables {
-            syntax: 1,
-            category: 0,
-        })
-    }
-
-    fn table_write_tick(&self) -> u64 {
-        self.tick.get()
-    }
-
     fn position_dependent(&self) -> bool {
         false
     }
 }
 
-/// The existence DFA memoizes each character's class per pattern.  Keyed by
-/// the table identity alone, a memo taken while `x` was punctuation would
-/// reject `x` after the host made it a word constituent; the tick is what
-/// invalidates it.
+/// The existence DFA memoizes each character's class per pattern, so it
+/// never serves a pattern that reads the host's tables: a memo taken while
+/// `x` was punctuation would reject `x` after the host made it a word
+/// constituent.
 #[test]
-fn dfa_class_memo_follows_the_lookup_table_write_tick() {
-    let lookup = TickedLookup {
+fn a_pattern_reading_the_lookup_follows_the_host_table() {
+    let lookup = MutableLookup {
         x_is_word: Cell::new(false),
-        tick: Cell::new(0),
     };
     let compiled = regex_compile("\\sw+;", false, false).unwrap();
     let text = b"x;";
     let run = || {
         dfa::filter::with_dfa_mode(dfa::filter::DfaMode::On, || {
             dfa::filter::with_cold_path(false, || {
-                re_search(&compiled, text, 0, text.len() as isize, &lookup, 0).map(|(at, _)| at)
+                re_search(&compiled, text, 0, text.len().cast_signed(), &lookup, 0).map(|(at, _)| at)
             })
         })
     };
-    dfa::filter::prime(&compiled, &lookup).expect("the pattern is DFA-eligible");
+    assert_eq!(
+        dfa::filter::prime(&compiled).err(),
+        Some(dfa::nfa::DfaIneligible::ReadsLookup)
+    );
     assert_eq!(run(), None, "x is punctuation: no word run");
-    lookup.set_x_is_word(true);
-    assert_eq!(run(), Some(0), "the memo must not outlive the tick");
+    lookup.x_is_word.set(true);
+    assert_eq!(run(), Some(0), "the host's edit is seen at once");
 }
 
 /// A case table whose translation of one non-ASCII code can change.
@@ -174,10 +169,6 @@ impl CaseTable for MutableCaseTable {
     fn folds_into_ascii(&self, _tick: u64, _allow_walk: bool) -> Option<bool> {
         Some(false)
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 /// Codes from 256 up are memoized per translation; an in-place table edit
@@ -193,5 +184,4 @@ fn case_translation_wide_memo_follows_the_case_table_write_tick() {
     table.zhe_canon.store(0x436, Relaxed);
     table.tick.store(8, Relaxed);
     assert_eq!(translation.translate(0x416), 0x436);
-    assert!(translation.case_table().is_some());
 }

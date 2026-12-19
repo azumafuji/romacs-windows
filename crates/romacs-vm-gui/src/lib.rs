@@ -1,6 +1,7 @@
 //! The editor's library: its Lisp setup, command loop glue, fonts and terminal
 //! service, which the program and the integration tests share. The process
-//! itself (the event loop, the paint path, worlds, the client) is `main.rs''s.
+//! itself (the event loop, the paint path, worlds, the client) is `main.rs`'s.
+pub mod bundled_fonts;
 pub mod command;
 pub mod echo;
 pub mod eval_last_sexp;
@@ -50,3 +51,7 @@ mod test_home;
 static ALLOCATOR: romacs_vm::world::arena::Arena = romacs_vm::world::arena::Arena;
 #[cfg(test)]
 mod test_world;
+
+#[cfg(test)]
+#[path = "../tests/support/evaluator.rs"]
+mod evaluator;

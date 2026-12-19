@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay G1a VM2 mutants. Run alone: temporarily edits only VM2 source."""
+"""Replay G1a mutants. Run alone because this edits the VM source in place."""
 from pathlib import Path
 import subprocess
 import sys

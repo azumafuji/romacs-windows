@@ -19,7 +19,7 @@ use std::time::Duration;
 use romacs_display_protocol::frame_time::{EventTime, FrameSample};
 
 use super::super::frame_sched::{
-    Cadence, Damage, DemandReason, FrameCoordinator, FrameDemand, Invalidation, LayerMask, NativeWindowId, PacingAction,
+    Cadence, DemandReason, FrameCoordinator, FrameDemand, Invalidation, NativeWindowId, PacingAction,
 };
 
 /// How long a reveal takes.
@@ -201,7 +201,7 @@ fn reveal_demand(coordinator: &mut FrameCoordinator, id: NativeWindowId, rate: O
         return PacingAction::Sleep;
     };
     let demand = FrameDemand {
-        invalidation: Invalidation::RepaintLayers { layers: LayerMask::all(), damage: Damage::FullLayer },
+        invalidation: Invalidation::Repaint,
         cadence: Cadence::MaxRate(rate),
         reason: DemandReason::FiniteEffect,
     };

@@ -1,4 +1,4 @@
-//! buffer.c Fbuffer_swap_text: two buffers exchange their text.
+//! buffer.c `Fbuffer_swap_text`: two buffers exchange their text.
 //!
 //! A buffer object is its text (with point, narrowing, markers, overlays,
 //! properties and modification counts) and its identity (name, liveness,
@@ -6,9 +6,17 @@
 //! kind, so it travels with the text, as GNU swaps
 //! `enable_multibyte_characters`: the two objects trade places in the
 //! arena and their identities go back.
-use super::*;
+use super::{Result, Value, Vm, bytes};
+use crate::annotations::AnnotatedBuffer;
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
+use crate::forwarded::{Forwarded, Fwd, PerBuffer};
+use crate::prim::Fault;
+use crate::table::Table;
+use crate::terminal::binding::SavedIndirect;
+use crate::text::Text;
+use crate::text_access::TextRef;
+use std::sync::LazyLock;
 
 /// What stays with a buffer when its text leaves.
 struct Identity {
@@ -17,10 +25,10 @@ struct Identity {
     display_id: u64,
     live: bool,
     inhibit_buffer_hooks: bool,
-    window_named: bool,
+    kill_hints: bytes::KillHints,
     order_node: Option<u32>,
     terminal: Option<u64>,
-    per_buffer: crate::forwarded::PerBuffer,
+    per_buffer: PerBuffer,
     case_tables: [Value; 4],
     local_keymap: Value,
     syntax_table: Value,
@@ -38,7 +46,7 @@ fn take_identity(object: &mut Object) -> Identity {
                 display_id: state.display_id,
                 live: state.live,
                 inhibit_buffer_hooks: state.inhibit_buffer_hooks,
-                window_named: state.window_named,
+                kill_hints: state.kill_hints,
                 order_node: state.order_node,
                 terminal: state.terminal,
                 per_buffer: std::mem::take(&mut $b.per_buffer),
@@ -64,7 +72,7 @@ fn put_identity(object: &mut Object, id: Identity) {
             $b.state.display_id = id.display_id;
             $b.state.live = id.live;
             $b.state.inhibit_buffer_hooks = id.inhibit_buffer_hooks;
-            $b.state.window_named = id.window_named;
+            $b.state.kill_hints = id.kill_hints;
             $b.state.order_node = id.order_node;
             $b.state.terminal = id.terminal;
             $b.per_buffer = id.per_buffer;
@@ -81,94 +89,180 @@ fn put_identity(object: &mut Object, id: Identity) {
     }
 }
 
-fn per_buffer(object: &mut Object) -> &mut crate::forwarded::PerBuffer {
-    match object {
-        Object::Buffer(b) => &mut b.per_buffer,
-        Object::ByteBuffer(b) => &mut b.per_buffer,
-        _ => unreachable!("a buffer"),
-    }
+/// These forwarded places depend only on the built-in variable table.
+static TEXT_SLOTS: LazyLock<[u16; 6]> = LazyLock::new(|| {
+    [
+        "buffer-undo-list", "mark-active", "bidi-display-reordering",
+        "bidi-paragraph-direction", "bidi-paragraph-separate-re", "bidi-paragraph-start-re",
+    ].map(|name| {
+        let Some(Fwd::Buffer(slot)) = Forwarded::lookup(name) else {
+            unreachable!("{name} is a per-buffer variable");
+        };
+        slot
+    })
+});
+
+/// The mark and the GNU text variables stay with the text. Exchange their
+/// slots while both identities are out of the arena.
+fn trade_texts(objects: &mut Table<Object>, a: usize, b: usize) {
+    let slots = TEXT_SLOTS.as_slice();
+    objects.swap(a, b);
+    let mut of_b = take_identity(objects.entry_mut(a));
+    let mut of_a = take_identity(objects.entry_mut(b));
+    of_a.per_buffer.swap_text_slots(&mut of_b.per_buffer, slots);
+    put_identity(objects.entry_mut(a), of_a);
+    put_identity(objects.entry_mut(b), of_b);
 }
 
-fn state(object: &mut Object) -> &mut bytes::BufferState {
-    match object {
-        Object::Buffer(b) => &mut b.state,
-        Object::ByteBuffer(b) => &mut b.state,
-        _ => unreachable!("a buffer"),
-    }
+/// The Lisp primitive may trade read-only text, but cannot split a family.
+fn check_swap(text: TextRef<'_>) -> std::result::Result<(), Fault> {
+    let reason = match text {
+        _ if !text.state().live => "Cannot swap a dead buffer’s text",
+        TextRef::Multibyte(b) if b.base != Value::NIL => "Cannot swap indirect buffers’s text",
+        TextRef::Multibyte(b) if !b.indirect.is_empty() => "One of the buffers to swap has indirect buffers",
+        // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
+        TextRef::Unibyte(b) if b.held.is_some() => "Romacs VM cannot swap text while insert-file-contents decides its coding",
+        _ => return Ok(()),
+    };
+    Err(Fault::Error(reason.into()))
 }
 
-/// The per-buffer variables GNU swaps with the text.
-const TEXT_VARIABLES: &[&str] = &[
-    "buffer-undo-list", "mark-active", "bidi-display-reordering",
-    "bidi-paragraph-direction", "bidi-paragraph-separate-re", "bidi-paragraph-start-re",
-];
+#[derive(Clone, Copy)]
+enum SwapWindows<'a> {
+    Both,
+    Terminal(&'a [Value]),
+}
 
 impl Vm {
-    /// Swap the current buffer's text with OTHER's (Fbuffer_swap_text).
-    pub(crate) fn buffer_swap_text(&mut self, other: Value) -> std::result::Result<(), prim::Fault> {
-        use prim::Fault;
-        // The current buffer resolved as everywhere else: nil makes
-        // `*scratch*` current, so no index is taken from nil.
-        let ia = self.buffer_index().map_err(Fault::Error)?;
+    /// Swap the current buffer's text with OTHER's (`Fbuffer_swap_text`).
+    pub(crate) fn buffer_swap_text(&mut self, other: Value) -> std::result::Result<(), Fault> {
+        // Resolve nil to `*scratch*` before taking the current buffer's value.
+        let a = self.buffer_index().map_err(Fault::Error)?;
         let current = self.buffer_cell();
-        if !matches!(self.object_if(other), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
-            return Err(Fault::Wrong("bufferp", other));
+        check_swap(self.text(other).map_err(|_| Fault::Wrong("bufferp", other))?)?;
+        check_swap(self.text_at(a).map_err(Fault::Error)?)?;
+        let b = other.object_index().map_err(Fault::Error)?;
+        if a != b {
+            let members = self.swap_members(a, b, &[]);
+            trade_texts(&mut self.objects, a, b);
+            self.objects.treesit_swapped((a, current), (b, other), self.conses.with_regions(&self.regions));
+            self.retarget_referrers(members, [current, other], &[], &mut []);
         }
-        if !self.live_buffer_value(other) { return Err(Fault::Error("Cannot swap a dead buffer’s text".into())); }
-        for buffer in [other, current] {
-            match self.object_if(buffer) {
-                Some(Object::Buffer(b)) if b.base != Value::NIL => return Err(Fault::Error("Cannot swap indirect buffers’s text".into())),
-                Some(Object::Buffer(b)) if !b.indirect.is_empty() => return Err(Fault::Error("One of the buffers to swap has indirect buffers".into())),
-                // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
-                Some(Object::ByteBuffer(b)) if b.held.is_some() =>
-                    return Err(Fault::Error("VM2 cannot swap text while insert-file-contents decides its coding".into())),
-                _ => {}
+        self.finish_swap([current, other], SwapWindows::Both).map_err(Fault::Error)
+    }
+
+    /// The primary terminal buffer keeps its windows and indirect buffers.
+    /// Its other text lives in a private dormant buffer.
+    pub(crate) fn swap_terminal_text(
+        &mut self,
+        primary: Value,
+        dormant: Value,
+        incoming: Vec<SavedIndirect>,
+    ) -> Result<Vec<SavedIndirect>> {
+        let (a, b) = (primary.object_index()?, dormant.object_index()?);
+        if a == b {
+            return Ok(incoming);
+        }
+        let indirect = match self.objects.get(a) {
+            Some(Object::Buffer(b)) => b.indirect.clone(),
+            _ => return Err("Missing terminal buffer".into()),
+        };
+        let members = self.swap_members(a, b, &indirect);
+        let snapshots = snapshot_indirects(&mut self.objects, &indirect)?;
+        trade_texts(&mut self.objects, a, b);
+        if let Object::Buffer(backing) = self.objects.entry_mut(b) {
+            let family = std::mem::take(&mut backing.indirect);
+            if let Object::Buffer(buffer) = self.objects.entry_mut(a) {
+                buffer.indirect = family;
             }
         }
-        // OTHER is a live buffer (checked above), so its index is at least 1.
-        let ib = other.index(0).map_err(Fault::Error)? - 1;
-        let mut members = self.buffer_referrers(ia);
-        members.extend(self.buffer_referrers(ib));
+        let mut outgoing = self.anchor_outgoing_indirects(dormant, snapshots)?;
+        self.retarget_referrers(members, [primary, dormant], &incoming, &mut outgoing);
+        let rebound = self.rebind_indirect_buffers(a, &indirect, incoming);
+        // Parsers must see the restored narrowing, even on a partial rebind.
+        self.objects.treesit_swapped((a, primary), (b, dormant), self.conses.with_regions(&self.regions));
+        rebound?;
+        self.finish_swap([primary, dormant], SwapWindows::Terminal(&indirect))?;
+        Ok(outgoing)
+    }
+
+    /// A marker may appear in both chains after a move. Collect it once,
+    /// before making any new anchors for the dormant terminal screen.
+    fn swap_members(&mut self, a: usize, b: usize, indirect: &[Value]) -> Vec<usize> {
+        let mut members = self.buffer_referrers(a);
+        members.extend(self.buffer_referrers(b));
+        for &buffer in indirect {
+            if let Some(index) = buffer.object_index_if() {
+                members.extend(self.buffer_referrers(index));
+            }
+        }
         members.sort_unstable();
         members.dedup();
-        if ia != ib {
-            self.objects.swap(ia, ib);
-            let (a, b) = (take_identity(self.objects.entry_mut(ia)), take_identity(self.objects.entry_mut(ib)));
-            put_identity(self.objects.entry_mut(ia), b);
-            put_identity(self.objects.entry_mut(ib), a);
-            // The identities came back; the text's variables go with it.
-            let slots: Vec<u16> = TEXT_VARIABLES.iter().filter_map(|name| match crate::forwarded::Forwarded::lookup(name) {
-                Some(crate::forwarded::Fwd::Buffer(i)) => Some(i),
-                _ => None,
-            }).collect();
-            let mut b_vars = std::mem::take(per_buffer(self.objects.entry_mut(ib)));
-            per_buffer(self.objects.entry_mut(ia)).swap_text_slots(&mut b_vars, &slots);
-            *per_buffer(self.objects.entry_mut(ib)) = b_vars;
-            // The markers and overlays of each text now belong to the other.
-            let swapped = |b: Value| if b == current { Some(other) } else if b == other { Some(current) } else { None };
-            for i in members {
-                let to = match self.objects.entry_mut(i) {
-                    Object::Marker(m) => swapped(m.buffer).inspect(|&to| m.buffer = to),
-                    Object::Overlay(o) => swapped(o.buffer).inspect(|&to| o.buffer = to),
-                    _ => None,
-                };
-                if let Some(to) = to { self.note_referrer(to, i); }
+        members
+    }
+
+    /// Markers and overlays follow the text. A terminal's indirect buffers
+    /// park theirs in the dormant buffer and reclaim them on return.
+    fn retarget_referrers(
+        &mut self,
+        members: Vec<usize>,
+        [primary, other]: [Value; 2],
+        incoming: &[SavedIndirect],
+        outgoing: &mut [SavedIndirect],
+    ) {
+        let mut restored = crate::HashMap::default();
+        for saved in incoming.iter().filter(|s| self.live_buffer_value(s.buffer)) {
+            for annotation in saved.markers.iter().chain(&saved.overlays) {
+                if let Some(i) = annotation.object_index_if() {
+                    restored.insert(i, saved.buffer);
+                }
             }
         }
-        for index in [ia, ib] { state(self.objects.entry_mut(index)).record_change(true); }
-        // A window's markers stay in its own buffer: point at BEGV and the
-        // start at 1, as set-window-buffer starts (VM2-WB1).
-        let windows: Vec<Value> = self.referrers().windows.clone().into_iter().filter_map(|i| match &self.objects[i] {
-            Object::Window(w) if !w.dead && (w.buffer == current || w.buffer == other) => Some(Value::reference(i + 1, 0)),
-            _ => None,
-        }).collect();
-        for window in windows {
-            let (buffer, point, start, id) = { let w = self.window(window).map_err(Fault::Error)?; (w.buffer, w.point, w.start, w.id) };
-            // Its text changed with no edit its snapshot's key could see.
-            self.display_state.forget_window(id);
-            let begv = Value::integer(self.buffer_begv(buffer).map_err(Fault::Error)?).map_err(Fault::Error)?;
-            self.set_marker_object(point, begv, buffer).map_err(Fault::Error)?;
-            self.set_marker_object(start, Value::integer(1).map_err(Fault::Error)?, buffer).map_err(Fault::Error)?;
+        for i in members {
+            let (owner, is_marker) = match self.objects.entry_mut(i) {
+                Object::Marker(m) => (&mut m.buffer, true),
+                Object::Overlay(o) => (&mut o.buffer, false),
+                _ => continue,
+            };
+            let destination = if *owner == primary {
+                other
+            } else if *owner == other {
+                restored.get(&i).copied().unwrap_or(primary)
+            } else if let Some(saved) = outgoing.iter_mut().find(|s| s.buffer == *owner) {
+                let value = Value::reference(i + 1, 0);
+                if is_marker { saved.markers.push(value); } else { saved.overlays.push(value); }
+                other
+            } else {
+                continue;
+            };
+            *owner = destination;
+            self.note_referrer(destination, i);
+        }
+    }
+
+    /// A self-swap still ticks twice. Window markers stay with the buffer,
+    /// even when the new text's tick matches the last displayed snapshot.
+    fn finish_swap(&mut self, buffers: [Value; 2], windows: SwapWindows<'_>) -> Result<()> {
+        for buffer in buffers {
+            self.buffer_state_mut(buffer)?.record_change(true);
+        }
+        for i in self.referrers().windows.clone() {
+            let Object::Window(w) = &self.objects[i] else { continue };
+            if w.dead() { continue; }
+            let (buffer, point, start) = (w.buffer, w.point, w.start);
+            let restored = match windows {
+                SwapWindows::Both if buffers.contains(&buffer) => false,
+                SwapWindows::Terminal(_) if buffer == buffers[0] => false,
+                SwapWindows::Terminal(indirect) if indirect.contains(&buffer) => true,
+                _ => continue,
+            };
+            self.display_state.forget_window(w.id);
+            let begv = self.buffer_begv(buffer)?;
+            // As set-window-buffer (VM2-WB1), except an indirect view
+            // resumes at its restored point and narrowing.
+            let (pt, top) = if restored { (self.buffer_point_position(buffer)?, begv) } else { (begv, 1) };
+            self.set_marker_object(point, Value::integer(pt)?, buffer)?;
+            self.set_marker_object(start, Value::integer(top)?, buffer)?;
         }
         self.display_state.version += 1;
         Ok(())
@@ -180,74 +274,17 @@ impl Vm {
         text.position(text.accessible().start)
     }
 
-    /// Exchange the text (and markers/overlays/text-variables) between a
-    /// terminal's primary buffer and its private dormant backing buffer while
-    /// keeping the primary buffer's identity, windows, locals, and indirects.
-    pub(crate) fn swap_terminal_text(
-        &mut self,
-        primary: Value,
-        dormant: Value,
-        mut incoming_indirects: Vec<crate::terminal::binding::SavedIndirect>,
-    ) -> Result<Vec<crate::terminal::binding::SavedIndirect>> {
-        let (ia, ib) = (primary.index(0)? - 1, dormant.index(0)? - 1);
-        if ia == ib {
-            return Ok(incoming_indirects);
-        }
-        let indirect = match self.objects.get(ia) {
-            Some(Object::Buffer(b)) => b.indirect.clone(),
-            _ => return Err("Missing terminal buffer".into()),
-        };
-        let mut members = self.buffer_referrers(ia);
-        members.extend(self.buffer_referrers(ib));
-        for &ind in &indirect {
-            if let Ok(idx) = ind.index(0) {
-                members.extend(self.buffer_referrers(idx - 1));
-            }
-        }
-        members.sort_unstable();
-        members.dedup();
-        let snapshots = self.snapshot_indirects(&indirect)?;
-        self.swap_buffer_storage(ia, ib, &indirect);
-        let mut outgoing = self.anchor_outgoing_indirects(dormant, snapshots)?;
-        self.retarget_terminal_referrers(&members, primary, dormant, &mut outgoing, &incoming_indirects);
-        self.rebind_indirect_buffers(ia, &indirect, &mut incoming_indirects)?;
-        for index in [ia, ib] {
-            state(self.objects.entry_mut(index)).record_change(true);
-        }
-        self.reset_swapped_windows(primary, &indirect)?;
-        self.display_state.version += 1;
-        Ok(outgoing)
-    }
-
-    fn snapshot_indirects(&mut self, indirect: &[Value]) -> Result<Vec<IndirectSnapshot>> {
-        let mut out = Vec::with_capacity(indirect.len());
-        for &ind in indirect {
-            let idx = ind.index(0)? - 1;
-            if let Some(Object::Buffer(b)) = self.objects.get_entry_mut(idx) {
-                let r = b.accessible();
-                out.push(IndirectSnapshot {
-                    buffer: ind,
-                    point: b.point.0,
-                    begv: r.start.0,
-                    zv: r.end.0,
-                    overlay_values: std::mem::take(&mut b.overlay_values),
-                });
-            }
-        }
-        Ok(out)
-    }
-
     fn anchor_outgoing_indirects(
         &mut self,
         dormant: Value,
         snapshots: Vec<IndirectSnapshot>,
-    ) -> Result<Vec<crate::terminal::binding::SavedIndirect>> {
+    ) -> Result<Vec<SavedIndirect>> {
         let mut out = Vec::with_capacity(snapshots.len());
         for snap in snapshots {
             let point_marker = self.allocate_byte_marker(dormant, snap.point, romacs_store::Bias::Left)?;
             let begv_marker = self.allocate_byte_marker(dormant, snap.begv, romacs_store::Bias::Left)?;
             let zv_marker = self.allocate_byte_marker(dormant, snap.zv, romacs_store::Bias::Right)?;
-            out.push(crate::terminal::binding::SavedIndirect {
+            out.push(SavedIndirect {
                 buffer: snap.buffer,
                 point_marker,
                 begv_marker,
@@ -306,7 +343,7 @@ impl Vm {
         if buf != dormant {
             return Ok(());
         }
-        let last_pos = self.marker_position_value(marker).ok().and_then(|v| v.integer_value());
+        let last_pos = self.marker_position_value(marker).ok().and_then(Value::integer_value);
         if let Some(a) = anchor
             && self.live_buffer_value(dormant)
         {
@@ -338,64 +375,11 @@ impl Vm {
         Ok(pos)
     }
 
-    fn retarget_terminal_referrers(
-        &mut self,
-        members: &[usize],
-        primary: Value,
-        dormant: Value,
-        outgoing: &mut [crate::terminal::binding::SavedIndirect],
-        incoming: &[crate::terminal::binding::SavedIndirect],
-    ) {
-        let mut restore_marker = crate::HashMap::default();
-        let mut restore_overlay = crate::HashMap::default();
-        for saved in incoming {
-            if !self.live_buffer_value(saved.buffer) {
-                continue;
-            }
-            for &m in &saved.markers { restore_marker.insert(m.0, saved.buffer); }
-            for &o in &saved.overlays { restore_overlay.insert(o.0, saved.buffer); }
-        }
-        for &i in members {
-            let val = Value::reference(i + 1, 0);
-            let to = match self.objects.entry_mut(i) {
-                Object::Marker(m) => retarget_buf(&mut m.buffer, val, primary, dormant, &restore_marker, outgoing, true),
-                Object::Overlay(o) => retarget_buf(&mut o.buffer, val, primary, dormant, &restore_overlay, outgoing, false),
-                _ => None,
-            };
-            if let Some(to) = to {
-                self.note_referrer(to, i);
-            }
-        }
-    }
-
-    fn swap_buffer_storage(&mut self, ia: usize, ib: usize, indirect: &[Value]) {
-        self.objects.swap(ia, ib);
-        let (a, b) = (take_identity(self.objects.entry_mut(ia)), take_identity(self.objects.entry_mut(ib)));
-        put_identity(self.objects.entry_mut(ia), b);
-        put_identity(self.objects.entry_mut(ib), a);
-        if let Object::Buffer(buf) = self.objects.entry_mut(ia) {
-            buf.indirect = indirect.to_vec();
-        }
-        if let Object::Buffer(buf) = self.objects.entry_mut(ib) {
-            buf.indirect.clear();
-        }
-        let slots: Vec<u16> = TEXT_VARIABLES
-            .iter()
-            .filter_map(|name| match crate::forwarded::Forwarded::lookup(name) {
-                Some(crate::forwarded::Fwd::Buffer(i)) => Some(i),
-                _ => None,
-            })
-            .collect();
-        let mut b_vars = std::mem::take(per_buffer(self.objects.entry_mut(ib)));
-        per_buffer(self.objects.entry_mut(ia)).swap_text_slots(&mut b_vars, &slots);
-        *per_buffer(self.objects.entry_mut(ib)) = b_vars;
-    }
-
     fn rebind_indirect_buffers(
         &mut self,
         base_index: usize,
         indirect: &[Value],
-        incoming: &mut Vec<crate::terminal::binding::SavedIndirect>,
+        mut incoming: Vec<SavedIndirect>,
     ) -> Result<()> {
         let donor = match self.objects.get(base_index) {
             Some(Object::Buffer(b)) => b.text.share(),
@@ -403,71 +387,24 @@ impl Vm {
         };
         let total = donor.len_bytes();
         for &ind in indirect {
-            let idx = ind.index(0)? - 1;
-            let saved = incoming.iter().position(|s| s.buffer == ind).map(|p| incoming.swap_remove(p));
-            let restored = match saved {
-                Some(s) => {
-                    let begv = self.take_byte_marker(s.begv_marker)?.unwrap_or(0);
-                    let zv = self.take_byte_marker(s.zv_marker)?.unwrap_or(total);
-                    let pt = self.take_byte_marker(s.point_marker)?.unwrap_or(begv);
-                    Some((begv, zv, pt, s.overlay_values))
-                }
-                None => None,
+            let idx = ind.object_index()?;
+            let view = if let Some(at) = incoming.iter().position(|s| s.buffer == ind) {
+                let saved = incoming.swap_remove(at);
+                let begv = self.take_byte_marker(saved.begv_marker)?.unwrap_or(0);
+                let zv = self.take_byte_marker(saved.zv_marker)?.unwrap_or(total);
+                let point = self.take_byte_marker(saved.point_marker)?.unwrap_or(begv);
+                Some(IndirectSnapshot { buffer: ind, begv, zv, point, overlay_values: saved.overlay_values })
+            } else {
+                None
             };
             if let Some(Object::Buffer(b)) = self.objects.get_entry_mut(idx) {
-                b.text.body = donor.body.share();
-                b.text.state.modification = donor.state.modification.share();
-                b.text.ts_linecols = [crate::treesit::EMPTY_LINECOL; 3];
-                if let Some((begv, zv, pt, overlay_values)) = restored {
-                    let start = clamp_char_boundary(&b.text, begv.min(total));
-                    let end = clamp_char_boundary(&b.text, zv.clamp(start, total));
-                    let pt = clamp_char_boundary(&b.text, pt.clamp(start, end));
-                    b.set_view(ByteOffset(start)..ByteOffset(end), ByteOffset(pt));
-                    b.overlay_values = overlay_values;
-                } else {
-                    b.set_view(ByteOffset(0)..ByteOffset(total), ByteOffset(0));
-                    b.overlay_values.clear();
-                }
-                b.state.record_change(true);
+                rebind_indirect(b, &donor, view);
             }
         }
-        for stale in incoming.drain(..) {
+        for stale in incoming {
             let _ = self.take_byte_marker(stale.begv_marker);
             let _ = self.take_byte_marker(stale.zv_marker);
             let _ = self.take_byte_marker(stale.point_marker);
-        }
-        Ok(())
-    }
-
-    fn reset_swapped_windows(&mut self, primary: Value, indirect: &[Value]) -> Result<()> {
-        let windows: Vec<(Value, Value)> = self
-            .referrers()
-            .windows
-            .clone()
-            .into_iter()
-            .filter_map(|i| match &self.objects[i] {
-                Object::Window(w) if !w.dead && (w.buffer == primary || indirect.contains(&w.buffer)) => {
-                    Some((Value::reference(i + 1, 0), w.buffer))
-                }
-                _ => None,
-            })
-            .collect();
-        for (window, buffer) in windows {
-            let (point, start, id) = {
-                let w = self.window(window)?;
-                (w.point, w.start, w.id)
-            };
-            self.display_state.forget_window(id);
-            let begv = self.buffer_begv(buffer)?;
-            let target_pt = if buffer == primary {
-                begv
-            } else {
-                let text = self.text(buffer)?;
-                text.position(text.point())?
-            };
-            let target_start = if buffer == primary { 1 } else { begv };
-            self.set_marker_object(point, Value::integer(target_pt)?, buffer)?;
-            self.set_marker_object(start, Value::integer(target_start)?, buffer)?;
         }
         Ok(())
     }
@@ -481,32 +418,44 @@ struct IndirectSnapshot {
     overlay_values: crate::HashMap<romacs_store::overlays::OverlayId, Value>,
 }
 
-fn retarget_buf(
-    buf: &mut Value,
-    val: Value,
-    primary: Value,
-    dormant: Value,
-    restore: &crate::HashMap<u64, Value>,
-    outgoing: &mut [crate::terminal::binding::SavedIndirect],
-    is_marker: bool,
-) -> Option<Value> {
-    if *buf == primary {
-        *buf = dormant;
-        Some(dormant)
-    } else if *buf == dormant {
-        let dest = restore.get(&val.0).copied().unwrap_or(primary);
-        *buf = dest;
-        Some(dest)
-    } else if let Some(slot) = outgoing.iter_mut().find(|s| s.buffer == *buf) {
-        if is_marker { slot.markers.push(val); } else { slot.overlays.push(val); }
-        *buf = dormant;
-        Some(dormant)
-    } else {
-        None
+fn snapshot_indirects(objects: &mut Table<Object>, indirect: &[Value]) -> Result<Vec<IndirectSnapshot>> {
+    let mut out = Vec::with_capacity(indirect.len());
+    for &ind in indirect {
+        let idx = ind.object_index()?;
+        if let Some(Object::Buffer(b)) = objects.get_entry_mut(idx) {
+            let r = b.accessible();
+            out.push(IndirectSnapshot {
+                buffer: ind,
+                point: b.point.0,
+                begv: r.start.0,
+                zv: r.end.0,
+                overlay_values: std::mem::take(&mut b.overlay_values),
+            });
+        }
     }
+    Ok(out)
 }
 
-fn clamp_char_boundary(text: &crate::text::Text, mut byte: usize) -> usize {
+/// Share the newly active text, then restore the view its anchors describe.
+/// A clone created on the other screen starts with the whole text visible.
+fn rebind_indirect(buffer: &mut AnnotatedBuffer, donor: &Text, view: Option<IndirectSnapshot>) {
+    buffer.text.body = donor.body.share();
+    buffer.text.state.modification = donor.state.modification.share();
+    buffer.text.ts_linecols = [crate::treesit::EMPTY_LINECOL; 3];
+    if let Some(view) = view {
+        let start = clamp_char_boundary(&buffer.text, view.begv);
+        let end = clamp_char_boundary(&buffer.text, view.zv.max(start));
+        let point = clamp_char_boundary(&buffer.text, view.point.clamp(start, end));
+        buffer.set_view(ByteOffset(start)..ByteOffset(end), ByteOffset(point));
+        buffer.overlay_values = view.overlay_values;
+    } else {
+        buffer.set_view(ByteOffset(0)..ByteOffset(donor.len_bytes()), ByteOffset(0));
+        buffer.overlay_values.clear();
+    }
+    buffer.state.record_change(true);
+}
+
+fn clamp_char_boundary(text: &Text, mut byte: usize) -> usize {
     byte = byte.min(text.len_bytes());
     while byte > 0 && text.char_of_byte(ByteOffset(byte)).is_err() {
         byte -= 1;
@@ -518,8 +467,8 @@ fn clamp_char_boundary(text: &crate::text::Text, mut byte: usize) -> usize {
 mod tests {
     use crate::Vm;
 
-    /// The first form of a fresh VM finds its `*scratch*' not yet made, the
-    /// current buffer nil: `buffer-swap-text' swaps with the `*scratch*' nil
+    /// The first form of a fresh VM finds its `*scratch*` not yet made, the
+    /// current buffer nil: `buffer-swap-text` swaps with the `*scratch*` nil
     /// resolves to, and takes no index from nil.
     #[test]
     fn swapping_text_as_the_first_form_swaps_with_scratch() {
@@ -537,5 +486,42 @@ mod tests {
         let before = crate::text::char_conversions();
         assert_eq!(vm.buffer_begv(buffer).unwrap(), 2);
         assert_eq!(crate::text::char_conversions() - before, 1);
+    }
+
+    #[test]
+    fn swapping_with_self_ticks_twice_and_resets_the_window_even_when_read_only() {
+        let mut vm = Vm::new();
+        let state = vm.eval_source_raw(r#"
+          (progn
+            (insert "aéλz")
+            (narrow-to-region 2 4)
+            (set-window-start nil 3)
+            (setq buffer-read-only t)
+            (let ((tick (buffer-modified-tick)) (m (copy-marker 3)))
+              (buffer-swap-text (current-buffer))
+              (list (- (buffer-modified-tick) tick) (- (buffer-chars-modified-tick) tick)
+                    (marker-position m) (point) (point-min) (point-max) (window-start))))"#).unwrap();
+        assert_eq!(vm.display(state).unwrap(), "(2 2 3 4 2 4 1)");
+    }
+
+    #[test]
+    fn rejected_swap_checks_the_argument_first_and_leaves_both_texts_alone() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let state = vm.eval_source_raw(r#"
+          (let* ((a (current-buffer)) (b (get-buffer-create "other")))
+            (insert "left")
+            (with-current-buffer b (insert "right"))
+            (let ((clone (make-indirect-buffer a "clone"))
+                  (m (copy-marker 2)) (tick (buffer-modified-tick))
+                  (other-tick (buffer-modified-tick b)))
+              (list (condition-case e (buffer-swap-text clone) (error e))
+                    (condition-case e (buffer-swap-text b) (error e))
+                    (buffer-string) (with-current-buffer b (buffer-string))
+                    (eq (marker-buffer m) a) (= tick (buffer-modified-tick))
+                    (= other-tick (buffer-modified-tick b)))))"#).unwrap();
+        assert_eq!(vm.display(state).unwrap(), concat!(
+            "((error \"Cannot swap indirect buffers’s text\") ",
+            "(error \"One of the buffers to swap has indirect buffers\") \"left\" \"right\" t t t)"));
     }
 }

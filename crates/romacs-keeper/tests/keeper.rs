@@ -21,6 +21,7 @@ fn kill(pid: u32, signal: rustix::process::Signal) {
 const KEEPER: &str = env!("CARGO_BIN_EXE_romacs-keeper");
 
 const NEXT: &str = env!("CARGO_BIN_EXE_romacs-keeper-test-next");
+#[cfg(target_os = "linux")]
 const BROKEN: &str = env!("CARGO_BIN_EXE_romacs-keeper-test-broken");
 const SESSION: &str = env!("CARGO_BIN_EXE_romacs-keeper-test-session");
 
@@ -36,7 +37,7 @@ impl Fixture {
     fn under(depth: &Path, idle_ms: u64) -> Self {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
         let dir = runtime.join(format!("rk{}-{}", std::process::id(), FIXTURES.fetch_add(1, Ordering::SeqCst)));
-        std::fs::create_dir_all(dir.join(depth)).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join(depth).join("keeper.sock");
         let idle = idle_ms.to_string();
         let status = if std::env::var_os("ROMACS_KEEPER_TEST_UNIT").is_some() {
@@ -54,6 +55,16 @@ impl Fixture {
     fn client(&self) -> Client { Client::attach(&self.socket).unwrap() }
 
     fn session(&self) -> Session { Session::start(&self.socket) }
+}
+
+#[test]
+fn a_keeper_started_first_creates_a_private_server_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let keeper = Fixture::under(Path::new("romacs/work"), 60_000);
+    for path in ["romacs", "romacs/work"] {
+        let mode = std::fs::metadata(keeper.dir.join(path)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 }
 
 impl Drop for Fixture {
@@ -125,14 +136,26 @@ fn read_all(fd: &OwnedFd) -> String {
     text
 }
 
+#[cfg(target_os = "linux")]
 fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.rsplit(") ").next().unwrap().starts_with('Z'))
 }
 
+#[cfg(target_os = "linux")]
 fn parent_of(pid: u32) -> u32 {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     stat.rsplit(") ").next().unwrap().split(' ').nth(1).unwrap().parse().unwrap()
 }
+
+/// What `ps` says of PID in FIELD, or nothing once it is gone. macOS has no /proc.
+#[cfg(target_os = "macos")]
+fn ps(pid: u32, field: &str) -> Option<String> {
+    let output = Command::new("ps").args(["-o", &format!("{field}="), "-p", &pid.to_string()]).output().unwrap();
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn alive(pid: u32) -> bool { ps(pid, "stat").is_some_and(|stat| !stat.starts_with('Z')) }
 
 fn row(client: &mut Client, handle: romacs_record::Handle) -> Option<Row> {
     client.list().unwrap().into_iter().find(|row| row.handle == handle)
@@ -161,6 +184,7 @@ fn counter_output() -> String {
     (0..30000).fold(String::new(), |mut text, i| { writeln!(text, "{i}").unwrap(); text })
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_child_starts_with_exactly_what_its_spec_names() {
     let keeper = Fixture::start(60_000);
@@ -184,6 +208,36 @@ fn a_child_starts_with_exactly_what_its_spec_names() {
     assert_eq!(status_event(&mut client, row.handle, Status::ended), Status::Exited(0), "a session leader's exit is reaped and reported");
 }
 
+/// macOS's twin: its blocked signals from perl's sigprocmask (macOS's
+/// `ps` shows no thread's mask), its process group from `ps`, its
+/// descriptors from `/dev/fd`, its directory as the system resolves it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_child_starts_with_exactly_what_its_spec_names() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let dir = keeper.dir.canonicalize().unwrap();
+    let dir = dir.to_str().unwrap();
+    let spec = Spec { env: vec![b"PATH=/usr/bin:/bin".to_vec(), b"GREETING=hello keeper".to_vec()], cwd: dir.as_bytes().to_vec(), umask: 0o027,
+                      sigmask: 1 << (libc::SIGUSR1 - 1), setsid: true,
+                      ..shell("umask; pwd -P; echo \"$GREETING\"; env | grep -c -e ^HOME= -e ^USER= -e ^XDG_; perl -MPOSIX -e '$s=POSIX::SigSet->new; sigprocmask(SIG_BLOCK, undef, $s); print join(\",\", grep { $s->ismember($_) } 1..31), \"\\n\"'; ps -o pgid= -p $$; ls /dev/fd | wc -l; echo $PPID") };
+    let (row, fds) = client.spawn("test", 1, b"meta", false, &spec).unwrap();
+    let text = read_all(&fds[0]);
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    assert_eq!(lines[0], "0027");
+    assert_eq!(lines[1], dir);
+    assert_eq!(lines[2], "hello keeper");
+    assert_eq!(lines[3], "0", "nothing of the keeper's or the session's environment: {text}");
+    assert_eq!(lines[4], libc::SIGUSR1.to_string());
+    assert_eq!(lines[5], row.pid.to_string(), "it leads its own session and group");
+    // macOS's ls lists two of its own beside the three standard streams
+    // (`env -i sh -c 'ls /dev/fd' </dev/null` lists five).
+    assert_eq!(lines[6], "5", "only the three named descriptors, and the two ls opens: {text}");
+    assert_eq!((row.tag.as_str(), row.version, row.metadata.as_slice()), ("test", 1, &b"meta"[..]));
+    assert_eq!(lines[7], client.keeper.pid.to_string(), "the keeper is the parent");
+    assert_eq!(status_event(&mut client, row.handle, Status::ended), Status::Exited(0), "a session leader's exit is reaped and reported");
+}
+
 #[test]
 fn a_spawn_that_cannot_exec_is_refused_with_the_reason() {
     let keeper = Fixture::start(60_000);
@@ -191,6 +245,54 @@ fn a_spawn_that_cannot_exec_is_refused_with_the_reason() {
     let error = keeper.client().spawn("test", 1, b"", false, &spec).unwrap_err();
     assert!(error.contains("/nonexistent/program") && error.contains("No such file"), "{error}");
     assert!(keeper.client().list().unwrap().is_empty());
+}
+
+#[test]
+fn refused_requests_neither_leak_descriptors_nor_break_the_link() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let (mut reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let truncated = romacs_record::Error::Truncated.to_string();
+    assert_eq!(client.request(proto::kind::STORE, &[], &[writer.as_fd()]).unwrap_err(), truncated);
+    drop(writer);
+    reader.set_nonblocking(true).unwrap();
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0, "the refused descriptor was closed");
+    assert_eq!(client.request(proto::kind::SPAWN, &[], &[]).unwrap_err(), truncated);
+    let stored = client.store("test", 7, b"still here", false, &[]).unwrap();
+    assert_eq!(stored.handle.raw(), 2, "STORE reserves a handle, SPAWN waits for a child");
+    assert_eq!(client.request(proto::kind::CLOSE, &0_u64.to_le_bytes(), &[]).unwrap_err(), "no handle 0");
+    assert_eq!(client.request(proto::kind::CLOSE, &stored.handle.raw().to_le_bytes(), &[]).unwrap_err(), truncated);
+    assert_eq!(client.signal(stored.handle, 0, false).unwrap_err(), "handle 2 has no child");
+    assert_eq!(client.list().unwrap(), [stored]);
+}
+
+#[test]
+fn the_child_reports_setup_failures_before_exec() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let missing = Spec { cwd: keeper.dir.join("missing").as_os_str().as_encoded_bytes().to_vec(), ..shell("exit 0") };
+    let oversized = Spec { fds: vec![(0, End::Null); 65], ..shell("exit 0") };
+    for (spec, errno) in [(missing, libc::ENOENT), (oversized, libc::E2BIG)] {
+        let refusal = client.spawn("test", 1, b"", false, &spec).unwrap_err();
+        assert_eq!(refusal, format!("spawn /bin/sh: {}", std::io::Error::from_raw_os_error(errno)));
+    }
+    assert!(client.list().unwrap().is_empty());
+}
+
+#[test]
+fn sparse_targets_keep_slot_order_and_share_one_controlling_terminal() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let spec = Spec {
+        fds: vec![(7, End::Null), (7, End::Writes), (2, End::Pty), (0, End::Pty), (1, End::Writes)],
+        setsid: true,
+        ..shell("test -t 0 && test -t 2 && : </dev/tty && printf seven >&7 && printf one")
+    };
+    let (row, fds) = client.spawn("test", 1, b"", false, &spec).unwrap();
+    assert_eq!(status_event(&mut client, row.handle, Status::ended), Status::Exited(0));
+    assert_eq!((row.open, fds.len()), (0b111, 3));
+    assert_eq!(read_all(&fds[0]), "seven");
+    assert_eq!(read_all(&fds[2]), "one");
 }
 
 /// The session dies with -9 while its child writes: the child blocks,
@@ -392,6 +494,9 @@ fn a_second_keeper_for_a_socket_leaves_the_first_in_place() {
 /// A runtime directory deeper than a socket address holds: the keeper
 /// starts, sessions attach and are told apart by pidfd, a second keeper
 /// for the socket stays out, and an exec in place keeps the listener.
+/// Linux's: macOS names a socket by its path alone, which must fit the
+/// address (`romacs_keeper::address`).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_socket_deeper_than_an_address_serves_like_any_other() {
     let keeper = Fixture::under(&Path::new(&"d".repeat(60)).join("e".repeat(60)), 60_000);
@@ -450,6 +555,7 @@ fn another_framing_is_refused_with_both_hashes() {
 /// The exec bar: into a build with a newer table, with a session attached,
 /// a stopped child, a child reaped but unreported, a deadline, and 100
 /// handles; everything is carried and the pid is the same.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_exec_in_place_carries_everything() {
     let keeper = Fixture::start(60_000);
@@ -498,6 +604,7 @@ fn an_exec_in_place_carries_everything() {
     assert_eq!(client.info().unwrap(), romacs_keeper::client::Info { handles: 104, ..after });
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_exec_whose_new_binary_cannot_resume_falls_back() {
     let keeper = Fixture::start(60_000);
@@ -514,6 +621,7 @@ fn an_exec_whose_new_binary_cannot_resume_falls_back() {
     assert_eq!(fds(before.pid), held, "a fallback leaves no descriptor behind");
     let refused = client.exec(Path::new("/bin/false")).unwrap_err();
     assert!(refused.contains("/bin/false refuses this keeper's table"), "{refused}");
+    assert!(refused.ends_with(&format!(" (socket {})", keeper.socket.display())), "an exec's failure names the socket: {refused}");
     assert!(client.list().is_ok(), "a refused exec changes nothing, the connection included");
     // A binary that passes the check and is gone at the exec: the keeper
     // goes on, and its sessions reconnect to it unchanged.
@@ -546,6 +654,7 @@ fn a_status_missed_without_a_connection_is_told_at_the_next() {
 /// whose other end the keeper keeps. The keeper's exec does not touch it:
 /// the session's duplicate goes on working, and the helper is still the
 /// keeper's child.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_exec_leaves_a_helper_and_its_conversation_alone() {
     let keeper = Fixture::start(60_000);
@@ -575,6 +684,7 @@ fn an_exec_leaves_a_helper_and_its_conversation_alone() {
 
 /// Spawns sent into the exec are each answered by one keeper or the other:
 /// none is lost and none is done twice.
+#[cfg(target_os = "linux")]
 #[test]
 fn spawns_in_flight_across_the_exec_happen_once() {
     let keeper = Fixture::start(60_000);
@@ -592,6 +702,7 @@ fn spawns_in_flight_across_the_exec_happen_once() {
 
 /// A child that exits while the keeper execs is reported once, and a
 /// spawn sent into the exec is answered by one keeper or the other.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_exit_during_the_exec_is_reported_once() {
     let keeper = Fixture::start(60_000);
@@ -616,6 +727,21 @@ fn an_exit_during_the_exec_is_reported_once() {
     assert_eq!(row(&mut client, late.handle).unwrap().status, Status::Exited(4));
 }
 
+/// macOS does not replace the keeper in place yet: the request is
+/// answered with the reason, and the keeper goes on as it was.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_exec_is_refused_and_the_keeper_goes_on() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let pid = client.info().unwrap().pid;
+    let (row, _fds) = client.spawn("test", 1, b"", false, &shell("sleep 600")).unwrap();
+    let refused = client.exec(Path::new(NEXT)).unwrap_err();
+    assert!(refused.contains("not available on this system"), "{refused}");
+    assert_eq!(client.info().unwrap().pid, pid);
+    assert_eq!(self::row(&mut client, row.handle).unwrap().status, Status::Running);
+}
+
 /// Releasing a handle clears its owner without closing the handle, so another
 /// live session (or a retry) can claim it without superseding the caller.
 #[test]
@@ -634,6 +760,7 @@ fn release_clears_owner_so_another_session_can_claim_without_supersedes() {
     assert_eq!(released.owner, 0, "release must clear owner");
     assert!(!released.owner_alive, "released handle has no live owner");
     assert_eq!(other.ask(&format!("claim {}", spawned.handle)), "Running");
+    first.release(spawned.handle).unwrap();
     let claimed = row(&mut first, spawned.handle).unwrap();
     assert_eq!(claimed.owner, other.pid);
     assert!(claimed.owner_alive);

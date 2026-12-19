@@ -38,6 +38,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 import perkey_live as perkey
 
 # The deliver stamp is the isolate path's delivery: the result has arrived
@@ -119,9 +120,9 @@ class Session(perkey.Session):
         self.environ = env = self.env()
         log = (self.root / 'compositor.log').open('w')
         self.compositor = subprocess.Popen([shutil.which('labwc', path=env['PATH']) or 'labwc', '-C', str(config)],
-                                           env=env, stdout=log, stderr=log)
+                                           env=private_runtime.compositor_env(env, self.root), stdout=log, stderr=log)
         self.wait(lambda: any(p.is_socket() for p in self.root.glob('wayland-*')), 20, 'compositor')
-        env['WAYLAND_DISPLAY'] = next(p.name for p in self.root.glob('wayland-*') if p.is_socket())
+        env['WAYLAND_DISPLAY'] = str(next(p for p in self.root.glob('wayland-*') if p.is_socket()))
         subprocess.run([shutil.which('wlr-randr', path=env['PATH']) or 'wlr-randr', '--output', 'HEADLESS-1',
                         '--custom-mode', '1600x1000'], env=env, check=True, timeout=15)
         self.keyboard = subprocess.Popen(['wtype', '-s', '600000', '-k', 'Shift_L'], env=env, stdout=log, stderr=log)

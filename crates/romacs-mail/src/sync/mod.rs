@@ -101,7 +101,6 @@ impl StopSignal {
 }
 
 struct Running {
-    root: String,
     account: AccountConfig,
     tx: Sender<Wake>,
     stop: Arc<StopSignal>,
@@ -112,19 +111,22 @@ struct Running {
 /// wait for, so two threads never sync the same folders.
 #[derive(Default)]
 struct Threads {
+    root: String,
     running: BTreeMap<String, Running>,
     stopping: BTreeMap<String, JoinHandle<()>>,
 }
 
 impl Threads {
-    fn stop(&mut self, name: &str) {
-        if let Some(r) = self.running.remove(name) {
+    fn retain(&mut self, keep: impl Fn(&str, &Running) -> bool) {
+        for (name, r) in self.running.extract_if(.., |name, r| !keep(name, r)) {
             r.stop.set();
             let _ = r.tx.send(Wake::Stop);
-            self.stopping.insert(name.to_owned(), r.thread);
+            self.stopping.insert(name, r.thread);
         }
     }
 }
+
+type Accounts = BTreeMap<String, (AccountConfig, AccountCtx)>;
 
 /// The daemon's account threads and their status.
 pub struct SyncManager {
@@ -150,15 +152,44 @@ impl SyncManager {
     /// thread first waits for the one it replaces; nothing here blocks, as
     /// this runs on the writer thread an account thread may be waiting on.
     pub fn configure(&self, cfg: &MailConfig) {
+        let (wanted, notes) = self.accounts(cfg);
+        let Ok(mut threads) = self.threads.lock() else {
+            return;
+        };
+        let same_root = threads.root == cfg.root;
+        threads.retain(|name, r| {
+            same_root
+                && wanted
+                    .get(name)
+                    .is_some_and(|(account, _)| r.account == *account)
+        });
+        threads.root.clone_from(&cfg.root);
+        if let Ok(mut status) = self.status.lock() {
+            status.retain(|name, _| threads.running.contains_key(name));
+            for note in notes {
+                status.insert(note.name.clone(), note);
+            }
+        }
+        for (name, (account, ctx)) in wanted {
+            if !threads.running.contains_key(&name) {
+                let before = threads.stopping.remove(&name);
+                let running = self.start(account, ctx, before);
+                threads.running.insert(name, running);
+            }
+        }
+    }
+
+    fn accounts(&self, cfg: &MailConfig) -> (Accounts, Vec<AccountStatus>) {
         let root = expand_tilde(&cfg.root);
-        let mut wanted: BTreeMap<String, (AccountConfig, AccountCtx)> = BTreeMap::new();
-        let mut notes: Vec<AccountStatus> = Vec::new();
+        let mut wanted = BTreeMap::new();
+        let mut notes = Vec::new();
         for raw in &cfg.accounts {
             let account: AccountConfig = match serde_json::from_value(raw.clone()) {
                 Ok(a) => a,
                 Err(e) => {
                     if let Some(name) = raw.get("name").and_then(serde_json::Value::as_str) {
-                        notes.push(note(name, "failed", format!("bad account: {e}")));
+                        let error = format!("bad account: {e}");
+                        notes.push(account_status(name, "failed", Some(error), None));
                     }
                     continue;
                 }
@@ -167,63 +198,40 @@ impl SyncManager {
                 continue;
             };
             if cfg.readonly || cfg.root.is_empty() {
-                notes.push(note(&ctx.name, "idle", "readonly: sync is off".into()));
+                let error = "readonly: sync is off".into();
+                notes.push(account_status(&ctx.name, "idle", Some(error), None));
                 continue;
             }
             wanted.insert(ctx.name.clone(), (account, ctx));
         }
-        let Ok(mut threads) = self.threads.lock() else {
-            return;
-        };
-        let changed: Vec<String> = threads
-            .running
-            .iter()
-            .filter(|(name, r)| {
-                wanted
-                    .get(*name)
-                    .is_none_or(|(account, _)| r.root != cfg.root || r.account != *account)
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in &changed {
-            threads.stop(name);
-        }
-        if let Ok(mut status) = self.status.lock() {
-            status.retain(|name, _| threads.running.contains_key(name));
-            for n in notes {
-                status.insert(n.name.clone(), n);
-            }
-        }
-        for (name, (account, ctx)) in wanted {
-            if threads.running.contains_key(&name) {
-                continue;
-            }
-            let before = threads.stopping.remove(&name);
-            let (tx, rx) = unbounded();
-            let stop = Arc::new(StopSignal::default());
-            let (host, status, tx2, stop2) = (
-                Arc::clone(&self.host),
-                Arc::clone(&self.status),
-                tx.clone(),
-                Arc::clone(&stop),
-            );
-            let thread = std::thread::spawn(move || {
+        (wanted, notes)
+    }
+
+    fn start(
+        &self,
+        account: AccountConfig,
+        ctx: AccountCtx,
+        before: Option<JoinHandle<()>>,
+    ) -> Running {
+        let (tx, rx) = unbounded();
+        let stop = Arc::new(StopSignal::default());
+        let host = Arc::clone(&self.host);
+        let status = Arc::clone(&self.status);
+        let thread = {
+            let tx = tx.clone();
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
                 if let Some(before) = before {
                     let _ = before.join();
                 }
-                run_account(ctx, rx, tx2, stop2, host, status);
-            });
-            let root = cfg.root.clone();
-            threads.running.insert(
-                name,
-                Running {
-                    root,
-                    account,
-                    tx,
-                    stop,
-                    thread,
-                },
-            );
+                run_account(&ctx, &rx, &tx, &stop, host.as_ref(), &status);
+            })
+        };
+        Running {
+            account,
+            tx,
+            stop,
+            thread,
         }
     }
 
@@ -236,19 +244,18 @@ impl SyncManager {
             .threads
             .lock()
             .map_err(|_| MailError::Internal("sync state poisoned".into()))?;
-        let mut hit = false;
-        for (name, r) in &threads.running {
-            if account.is_none_or(|a| a == name) {
-                hit = true;
-                let _ = r.tx.send(Wake::All);
+        let wake = |r: &Running| {
+            let _ = r.tx.send(Wake::All);
+        };
+        if let Some(name) = account {
+            let Some(r) = threads.running.get(name) else {
+                return Err(unknown_account(name));
+            };
+            wake(r);
+        } else {
+            for r in threads.running.values() {
+                wake(r);
             }
-        }
-        if let Some(a) = account
-            && !hit
-        {
-            return Err(MailError::Invalid(format!(
-                "account '{a}' does not sync here"
-            )));
         }
         Ok(())
     }
@@ -262,21 +269,27 @@ impl SyncManager {
     /// Stop every account thread (without waiting: see [`Self::configure`]).
     pub fn stop_all(&self) {
         if let Ok(mut threads) = self.threads.lock() {
-            let names: Vec<String> = threads.running.keys().cloned().collect();
-            for name in names {
-                threads.stop(&name);
-            }
+            threads.retain(|_, _| false);
         }
     }
 }
 
-fn note(name: &str, state: &str, error: String) -> AccountStatus {
+fn account_status(
+    name: &str,
+    state: &str,
+    error: Option<String>,
+    last: Option<i64>,
+) -> AccountStatus {
     AccountStatus {
         name: name.to_owned(),
         state: state.to_owned(),
-        error: Some(error),
-        last: None,
+        error,
+        last,
     }
+}
+
+fn unknown_account(name: &str) -> MailError {
+    MailError::Invalid(format!("account '{name}' does not sync here"))
 }
 
 /// Plan every configured account (or one) against its server and print what
@@ -290,28 +303,93 @@ pub fn dry_run_accounts(
     account: Option<&str>,
 ) -> Result<Vec<AccountReport>, MailError> {
     let root = expand_tilde(&cfg.root);
-    let ctxs: Vec<AccountCtx> = cfg
+    let reports: Vec<_> = cfg
         .parsed_accounts()
         .into_iter()
         .filter(|a| account.is_none_or(|n| n == a.name))
         .filter_map(|a| AccountCtx::new(&a, root.clone(), index_path.to_path_buf()))
+        .map(|ctx| dry_run(&ctx))
         .collect();
-    if let Some(a) = account
-        && ctxs.is_empty()
+    if let Some(name) = account
+        && reports.is_empty()
     {
-        return Err(MailError::Invalid(format!(
-            "account '{a}' does not sync here"
-        )));
+        return Err(unknown_account(name));
     }
-    Ok(ctxs.iter().map(dry_run).collect())
+    Ok(reports)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{StopSignal, Wake};
+    use super::*;
     use std::io::Read;
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
+
+    #[derive(Default)]
+    struct Offline(AtomicBool);
+
+    impl SyncHost for Offline {
+        fn status_changed(&self) {
+            self.0.store(true, Ordering::SeqCst);
+            panic!("a stopped replacement must not start a pass");
+        }
+
+        fn commit(&self, _: SyncCommit) -> Result<CommitOutcome, MailError> {
+            panic!("unexpected commit")
+        }
+
+        fn arrived(&self, _: &str, _: &str, _: usize, _: &[i64]) {
+            panic!("unexpected arrival")
+        }
+    }
+
+    #[test]
+    fn reconfigure_keeps_or_replaces_without_waiting_for_the_previous_thread() {
+        let host = Arc::new(Offline::default());
+        let manager = SyncManager::new(host.clone(), PathBuf::new());
+        // Every replacement must wait for this thread. The writer must stay free.
+        let (release, blocked) = unbounded();
+        let before = std::thread::spawn(move || {
+            blocked
+                .recv_timeout(Duration::from_secs(10))
+                .expect("writer blocked");
+        });
+        let threads = || manager.threads.lock().expect("threads");
+        threads().stopping.insert("A".into(), before);
+        let mut cfg = MailConfig {
+            root: "Mail".into(),
+            accounts: vec![
+                serde_json::json!({"name": "A", "imap": {"host": "127.0.0.1", "port": 0, "user": "fake"}}),
+                serde_json::json!({"name": "local"}),
+                serde_json::json!({"name": "bad", "imap": false}),
+            ],
+            ..MailConfig::default()
+        };
+        manager.configure(&cfg);
+        let first = Arc::clone(&threads().running["A"].stop);
+        manager.configure(&cfg);
+        assert!(Arc::ptr_eq(&first, &threads().running["A"].stop));
+        manager.request(Some("A")).expect("queue sync");
+
+        cfg.root = "Other".into();
+        manager.configure(&cfg);
+        assert!(first.is_set());
+        let second = Arc::clone(&threads().running["A"].stop);
+        assert!(!second.is_set());
+        cfg.readonly = true;
+        manager.configure(&cfg);
+        assert!(second.is_set());
+        assert!(manager.request(Some("A")).is_err());
+        let last = threads().stopping.remove("A").expect("stopping");
+        release.send(()).expect("release predecessor");
+        last.join().expect("stopped replacement");
+        assert!(!host.0.load(Ordering::SeqCst));
+        let status = manager.status("A").expect("disabled");
+        assert_eq!(status.state, "idle");
+        assert_eq!(status.error.as_deref(), Some("readonly: sync is off"));
+        assert!(manager.status("local").is_none());
+        assert_eq!(manager.status("bad").expect("invalid").state, "failed");
+    }
 
     #[test]
     fn stopping_cuts_a_blocked_idle_read() {

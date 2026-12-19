@@ -27,9 +27,9 @@ use std::time::Duration;
 
 use romacs_display_protocol::frame_time::EventTime;
 
-use super::frame_sched::{FramePlan, RenderWork, SubmissionResult};
+use super::frame_sched::{FramePlan, Invalidation, SubmissionResult};
 
-/// One event-loop iteration (about_to_wait or user-event wake).
+/// One event-loop iteration (`about_to_wait` or user-event wake).
 pub(super) static EVENT_LOOP_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 /// Redraw requests issued to winit windows.
 pub(super) static REDRAW_REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -40,14 +40,14 @@ pub(super) static REDRAW_REQUESTS: AtomicU64 = AtomicU64::new(0);
 /// only through this path, and before it existed their elapsed deadline was
 /// re-armed as a zero-length wait on every pass -- a busy spin.
 pub(super) static DEADLINE_SERVICED_REDRAWS: AtomicU64 = AtomicU64::new(0);
-/// RedrawRequested events received from winit.
+/// `RedrawRequested` events received from winit.
 pub(super) static REDRAW_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// Editor scene commits ingested from the evaluator channel.
 pub(super) static SCENE_COMMITS: AtomicU64 = AtomicU64::new(0);
 /// Root glyph build/render passes (the expensive static-scene path).
 pub(super) static ROOT_GLYPH_PASSES: AtomicU64 = AtomicU64::new(0);
 /// Quads the root frame's pane chrome drew (VM2-PANE-CHROME): its dims,
-/// corners and edges. Zero in GNU's look (`romacs-classic-chrome').
+/// corners and edges. Zero in GNU's look (`romacs-classic-chrome`).
 pub(super) static CHROME_DIVIDER_QUADS: AtomicU64 = AtomicU64::new(0);
 /// Surface submissions on top-level frame windows.
 pub(super) static SURFACE_SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
@@ -55,13 +55,6 @@ pub(super) static SURFACE_SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
 pub(super) static PLAN_NONE: AtomicU64 = AtomicU64::new(0);
 pub(super) static PLAN_COMPOSITE_ONLY: AtomicU64 = AtomicU64::new(0);
 pub(super) static PLAN_REPAINT_LAYERS: AtomicU64 = AtomicU64::new(0);
-pub(super) static PLAN_REBUILD_SCENE: AtomicU64 = AtomicU64::new(0);
-/// Retained static-scene rebuilds — one per scene generation while the
-/// cursor-only fast path is active (frame scheduling plan, Stage 4).
-pub(super) static RETAINED_STATIC_BUILDS: AtomicU64 = AtomicU64::new(0);
-/// Frames served by the retained-static composite fast path (blit + cursor,
-/// no glyph pipeline).
-pub(super) static COMPOSITE_ONLY_FRAMES: AtomicU64 = AtomicU64::new(0);
 /// Root glyph passes the root picture served without repainting any of it.
 pub(super) static RETAINED_ROOT_BLITS: AtomicU64 = AtomicU64::new(0);
 /// Full-frame textures the GPU budget refused. Each one costs that frame its
@@ -130,9 +123,12 @@ static PENDING_COMMIT_TICK_US: AtomicU64 = AtomicU64::new(0);
 
 fn tick_us(now: EventTime) -> u64 {
     let epoch = *EPOCH.get_or_init(|| now);
-    // Saturates at 0 for the first caller; monotonic afterwards. +1 keeps a
-    // real tick from colliding with the 0 = "none pending" sentinel.
-    now.saturating_since(epoch).as_micros() as u64 + 1
+    elapsed_tick(now.saturating_since(epoch))
+}
+
+/// Keep zero reserved for "none pending", even beyond the counter's range.
+fn elapsed_tick(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_micros() + 1).unwrap_or(u64::MAX)
 }
 
 pub(super) fn count(counter: &AtomicU64) {
@@ -148,10 +144,9 @@ pub(super) fn add(counter: &AtomicU64, n: u64) {
 /// it satisfies.
 pub(super) fn count_plan(plan: &FramePlan) {
     let counter = match plan.work {
-        RenderWork::None => &PLAN_NONE,
-        RenderWork::CompositeOnly { .. } => &PLAN_COMPOSITE_ONLY,
-        RenderWork::RepaintLayers { .. } => &PLAN_REPAINT_LAYERS,
-        RenderWork::RebuildScene => &PLAN_REBUILD_SCENE,
+        Invalidation::None => &PLAN_NONE,
+        Invalidation::CompositeOnly => &PLAN_COMPOSITE_ONLY,
+        Invalidation::Repaint => &PLAN_REPAINT_LAYERS,
     };
     count(counter);
     for reason in plan.reasons.iter() {
@@ -208,9 +203,6 @@ pub struct FrameSchedSnapshot {
     pub plan_none: u64,
     pub plan_composite_only: u64,
     pub plan_repaint_layers: u64,
-    pub plan_rebuild_scene: u64,
-    pub retained_static_builds: u64,
-    pub composite_only_frames: u64,
     /// Latest commit-to-submission latency; historical diagnostic field name.
     pub last_commit_to_present_us: u64,
     /// Maximum commit-to-submission latency; historical diagnostic field name.
@@ -253,9 +245,6 @@ pub fn snapshot() -> FrameSchedSnapshot {
         plan_none: PLAN_NONE.load(Ordering::Relaxed),
         plan_composite_only: PLAN_COMPOSITE_ONLY.load(Ordering::Relaxed),
         plan_repaint_layers: PLAN_REPAINT_LAYERS.load(Ordering::Relaxed),
-        plan_rebuild_scene: PLAN_REBUILD_SCENE.load(Ordering::Relaxed),
-        retained_static_builds: RETAINED_STATIC_BUILDS.load(Ordering::Relaxed),
-        composite_only_frames: COMPOSITE_ONLY_FRAMES.load(Ordering::Relaxed),
         last_commit_to_present_us: LAST_COMMIT_TO_SUBMISSION_US.load(Ordering::Relaxed),
         max_commit_to_present_us: MAX_COMMIT_TO_SUBMISSION_US.load(Ordering::Relaxed),
         frame_time_buckets: std::array::from_fn(|i| FRAME_TIME_BUCKETS[i].load(Ordering::Relaxed)),
@@ -362,9 +351,7 @@ fn line(snap: &FrameSchedSnapshot, at_us: u64) -> serde_json::Value {
         "plan_none": snap.plan_none,
         "plan_composite_only": snap.plan_composite_only,
         "plan_repaint_layers": snap.plan_repaint_layers,
-        "plan_rebuild_scene": snap.plan_rebuild_scene,
         "root_glyph_passes": snap.root_glyph_passes,
-        "composite_only_frames": snap.composite_only_frames,
         "full_frame_texture_refusals": FULL_FRAME_TEXTURE_REFUSALS.load(Ordering::Relaxed),
         "unattributed_present_attempts": snap.unattributed_present_attempts,
         "planned": by_reason(&snap.demand_reasons),
@@ -373,7 +360,7 @@ fn line(snap: &FrameSchedSnapshot, at_us: u64) -> serde_json::Value {
 }
 
 /// VALUE on stderr as one line, in one write.
-fn write_line(value: &serde_json::Value) {
+pub(super) fn write_line(value: &serde_json::Value) {
     use std::io::Write;
     let mut line = serde_json::to_vec(value).unwrap_or_default();
     line.push(b'\n');

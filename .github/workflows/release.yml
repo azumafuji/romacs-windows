@@ -1,17 +1,13 @@
 # Linux release tarballs, published with the GitHub CLI.
 #
-# A push to beta, the development branch, replaces the assets of the rolling
-# `nightly` prerelease with a build of that commit and moves its tag there; a
-# newer push cancels an older run. A pushed `v*` tag, which must name the
-# workspace version, creates a permanent release marked latest. A push to
-# master, which holds releases only, publishes nothing: its release is its tag.
-# Both publish romacs-x86_64-linux.tar.gz and its SHA256SUMS, after
-# tools/ci/smoke-release has run the tarball.
+# A pushed `v*` tag, which must name the workspace version, builds and
+# smoke-tests romacs-x86_64-linux.tar.gz and romacs-aarch64-linux.tar.gz,
+# combines their SHA256SUMS, and creates a permanent release marked latest.
+# Only a version tag publishes a release. Advancing master publishes source.
 name: release
 
 on:
   push:
-    branches: [beta]
     tags: ['v*']
 
 permissions:
@@ -19,16 +15,29 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+  cancel-in-progress: false
 
 jobs:
-  linux-x86_64:
-    # The runner's glibc (2.39) is the oldest a user can run.
-    runs-on: ubuntu-24.04
+  build:
+    name: linux-${{ matrix.arch }}
+    # The runners' glibc (2.39) is the oldest a user can run.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            jemalloc_lg_page: ''
+          # 64 KiB LG_PAGE lets one aarch64 binary run on 4 KiB (Ubuntu/cloud),
+          # 16 KiB (Raspberry Pi 5, Asahi Linux), and 64 KiB ARM64 kernels
+          # (world images require 47/48-bit VA; narrower VA kernels fall back to source boot).
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            jemalloc_lg_page: '16'
     env:
-      GH_TOKEN: ${{ github.token }}
-      ASSET: romacs-x86_64-linux.tar.gz
+      ASSET: romacs-${{ matrix.arch }}-linux.tar.gz
     steps:
       - uses: actions/checkout@v5
 
@@ -41,46 +50,64 @@ jobs:
             exit 1
           fi
 
-      # The libraries the binary links (fontconfig, freetype, zlib); every
-      # other native library is loaded at run time. DejaVu gives the smoke
-      # test's world build a font.
+      # The libraries the binary links (fontconfig, freetype, zlib) and
+      # libclang for bindgen (mupdf-sys); every other native library is loaded
+      # at run time. DejaVu gives the smoke test's world build a font.
       - name: Install build packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libfontconfig-dev libfreetype-dev zlib1g-dev fonts-dejavu-core
+            build-essential pkg-config libclang-dev libfontconfig-dev libfreetype-dev zlib1g-dev fonts-dejavu-core
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref_type == 'branch' }}
+          key: ${{ matrix.arch }}
+          save-if: true
 
       - name: Build
-        run: cargo build --release --locked -p romacs-vm-gui -p romacs-keeper -p romacs-mcp -p romacs-browser -p romacs-mail -p romacs-remote
+        run: |
+          if [ -n "${{ matrix.jemalloc_lg_page }}" ]; then
+            export JEMALLOC_SYS_WITH_LG_PAGE="${{ matrix.jemalloc_lg_page }}"
+          fi
+          tools/build-release
 
       - name: Package
-        run: |
-          tools/package-release romacs-x86_64-linux target/release dist
-          (cd dist && sha256sum "$ASSET" > SHA256SUMS)
+        run: tools/package-release "romacs-${{ matrix.arch }}-linux" target/release dist
 
       - name: Smoke-test the tarball
         run: tools/ci/smoke-release "dist/$ASSET" "$RUNNER_TEMP/smoke"
 
-      - name: Publish nightly
-        if: github.ref_type == 'branch'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romacs-${{ matrix.arch }}-linux
+          path: dist/${{ env.ASSET }}
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksum
         run: |
-          gh release view nightly >/dev/null 2>&1 ||
-            gh release create nightly --prerelease --latest=false \
-              --target "$GITHUB_SHA" --title "Romacs nightly" --notes "First nightly."
-          gh release upload nightly "dist/$ASSET" dist/SHA256SUMS --clobber
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" \
-            -f sha="$GITHUB_SHA" -F force=true
-          gh release edit nightly --notes "Built from $GITHUB_SHA, the latest push to beta. Install steps: README.md."
+          (cd dist && LC_ALL=C sha256sum romacs-aarch64-linux.tar.gz romacs-x86_64-linux.tar.gz > SHA256SUMS)
 
       - name: Publish release
-        if: github.ref_type == 'tag'
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/$ASSET" dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            dist/romacs-x86_64-linux.tar.gz \
+            dist/romacs-aarch64-linux.tar.gz \
+            dist/SHA256SUMS \
             --verify-tag --latest --title "Romacs $GITHUB_REF_NAME" --generate-notes

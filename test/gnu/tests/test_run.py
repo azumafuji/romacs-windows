@@ -30,6 +30,14 @@ FIXTURES = HERE.parents[2] / 'crates/romacs-gnu-tests/tests/fixtures'
 BIN = os.environ.get('ROMACS_GNU_ERT')
 
 
+def write_layout(lisp: pathlib.Path, directories: list[str]) -> None:
+    """LISP/bundled.json for a fake tree searching DIRECTORIES: every key of the real manifest, the lists empty."""
+    lisp.mkdir(parents=True, exist_ok=True)
+    (lisp / 'bundled.json').write_text(json.dumps(
+        {'directories': directories, 'packages': 'packages', 'off_path': [], 'autoloads': '',
+         'runtime': [], 'owned': [], 'files': []}))
+
+
 def gnu_result(outcome, as_expected=True):
     return {'outcome': outcome, 'as_expected': as_expected, 'expected': ':passed', 'tags': [], 'detail': None}
 
@@ -40,43 +48,27 @@ def romacs_result(outcome, detail=None):
 
 
 class LoadPath(unittest.TestCase):
-    """load_path() reproduces GNU's installed load-path (lisp/subdirs.el)."""
+    """The adapter searches the runtime's load-path and preloads libraries of this tree."""
 
-    def tree(self, root, relatives):
-        lisp = root / 'lisp'
-        for relative in relatives:
-            (lisp / relative).parent.mkdir(parents=True, exist_ok=True)
-            (lisp / relative).write_text(';; fixture\n')
-        return lisp
+    def test_every_preloaded_library_is_on_the_load_path(self):
+        path = set(run.load_path())
+        chains = (run.BOOTSTRAP_CHAIN, run.ORDERED_BOOTSTRAP_CHAIN,
+                  run.ERT_SOURCE_BOOTSTRAP + run.ERT_REPORT_BOOTSTRAP)
+        for chain in chains:
+            files = run.preload_args(chain)[1::2]
+            self.assertEqual(len(files), len(chain))
+            for file in map(pathlib.Path, files):
+                self.assertTrue(file.is_file(), file)
+                self.assertIn(str(file.parent), path, file)
 
-    def test_immediate_subdirectories_in_gnu_subdirs_order(self):
-        with tempfile.TemporaryDirectory(prefix='gts-load-path-') as tmp:
-            lisp = self.tree(pathlib.Path(tmp), [
-                'emacs-lisp/debug.el', 'progmodes/python.el', 'cedet/semantic/debug.el',
-                'cedet/semantic/wisent/python.el', 'obsolete/old.el', 'term/xterm.el',
-                'url/url.el', 'use-package/use-package.el', 'vc/vc.el', 'CVS/x', 'calc/calc.el'])
-            with patch.object(run, 'ROOT', pathlib.Path(tmp)):
-                paths = run.load_path()
-            names = ['vc', 'use-package', 'url', 'progmodes', 'emacs-lisp', 'cedet', 'calc', 'obsolete']
-            self.assertEqual(paths, [str(lisp)] + [str(lisp / n) for n in names])
-            resolve = lambda name: next(pathlib.Path(p) / name for p in paths
-                                        if (pathlib.Path(p) / name).is_file())
-            self.assertEqual(resolve('python.el'), lisp / 'progmodes/python.el')
-            self.assertEqual(resolve('debug.el'), lisp / 'emacs-lisp/debug.el')
+    def test_gnu_names_find_libraries_by_their_base_name(self):
+        self.assertEqual(run.preload_args(['international/mule', 'emacs-lisp/byte-run']),
+                         run.preload_args(['mule', 'byte-run']))
 
-    def test_real_tree_matches_pinned_gnu_installation(self):
-        names = [pathlib.Path(p).name for p in run.load_path()[1:]]
-        self.assertEqual(names, ['vc', 'use-package', 'url', 'textmodes', 'progmodes',
-                                 'org', 'net', 'mail', 'leim', 'language',
-                                 'international', 'image', 'gnus', 'eshell',
-                                 'emacs-lisp', 'calendar', 'obsolete'])
-
-    def test_missing_directories_are_not_added(self):
-        with tempfile.TemporaryDirectory(prefix='gts-load-path-') as tmp:
-            root = pathlib.Path(tmp)
-            (root / 'lisp/textmodes').mkdir(parents=True)
-            with patch.object(run, 'ROOT', root):
-                self.assertEqual(run.load_path(), [str(root / 'lisp'), str(root / 'lisp/textmodes')])
+    def test_test_directories_follow_the_runtime_path(self):
+        args = run.load_path_args('/tests/a', '/tests/b')
+        self.assertEqual(args[0::2], ['--load-path'] * (len(run.load_path()) + 2))
+        self.assertEqual(args[1::2], run.load_path() + ['/tests/a', '/tests/b'])
 
 
 class SourceDirectory(unittest.TestCase):
@@ -90,11 +82,22 @@ class SourceDirectory(unittest.TestCase):
         self.assertTrue((source / 'test/gnu/run.py').is_file())
         self.assertIs(run.source_directory(), source)
 
+    def test_gnu_tests_find_the_lisp_files_they_list_at_gnus_paths(self):
+        lisp = run.source_directory() / 'lisp'
+        self.assertFalse(lisp.is_symlink(), 'tests must not write into the runtime tree')
+        self.assertEqual(sorted(p.name for p in lisp.iterdir()), [f'{name}.el' for name in run.SOURCE_LISP])
+        for name in run.SOURCE_LISP:
+            self.assertEqual((lisp / f'{name}.el').resolve(), run.lisp_layout.library(run.ROOT, name).resolve())
+
     def test_a_checkouts_own_test_data_does_not_hide_gnus(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / 'test/data/video').mkdir(parents=True)
             (root / 'test/other').mkdir()
+            write_layout(root / 'lisp', ['x'])
+            (root / 'lisp/x').mkdir()
+            for name in run.SOURCE_LISP:
+                (root / 'lisp/x' / f'{name}.el').write_text(';; fixture\n')
             with patch.object(run, 'ROOT', root):
                 source = run.made_source_directory.__wrapped__()
             self.assertFalse((source / 'test/data').is_symlink())
@@ -576,16 +579,12 @@ class Pin(unittest.TestCase):
         from types import SimpleNamespace
         self.assertIs(run.source_bootstrap_chain(SimpleNamespace()), run.BOOTSTRAP_CHAIN)
         ordered = run.source_bootstrap_chain(SimpleNamespace(bootstrap='ordered'))
-        self.assertIn('bindings', ordered, 'MEASUREMENT REGIME: bindings prefix missing')
-        self.assertLess(ordered.index('bindings'), ordered.index('emacs-lisp/easy-mmode'),
-                        'MEASUREMENT REGIME: bindings macro must precede easy-mmode compilation')
-        self.assertEqual(ordered[5:12], [
-            'emacs-lisp/pcase', 'emacs-lisp/gv', 'emacs-lisp/inline',
-            'custom', 'bindings', 'emacs-lisp/easy-mmode', 'emacs-lisp/cl-lib'])
-        self.assertEqual(ordered[12:], [
-            'faces', 'cus-face', 'button',
-            'emacs-lisp/debug', 'emacs-lisp/backtrace', 'emacs-lisp/ewoc',
-            'emacs-lisp/find-func', 'emacs-lisp/pp', 'emacs-lisp/map', 'help-mode'])
+        self.assertEqual(ordered, [
+            'debug-early', 'byte-run', 'backquote', 'subr', 'keymap',
+            'pcase', 'gv', 'inline', 'custom', 'bindings', 'easy-mmode', 'cl-lib',
+            'faces', 'cus-face', 'button', 'debug', 'backtrace', 'ewoc',
+            'find-func', 'pp', 'map', 'help-mode'],
+            'MEASUREMENT REGIME: bindings must precede easy-mmode in the ordered chain')
         for harness, engine, fidelity in [('mini', 'romacs', False),
                                           ('real', 'gnu', False),
                                           ('real', 'romacs', True)]:
@@ -625,25 +624,23 @@ class EndToEnd(unittest.TestCase):
             rows, _ = run.classify_file(path, baseline, plan, result, {})
         return {r['test']: r for r in rows}, baseline, result
 
-    def test_adapter_resolves_core_owner_and_remaining_directory(self):
+    def test_adapter_resolves_libraries_in_load_path_order(self):
         assert BIN is not None
         with tempfile.TemporaryDirectory(prefix='gts-owner-path-') as tmp:
             root = pathlib.Path(tmp)
             lisp = root / 'lisp'
-            for relative in ['emacs-lisp/debug.el', 'cedet/semantic/debug.el',
-                             'textmodes/extra-owner.el']:
+            write_layout(lisp, ['elisp/debug', 'text', 'zz'])
+            for relative in ['elisp/debug/debug.el', 'zz/debug.el', 'text/extra-owner.el']:
                 destination = lisp / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                source = 'emacs-lisp/debug.el'
-                shutil.copyfile(run.ROOT / 'lisp' / source, destination)
+                shutil.copyfile(run.lisp_layout.library(run.ROOT, 'debug'), destination)
             plan = root / 'plan.json'
             plan.write_text(json.dumps({'file': 'owner-resolution', 'forms': []}))
             command = [BIN, '--harness', str(run.HARNESS), '--plan', str(plan)]
             with patch.object(run, 'ROOT', root):
-                for directory in run.load_path():
-                    command += ['--load-path', directory]
-            for library, owner in [('debug', 'emacs-lisp/debug.el'),
-                                   ('extra-owner', 'textmodes/extra-owner.el')]:
+                command += run.load_path_args()
+            for library, owner in [('debug', 'elisp/debug/debug.el'),
+                                   ('extra-owner', 'text/extra-owner.el')]:
                 command += ['--probe', f'(equal (locate-library "{library}") '
                             f'{json.dumps(str(lisp / owner))})']
             process = subprocess.run(command, capture_output=True, text=True, timeout=30)

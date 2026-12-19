@@ -1,5 +1,4 @@
-(progn
-;;; insdel.el --- VM2: the Lisp half of buffer text changes  -*- lexical-binding: t -*-
+;;; insdel.el --- Buffer change hooks and marker handling  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -16,6 +15,8 @@
 ;; region in BUFFER; and cmds.c's self-insertion calls Lisp per character.
 
 ;;; Code:
+
+(progn
 
 (defun romacs--overlay-hooks (overlays after beg end &optional length)
   "Run report_overlay_modification's hooks OVERLAYS, (PROP . OVERLAY)
@@ -44,8 +45,8 @@ buffer more like the file, not less."
   "Call FUNCTION, then return POSITIONS where markers at them moved.
 A nil position stays nil.  These are GNU's preserve and start/end markers
 \(PRESERVE_VALUE, PRESERVE_START_END): not insertion types, unchained
-after the hooks and left to the collector after a non-local exit.  A VM2
-unibyte buffer holds no markers: there POSITIONS stay as they are."
+after the hooks and left to the collector after a non-local exit.
+In a unibyte buffer, leave POSITIONS unchanged."
   (if (not enable-multibyte-characters)
       (progn (funcall function) positions)
     ;; Loops, not `mapcar': this runs around every change that has a hook.
@@ -68,8 +69,8 @@ unibyte buffer holds no markers: there POSITIONS stay as they are."
 prepare_to_modify_buffer_1 does on its first change.  An indirect
 buffer's edit locks its base's file (insdel.c:2160).  So does any edit
 of a modified buffer whose base has a local `warm-restart-lock-pending'
-\(lisp/session/warm-restart.el), until a lock-file returns: a refusal
-refuses this edit and the next one asks again."
+\(lisp/session/restart/warm-restart.el), until a lock-file returns:
+a refusal refuses this edit and the next one asks again."
   (let ((base (or (buffer-base-buffer) (current-buffer))))
     (if (and (or (not (buffer-modified-p)) (local-variable-p 'warm-restart-lock-pending base))
              (fboundp 'lock-file)
@@ -85,6 +86,41 @@ refuses this edit and the next one asks again."
 `inhibit-modification-hooks' bound to t by a `let' its watchers hear."
   (let ((inhibit-modification-hooks t))
     (apply function args)))
+
+(defun romacs--run-change-functions (hook beg end &optional length)
+  "Run HOOK for BEG..END, clearing it on a non-local exit.
+Only `after-change-functions' receives the old LENGTH."
+  (let ((done nil))
+    (unwind-protect
+        (progn
+          (if (eq hook 'before-change-functions)
+              (run-hook-with-args hook beg end)
+            (run-hook-with-args hook beg end length))
+          (setq done t))
+      (unless done (set hook nil)))))
+
+(defun romacs--before-change-hooks (beg end preserve)
+  "Run signal_before_change, relocating BEG, END and PRESERVE between hooks.
+Look up overlays only after the buffer hooks have moved the bounds."
+  (let ((inhibit-modification-hooks t))
+    (when (and first-change-hook (not (buffer-modified-p)))
+      (let ((moved (romacs--relocated
+                    (list beg end preserve)
+                    (lambda () (run-hooks 'first-change-hook)))))
+        (setq beg (car moved) end (nth 1 moved) preserve (nth 2 moved))))
+    (when before-change-functions
+      (let ((moved (romacs--relocated
+                    (list beg end preserve)
+                    (lambda ()
+                      (romacs--run-change-functions 'before-change-functions beg end)))))
+        (setq beg (car moved) end (nth 1 moved) preserve (nth 2 moved))))
+    (let ((overlays (romacs--overlay-change-hooks beg end)))
+      (when overlays
+        (setq preserve
+              (car (romacs--relocated
+                    (list preserve)
+                    (lambda () (romacs--overlay-hooks overlays nil beg end))))))
+      (cons preserve overlays))))
 
 (defun romacs--before-change (buffer beg end modification-hooks
                                      &optional undoable preserve)
@@ -105,57 +141,26 @@ The value is (PRESERVE . OVERLAYS): the position PRESERVE (nil for none)
 where the modification, first-change, before-change and overlay hooks
 moved it, as GNU's preserve_ptr, and the overlays' hooks found, as
 \(PROP . OVERLAY) pairs, which signal_after_change runs again."
-  (save-current-buffer
-    (set-buffer buffer)
-    (if undoable (undo-auto--undoable-change))
+  (with-current-buffer buffer
+    (when undoable (undo-auto--undoable-change))
     (if inhibit-modification-hooks
         (list preserve)
-      (if modification-hooks
-          (setq preserve
-                (car (romacs--relocated
-                      (list preserve)
-                      (lambda ()
-                        (let ((tail modification-hooks))
-                          (while tail
-                            (let ((functions (car tail)))
-                              (while functions
-                                (funcall (car functions) beg end)
-                                (setq functions (cdr functions))))
-                            (setq tail (cdr tail)))))))))
+      (when modification-hooks
+        (setq preserve
+              (car (romacs--relocated
+                    (list preserve)
+                    (lambda ()
+                      (dolist (hooks modification-hooks)
+                        (dolist (fn hooks) (funcall fn beg end))))))))
       (romacs--change-lock)
-      (if (and mark-active (boundp 'saved-region-selection)
-               (not saved-region-selection) region-extract-function
-               (marker-buffer (mark-marker))
-               (if (eq select-active-regions 'only)
-                   (eq (car-safe transient-mark-mode) 'only)
-                 (and select-active-regions transient-mark-mode)))
-          (setq saved-region-selection (funcall region-extract-function nil)))
-      (let ((inhibit-modification-hooks t)
-            (overlays nil))
-        (if (and first-change-hook (not (buffer-modified-p)))
-            (let ((moved (romacs--relocated
-                          (list beg end preserve)
-                          (lambda () (run-hooks 'first-change-hook)))))
-              (setq beg (car moved) end (nth 1 moved) preserve (nth 2 moved))))
-        (if before-change-functions
-            (let ((moved (romacs--relocated
-                          (list beg end preserve)
-                          (lambda ()
-                            (let ((done nil))
-                              (unwind-protect
-                                  (progn (run-hook-with-args
-                                          'before-change-functions beg end)
-                                         (setq done t))
-                                (or done (setq before-change-functions nil))))))))
-              (setq beg (car moved) end (nth 1 moved) preserve (nth 2 moved))))
-        ;; report_overlay_modification finds the hooks only now.
-        (setq overlays (romacs--overlay-change-hooks beg end))
-        (if overlays
-            (setq preserve
-                  (car (romacs--relocated
-                        (list preserve)
-                        (lambda () (romacs--overlay-hooks overlays nil beg end))))))
-        (cons preserve overlays)))))
+      (when (and mark-active (boundp 'saved-region-selection)
+                 (not saved-region-selection) region-extract-function
+                 (marker-buffer (mark-marker))
+                 (if (eq select-active-regions 'only)
+                     (eq (car-safe transient-mark-mode) 'only)
+                   (and select-active-regions transient-mark-mode)))
+        (setq saved-region-selection (funcall region-extract-function nil)))
+      (romacs--before-change-hooks beg end preserve))))
 
 (defun romacs--print-insert (stream text insert)
   "Insert TEXT printed to STREAM, a buffer or marker, as print_finish does.
@@ -185,31 +190,20 @@ and IN-FRONT with BEG and END, all with `inhibit-modification-hooks'
 bound to t.  A non-local exit from `after-change-functions' resets it to nil.
 Under `combine-after-change-calls' the change is recorded for
 `combine-after-change-execute' instead, when GNU defers it."
-  (save-current-buffer
-    (set-buffer buffer)
+  (with-current-buffer buffer
     (cond
      (inhibit-modification-hooks nil)
      ((romacs--after-change-deferred-p) (romacs--defer-after-change beg end length))
      (t
       (if romacs--combined-changes (romacs--combine-after-change-execute))
       (let ((inhibit-modification-hooks t))
-        (if after-change-functions
-            (let ((done nil))
-              (unwind-protect
-                  (progn (run-hook-with-args 'after-change-functions beg end length)
-                         (setq done t))
-                (or done (setq after-change-functions nil)))))
+        (when after-change-functions
+          (romacs--run-change-functions 'after-change-functions beg end length))
         (romacs--overlay-hooks overlays t beg end length)
         (when (= length 0)
-          (let ((functions behind))
-            (while functions
-              (funcall (car functions) beg end)
-              (setq functions (cdr functions))))
+          (dolist (fn behind) (funcall fn beg end))
           (unless (eq in-front behind)
-            (let ((functions in-front))
-              (while functions
-                (funcall (car functions) beg end)
-                (setq functions (cdr functions)))))))))))
+            (dolist (fn in-front) (funcall fn beg end)))))))))
 
 (defvar romacs--combined-changes nil
   "insdel.c combine_after_change_list: the deferred changes, newest first,
@@ -233,8 +227,8 @@ the after hooks exit.  The value is RESULT."
 (defun romacs--after-change-deferred-p ()
   "Whether signal_after_change defers the current buffer's change:
 `combine-after-change-calls' is on, `before-change-functions' is nil or
-only a local `syntax-ppss-flush-cache', and the buffer has no overlays
-\(a VM2 unibyte buffer holds none)."
+only a local `syntax-ppss-flush-cache', and the buffer is unibyte
+or has no overlays."
   (and combine-after-change-calls
        (or (null before-change-functions)
            (and (eq (car-safe before-change-functions) t)
@@ -282,7 +276,7 @@ deferred changes' combined region, in their buffer, and forget them."
   "The rest of cmds.c `self-insert-command' once N and C are checked:
 `undo-auto-amalgamate' for a single character, then a character C is
 translated by `translation-table-for-input' and inserted N times, and a
-non-character rings the bell (`ding'; VM2 has none without it)."
+non-character calls `ding' if defined."
   (if (and (< n 2) (fboundp 'undo-auto-amalgamate)) (undo-auto-amalgamate))
   (if (not (characterp c))
       (if (fboundp 'ding) (ding))
@@ -294,14 +288,45 @@ non-character rings the bell (`ding'; VM2 has none without it)."
           (setq undo-auto--this-command-amalgamating nil))))
   nil)
 
+(defun romacs--overwrite-extent (c n)
+  "What cmds.c internal_self_insert overwrites with N copies of C at point,
+which is before the accessible end: (CHARS . SPACES), the characters
+after point it replaces and the spaces it appends to keep the rest of the
+line in its columns, or nil to insert.  Binary `overwrite-mode' replaces
+N characters.  Textual replaces the characters up to N times C's width
+past the current column, and inserts a newline, before a newline, a
+character of no width, and before a tab C does not fill.  A wide
+character it stops inside is replaced too, padded with spaces."
+  (if (eq overwrite-mode 'overwrite-mode-binary)
+      (if (> n 0) (cons n 0))
+    (let ((width (if (and (/= c ?\n) (/= (char-after) ?\n)) (char-width c) 0)))
+      (if (/= width 0)
+          (let ((pos (point))
+                (column (current-column)))
+            (if (<= n (/ (- most-positive-fixnum column) width))
+                (let* ((target (+ column (* n width)))
+                       (actual (move-to-column target))
+                       (chars (- (point) pos))
+                       (spaces 0))
+                  (if (> actual target)
+                      ;; Keep a tab rather than pad what it spanned.
+                      (if (eq (char-before) ?\t)
+                          (setq chars (1- chars))
+                        (setq spaces (- actual target))))
+                  (goto-char pos)
+                  (if (/= chars 0) (cons chars spaces)))))))))
+
 (defun romacs--internal-self-insert (c n)
   "cmds.c internal_self_insert: insert N copies of C, overwriting under
-`overwrite-mode', after expanding an abbrev, then auto-fill and
-`post-self-insert-hook'.  The value is 2 when this did things that
-call for an undo boundary, 1 when it might not have been simple."
-  (let ((hairy (if (or before-change-functions after-change-functions) 1 0)))
-    (if (and overwrite-mode (< (point) (point-max)))
-        (error "VM2 overwrite-mode self-insert is not implemented"))
+`overwrite-mode' (`romacs--overwrite-extent') as one replacement, after
+expanding an abbrev, then auto-fill and `post-self-insert-hook'.  The
+value is 2 when this did things that call for an undo boundary, 1 when
+it might not have been simple."
+  (let ((hairy (if (or before-change-functions after-change-functions) 1 0))
+        (overwrite nil))
+    (when (and overwrite-mode (< (point) (point-max)))
+      (setq overwrite (romacs--overwrite-extent c n))
+      (setq hairy 2))
     (catch 'romacs--no-self-insert
       (if (and abbrev-mode (/= (char-syntax c) ?w) (not buffer-read-only)
                (> (point) (point-min)) (= (char-syntax (preceding-char)) ?w))
@@ -312,13 +337,22 @@ call for an undo boundary, 1 when it might not have been simple."
                      (get (symbol-function sym) 'no-self-insert))
                 (throw 'romacs--no-self-insert (setq hairy 1)))
             (if (/= tick (buffer-modified-tick)) (setq hairy 2))))
-      (if (> n 0) (insert-and-inherit (make-string n c)))
+      (if overwrite
+          ;; GNU's replace_range clips the end to the accessible text.
+          (let ((string (make-string n c))
+                (end (min (+ (point) (car overwrite)) (point-max))))
+            (if (/= (cdr overwrite) 0)
+                (setq string (concat string (make-string (cdr overwrite) ?\s))))
+            (romacs--replace-range (point) end string nil)
+            (forward-char n))
+        (if (> n 0) (insert-and-inherit (make-string n c))))
       (when (and (if (char-table-p auto-fill-chars)
                      (aref auto-fill-chars c)
                    (memq c '(?\s ?\n)))
+                 auto-fill-function
                  ;; GNU's repetition loop counts N down to 0: only a
-                 ;; single insertion fills.
-                 auto-fill-function (= n 1))
+                 ;; single insertion fills, and any replacement does.
+                 (if overwrite (> n 0) (= n 1)))
         (if (= c ?\n) (forward-char -1))
         (let ((result (if (fboundp 'internal-auto-fill) (internal-auto-fill)
                         (funcall auto-fill-function))))
@@ -370,6 +404,27 @@ validated region of a vector [BUFFER BEG END]."
           (vector buffer (car region) (cdr region))))))
    (t (signal 'wrong-type-argument (list '(or string buffer vector) source)))))
 
+(defun romacs--compare-replacement (beg end source max-secs max-costs)
+  "Compare BEG..END with SOURCE under the MAX-SECS and MAX-COSTS limits.
+Return the runs to change, last first, or t if comparison was abandoned."
+  (when (and (vectorp source) (eq (aref source 0) (current-buffer)))
+    (error "Cannot replace a buffer with itself"))
+  (let ((limit (cond ((null max-costs) 1000000)
+                     ((integerp max-costs) (max 0 (min max-costs most-positive-fixnum)))
+                     (t (signal 'wrong-type-argument (list 'integerp max-costs))))))
+    (romacs--replace-runs beg end source limit (and max-secs (float-time max-secs)))))
+
+(defun romacs--apply-replace-runs (runs source inherit)
+  "Apply RUNS from SOURCE with INHERIT, leaving hooks to the whole change."
+  (let ((inhibit-modification-hooks t))
+    (dolist (run runs)
+      (romacs--replace-range
+       (car run) (nth 1 run)
+       (if (stringp source)
+           (substring source (nth 2 run) (nth 3 run))
+         (vector (aref source 0) (nth 2 run) (nth 3 run)))
+       inherit))))
+
 (defun romacs--replace-region-contents (beg end source max-secs max-costs inherit)
   "The rest of editfns.c `replace-region-contents' once BEG..END is valid.
 A function SOURCE is called with the buffer narrowed to BEG..END.  When
@@ -381,50 +436,33 @@ after-change for the whole region; a comparison past MAX-SECS replaces
 the region whole and gives nil.  The pinned GNU passes INHERIT as
 replace_range's adjust-match-data flag, not its inherit flag: the
 replacement inherits no properties, and INHERIT moves the match data."
-  (if (functionp source)
-      (setq source (save-excursion
-                     (save-restriction
-                       (narrow-to-region beg end)
-                       (funcall source)))))
-  (setq source (romacs--replace-source source))
-  (let ((size-a (- end beg))
-        (size-b (if (stringp source) (length source)
-                  (- (aref source 2) (aref source 1)))))
+  (when (functionp source)
+    (setq source (save-excursion
+                   (save-restriction
+                     (narrow-to-region beg end)
+                     (funcall source)))))
+  (let* ((source (romacs--replace-source source))
+         (old-length (- end beg))
+         (new-length (if (stringp source) (length source)
+                       (- (aref source 2) (aref source 1))))
+         (skip-comparison (or (= old-length 0) (= new-length 0)
+                              (eq max-secs 0) (eq max-costs 0)))
+         (runs (unless skip-comparison
+                 (romacs--compare-replacement beg end source max-secs max-costs))))
     (cond
-     ((and (= size-a 0) (= size-b 0)) t)
-     ((or (= size-a 0) (= size-b 0) (eq max-secs 0) (eq max-costs 0))
+     ((and (= old-length 0) (= new-length 0)) t)
+     ((or skip-comparison (eq runs t))
       (romacs--replace-range beg end source inherit)
-      t)
+      skip-comparison)
      (t
-      (if (and (vectorp source) (eq (aref source 0) (current-buffer)))
-          (error "Cannot replace a buffer with itself"))
-      (let* ((too-expensive
-              (cond ((null max-costs) 1000000)
-                    ((integerp max-costs)
-                     (max 0 (min max-costs most-positive-fixnum)))
-                    (t (signal 'wrong-type-argument (list 'integerp max-costs)))))
-             (runs (romacs--replace-runs beg end source too-expensive
-                                         (and max-secs (float-time max-secs)))))
-        (if (eq runs t)
-            (progn (romacs--replace-range beg end source inherit) nil)
-          (undo-boundary)
-          (let ((before (if (not inhibit-modification-hooks)
-                            (romacs--prepare-change beg end))))
-            (let ((inhibit-modification-hooks t))
-              (while runs
-                (let ((run (car runs)))
-                  (romacs--replace-range
-                   (car run) (nth 1 run)
-                   (if (stringp source)
-                       (substring source (nth 2 run) (nth 3 run))
-                     (vector (aref source 0) (nth 2 run) (nth 3 run)))
-                   inherit))
-                (setq runs (cdr runs))))
-            (when before
-              (romacs--after-change (current-buffer) beg (+ beg size-b) size-a
-                                    nil nil (cdr before))
-              (if (and (not (buffer-modified-p)) (stringp buffer-file-truename)
-                       (fboundp 'unlock-file))
-                  (unlock-file buffer-file-truename))))
-          t))))))
+      (undo-boundary)
+      (let ((before (unless inhibit-modification-hooks (romacs--prepare-change beg end))))
+        (romacs--apply-replace-runs runs source inherit)
+        (when before
+          (romacs--after-change (current-buffer) beg (+ beg new-length) old-length
+                                nil nil (cdr before))
+          (when (and (not (buffer-modified-p)) (stringp buffer-file-truename)
+                     (fboundp 'unlock-file))
+            (unlock-file buffer-file-truename))))
+      t))))
 )

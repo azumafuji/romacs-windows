@@ -16,6 +16,7 @@
 #[path = "support/cells.rs"]
 mod cells;
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 const LINE: u32 = 20;
 const COLUMN: u32 = 10;
@@ -39,11 +40,6 @@ fn long_buffer(text_rows: u32) -> Vm {
     )
     .unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
 }
 
 fn goto_line(vm: &mut Vm, line: usize) {
@@ -142,17 +138,92 @@ fn visible_point_never_moves_the_start() {
 }
 
 #[test]
-fn a_forced_start_moves_point_to_the_nearest_row_and_runs_scroll_hook() {
-    // One rule: forced start stands and moves an off-screen point to the nearest
-    // shown row (line 50 here), then clears force_start; scrolling runs window-scroll-functions.
-    let mut vm = long_buffer(12);
-    eval(&mut vm, "(progn (setq wsf-log nil) (setq window-scroll-functions (list (lambda (_w s) (setq wsf-log (cons s wsf-log))))))");
-    eval(&mut vm, "(progn (goto-char (point-min)) (forward-line 49) (set-window-start nil (point)))");
-    eval(&mut vm, "(goto-char (point-min))");
-    assert_eq!(redisplay(&mut vm, 12), (50, 50));
-    goto_line(&mut vm, 120);
-    assert_eq!(redisplay(&mut vm, 12), (114, 120));
-    assert_ne!(eval(&mut vm, "wsf-log"), "nil", "redisplay scroll runs window-scroll-functions");
+fn forced_scroll_precedes_point_correction_and_mode_line() {
+    // GNU xdisp.c force_start walks to the first row bottom >= half the body.
+    for explicit in [false, true] {
+        for (rows, initial, expected) in [(12, 1, 55), (11, 150, 55), (12, 52, 52)] {
+            let mut vm = long_buffer(rows);
+            redisplay(&mut vm, rows);
+            goto_line(&mut vm, 50);
+            eval(&mut vm, "(set-window-start nil (point))");
+            goto_line(&mut vm, initial);
+            eval(&mut vm, r#"(setq noninteractive nil original (point) events nil
+                window-scroll-functions
+                (list (lambda (w s)
+                        (setq events (cons (list (= (point) original) (= s (window-start w))) events))
+                        (overlay-put (make-overlay s (+ s 7)) 'display "hook")))
+                mode-line-format '((:eval (progn (setq seen (list (point) events)) "mode"))))"#);
+            if explicit {
+                eval(&mut vm, "(redisplay t)");
+                assert_eq!(eval(&mut vm, "events"), "((t t))");
+            }
+            assert_eq!(redisplay(&mut vm, rows), (50, expected));
+            assert_eq!(eval(&mut vm, "(equal seen (list (point) '((t t))))"), "t");
+            goto_line(&mut vm, 120);
+            assert_eq!(redisplay(&mut vm, rows), (120 - rows as usize / 2, 120));
+        }
+    }
+}
+
+#[test]
+fn noforce_keeps_point_and_notifies_only_when_redisplay_scrolls() {
+    for explicit in [false, true] {
+        for (point, start, calls) in [(1, 1, 1), (52, 50, 0), (120, 114, 1)] {
+            let mut vm = long_buffer(12);
+            redisplay(&mut vm, 12);
+            goto_line(&mut vm, 50);
+            eval(&mut vm, "(set-window-start nil (point) t)");
+            goto_line(&mut vm, point);
+            eval(&mut vm, "(setq noninteractive nil calls 0 window-scroll-functions
+                (list (lambda (_w _s) (setq calls (1+ calls)))))");
+            if explicit { eval(&mut vm, "(redisplay t)"); }
+            assert_eq!(redisplay(&mut vm, 12), (start, point));
+            assert_eq!(eval(&mut vm, "calls"), calls.to_string());
+        }
+    }
+}
+
+#[test]
+fn forced_scroll_uses_hook_point_and_start() {
+    for explicit in [false, true] {
+        let mut vm = long_buffer(12);
+        redisplay(&mut vm, 12);
+        goto_line(&mut vm, 50);
+        eval(&mut vm, "(set-window-start nil (point))");
+        goto_line(&mut vm, 1);
+        eval(&mut vm, "(setq noninteractive nil calls 0 window-scroll-functions
+            (list (lambda (w s) (setq calls (1+ calls))
+                    (set-window-start w (+ s 8) t) (goto-char (+ s 24)))))");
+        if explicit { eval(&mut vm, "(redisplay t)"); }
+        assert_eq!(redisplay(&mut vm, 12), (51, 53));
+        assert_eq!(eval(&mut vm, "calls"), "1");
+    }
+}
+
+#[test]
+fn a_collecting_scroll_hook_can_force_the_same_start_again() {
+    for explicit in [false, true] {
+        let mut vm = long_buffer(12);
+        vm.set_gc_moving(true);
+        redisplay(&mut vm, 12);
+        goto_line(&mut vm, 50);
+        eval(&mut vm, "(set-window-start nil (point))");
+        goto_line(&mut vm, 1);
+        eval(&mut vm, "(setq noninteractive nil calls 0 window-scroll-functions
+            (list (lambda (w s)
+                    (garbage-collect)
+                    (setq calls (1+ calls))
+                    (when (= calls 1) (set-window-start w s)))))");
+        for calls in ["1", "2", "2"] {
+            if explicit {
+                eval(&mut vm, "(redisplay t)");
+            } else {
+                assert_eq!(redisplay(&mut vm, 12), (50, 55));
+            }
+            assert_eq!(eval(&mut vm, "calls"), calls);
+        }
+        assert_eq!(redisplay(&mut vm, 12), (50, 55));
+    }
 }
 
 #[test]

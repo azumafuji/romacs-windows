@@ -1,4 +1,6 @@
 //! Packed, pointer-free storage; unused high bits are always zero.
+use std::fmt::Write as _;
+
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: bool-vector accessors
 pub(crate) struct BoolVector {
@@ -15,9 +17,8 @@ impl BoolVector {
         Ok(out)
     }
     pub(crate) fn mask_padding(&mut self) {
-        if self.len % 8 != 0 {
-            if let Some(last) = self.bytes.last_mut() { *last &= (1 << (self.len % 8)) - 1; }
-        }
+        if !self.len.is_multiple_of(8)
+            && let Some(last) = self.bytes.last_mut() { *last &= (1 << (self.len % 8)) - 1; }
     }
     pub(crate) fn get(&self, index: usize) -> Option<bool> {
         (index < self.len).then(|| self.bytes[index / 8] & (1 << (index % 8)) != 0)
@@ -33,7 +34,7 @@ impl BoolVector {
                 b'"' => out.push_str("\\\""),
                 b'\\' => out.push_str("\\\\"),
                 0..=127 => out.push(char::from(byte)),
-                _ => out.push_str(&format!("\\{:03o}", byte)),
+                _ => { let _ = write!(out, "\\{byte:03o}"); }
             }
         }
         out.push('"');

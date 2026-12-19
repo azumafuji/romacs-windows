@@ -1,18 +1,40 @@
 //! A unit's encoding round trip: each form compiled, encoded, decoded
 //! into the same VM and run gives what the form gives.
 use super::*;
+use crate::NameSet;
+use std::cell::RefCell;
 
-/// FORM's value through a unit, displayed.
-fn through_unit(vm: &mut Vm, form: &str) -> String {
+#[path = "compiled_lisp_gnu_tests.rs"]
+mod gnu;
+
+struct Encoded {
+    bytes: Arc<Vec<u8>>,
+    slots: Arc<Vec<usize>>,
+}
+
+fn encoded(vm: &mut Vm, form: &str) -> Encoded {
     let datum = vm.eval_source_raw(form).unwrap();
     let form = vm.expansion_form(datum, 0).unwrap();
     let mut names = unit::Names::default();
     let bytes = vm.compile_unit(&form, NameSet::default(), &mut names).unwrap();
     let slots = Arc::new(names.names.iter().map(|n| vm.slot(n)).collect::<Vec<usize>>());
     let bytes = Arc::new(bytes);
-    let mut reader = codec::Reader::new(&bytes);
-    let entry = unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(vm, &mut reader).unwrap();
-    assert!(reader.done());
+    Encoded { bytes, slots }
+}
+
+impl Encoded {
+    fn install(&self, vm: &mut Vm) -> usize {
+        let mut reader = codec::Reader::new(&self.bytes);
+        let unit = unit::Install { bytes: &self.bytes, slots: &self.slots, specials: &RefCell::default() };
+        let entry = unit.unit(vm, &mut reader).unwrap();
+        assert!(reader.done());
+        entry
+    }
+}
+
+/// FORM's value through a unit, displayed.
+fn through_unit(vm: &mut Vm, form: &str) -> String {
+    let entry = installed(vm, form);
     let value = vm.execute_raw(entry).unwrap();
     vm.release_request_entry(entry);
     vm.display(value).unwrap()
@@ -21,15 +43,9 @@ fn through_unit(vm: &mut Vm, form: &str) -> String {
 /// The bytes FORM's unit charges as it installs (materializes its
 /// constants), its reading and compiling excluded.
 fn install_charge(vm: &mut Vm, form: &str) -> u64 {
-    let datum = vm.eval_source_raw(form).unwrap();
-    let form = vm.expansion_form(datum, 0).unwrap();
-    let mut names = unit::Names::default();
-    let bytes = vm.compile_unit(&form, NameSet::default(), &mut names).unwrap();
-    let slots = Arc::new(names.names.iter().map(|n| vm.slot(n)).collect::<Vec<usize>>());
-    let bytes = Arc::new(bytes);
-    let mut reader = codec::Reader::new(&bytes);
+    let unit = encoded(vm, form);
     let before = vm.allocation.allocated;
-    let entry = unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(vm, &mut reader).unwrap();
+    let entry = unit.install(vm);
     let charged = vm.allocation.allocated - before;
     vm.release_request_entry(entry);
     charged
@@ -73,6 +89,26 @@ fn capture_names_survive_a_unit_and_pending_decode() {
                "(((value . 40) unit-local-special) 40 ((value . 40) unit-local-special))");
 }
 
+/// A function a unit installs is a compiled function to `type-of` and the
+/// predicates, before its first call decodes its body and after, and so is
+/// a closure its code makes, but not GNU byte code; a function compiled from
+/// source stays interpreted (romacs#364, VM2-BYTECODE1).
+#[test]
+fn a_units_functions_are_compiled_functions() {
+    let mut vm = Vm::new();
+    through_unit(&mut vm, "'(defalias 'unit-kind-f (lambda (n) (lambda (x) (+ x n))))");
+    vm.eval_source("(defalias 'unit-kinds (lambda (f) (list (type-of f) (cl-type-of f) (byte-code-function-p f) (interpreted-function-p f))))").unwrap();
+    let kinds = |vm: &mut Vm, f: &str| vm.eval_source(&format!("(unit-kinds {f})")).unwrap().display().unwrap();
+    let compiled = "(compiled-closure compiled-closure nil nil)";
+    assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kind-f)"), compiled, "before its first call");
+    assert_eq!(kinds(&mut vm, "(unit-kind-f 1)"), compiled, "a closure it makes");
+    assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kind-f)"), compiled, "after its first call");
+    assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kinds)"), "(interpreted-function interpreted-function nil t)");
+    // Its code is Romacs's, not a bytecode string; slot 2 is its environment.
+    let slots = "(let ((f (unit-kind-f 4))) (list (condition-case e (aref f 1) (error (car e))) (aref f 2) (prin1-to-string f)))";
+    assert_eq!(vm.eval_source(slots).unwrap().display().unwrap(), r##"(wrong-type-argument ((n . 4)) "#<compiled-closure>")"##);
+}
+
 /// A closure constant a unit could not rebuild whole is refused, so its
 /// file loads as source: a command, whose spec lives in the VM's table,
 /// and a capture whose lexical pair Lisp holds from slot 2.
@@ -95,7 +131,7 @@ fn closure_constants_with_outside_relations_are_refused() {
 }
 
 /// A string with a text property keyed by an uninterned symbol, as an
-/// `eval-when-compile' may return one, is refused by design: the walk keeps
+/// `eval-when-compile` may return one, is refused by design: the walk keeps
 /// its file as source, not as an error.
 #[test]
 fn a_string_keyed_by_an_uninterned_property_is_refused_by_design() {
@@ -110,7 +146,7 @@ fn a_string_keyed_by_an_uninterned_property_is_refused_by_design() {
 
 /// A char-table constant round-trips: its subtype, default, parent, extra
 /// slots and own values, the default not baked into them, so
-/// `map-char-table' sees what the original holds.
+/// `map-char-table` sees what the original holds.
 #[test]
 fn char_tables_round_trip() {
     let mut vm = Vm::new();
@@ -141,11 +177,11 @@ fn char_tables_keep_identity_and_refuse_what_runs_cannot_keep() {
                "(t nil t)");
     let slots = " nil".repeat(64);
     for (literal, why) in [(format!("#^[nil nil test 7{slots}]"), "ASCII slot"), (format!("#^[nil 5 test nil{slots}]"), "parent")] {
-        let datum = vm.eval_source_raw(&format!("(list 'quote (car (read-from-string {:?})))", literal)).unwrap();
+        let datum = vm.eval_source_raw(&format!("(list 'quote (car (read-from-string {literal:?})))")).unwrap();
         let form = vm.expansion_form(datum, 0).unwrap();
         let mut names = unit::Names::default();
         let refused = vm.compile_unit(&form, NameSet::default(), &mut names).expect_err(why);
-        assert!(refused.to_string().contains("cannot be serialised") && refused.to_string().contains(why), "{refused}");
+        assert!(refused.contains("cannot be serialised") && refused.contains(why), "{refused}");
     }
 }
 
@@ -177,14 +213,10 @@ fn materialized_strings_charge_their_properties() {
 fn pending_bodies_survive_a_moving_collection() {
     let mut vm = Vm::new();
     vm.set_gc_moving(true);
-    let datum = vm.eval_source_raw("'(lambda () (list '(q \"r\") [x 2.5] (make-symbol \"g\")))").unwrap();
-    let form = vm.expansion_form(datum, 0).unwrap();
-    let mut names = unit::Names::default();
-    let bytes = Arc::new(vm.compile_unit(&form, NameSet::default(), &mut names).unwrap());
-    let slots = Arc::new(names.names.iter().map(|n| vm.slot(n)).collect::<Vec<usize>>());
+    let unit = encoded(&mut vm, "'(lambda () (list '(q \"r\") [x 2.5] (make-symbol \"g\")))");
     // Garbage below what the unit allocates, so the collection moves it.
     vm.eval_source("(dotimes (i 2000) (list i (vector i)))").unwrap();
-    let entry = unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(&mut vm, &mut codec::Reader::new(&bytes)).unwrap();
+    let entry = unit.install(&mut vm);
     let closure = vm.execute_raw(entry).unwrap();
     let child = vm.closures[closure.index(4).unwrap()].function;
     assert!(vm.functions[child].pending.is_some(), "the closure's body is still pending");
@@ -201,12 +233,7 @@ fn pending_bodies_survive_a_moving_collection() {
 
 /// FORM installed as a unit in VM, its entry not yet run.
 fn installed(vm: &mut Vm, form: &str) -> usize {
-    let datum = vm.eval_source_raw(form).unwrap();
-    let form = vm.expansion_form(datum, 0).unwrap();
-    let mut names = unit::Names::default();
-    let bytes = Arc::new(vm.compile_unit(&form, NameSet::default(), &mut names).unwrap());
-    let slots = Arc::new(names.names.iter().map(|n| vm.slot(n)).collect::<Vec<usize>>());
-    unit::Install { bytes: &bytes, slots: &slots, specials: &Default::default() }.unit(vm, &mut codec::Reader::new(&bytes)).unwrap()
+    encoded(vm, form).install(vm)
 }
 
 /// An entry released before its first call (its run failed first) drops
@@ -303,7 +330,7 @@ fn test_store(name: &str) -> PathBuf {
 fn publish_sized(store: &Path, n: u32, size: usize) -> PathBuf {
     let mut key = [0; 32];
     key[..4].copy_from_slice(&n.to_le_bytes());
-    let units = [(0, 0, 0, 1, vec![n as u8; size])];
+    let units = [(0, 0, 0, 1, vec![key[0]; size])];
     let (bytes, inputs) = store::encode(&store::Status::Compiled, &format!("/f{n}.el"), &[], &[], &units);
     store::publish(store, &key, &inputs, &bytes).unwrap()
 }
@@ -366,6 +393,8 @@ fn use_log_appends_and_yields_to_maintenance() {
 /// pruning; its maintenance runs once). Measured in this thread's
 /// instructions; a machine without the counter fails, never passes
 /// unmeasured.
+// Linux's: it counts instructions with perf_event_open.
+#[cfg(target_os = "linux")]
 #[test]
 fn publication_into_a_growing_store_is_constant() {
     let store = test_store("scaling");
@@ -380,7 +409,7 @@ fn publication_into_a_growing_store_is_constant() {
     let small = cost(0);
     for n in 100..1000 { publish_sized(&store, 1_000_000 + n, 64); }
     let large = cost(10_000);
-    assert!((large as f64) < 1.5 * small as f64, "publication cost grew with the store: {small} -> {large}");
+    assert!(2 * u128::from(large) < 3 * u128::from(small), "publication cost grew with the store: {small} -> {large}");
     std::fs::remove_dir_all(&store).unwrap();
 }
 
@@ -404,7 +433,7 @@ fn tree_workers_overlap() {
 }
 
 /// A tree's compile decides a file whose artifact holds without a compile
-/// process, on the `load-path' a compile process searches, and leaves to a
+/// process, on the `load-path` a compile process searches, and leaves to a
 /// process what does not hold or what it cannot tell.
 #[test]
 fn a_tree_decides_held_artifacts_itself() {
@@ -454,7 +483,7 @@ fn a_tree_decides_held_artifacts_itself() {
 
 /// A compile process's record names its artifact in the store both
 /// processes share, says whether it held already, and keeps the
-/// `load-path' searched; a file outside the store has none.
+/// `load-path` searched; a file outside the store has none.
 #[test]
 fn a_compile_record_round_trips_through_its_text() {
     use std::os::unix::ffi::OsStrExt;

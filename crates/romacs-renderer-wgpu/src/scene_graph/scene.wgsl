@@ -2,10 +2,10 @@
 // linear and premultiplied; the target is sRGB, so blending is in linear
 // light. Every pipeline uses premultiplied-alpha blending.
 
+// The leading field of the renderer's draw uniforms (`vertex::Uniforms`),
+// the only one this pass reads.
 struct Uniforms {
     screen_size: vec2<f32>,
-    time: f32,
-    content_alpha: f32,
 }
 
 @group(0) @binding(0)
@@ -174,43 +174,4 @@ fn vs_fill(in: FillIn) -> FillOut {
 @fragment
 fn fs_fill(in: FillOut) -> @location(0) vec4<f32> {
     return in.color;
-}
-
-// ─── Glyphs (GlyphVertex) ────────────────────────────────────────────
-
-struct GlyphIn {
-    @location(0) position: vec2<f32>,
-    @location(1) tex_coords: vec2<f32>,
-    @location(2) color: vec4<f32>,
-}
-
-struct GlyphOut {
-    @builtin(position) position: vec4<f32>,
-    @location(0) tex_coords: vec2<f32>,
-    @location(1) color: vec4<f32>,
-}
-
-@vertex
-fn vs_glyph(in: GlyphIn) -> GlyphOut {
-    var out: GlyphOut;
-    out.position = clip_position(in.position);
-    out.tex_coords = in.tex_coords;
-    out.color = in.color;
-    return out;
-}
-
-// Alpha-mask glyphs. Swash coverage is linear; blending it in linear light
-// thins light-on-dark text, so coverage is lifted the way the root glyph
-// shader's gamma round trip lifts it.
-@fragment
-fn fs_glyph_mask(in: GlyphOut) -> @location(0) vec4<f32> {
-    let coverage = textureSample(t_source, s_source, in.tex_coords).r;
-    return in.color * pow(coverage, 1.0 / 1.43);
-}
-
-// Colour glyphs (emoji): the raster is straight-alpha RGBA in sRGB pages.
-@fragment
-fn fs_glyph_color(in: GlyphOut) -> @location(0) vec4<f32> {
-    let texel = textureSample(t_source, s_source, in.tex_coords);
-    return vec4<f32>(texel.rgb * texel.a, texel.a) * in.color.a;
 }

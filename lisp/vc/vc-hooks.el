@@ -939,6 +939,9 @@ current, and kill the buffer that visits the link."
 (defun vc-default-find-file-hook (_backend)
   nil)
 
+(defvar vc--visit-cache nil
+  "Dynamic cell (FILE . DATA) bound during `vc-refresh-state' for one visit.")
+
 (defun vc-refresh-state ()
   "Refresh the VC state of the current buffer's file.
 
@@ -962,7 +965,8 @@ In the latter case, VC mode is deactivated for this buffer."
       ;; command that's currently doing some minibuffer prompting.
       ;; Backend find-file-hook and mode-line-string functions should
       ;; not need to be written so as to handle that possibility.
-      (let ((default-directory (buffer-local-toplevel-value 'default-directory)))
+      (let ((default-directory (buffer-local-toplevel-value 'default-directory))
+            (vc--visit-cache (list (expand-file-name buffer-file-name))))
         ;; Let the backend setup any buffer-local things it needs.
         (vc-call-backend backend 'find-file-hook)
 	;; Compute the state and put it in the mode line.

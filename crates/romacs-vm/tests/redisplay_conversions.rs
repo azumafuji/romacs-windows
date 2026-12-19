@@ -1,11 +1,12 @@
 //! A redisplay converts a window's text from its buffer once: point
 //! visibility, the scroll it chooses and the publication read the same
-//! converted rows (`window-texts' and `window-text-bytes' in
-//! `romacs--display-stats'). The window streams lines in above point, as
+//! converted rows (`window-texts` and `window-text-bytes` in
+//! `romacs--display-stats`). The window streams lines in above point, as
 //! an agent chat does, plain and with hidden delimiters, over the layout
 //! that paints.
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/gui_probe.rs"]
+#[expect(dead_code, reason = "uses the display host and printer on its own VM")]
 mod gui_probe;
 
 struct Engine(Rc<RefCell<romacs_layout::LayoutEngine>>);
@@ -57,7 +58,7 @@ impl Session {
     fn painted(&mut self) -> (Vec<romacs_layout_input::WindowSnapshot>, Vec<(i64, [f32; 4])>) {
         let snapshot = self.vm.frame_snapshot(self.width, self.height).unwrap();
         self.presentation += 1;
-        let (frame, ends) = self.engine.borrow_mut().layout_frame(&snapshot, self.presentation, None).unwrap();
+        let (frame, ends) = self.engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), self.presentation, None).unwrap();
         self.vm.display_apply_layout(&ends).unwrap();
         let cursors = frame.window_cursors.iter().map(|c| (c.window_id.get(), [c.x, c.y, c.width, c.height])).collect();
         (snapshot.windows.iter().map(|w| w.snapshot.clone()).collect(), cursors)
@@ -80,7 +81,7 @@ impl Session {
 }
 
 /// A buffer of 300 lines and a composer line, point at its end and the
-/// window showing it, each line's `**' delimiters hidden when HIDDEN.
+/// window showing it, each line's `**` delimiters hidden when HIDDEN.
 fn chat(s: &mut Session, hidden: bool) {
     s.eval(r#"(progn (switch-to-buffer (get-buffer-create "chat")) (setq-local scroll-conservatively 101)
                 (dotimes (i 300) (insert (format "line %03d with some **bold** words of a reply to read\n" i)))
@@ -134,7 +135,7 @@ fn a_band_running_lisp_converts_the_window_again() {
 }
 
 /// What the rows a redisplay reuses publish is what converting the window
-/// afresh publishes (`romacs-display-check' builds both and counts any
+/// afresh publishes (`romacs-display-check` builds both and counts any
 /// difference).
 #[test]
 fn reused_rows_publish_what_a_fresh_conversion_does() {
@@ -175,7 +176,7 @@ fn a_redisplay_after_early_edits_copies_no_whole_text() {
 }
 
 /// Rows are kept for one redisplay: what conversion reads that no key
-/// holds (here `ctl-arrow') shows at the next one, which scrolls and so
+/// holds (here `ctl-arrow`) shows at the next one, which scrolls and so
 /// asks for rows the last converted.
 #[test]
 fn a_scroll_after_a_display_variable_changes_shows_the_change() {
@@ -254,7 +255,7 @@ fn fontification_changing_a_display_table_in_place_shows_in_its_redisplay() {
     assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
 }
 
-/// `glyphless-char-display' changed in place, as the display table is.
+/// `glyphless-char-display` changed in place, as the display table is.
 #[test]
 fn a_scroll_after_glyphless_display_changes_in_place_shows_the_change() {
     let mut s = session();
@@ -346,7 +347,7 @@ fn line_motion_over_hidden_text_converts_nothing() {
 }
 
 /// Where the window's elements show point is where a fresh conversion shows
-/// it, hidden text and all (`romacs-display-check' builds both).
+/// it, hidden text and all (`romacs-display-check` builds both).
 #[test]
 fn a_reused_window_shows_point_where_a_conversion_does() {
     for make in [read_chat as fn(&mut Session), folded] {
@@ -364,7 +365,7 @@ fn a_reused_window_shows_point_where_a_conversion_does() {
 }
 
 /// Runs STEPS after MAKE and SETTINGS in two sessions, one of which lays
-/// its window out in full each time (`force-window-update'): both show the
+/// its window out in full each time (`force-window-update`): both show the
 /// same at every step. Returns the steps the other reused the window at.
 fn twins(name: &str, make: fn(&mut Session), settings: &str, steps: &[String]) -> usize {
     let (mut reuses, mut full) = (session(), session());
@@ -375,7 +376,7 @@ fn walk_twins(
     reuses: &mut Session, full: &mut Session, name: &str,
     make: fn(&mut Session), settings: &str, steps: &[String],
 ) -> usize {
-    let mut reused = 0;
+    let mut hits = 0;
     for s in [&mut *reuses, &mut *full] {
         s.eval("(setq-default mode-line-format \"band\")");
         make(s);
@@ -386,13 +387,13 @@ fn walk_twins(
         let before = reuses.count("windows-reused");
         reuses.eval(step);
         let shown = reuses.shown();
-        reused += usize::from(reuses.count("windows-reused") > before);
+        hits += usize::from(reuses.count("windows-reused") > before);
         full.eval(step);
         full.eval("(force-window-update)");
         assert_eq!(shown, full.shown(), "{name}, {settings}: step {at}, {step}");
     }
-    eprintln!("{name}, {settings}: {reused} of {} steps reused", steps.len());
-    reused
+    eprintln!("{name}, {settings}: {hits} of {} steps reused", steps.len());
+    hits
 }
 
 /// Every position of the window's first 120 characters, then the moves that
@@ -448,13 +449,13 @@ fn walk_trial(
     reuses: &mut Session, full: &mut Session, name: &str,
     make: fn(&mut Session), settings: &str, steps: &[String],
 ) -> usize {
-    let reused = walk_twins(reuses, full, name, make, settings, steps);
+    let hits = walk_twins(reuses, full, name, make, settings, steps);
     for s in [reuses, full] {
         s.discard(name);
         // Switching buffers resets horizontal scroll. Vertical scroll belongs to the window.
         s.vm.eval_source("(set-window-vscroll nil 0 t)").unwrap();
     }
-    reused
+    hits
 }
 
 #[test]
@@ -562,9 +563,10 @@ impl romacs_vm::DisplayHost for Decoder {
     fn char_font(&mut self, face: &romacs_vm::FaceFont, ch: char) -> Option<(romacs_vm::OpenedFont, u32)> { self.pgtk.char_font(face, ch) }
     fn decode_image(&mut self, query: romacs_vm::ImageQuery) -> Result<romacs_vm::ImageFacts, String> {
         let romacs_vm::ImageSource::File(path) = query.source else { return Err("no file".into()) };
-        let width = std::fs::metadata(path).map_err(|e| e.to_string())?.len() as u32;
+        let bytes = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        let width = u32::try_from(bytes).map_err(|e| e.to_string())?;
         self.next += 1;
-        Ok(romacs_vm::ImageFacts { id: self.next, width, height: 20, mask: false, metadata: Default::default(), pending: false, background: None })
+        Ok(romacs_vm::ImageFacts { id: self.next, width, height: 20, mask: false, metadata: romacs_display_protocol::image::ImageEmbeddedMetadata::EMPTY, pending: false, background: None })
     }
 }
 fn imaged() -> Session {
@@ -592,19 +594,19 @@ fn compare_row_change(
     };
     let before = reuses.count("windows-reused");
     for at in 0..3 {
-        let (reused, forced) = step(reuses, full, "(forward-char 1)");
-        assert_eq!(reused, forced, "{name}: step {at}, before the change");
+        let (shown, forced) = step(reuses, full, "(forward-char 1)");
+        assert_eq!(shown, forced, "{name}: step {at}, before the change");
     }
     assert!(reuses.count("windows-reused") > before, "{name}: the window is reused before the change");
     let rebuilt = reuses.count("windows-rebuilt");
     for s in [&mut *reuses, &mut *full] { s.eval(change); }
-    let (reused, forced) = step(reuses, full, motion);
-    assert_eq!(reused, forced, "{name}: the change {change} shows, point {point}");
+    let (shown, forced) = step(reuses, full, motion);
+    assert_eq!(shown, forced, "{name}: the change {change} shows, point {point}");
     assert!(reuses.count("windows-rebuilt") > rebuilt, "{name}: {change} is converted for, point {point}");
     let before = reuses.count("windows-reused");
     for at in 0..4 {
-        let (reused, forced) = step(reuses, full, "(forward-char 1)");
-        assert_eq!(reused, forced, "{name}: step {at}, after the change");
+        let (shown, forced) = step(reuses, full, "(forward-char 1)");
+        assert_eq!(shown, forced, "{name}: step {at}, after the change");
     }
     assert!(reuses.count("windows-reused") > before, "{name}: the window is reused again after {change}");
 }
@@ -621,7 +623,8 @@ fn tricky(s: &mut Session, elements: bool) {
 }
 fn tricky_text(s: &mut Session) { tricky(s, false); }
 fn tricky_elements(s: &mut Session) { tricky(s, true); }
-const PATHS: [(&str, fn(&mut Session)); 2] = [("characters", tricky_text), ("elements", tricky_elements)];
+type Path = (&'static str, fn(&mut Session));
+const PATHS: [Path; 2] = [("characters", tricky_text), ("elements", tricky_elements)];
 
 /// Compare each display change over both conversion paths.
 fn compare_tricky_changes(changes: &[(&str, &str)]) {
@@ -672,23 +675,23 @@ fn a_glyph_vector_changed_in_place_shows_where_the_window_is_reused() {
 }
 fn row_variable_session() -> Session {
     let mut s = session();
-    s.vm.eval_source(r#"(setq redisplay-test-defaults
+    s.vm.eval_source(r"(setq redisplay-test-defaults
         (mapcar (lambda (variable)
                   (cons variable
                         (when (default-boundp variable)
                           (list (default-value variable)))))
                 '(nobreak-char-display nobreak-char-ascii-display glyphless-char-display
                   r1-parent default-text-properties display-raw-bytes-as-hex
-                  standard-display-table r1-face r1-invisible)))"#).unwrap();
+                  standard-display-table r1-face r1-invisible)))").unwrap();
     s
 }
 
 fn reset_row_variable_trial(s: &mut Session) {
     s.discard("tricky");
-    s.vm.eval_source(r#"(dolist (binding redisplay-test-defaults)
+    s.vm.eval_source(r"(dolist (binding redisplay-test-defaults)
         (if (cdr binding)
             (set-default (car binding) (cadr binding))
-          (makunbound (car binding))))"#).unwrap();
+          (makunbound (car binding))))").unwrap();
 }
 
 #[test]
@@ -744,8 +747,8 @@ fn a_flushed_image_shows_where_the_window_is_reused() {
             std::fs::write(&file, vec![b'x'; then]).unwrap();
             for s in [&mut reuses, &mut full] { s.eval("(image-flush image-spec t)"); s.eval(point); }
             full.eval("(force-window-update)");
-            let (reused, forced) = (reuses.shown(), full.shown());
-            assert_eq!(reused, forced, "{name}: the flushed image shows, point {moved}");
+            let (shown, forced) = (reuses.shown(), full.shown());
+            assert_eq!(shown, forced, "{name}: the flushed image shows, point {moved}");
         }
         std::fs::remove_file(&file).unwrap();
     }
@@ -763,14 +766,14 @@ fn an_image_whose_file_appears_is_shown_where_the_window_is_reused() {
     std::fs::write(&file, vec![b'x'; 33]).unwrap();
     for s in [&mut reuses, &mut full] { s.eval("(image-flush image-spec t)"); s.eval("(forward-char 1)"); }
     full.eval("(force-window-update)");
-    let (reused, forced) = (reuses.shown(), full.shown());
+    let (shown, forced) = (reuses.shown(), full.shown());
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(reused, forced, "the file that appeared shows");
+    assert_eq!(shown, forced, "the file that appeared shows");
 }
 
 /// One image descriptor shown in a buffer and in its indirect clone, as EWW's
-/// `C-x 4 c' shows an animated GIF: image.el changes its `:index' in place and
-/// forces only the buffer it animates (`image-show-frame'). Both frames are
+/// `C-x 4 c` shows an animated GIF: image.el changes its `:index` in place and
+/// forces only the buffer it animates (`image-show-frame`). Both frames are
 /// cached and of one size, so only the frame's id tells them apart.
 #[test]
 fn an_animated_image_in_a_second_view_shows_its_frame() {
@@ -850,8 +853,8 @@ fn a_display_spec_changed_in_place_shows_where_the_window_is_reused() {
 }
 
 /// A face list changed in place, as Gnus's summary highlighting does with
-/// `setcdr', and `buffer-invisibility-spec' changed in place, as
-/// `remove-from-invisibility-spec' deletes from it: nothing in the key moves.
+/// `setcdr`, and `buffer-invisibility-spec` changed in place, as
+/// `remove-from-invisibility-spec` deletes from it: nothing in the key moves.
 #[test]
 fn a_face_list_or_invisibility_spec_changed_in_place_shows_where_the_window_is_reused() {
     compare_tricky_changes(&[
@@ -860,7 +863,7 @@ fn a_face_list_or_invisibility_spec_changed_in_place_shows_where_the_window_is_r
     ]);
 }
 
-/// A variable a `:width' names is read by no key: its window is converted
+/// A variable a `:width` names is read by no key: its window is converted
 /// each time.
 #[test]
 fn a_spec_s_variable_shows_with_point_still() {

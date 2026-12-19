@@ -1,6 +1,7 @@
 //! The host turns' buffer claims and fallback blocks seen from Lisp
 //! (`crate::turn_claims`, `crate::owner_turn`). Not in GNU.
 use crate::Value;
+use crate::prim::{Leaf, Next, Step};
 
 // An alist of (SITE . N), SITE interned, in site order.
 fn site_counts(cx: &mut crate::prim::Leaf<'_>, counts: Vec<(&'static str, u64)>) -> std::result::Result<Value, crate::prim::Fault> {
@@ -22,7 +23,12 @@ fn site_counts(cx: &mut crate::prim::Leaf<'_>, counts: Vec<(&'static str, u64)>)
 // charges them to the command ending).
 defsubr! { name = "romacs-turn-blocks", gnu = "romacs:turns", effect = Global,
 fn turn_blocks(cx; optional take: Value) {
-    let counts = if take == Value::NIL { cx.vm_mut().turn_blocks() } else { cx.vm_mut().take_turn_blocks() };
+    let vm = cx.vm_mut();
+    let counts = if take == Value::NIL {
+        vm.owner_turns.blocks()
+    } else {
+        vm.turn_claims.running().into_iter().flat_map(|id| vm.owner_turns.take_blocks(id)).collect()
+    };
     site_counts(cx, counts)
 }}
 
@@ -31,7 +37,7 @@ fn turn_blocks(cx; optional take: Value) {
 // seconds from ready to resumed.
 defsubr! { name = "romacs-turn-buried", gnu = "romacs:turns", effect = Reads,
 fn turn_buried(cx) {
-    let (count, total, longest) = cx.vm_mut().turns_buried();
+    let (count, total, longest) = cx.vm_mut().owner_turns.buried;
     let count = Value::integer(i64::try_from(count).unwrap_or(i64::MAX)).map_err(crate::prim::Fault::Error)?;
     let total = cx.float(total.as_secs_f64());
     let longest = cx.float(longest.as_secs_f64());
@@ -43,7 +49,7 @@ fn turn_buried(cx) {
 // SITE a symbol: `text' or `point'.
 defsubr! { name = "romacs-turn-claim-throughs", gnu = "romacs:turns", effect = Reads,
 fn turn_claim_throughs(cx) {
-    let counts = cx.vm_mut().claim_throughs();
+    let counts = cx.vm_mut().turn_claims.throughs();
     site_counts(cx, counts)
 }}
 
@@ -52,11 +58,12 @@ fn turn_claim_throughs(cx) {
 // exits (lisp/vm/minibuf.el): the next read reuses that buffer, and a turn
 // parked after its prompt would otherwise hold every later prompt.
 defsubr! { name = "romacs--release-claim", gnu = "romacs:turns", effect = Global,
-fn release_claim(cx, buffer: Value) {
-    if let Some(index) = buffer.index(0).ok().and_then(|index| index.checked_sub(1)) {
-        cx.vm_mut().claims_release_buffer(index);
+fn release_claim(cx, buffer: Value) -> Value {
+    let vm = cx.vm_mut();
+    if let Some(id) = vm.buffer_claim(buffer) {
+        vm.turn_claims.release(romacs_core::ClaimKey::Buffer(id));
     }
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // (romacs-turn-waits): the turns the host has parked, as an alist of
@@ -73,3 +80,35 @@ fn turn_waits(cx) {
     }
     Ok(list)
 }}
+
+// (romacs-turn-background-p): non-nil if the command resumed while
+// keyboard input belonged to another turn or buffer.
+defsubr! { name = "romacs-turn-background-p", gnu = "romacs:turns", effect = Reads,
+fn turn_background_p(cx) -> Value {
+    if cx.vm_mut().owner_turns.swapped.is_some_and(|s| s.background) { Value::TRUE } else { Value::NIL }
+}}
+
+// (romacs-yield): let the host run other turns between chunks of a command.
+// Finish shared updates before yielding.  The command keeps its buffer
+// write claims.  Return t on resumption, or nil if unable to yield.
+defsubr! { name = "romacs-yield", gnu = "romacs:turns", effect = Global,
+fn yield_command(cx) -> Next {
+    let vm = cx.vm_mut();
+    if !vm.may_park() || !vm.mutator.quit.busy() || vm.owner_turns.owner.is_none() || vm.turn_blocks_at().is_some()
+        || vm.mutator.quit_unwinding || vm.aftermath_held() || vm.mutator.gc_holds != 0
+        || vm.quit_variables()[1] != Value::NIL {
+        return Ok(Step::Done(Value::NIL));
+    }
+    vm.stop_at_wait()?;
+    vm.quit_fault()?;
+    // The host takes ready waits once per pass. A zero deadline gives
+    // input and redisplay a turn without sleeping or consuming a key.
+    let wait = crate::quit::WaitRecord::input(Vec::new(), Some(std::time::Duration::ZERO)).at("yield");
+    Ok(Step::Park { wait: Box::new(wait), then: yielded, saved: Vec::new() })
+}}
+
+fn yielded(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+    cx.vm_mut().stop_at_wait()?;
+    cx.vm_mut().quit_fault()?;
+    Ok(Step::Done(Value::TRUE))
+}

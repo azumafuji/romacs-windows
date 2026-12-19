@@ -42,6 +42,13 @@ class Parser(unittest.TestCase):
             ert_report.parse_report(text, rc)
         self.assertEqual(getattr(caught.exception, 'output'), text)
 
+    def test_suite_ownership_is_optional_and_boolean(self):
+        def marked(value):
+            return report().replace('"outcome":', f'"defined_here": {value}, "outcome":')
+        self.assertNotIn('defined_here', ert_report.parse_report(report(), 0)['results']['a'])
+        self.assertIs(ert_report.parse_report(marked('false'), 0)['results']['a']['defined_here'], False)
+        self.rejects(marked('1'))
+
     def test_valid_report(self):
         value = ert_report.parse_report(report(), 0)
         self.assertEqual(value['results'], {'a': {'outcome': 'passed', 'as_expected': True}})
@@ -134,9 +141,11 @@ class Native(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR'))
         self.addCleanup(self.temp.cleanup)
         self.root = pathlib.Path(self.temp.name)
-        self.ert = pathlib.Path(__file__).resolve().parents[3] / 'lisp/emacs-lisp/ert.el'
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / 'tools/lib'))
+        root = pathlib.Path(__file__).resolve().parents[3]
+        sys.path.insert(0, str(root / 'tools/lib'))
         import gnu_oracle
+        import lisp_layout
+        self.ert = lisp_layout.library(root, 'ert')
         binary = os.environ.get('ROMACS_GNU_ORACLE') or os.environ.get('ROMACS_FORCE_ORACLE_PATH')
         self.binary = gnu_oracle.require(binary)['path']
 

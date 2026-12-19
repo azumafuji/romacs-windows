@@ -22,6 +22,9 @@
 ;; Lisp for it (romacs-dev-guide.el), and for a worktree what the module
 ;; AGENTS.md files over its branch's paths say (tools/lib/agents_md.py).
 ;;
+;; romacs_usage_query answers with this session's errors and slow
+;; commands, grouped, from its usage log (romacs-usage-query.el).
+;;
 ;; The check has this Romacs's environment.  A session started without the
 ;; Rust toolchain on its PATH gets the forecast and the generated-file
 ;; check, and is told the tests did not run.
@@ -31,6 +34,7 @@
 (require 'cl-lib)
 (require 'romacs-mcp)
 (require 'romacs-dev-guide)
+(require 'romacs-usage-query)
 (require 'romacs-agent-watch-exit)
 
 ;; Registering the tool must not load romacs-live, and a batch session has
@@ -138,7 +142,7 @@ Return the invocation ID printed by systemd-run, or nil if absent."
 (defun romacs-mcp-dev--check (arguments)
   "Start the check of the worktree ARGUMENTS name as a unit; answer at once
 with the unit, its report file, and whether the caller will be told."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((worktree (romacs-mcp-dev--worktree arguments))
          (target (gethash "targetDir" arguments))
          (command (romacs-mcp-dev--command worktree arguments))
@@ -177,7 +181,7 @@ With a worktree instead, the module AGENTS.md files over what its
 branch changes.  A search of every docstring is taken a step at each poll
 of the request, the command loop running between them; a function by
 name and the empty query are answered at once."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let ((query (or (gethash "query" arguments) ""))
         (limit (gethash "limit" arguments)))
     (cond
@@ -190,6 +194,12 @@ name and the empty query are answered at once."
            (setq search (romacs-dev-guide-search-step search romacs-mcp-dev--step))
            (and (romacs-dev-guide-search-done-p search)
                 (list (romacs-dev-guide-search-result search limit))))))))))
+
+(defun romacs-mcp-dev--usage (arguments)
+  "This session's errors and slow commands since the time ARGUMENTS give
+\(`romacs-usage-query')."
+  (romacs-mcp-check-instance arguments)
+  (romacs-usage-query (gethash "since" arguments) (gethash "limit" arguments)))
 
 ;;;###autoload
 (defun romacs-mcp-enable-dev-tools ()
@@ -209,6 +219,11 @@ name and the empty query are answered at once."
                          ("worktree" . "string") ("trunk" . "string"))
                        nil)
    #'romacs-mcp-dev--guide (romacs-mcp--object "readOnlyHint" t))
+  (romacs-mcp-register-tool
+   "romacs_usage_query"
+   "This session's command errors and slow commands, from its usage log, grouped so a storm is one row: errors by command, mode and error symbol (count, first, last, the latest message, a backtrace when logged), slow commands by command and mode (count, totalMs, maxMs: commands of 100 ms or more; turns, turnMs, redisplayMs, turnMaxMs: turns whose loop and redisplay took 50 ms or more), the largest first, at most limit (20, up to 30) of each with errorGroups and slowGroups the totals. The user's own errors (end or beginning of buffer, C-g, user-error, read-only text) are left out and counted as noise. since: seconds since the epoch, such as an earlier answer's now; only what was logged since then, records without a time counted as undated; malformed counts records whose fields have the wrong types. log is null when the session keeps no usage log (ROMACS_USAGE_LOG unset), and the answer is then empty."
+   (romacs-mcp--schema '(("instance" . "string") ("since" . "number") ("limit" . "integer")) nil)
+   #'romacs-mcp-dev--usage (romacs-mcp--object "readOnlyHint" t))
   (romacs-mcp-register-tool
    "romacs_live_update"
    "Load into this Romacs the Lisp a source has that it lacks, without a restart. source is beta, a branch or a commit (of repository, default romacs-live-repository), or a worktree directory; files instead names Lisp files. The session is its build plus a ledger of live files (romacs-live-ledger): every file whose content differs from what the session loaded loads, in require order; a file it never loaded is staged first on load-path. A changed keymap is replaced in place (buffers, derived maps and text properties see it; your keys stay), an option you left alone takes its new default, defvars keep their values, advice stays. Refused whole, before anything loads, for a struct layout change, a runtime epoch or a lisp/vm/ file. plan true: say what would load, load nothing. unbindGone true: unbind the functions the files no longer define. Answers with the report: summary, rows (a file each: action, ms, the definitions added, changed and removed, keymaps, options, warnings, error), gone, refusals."

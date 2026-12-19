@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 #[path = "support/template.rs"]
 mod template;
 
@@ -15,7 +16,7 @@ fn unrelated_handlers_allow_local_operations() {
         let mut vm = Vm::new();
         let home = serde_json::to_string(&std::env::var("HOME").unwrap()).unwrap();
         let source = template::fill(case["source"].as_str().unwrap(), &[("@DIR@", &directory), ("@FILE@", &file), ("@HOME@", &home)]);
-        let actual = vm.eval_source(&source).map(|v| v.display().unwrap()).unwrap_or_else(|e| format!("ERROR {e}"));
+        let actual = eval_signal(&mut vm, &source, "ERROR");
         let expected = case.get("candidate_expected").unwrap_or(&case["expected"]).as_str().unwrap();
         // The file as GNU leaves it: a handler that signals stops the
         // operation where GNU calls it, before or after the write.

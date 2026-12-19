@@ -37,9 +37,9 @@ fn bundled_commands_are_autoloads_that_load_their_package_when_called() {
                (commandp '{name}) (featurep '{feature}) (and (assoc {:?} load-history) t))",
         root.join(file).to_string_lossy()));
     let commands = [("gnosis-dashboard", "gnosis-dashboard", "lisp/packages/gnosis/gnosis-dashboard.el"),
-                    ("org-modern-mode", "org-modern", "lisp/packages/org-modern/org-modern.el")];
+                    ("goto-last-change", "goto-chg", "lisp/packages/goto-chg/goto-chg.el")];
     let before: Vec<String> = commands.iter().map(|(name, feature, file)| state(&mut vm, name, feature, file)).collect();
-    assert_eq!(before, [r#"("gnosis-dashboard" t nil nil)"#, r#"("org-modern" t nil nil)"#], "autoloaded, not loaded");
+    assert_eq!(before, [r#"("gnosis-dashboard" t nil nil)"#, r#"("goto-chg" t nil nil)"#], "autoloaded, not loaded");
     // A call first does what `autoload-do-load` does; this loads the file
     // without running the command (no network or database).
     for (name, _, _) in commands {
@@ -63,10 +63,10 @@ fn a_world_build_records_what_the_bundled_scan_reads() {
     loaded.unwrap();
     let records = trace["records"].as_array().unwrap();
     let recorded = |kind: &str, path: &Path| records.iter().any(|r| r["kind"] == kind && r["path"] == json!(path.to_string_lossy()));
-    for dir in ["lisp", "lisp/emacs-lisp", "lisp/agents", "lisp/packages/gnosis", "lisp/packages/org-modern"] {
+    for dir in ["lisp", "lisp/elisp", "lisp/agents", "lisp/packages/gnosis", "lisp/packages/goto-chg"] {
         assert!(recorded("dir-list", &root.join(dir)), "{dir} is listed");
     }
-    for file in ["lisp/bundled.json", "lisp/packages/org-modern/org-modern.el", "lisp/packages/gnosis/gnosis-dashboard.el",
+    for file in ["lisp/bundled.json", "lisp/packages/goto-chg/goto-chg.el", "lisp/packages/gnosis/gnosis-dashboard.el",
                  "lisp/agents/romacs-attach.el"] {
         assert!(recorded("file-read", &root.join(file)), "{file} is read");
     }

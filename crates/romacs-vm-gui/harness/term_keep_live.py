@@ -179,6 +179,19 @@ def comms(pid):
     return dict(sorted(names.items(), key=lambda item: (-item[1], item[0])))
 
 
+def session_equal(before, after):
+    """Which of BEFORE's buffers, kill and windows AFTER, the restored
+    session, keeps: both observations (restart_live.OBSERVE), BEFORE's
+    taken just before the restart, the terminal shown.  A terminal's
+    window is compared by its buffer and whether it is selected: its
+    point and start follow output that goes on through the restart."""
+    def window(w):
+        return (w[0], w[3]) if w[0].startswith('*romacs-term*') else tuple(w[:4])
+    equal = {key: before[key] == after[key] for key in ('buffers', 'kill')}
+    equal['windows'] = [window(w) for w in before['windows']] == [window(w) for w in after['windows']]
+    return equal
+
+
 def one(args, index, output):
     import parity_live
     import restart_live
@@ -232,7 +245,7 @@ def one(args, index, output):
         entry['startup_seconds'] = round(engine.startup_seconds, 3)
         entry['world'] = [line for line in (root / 'engine.log').read_text(errors='replace').splitlines()
                           if 'romacs-world' in line][:2]
-        before = edit(engine, root)
+        edit(engine, root)
         if args.cat:
             # Throughput: `cat` of a big text file in a terminal, from the
             # command to its last line in the buffer.
@@ -355,6 +368,8 @@ def one(args, index, output):
             'threads': len(list(Path(f'/proc/{engine.process.pid}/task').iterdir())),
             'fds': len(list(Path(f'/proc/{engine.process.pid}/fd').iterdir())),
         }
+        # The session as the restart leaves it: its terminal shown.
+        before = plist(engine.ask(OBSERVE))
         old_pid = engine.process.pid
         asking = engine.ask('(seq-filter (lambda (p) (plist-get p :query)) (plist-get (warm-restart-plan) :processes))')
         (engine.probe_dir / 'alive').unlink()
@@ -419,9 +434,7 @@ def one(args, index, output):
         entry['screen'] = captures.timeline(pressed) if not args.kill else None
         after = plist(engine.ask(OBSERVE)) if not args.kill else {}
         entry['journey'] = 'kill -9 and relaunch' if args.kill else 'romacs-restart'
-        entry['session_equal'] = {key: before[key] == after[key] for key in ('buffers', 'kill')} if not args.kill else {}
-        if not args.kill:
-            entry['session_equal']['windows'] = [w[:4] for w in before['windows']] == [w[:4] for w in after['windows']]
+        entry['session_equal'] = session_equal(before, after) if not args.kill else {}
         entry['report'] = None if args.kill else engine.ask('(list :buffers (plist-get warm-restart-last-report :buffers)'
                                      ' :seconds (plist-get warm-restart-last-report :seconds)'
                                      ' :problems (mapcar (lambda (e) (format "%S" e)) (plist-get warm-restart-last-report :problems))'

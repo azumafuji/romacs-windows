@@ -1,12 +1,7 @@
 use romacs_vm::Vm;
 use std::process::Command;
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source)
-        .unwrap_or_else(|error| panic!("{source}: {error}"))
-        .display()
-        .unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 fn check(source: &str, expected: &str) {
     if let Ok(oracle) = std::env::var("ROMACS_GNU_ORACLE") {
@@ -145,7 +140,7 @@ fn noncanonical_localized_defaults_are_refused_without_mutation() {
             &mut vm,
             "(make-local-variable 'inhibit-modification-hooks) (setq inhibit-modification-hooks t) (condition-case e (set-default 'inhibit-modification-hooks 13) (error (list e inhibit-modification-hooks (default-value 'inhibit-modification-hooks))))"
         ),
-        "((error \"VM2 localized Boolean default requires nil or t: inhibit-modification-hooks\") t nil)"
+        "((error \"Romacs VM localized Boolean default requires nil or t: inhibit-modification-hooks\") t nil)"
     );
     assert_eq!(
         shown(
@@ -168,7 +163,7 @@ fn noncanonical_localized_defaults_are_refused_without_mutation() {
 /// Integer and object built-ins localize as Booleans do (data.c:2178-2300):
 /// the C storage keeps the default, each buffer its own binding, an integer
 /// binding takes integers only, and evaluation reads the current buffer's
-/// `max-lisp-eval-depth' (GNU swaps it into the C variable at set-buffer).
+/// `max-lisp-eval-depth` (GNU swaps it into the C variable at set-buffer).
 #[test]
 fn integer_and_object_builtins_localize_as_gnu() {
     check(

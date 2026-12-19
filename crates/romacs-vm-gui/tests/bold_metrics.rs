@@ -1,10 +1,13 @@
 //! A bold row beside regular ones measures and lays out as in pinned GNU
-//! X11 (bold_metrics.el, its answers bold_metrics.gnu from
+//! X11 (`bold_metrics.el`, its answers `bold_metrics.gnu` from
 //! crates/romacs-vm/tests/child_frames_oracle.py): Iosevka's Bold has its
 //! Regular's metrics, so a row's height is the frame's line and a
 //! column's width the frame's character width whatever the weight, in
-//! `line-pixel-height', `window-text-pixel-size', `buffer-text-pixel-size'
-//! and `fit-window-to-buffer' alike, on the GUI's display with its layout.
+//! `line-pixel-height`, `window-text-pixel-size`, `buffer-text-pixel-size`
+//! and `fit-window-to-buffer` alike, on the GUI's display with its layout.
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{fonts, measure, startup};
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
@@ -23,7 +26,7 @@ fn bold_rows_measure_and_lay_out_as_gnu() {
         // SAFETY: before any thread of this test process reads the environment.
         unsafe { std::env::set_var("FONTCONFIG_FILE", config) };
     }
-    let actual = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let actual = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -45,17 +48,17 @@ fn bold_rows_measure_and_lay_out_as_gnu() {
             // The GUI lays the frame out before each question, as its
             // redisplay does (GNU's `redisplay' in the probe).
             let snapshot = vm.frame_snapshot(1280, 800).unwrap();
-            let (_, ends) = engine.borrow_mut().layout_frame(&snapshot, 1, None).unwrap();
+            let (_, ends) = engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
             vm.display_apply_layout(&ends).unwrap();
             let answer = if form.starts_with("(setq ") {
                 vm.eval_source(form).map(|_| "-".to_string())
             } else {
-                vm.eval_source(form).and_then(|v| v.display())
+                vm.eval_source(form).and_then(romacs_vm::Local::display)
             };
             answers.push(answer.unwrap_or_else(|e| format!("VM-ERROR {e}")));
         }
         answers
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(actual.len(), expected.len(), "bold_metrics.gnu is stale: rerun child_frames_oracle.py");
     for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
         println!("{i}: {a} | {e}");

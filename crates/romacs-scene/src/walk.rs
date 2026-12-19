@@ -1,12 +1,11 @@
 //! The composition walk: every drawn node of one placement, in paint order,
 //! with its transform, opacity and clip composed at the scene's document time.
 //!
-//! Lowering to a [`crate::draw::DrawList`] and hit testing are both folds
-//! over this walk, so a click hits exactly what was drawn.
+//! Lowering to a [`crate::draw::DrawList`] is a fold over this walk.
 
 use std::borrow::Cow;
 
-use kurbo::{Affine, Point, Rect, Size};
+use kurbo::{Affine, Rect, Size};
 
 use crate::layout::Solved;
 use crate::node::{Dim, Node, NodeId};
@@ -23,16 +22,10 @@ pub struct Placed<'a> {
     pub target: NodeId,
     /// Node-local to target coordinates.
     pub transform: Affine,
-    /// Node-local to placement coordinates.
-    pub world: Affine,
     /// Composed opacity within its target.
     pub opacity: f32,
-    /// Composed opacity on screen.
-    pub world_opacity: f32,
     /// Axis-aligned clip in target coordinates.
     pub clip: Option<Rect>,
-    /// Axis-aligned clip in placement coordinates.
-    pub world_clip: Option<Rect>,
     /// The drawn box, node-local from the origin.
     pub size: Size,
 }
@@ -46,12 +39,8 @@ pub fn walk<'a>(scene: &'a Scene, solved: &Solved, visit: &mut dyn FnMut(Placed<
     let root = Frame {
         target: NodeId::ROOT,
         transform: Affine::IDENTITY,
-        world: Affine::IDENTITY,
         opacity: 1.0,
-        world_opacity: 1.0,
         clip: None,
-        // Nothing outside the placement's texture is on screen.
-        world_clip: Some(Rect::from_origin_size(Point::ZERO, solved.size)),
     };
     descend(scene, solved, NodeId::ROOT, root, visit);
 }
@@ -60,11 +49,8 @@ pub fn walk<'a>(scene: &'a Scene, solved: &Solved, visit: &mut dyn FnMut(Placed<
 struct Frame {
     target: NodeId,
     transform: Affine,
-    world: Affine,
     opacity: f32,
-    world_opacity: f32,
     clip: Option<Rect>,
-    world_clip: Option<Rect>,
 }
 
 fn descend<'a>(
@@ -85,7 +71,7 @@ fn descend<'a>(
     let opacity = node.common.opacity;
     // The root draws nothing itself, but its transform and opacity carry its
     // whole subtree: a page transition is one motion on the root.
-    let (transform, world) = (parent.transform * local, parent.world * local);
+    let transform = parent.transform * local;
     let own_clip = node
         .common
         .clip
@@ -94,21 +80,14 @@ fn descend<'a>(
         parent.clip,
         own_clip.map(|r| transform.transform_rect_bbox(r)),
     );
-    let world_clip = intersect(
-        parent.world_clip,
-        own_clip.map(|r| world.transform_rect_bbox(r)),
-    );
     let placed = Placed {
         id,
         target: parent.target,
         transform,
-        world,
         opacity: parent.opacity * opacity,
-        world_opacity: parent.world_opacity * opacity,
         // A node's own clip bounds its subtree, not its own paint (a glow
         // reaches past its box).
         clip: parent.clip,
-        world_clip: parent.world_clip,
         size,
         node: node.clone(),
     };
@@ -116,21 +95,15 @@ fn descend<'a>(
         Frame {
             target: id,
             transform: Affine::IDENTITY,
-            world,
             opacity: 1.0,
-            world_opacity: placed.world_opacity,
             clip: own_clip,
-            world_clip,
         }
     } else {
         Frame {
             target: parent.target,
             transform,
-            world,
             opacity: placed.opacity,
-            world_opacity: placed.world_opacity,
             clip,
-            world_clip,
         }
     };
     let mut children = node.children.clone();

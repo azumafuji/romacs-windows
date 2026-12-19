@@ -4,8 +4,7 @@
 //! `re_match_2_internal`'s `fail:` label) so `C-g` aborts a pathological
 //! match.  The quit flag belongs to the host's evaluator, not to any text the
 //! engine reads, so it is a hook rather than a trait method: each thread that
-//! runs host code installs its probe once (romacs-core does so whenever it
-//! activates an evaluator's thread locals), and a thread with no probe never
+//! runs host code installs its probe once, and a thread with no probe never
 //! quits.
 //!
 //! The probe is a plain `fn` reading the host's own thread-local flag; it must
@@ -21,16 +20,17 @@ thread_local! {
 }
 
 /// The probe answered a quit: every later poll of the search answers it,
-/// so each candidate fails, as GNU's maybe_quit leaves the whole search.
+/// so each candidate fails, as GNU's `maybe_quit` leaves the whole search.
 const QUIT_SEEN: u32 = u32::MAX;
 
 /// One poll in this many reads the probe: a backtracking match polls at
-/// every failure, where GNU's maybe_quit tests a flag, and the host's probe
+/// every failure, where GNU's `maybe_quit` tests a flag, and the host's probe
 /// costs more than that. A `C-g` still stops a match within as many
 /// failures.
 const QUIT_POLL_INTERVAL: u32 = 32;
 
 /// Install `probe` as this thread's quit poll, returning the one it replaces.
+#[must_use = "restore the previous quit hook after a temporary replacement"]
 pub fn set_quit_probe(probe: Option<fn() -> bool>) -> Option<fn() -> bool> {
     QUIT_PROBE.with(|slot| slot.replace(probe))
 }
@@ -48,7 +48,13 @@ pub fn quit_pending() -> bool {
         return false;
     }
     let quit = QUIT_PROBE.with(Cell::get).is_some_and(|probe| probe());
-    QUIT_SKIP.with(|left| left.set(if quit { QUIT_SEEN } else { QUIT_POLL_INTERVAL - 1 }));
+    QUIT_SKIP.with(|left| {
+        left.set(if quit {
+            QUIT_SEEN
+        } else {
+            QUIT_POLL_INTERVAL - 1
+        });
+    });
     quit
 }
 

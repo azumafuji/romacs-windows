@@ -3,22 +3,6 @@
 version = 4
 
 [[package]]
-name = "ab_glyph"
-version = "0.2.32"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
-dependencies = [
- "ab_glyph_rasterizer",
- "owned_ttf_parser",
-]
-
-[[package]]
-name = "ab_glyph_rasterizer"
-version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
-
-[[package]]
 name = "adblock"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -711,22 +695,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-foundation"
-version = "0.10.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
-dependencies = [
- "core-foundation-sys",
- "libc",
-]
-
-[[package]]
-name = "core-foundation-sys"
-version = "0.8.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
-
-[[package]]
 name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -743,8 +711,9 @@ dependencies = [
 
 [[package]]
 name = "cosmic-text"
-version = "0.18.2"
-source = "git+https://github.com/eval-exec/cosmic-text?rev=5951ae9b0a4c794e594c56f596ba04e5f57416a1#5951ae9b0a4c794e594c56f596ba04e5f57416a1"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
 dependencies = [
  "bitflags",
  "fontdb",
@@ -989,18 +958,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "enum_dispatch"
-version = "0.3.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa18ce2bc66555b3218614519ac839ddb759a7d6720732f979ef8d13be147ecd"
-dependencies = [
- "once_cell",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -2694,15 +2651,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "owned_ttf_parser"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
-dependencies = [
- "ttf-parser",
-]
-
-[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3158,9 +3106,9 @@ checksum = "ca45419789ae5a7899559e9512e58ca889e41f04f1f2445e9f4b290ceccd1d08"
 
 [[package]]
 name = "rangemap"
-version = "1.8.0"
+version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a611d15b50743feb4c76b7d03edcb0e64f399c26961e4efe6975bc398be6aa3d"
+checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "rav1e"
@@ -3383,7 +3331,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-allocator"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "libc",
  "rustix",
@@ -3393,13 +3341,14 @@ dependencies = [
 
 [[package]]
 name = "romacs-attach"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "data-encoding",
  "image",
- "libc",
  "romacs-display-protocol",
  "romacs-imaging",
+ "rustix",
  "serde_json",
  "sha2",
  "tempfile",
@@ -3407,20 +3356,21 @@ dependencies = [
 
 [[package]]
 name = "romacs-brand"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "trybuild",
 ]
 
 [[package]]
 name = "romacs-browser"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "adblock",
  "arc-swap",
  "ash",
  "cc",
  "cef",
+ "data-encoding",
  "romacs-browser-proto",
  "romacs-infra",
  "romacs-record",
@@ -3434,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-browser-proto"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "romacs-record",
  "rustix",
@@ -3442,14 +3392,16 @@ dependencies = [
 
 [[package]]
 name = "romacs-core"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
+ "memchr",
+ "rayon",
  "unicode-bidi",
 ]
 
 [[package]]
 name = "romacs-display-protocol"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "bitflags",
  "crossbeam-channel",
@@ -3468,10 +3420,9 @@ dependencies = [
 
 [[package]]
 name = "romacs-display-runtime"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "arboard",
- "bitflags",
  "crossbeam-channel",
  "enum-map",
  "enumset",
@@ -3505,11 +3456,12 @@ dependencies = [
  "wayland-protocols",
  "wgpu",
  "winit",
+ "x11rb",
 ]
 
 [[package]]
 name = "romacs-dmabuf"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "ash",
  "pollster",
@@ -3521,14 +3473,14 @@ dependencies = [
 
 [[package]]
 name = "romacs-documents"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "mupdf",
 ]
 
 [[package]]
 name = "romacs-face"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "romacs-snapshot",
  "rustc-hash 2.1.3",
@@ -3538,13 +3490,11 @@ dependencies = [
 
 [[package]]
 name = "romacs-font"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
- "cosmic-text",
  "fontconfig",
  "fontdb",
  "freetype-rs",
- "once_cell",
  "romacs-display-protocol",
  "romacs-layout-input",
  "romacs-renderer-wgpu",
@@ -3559,7 +3509,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-gnu-tests"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "romacs-layout",
  "romacs-layout-input",
@@ -3570,7 +3520,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-grammars"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "tree-sitter-bash",
  "tree-sitter-c",
@@ -3593,8 +3543,9 @@ dependencies = [
 
 [[package]]
 name = "romacs-gui-oracle"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
+ "data-encoding",
  "flate2",
  "freetype-rs",
  "png",
@@ -3604,30 +3555,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "romacs-gui-tests"
-version = "0.1.2"
-dependencies = [
- "core-foundation",
- "image",
- "pollster",
- "romacs-infra",
- "romacs-renderer-wgpu",
- "rustix",
- "serde",
- "serde_json",
- "strum",
- "tempfile",
- "wayland-client",
- "wgpu",
- "winit",
- "x11rb",
-]
-
-[[package]]
 name = "romacs-icon-font"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "allsorts",
+ "data-encoding",
  "kurbo",
  "serde_json",
  "sha2",
@@ -3636,14 +3568,12 @@ dependencies = [
 
 [[package]]
 name = "romacs-imaging"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
- "enum_dispatch",
  "flate2",
  "image",
  "image-extras",
  "imagesize 0.15.0",
- "jpeg-encoder",
  "png",
  "resvg",
  "romacs-display-protocol",
@@ -3651,12 +3581,11 @@ dependencies = [
  "simplecss",
  "svgtypes",
  "tracing",
- "zune-jpeg",
 ]
 
 [[package]]
 name = "romacs-infra"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.4.3",
  "rustix",
@@ -3665,15 +3594,16 @@ dependencies = [
 
 [[package]]
 name = "romacs-json"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "romacs-keeper"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
+ "getrandom 0.4.3",
  "libc",
  "romacs-record",
  "rustix",
@@ -3681,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "romacs-display-protocol",
  "romacs-font",
@@ -3693,25 +3623,27 @@ dependencies = [
 
 [[package]]
 name = "romacs-layout-input"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "memchr",
+ "romacs-display-protocol",
  "romacs-snapshot",
 ]
 
 [[package]]
 name = "romacs-logo"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "romacs-mail"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
+ "data-encoding",
  "mail-parser",
  "memchr",
  "rayon",
@@ -3729,16 +3661,26 @@ dependencies = [
 
 [[package]]
 name = "romacs-mcp"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "romacs-json",
+ "rustix",
  "serde_json",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
+name = "romacs-model"
+version = "0.3.0"
+dependencies = [
+ "romacs-display-protocol",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "romacs-record"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "memmap2",
  "rustix",
@@ -3746,9 +3688,8 @@ dependencies = [
 
 [[package]]
 name = "romacs-regex"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
- "libc",
  "memchr",
  "num_enum",
  "regex-automata",
@@ -3764,7 +3705,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-relay"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "httparse",
  "rustls",
@@ -3775,7 +3716,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-remote"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "crossbeam-channel",
  "flate2",
@@ -3794,7 +3735,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-remote-proto"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3806,14 +3747,12 @@ dependencies = [
 
 [[package]]
 name = "romacs-renderer-wgpu"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "allsorts",
  "bytemuck",
- "cosmic-text",
  "flate2",
- "fontdb",
- "freetype-rs",
+ "harfrust",
  "image",
  "jpeg-encoder",
  "kurbo",
@@ -3829,6 +3768,7 @@ dependencies = [
  "romacs-imaging",
  "romacs-infra",
  "romacs-logo",
+ "romacs-model",
  "romacs-renderer-wgpu",
  "romacs-scene",
  "romacs-test-fonts",
@@ -3841,6 +3781,7 @@ dependencies = [
  "tracing",
  "tracing-test",
  "ttf-parser",
+ "unicode-bidi",
  "unicode-script",
  "unicode-segmentation",
  "wgpu",
@@ -3848,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-scene"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "kurbo",
  "proptest",
@@ -3858,7 +3799,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "foldhash",
  "num-bigint",
@@ -3870,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-snapshot-derive"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3879,7 +3820,7 @@ dependencies = [
 
 [[package]]
 name = "romacs-store"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "arc-swap",
  "memchr",
@@ -3889,14 +3830,15 @@ dependencies = [
 
 [[package]]
 name = "romacs-test-fonts"
-version = "0.1.2"
+version = "0.3.0"
 
 [[package]]
 name = "romacs-vm"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "crossbeam-deque",
+ "data-encoding",
  "errno",
  "flate2",
  "foldhash",
@@ -3927,6 +3869,7 @@ dependencies = [
  "romacs-layout",
  "romacs-layout-input",
  "romacs-logo",
+ "romacs-model",
  "romacs-record",
  "romacs-regex",
  "romacs-remote",
@@ -3953,7 +3896,6 @@ dependencies = [
  "twox-hash",
  "unicode-general-category",
  "unicode-script",
- "unicode-segmentation",
  "windows-sys 0.61.2",
  "writeable",
  "zeroize",
@@ -3961,11 +3903,12 @@ dependencies = [
 
 [[package]]
 name = "romacs-vm-gui"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
  "crossbeam-channel",
+ "data-encoding",
  "libc",
  "png",
  "romacs-browser-proto",
@@ -3977,6 +3920,7 @@ dependencies = [
  "romacs-grammars",
  "romacs-icon-font",
  "romacs-imaging",
+ "romacs-infra",
  "romacs-keeper",
  "romacs-layout",
  "romacs-layout-input",
@@ -3990,18 +3934,20 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "wgpu",
+ "x11rb",
 ]
 
 [[package]]
 name = "romacs-vm-gui-test-build"
-version = "0.1.2"
+version = "0.3.0"
 
 [[package]]
 name = "romacs-vm-test-build"
-version = "0.1.2"
+version = "0.3.0"
 
 [[package]]
 name = "roxmltree"
@@ -4066,9 +4012,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags",
  "errno",
@@ -4185,9 +4131,8 @@ version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f8ea028b7cb32e2f577b0a55a7b54cb206376bdb1221bd5c81dcf20b68db1fb"
 dependencies = [
- "ab_glyph",
+ "cosmic-text",
  "log",
- "memmap2",
  "smithay-client-toolkit 0.21.1",
  "tiny-skia",
 ]
@@ -6612,7 +6557,8 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zune-core"
 version = "0.5.1"
-source = "git+https://github.com/eval-exec/zune-image?rev=39dd805e32d74b2092405b5da0bec86747f04e34#39dd805e32d74b2092405b5da0bec86747f04e34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb8a0807f7c01457d0379ba880ba6322660448ddebc890ce29bb64da71fb40f9"
 
 [[package]]
 name = "zune-inflate"
@@ -6626,7 +6572,8 @@ dependencies = [
 [[package]]
 name = "zune-jpeg"
 version = "0.5.15"
-source = "git+https://github.com/eval-exec/zune-image?rev=39dd805e32d74b2092405b5da0bec86747f04e34#39dd805e32d74b2092405b5da0bec86747f04e34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
 dependencies = [
  "zune-core",
 ]

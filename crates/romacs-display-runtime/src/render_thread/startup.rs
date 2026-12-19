@@ -1,12 +1,13 @@
-//! Native event-loop startup before font-owned window geometry is available.
+//! Native event-loop startup: the render app waits for the platform's
+//! permission to create surfaces (and, for a server, its first frame)
+//! before it runs. The host knows the initial size when it is made.
 
 use super::RenderApp;
-use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use std::{cell::RefCell, rc::Rc};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::WindowId,
 };
 
@@ -27,54 +28,8 @@ impl InitialWindowSize {
     }
 }
 
-/// Consuming preparation reply. Success, failure and unwind all wake the native
-/// loop after publishing their outcome; an idle loop never needs a polling timer.
-pub(crate) struct InitialWindowReply {
-    sender: Option<Sender<Result<InitialWindowSize, String>>>,
-    proxy: EventLoopProxy,
-}
-
-pub(crate) struct InitialWindowReceiver(Receiver<Result<InitialWindowSize, String>>);
-
-/// Retain on the evaluator stack until it exits. While surfaces are unavailable,
-/// the native loop must distinguish prepared geometry from a departed evaluator.
-#[must_use = "retain on the evaluator stack until GUI evaluation ends"]
-pub(crate) struct InitialWindowLifetime {
-    _reply: InitialWindowReply,
-}
-
-impl InitialWindowReply {
-    pub fn channel(proxy: EventLoopProxy) -> (Self, InitialWindowReceiver) {
-        let (sender, receiver) = crossbeam_channel::bounded(1);
-        (
-            Self {
-                sender: Some(sender),
-                proxy,
-            },
-            InitialWindowReceiver(receiver),
-        )
-    }
-
-    /// None means the native loop has already closed; abandon GUI installation.
-    pub fn ready(self, size: InitialWindowSize) -> Option<InitialWindowLifetime> {
-        self.sender.as_ref().unwrap().send(Ok(size)).ok()?;
-        self.proxy.wake_up();
-        Some(InitialWindowLifetime { _reply: self })
-    }
-}
-
-impl Drop for InitialWindowReply {
-    fn drop(&mut self) {
-        // Disconnect before waking on unwind, or try_recv could still see Empty.
-        drop(self.sender.take());
-        self.proxy.wake_up();
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum RenderLoopError {
-    #[error("{0}")]
-    Preparation(String),
     /// The evaluator may still be in external I/O. The caller must not join it
     /// before ending the process in response to this native startup failure.
     #[error("native event loop closed during GUI preparation: {0}")]
@@ -91,19 +46,8 @@ pub enum RenderLoopExit {
     GpuStartupCancelled,
 }
 
-pub(super) enum InitialWindow {
-    Waiting(InitialWindowReceiver),
-    Ready {
-        size: InitialWindowSize,
-        evaluator: Option<Receiver<Result<InitialWindowSize, String>>>,
-    },
-}
-
 enum Phase {
-    Preparing {
-        initial: InitialWindow,
-        app: Box<RenderApp>,
-    },
+    Preparing(Box<RenderApp>),
     Running(Box<RenderApp>),
     Stopped,
 }
@@ -114,7 +58,6 @@ enum Outcome {
     Preparing,
     Running,
     EvaluatorExited,
-    Failed(String),
     GpuFailed(String),
 }
 
@@ -122,13 +65,9 @@ pub(super) struct StartingApp {
     phase: Phase,
     can_create_surfaces: bool,
     outcome: Rc<RefCell<Outcome>>,
-    evaluator: Option<Receiver<Result<InitialWindowSize, String>>>,
-    retained: bool,
-    /// The running app's shutdown cause, once it has one (`run').
+    /// The running app's shutdown cause, once it has one (`run`).
     ended: Rc<std::cell::Cell<Option<super::RenderShutdownReason>>>,
 }
-
-impl StartingApp {}
 
 /// Keep APP's shutdown cause for the loop's exit.
 fn note_end(ended: &std::cell::Cell<Option<super::RenderShutdownReason>>, app: &RenderApp) {
@@ -169,212 +108,123 @@ impl ApplicationHandler for StartingApp {
         }
     }
 
-    // Both startup replies and render commands are drained at about_to_wait,
-    // after native dispatch, using the same wake-only contract as RenderApp.
+    fn device_event(&mut self, _: &dyn ActiveEventLoop, device: Option<winit::event::DeviceId>, event: winit::event::DeviceEvent) {
+        self.device_event_of_running(device, event);
+    }
+
+    // Render commands are drained at about_to_wait, after native dispatch,
+    // using the same wake-only contract as RenderApp.
     fn proxy_wake_up(&mut self, _event_loop: &dyn ActiveEventLoop) {}
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
-        self.prepare_or_run(event_loop);
+        self.prepare(event_loop);
+        if let Phase::Running(_) = self.phase {
+            self.run_pass(event_loop);
+        }
         // Readiness decided in this pass goes out with it.
-        if let Phase::Preparing { app, .. } | Phase::Running(app) = &mut self.phase {
-            app.send_answers();
+        if let Phase::Preparing(app) | Phase::Running(app) = &mut self.phase {
+            app.send_answers(event_loop);
         }
     }
 }
 
 impl StartingApp {
-    fn prepare_or_run(&mut self, event_loop: &dyn ActiveEventLoop) {
-        if let Phase::Preparing { initial, app } = &mut self.phase {
-            // Consume CPU-owned configuration and frame identity even while no
-            // initial geometry exists. The bounded producer cannot deadlock the
-            // evaluator that must eventually publish that geometry.
-            if app.process_startup_commands() {
-                *self.outcome.borrow_mut() = Outcome::EvaluatorExited;
-                self.phase = Phase::Stopped;
-                if !self.retained {
-                    event_loop.exit();
-                }
-                return;
-            }
-            if let InitialWindow::Waiting(receiver) = initial {
-                let result = match receiver.0.try_recv() {
-                    Ok(result) => result,
-                    Err(TryRecvError::Empty) => {
-                        event_loop.set_control_flow(app.startup_control_flow());
-                        return;
-                    }
-                    Err(TryRecvError::Disconnected) => {
-                        Err("GUI evaluator exited before preparing its initial frame".into())
-                    }
-                };
-                match result {
-                    Ok(size) => {
-                        *initial = InitialWindow::Ready {
-                            size,
-                            evaluator: Some(receiver.0.clone()),
-                        };
-                    }
-                    Err(error) => {
-                        *self.outcome.borrow_mut() = Outcome::Failed(error);
-                        self.phase = Phase::Stopped;
-                        if !self.retained {
-                            event_loop.exit();
-                        }
-                        return;
-                    }
-                }
-            }
-            if let InitialWindow::Ready {
-                evaluator: Some(evaluator),
-                ..
-            } = initial
-                && matches!(evaluator.try_recv(), Err(TryRecvError::Disconnected))
-            {
-                // The caller joins to distinguish kill-emacs (including status
-                // 0) from panic. Completion after readiness is not itself an error.
-                *self.outcome.borrow_mut() = Outcome::EvaluatorExited;
-                self.phase = Phase::Stopped;
-                if !self.retained {
-                    event_loop.exit();
-                }
-                return;
-            }
-            if !self.can_create_surfaces
-                || (app.comms.keep_alive_without_frames
-                    && app.frame_windows.primary_window().is_none())
-            {
-                // Geometry can precede consumption of
-                // RealizeFrame. Keep the healthy root idle until a live frame
-                // transaction has supplied the primary, including at staging pressure.
-                event_loop.set_control_flow(app.startup_control_flow());
-                return;
-            }
-            if let Phase::Preparing {
-                initial: InitialWindow::Ready { size, evaluator },
-                mut app,
-            } = std::mem::replace(&mut self.phase, Phase::Stopped)
-            {
-                if !app.comms.keep_alive_without_frames {
-                    app.pending_content_size = size;
-                    if let Some(primary) = app.frame_windows.primary_window_mut()
-                        && let super::frame_windows::FrameLifecycle::Pending {
-                            width, height, ..
-                        } = &mut primary.lifecycle
-                    {
-                        *width = size.width;
-                        *height = size.height;
-                    }
-                }
-                // Deferred primary dimensions belong to the consumed transaction,
-                // never to a previous canceled frame's independent geometry reply.
-                app.can_create_surfaces(event_loop);
-                self.evaluator = evaluator;
-                self.phase = Phase::Running(app);
-            }
+    /// A device's raw input goes to the running app, the one that captures.
+    fn device_event_of_running(&mut self, device: Option<winit::event::DeviceId>, event: winit::event::DeviceEvent) {
+        if let Phase::Running(app) = &mut self.phase {
+            app.handle_device_event(device, event);
         }
-        if self.evaluator.as_ref().is_some_and(|evaluator| {
-            matches!(evaluator.try_recv(), Err(TryRecvError::Disconnected))
-        }) {
-            *self.outcome.borrow_mut() = Outcome::EvaluatorExited;
-            self.phase = Phase::Stopped;
-            if !self.retained {
-                event_loop.exit();
-            }
+    }
+
+    /// End the loop with OUTCOME, dropping the app (which tears it down).
+    fn stop(&mut self, event_loop: &dyn ActiveEventLoop, outcome: Outcome) {
+        *self.outcome.borrow_mut() = outcome;
+        self.phase = Phase::Stopped;
+        event_loop.exit();
+    }
+
+    /// While preparing, consume CPU-owned configuration and frame identity,
+    /// and start running once surfaces may be made and, for a server, a
+    /// frame transaction has supplied the primary window.
+    fn prepare(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let Phase::Preparing(app) = &mut self.phase else { return };
+        if app.process_startup_commands() {
+            self.stop(event_loop, Outcome::EvaluatorExited);
             return;
         }
-        if let Phase::Running(app) = &mut self.phase {
-            if app.comms.keep_alive_without_frames && self.can_create_surfaces && app.gpu.is_none()
+        if !self.can_create_surfaces
+            || (app.comms.keep_alive_without_frames && app.frame_windows.primary_window().is_none())
+        {
+            event_loop.set_control_flow(app.startup_control_flow());
+            return;
+        }
+        if let Phase::Preparing(mut app) = std::mem::replace(&mut self.phase, Phase::Stopped) {
+            app.can_create_surfaces(event_loop);
+            self.phase = Phase::Running(app);
+        }
+    }
+
+    /// One pass of the running app, ending the loop if its GPU failed to start.
+    fn run_pass(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let Phase::Running(app) = &mut self.phase else { return };
+        if app.comms.keep_alive_without_frames && self.can_create_surfaces && app.gpu.is_none() {
+            if app.process_startup_commands() {
+                self.stop(event_loop, Outcome::EvaluatorExited);
+                return;
+            }
+            // A server's window asked for again before its GPU ever started.
+            if app.startup_error.is_none()
+                && app.gpu_startup.is_none()
+                && app.frame_windows.primary_window().is_some()
             {
-                if app.process_startup_commands() {
-                    *self.outcome.borrow_mut() = Outcome::EvaluatorExited;
-                    self.phase = Phase::Stopped;
-                    if !self.retained {
-                        event_loop.exit();
-                    }
-                    return;
-                }
-                if app.startup_error.is_none()
-                    && app.gpu_startup.is_none()
-                    && app.frame_windows.primary_window().is_some()
-                {
-                    app.can_create_surfaces(event_loop);
-                }
+                app.can_create_surfaces(event_loop);
             }
-            if app.startup_error.is_none() {
-                app.about_to_wait(event_loop);
-                note_end(&self.ended, app);
-            }
-            if let Some(error) = app.startup_error.take() {
-                if self.retained {
-                    app.cancel_gpu_startup();
-                    let frame = app.frame_windows.primary_event_frame_id();
-                    app.frame_windows.reject_ready(frame, &error);
-                    app.frame_windows.take_primary_window();
-                    app.frame_windows.clear_primary_mapping();
-                } else {
-                    *self.outcome.borrow_mut() = Outcome::GpuFailed(error);
-                    self.phase = Phase::Stopped;
-                    event_loop.exit();
-                }
-            } else if app.gpu.is_some() {
-                if !app.comms.keep_alive_without_frames {
-                    self.evaluator = None;
-                }
-                *self.outcome.borrow_mut() = Outcome::Running;
-            }
+        }
+        if app.startup_error.is_none() {
+            app.about_to_wait(event_loop);
+            note_end(&self.ended, app);
+        }
+        if let Some(error) = app.startup_error.take() {
+            self.stop(event_loop, Outcome::GpuFailed(error));
+        } else if app.gpu.is_some() {
+            *self.outcome.borrow_mut() = Outcome::Running;
         }
     }
 }
 
-pub(super) fn run(
-    event_loop: EventLoop,
-    initial: InitialWindow,
-    create: impl FnOnce(InitialWindowSize) -> RenderApp + 'static,
-) -> Result<RenderLoopExit, RenderLoopError> {
+pub(super) fn run(event_loop: EventLoop, mut app: RenderApp) -> Result<RenderLoopExit, RenderLoopError> {
     event_loop.set_control_flow(ControlFlow::Wait);
     let outcome = Rc::new(RefCell::new(Outcome::Preparing));
     let gpu_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let size = match &initial {
-        InitialWindow::Ready { size, .. } => *size,
-        InitialWindow::Waiting(_) => InitialWindowSize {
-            width: 0,
-            height: 0,
-        },
-    };
-    let mut app = Box::new(create(size));
     app.gpu_startup_cancelled = gpu_cancelled.clone();
     let ended = Rc::default();
     let result = event_loop.run_app(StartingApp {
-        phase: Phase::Preparing { initial, app },
+        phase: Phase::Preparing(Box::new(app)),
         can_create_surfaces: false,
         outcome: Rc::clone(&outcome),
-        evaluator: None,
-        retained: false,
         ended: Rc::clone(&ended),
     });
+    let cancelled = gpu_cancelled.load(std::sync::atomic::Ordering::Relaxed);
     let successful_exit = |reason| {
-        if gpu_cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancelled {
             RenderLoopExit::GpuStartupCancelled
         } else {
             RenderLoopExit::Finished(reason)
         }
     };
     let reason = ended.get();
-    match &mut *outcome.borrow_mut() {
+    match outcome.replace(Outcome::Preparing) {
         Outcome::Preparing => Err(RenderLoopError::StartupInterrupted(
             result
                 .err()
                 .map_or_else(|| "event loop exited".into(), |error| describe(&error)),
         )),
-        Outcome::Failed(error) => Err(RenderLoopError::Preparation(std::mem::take(error))),
-        Outcome::GpuFailed(error) => {
-            Err(RenderLoopError::StartupInterrupted(std::mem::take(error)))
-        }
+        Outcome::GpuFailed(error) => Err(RenderLoopError::StartupInterrupted(error)),
         Outcome::EvaluatorExited => Ok(successful_exit(
             reason.or(Some(super::RenderShutdownReason::EvaluatorShutdown)),
         )),
         Outcome::Running => result.map(|()| successful_exit(reason)).map_err(|error| {
-            if gpu_cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            if cancelled {
                 RenderLoopError::StartupInterrupted(describe(&error))
             } else {
                 RenderLoopError::EventLoop(describe(&error))
@@ -398,5 +248,22 @@ fn describe(error: &winit::error::EventLoopError) -> String {
             )
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use romacs_display_protocol::surface_pointer::SurfacePointerKind;
+
+    #[test]
+    fn a_captures_raw_motion_reaches_the_running_app() {
+        let (app, emacs) = super::super::pointer_capture::tests::captured();
+        let mut starting = StartingApp { phase: Phase::Running(Box::new(app)), can_create_surfaces: true, outcome: Rc::default(), ended: Rc::default() };
+        starting.device_event_of_running(None, winit::event::DeviceEvent::PointerMotion { delta: (3.0, -2.0) });
+        let Phase::Running(app) = &mut starting.phase else { unreachable!() };
+        app.flush_surface_pointer_now();
+        let kinds: Vec<_> = super::super::surface_pointer::tests::pointer_events(&emacs).iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [SurfacePointerKind::Relative { dx: 3.0, dy: -2.0 }]);
     }
 }

@@ -1,7 +1,23 @@
 //! Zero-copy streaming file read/write and coding helpers for `prim::leaf::fileio`.
-use super::super::*;
-use crate::coordinates::CharOffset;
-use crate::prim::prims::fileio_stream::{EolMode, PreparedWrite, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
+use super::super::{Fault, Leaf, Value, data};
+use crate::coordinates::{ByteOffset, CharOffset};
+use crate::text_access::TextRef;
+use std::ops::Range;
+use romacs_core::file_encoding::{EolMode, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
+
+mod cursor;
+pub(crate) use cursor::WriteCursor;
+
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+pub(in crate::prim) const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+const OUTPUT_BATCH: usize = 64 * 1024;
+
+/// Validated write-region payload prepared before opening or truncating the output file.
+pub(crate) enum PreparedWrite {
+    PlainString { string: Value, eol: EolMode, bom: bool },
+    PlainBuffer { from: usize, to: usize, eol: EolMode, bom: bool },
+    Encoded(Vec<u8>),
+}
 
 enum WriteRegionError {
     Io(std::io::Error),
@@ -51,9 +67,24 @@ fn poll_output_writable(
     let mut fds = [rustix::event::PollFd::new(file, rustix::event::PollFlags::OUT)];
     let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout_ms) * 1_000_000 };
     // HOST(block): waits on a descriptor
-    match rustix::event::poll(&mut fds, Some(&timeout)) {
+    match crate::host::blocking("poll-output", "block", || rustix::event::poll(&mut fds, Some(&timeout))) {
         Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// One successful write or an error. The caller decides how to wait on EAGAIN.
+fn write_some(file: &mut std::fs::File, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+    use std::io::Write as _;
+    loop {
+        let written = crate::host::blocking("write-output", "escape", || {
+            if bufs.len() == 1 { file.write(&bufs[0]) } else { file.write_vectored(bufs) }
+        });
+        match written {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
     }
 }
 
@@ -63,22 +94,16 @@ fn poll_output_writable(
 /// takes a file there, so it has no stall bound (a write is quit on neither
 /// system; Unix's bound is the 1 s without progress).
 fn write_output_vectored(file: &mut std::fs::File, mut bufs: &mut [std::io::IoSlice<'_>]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    #[cfg(unix)]
-    const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
     #[cfg(unix)]
     let mut stalled_since: Option<std::time::Instant> = None;
     std::io::IoSlice::advance_slices(&mut bufs, 0);
     while !bufs.is_empty() {
-        let written = if bufs.len() == 1 { file.write(&bufs[0]) } else { file.write_vectored(bufs) };
-        match written {
-            Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
+        match write_some(file, bufs) {
             Ok(n) => {
                 std::io::IoSlice::advance_slices(&mut bufs, n);
                 #[cfg(unix)]
                 { stalled_since = None; }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             #[cfg(unix)]
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 poll_output_writable(file, &mut stalled_since, STALL_LIMIT)?;
@@ -109,8 +134,30 @@ fn flush_scratch(file: &mut std::fs::File, scratch: &mut Vec<u8>) -> std::io::Re
     Ok(())
 }
 
+fn encode_buffer_slice(slice: romacs_store::Slice<'_>, eol: EolMode, out: &mut Vec<u8>) {
+    match slice {
+        romacs_store::Slice::Verbatim(v) => encode_internal_slice(v, eol, out),
+        romacs_store::Slice::Utf8(s) => encode_eol_slice(s.as_bytes(), eol, out),
+        romacs_store::Slice::Raw(r) => encode_eol_slice(r, eol, out),
+    }
+}
+
+/// Consume one batch, keeping an internal raw-byte pair together.
+fn encode_string_batch(rest: &[u8], multibyte: bool, eol: EolMode, out: &mut Vec<u8>) -> usize {
+    let mut cut = rest.len().min(OUTPUT_BATCH);
+    if multibyte && cut < rest.len() && matches!(rest[cut - 1], 0xC0 | 0xC1) {
+        cut += 1;
+    }
+    if multibyte {
+        encode_internal_slice(&rest[..cut], eol, out);
+    } else {
+        encode_eol_slice(&rest[..cut], eol, out);
+    }
+    cut
+}
+
 fn write_buffer_batch(
-    text: crate::text_access::TextRef<'_>,
+    text: TextRef<'_>,
     at: usize,
     to: usize,
     plan: PlainWritePlan,
@@ -122,27 +169,52 @@ fn write_buffer_batch(
     let mut iov = Vec::with_capacity(BATCH);
     let mut next_at = to;
     for (slice, pos) in chunks {
+        next_at = pos + slice_gnu_len(slice, text.multibyte());
         let passthrough = plan.eol == EolMode::Unix && !matches!(slice, romacs_store::Slice::Verbatim(_));
         if passthrough {
             flush_scratch(file, scratch)?;
             iov.push(std::io::IoSlice::new(slice.as_bytes()));
-            next_at = pos + slice_gnu_len(slice, text.multibyte());
             if iov.len() == BATCH { break; }
         } else {
             flush_iov(file, &mut iov)?;
-            if scratch.capacity() < 64 * 1024 { scratch.reserve(64 * 1024); }
-            match slice {
-                romacs_store::Slice::Verbatim(v) => encode_internal_slice(v, plan.eol, scratch),
-                romacs_store::Slice::Utf8(s) => encode_eol_slice(s.as_bytes(), plan.eol, scratch),
-                romacs_store::Slice::Raw(r) => encode_eol_slice(r, plan.eol, scratch),
-            }
-            next_at = pos + slice_gnu_len(slice, text.multibyte());
-            if scratch.len() >= 64 * 1024 { break; }
+            if scratch.capacity() < OUTPUT_BATCH { scratch.reserve(OUTPUT_BATCH); }
+            encode_buffer_slice(slice, plan.eol, scratch);
+            if scratch.len() >= OUTPUT_BATCH { break; }
         }
     }
     flush_iov(file, &mut iov)?;
     flush_scratch(file, scratch)?;
     Ok(next_at)
+}
+
+/// Resolve one-based, ordered Lisp endpoints in the current text. Locking
+/// can run Lisp, so both write paths repeat the check before opening a file.
+fn write_bounds(text: TextRef<'_>, start: Value, end: Value) -> Result<(Range<ByteOffset>, usize), Fault> {
+    let position = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
+    let (b, e) = (position(start)?, position(end)?);
+    let Some((b, e)) = CharOffset::from_position(b).zip(CharOffset::from_position(e)) else {
+        return Err(Fault::Range(start, end));
+    };
+    if b > e || e.0 > text.len_chars() { return Err(Fault::Range(start, end)); }
+    let from = text.byte_of_char(b).map_err(Fault::Error)?;
+    let to = text.byte_of_char(e).map_err(Fault::Error)?;
+    Ok((from..to, e.0 - b.0))
+}
+
+#[test]
+fn write_bounds_cover_multibyte_text_and_reject_invalid_endpoints() -> crate::Result<()> {
+    let mut vm = crate::Vm::new();
+    vm.eval_source(r#"(insert "aλ")"#)?;
+    let text = vm.current_text()?;
+    let (begin, end) = (Value::integer(2)?, Value::integer(3)?);
+    assert!(matches!(write_bounds(text, begin, end), Ok((bytes, 1)) if bytes == (ByteOffset(1)..ByteOffset(3))));
+    assert!(matches!(write_bounds(text, end, end), Ok((bytes, 0)) if bytes.is_empty()));
+    for (lo, hi) in [(0, 1), (-1, 2), (3, 2), (1, 4), (1, Value::MAX_FIXNUM)] {
+        let (lo, hi) = (Value::integer(lo)?, Value::integer(hi)?);
+        assert!(matches!(write_bounds(text, lo, hi), Err(Fault::Range(a, b)) if (a, b) == (lo, hi)));
+    }
+    assert!(matches!(write_bounds(text, Value::NIL, end), Err(Fault::Wrong("fixnump", Value::NIL))));
+    Ok(())
 }
 
 impl Leaf<'_> {
@@ -222,12 +294,15 @@ impl Leaf<'_> {
             CATEGORY_RAW_TEXT, CATEGORY_SYSTEMS, CATEGORY_UTF_8_AUTO, CATEGORY_UTF_8_NOSIG,
             PRIORITIES,
         };
-        let systems = self.coding_category_state(CATEGORY_SYSTEMS)?;
-        let priorities = self.coding_category_state(PRIORITIES)?;
+        let systems = self.coding_category_state(CATEGORY_SYSTEMS);
+        let priorities = self.coding_category_state(PRIORITIES);
         let mut chosen = None;
         for i in 0..CATEGORY_RAW_TEXT {
-            let cat = self.vector_get(priorities, Value::integer(i as i64).map_err(Fault::Error)?)?.integer_value().unwrap_or(0) as usize;
-            let sys = self.vector_get(systems, Value::integer(cat as i64).map_err(Fault::Error)?)?;
+            let priority = self.vector_get(priorities, Value::expect_fixnum(i))?.integer_value().unwrap_or(0);
+            // A negative priority overflows the unsigned fixnum index.
+            let index = Value::integer(priority.cast_unsigned()).map_err(Fault::Error)?;
+            let sys = self.vector_get(systems, index)?;
+            let cat = index.saved_index();
             if sys == Value::NIL || cat >= CATEGORY_RAW_TEXT { continue; }
             if prefer_utf_8 && !(CATEGORY_UTF_8_AUTO..=CATEGORY_UTF_8_NOSIG).contains(&cat) { continue; }
             chosen = Some((cat, sys));
@@ -265,12 +340,10 @@ impl Leaf<'_> {
         let is_ascii = if let Some(view) = self.vm.str_view(start) {
             if view.multibyte { view.chars == view.bytes.len() } else { view.bytes.is_ascii() }
         } else {
-            let (b, e) = (start.integer_value().unwrap_or(1), end.integer_value().unwrap_or(1));
             let text = self.vm.current_text().map_err(Fault::Error)?;
             if text.multibyte() {
-                let from = text.byte_of_char(CharOffset((b - 1).max(0) as usize)).map_err(Fault::Error)?;
-                let to = text.byte_of_char(CharOffset((e - 1).max(0) as usize)).map_err(Fault::Error)?;
-                (to.0 - from.0) == (e - b).max(0) as usize
+                let (bytes, chars) = write_bounds(text, start, end)?;
+                bytes.end.0 - bytes.start.0 == chars
             } else {
                 !text.store_text().has_raw()
             }
@@ -300,15 +373,9 @@ impl Leaf<'_> {
                 }
                 return Ok(PreparedWrite::PlainString { string: start, eol: plan.eol, bom: plan.bom });
             }
-            let b = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
-            let e = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
             let text = self.vm.current_text().map_err(Fault::Error)?;
-            if !(1 <= b && b <= e && e <= text.z().map_err(Fault::Error)?) {
-                return Err(Fault::Range(start, end));
-            }
-            let from = text.byte_of_char(CharOffset((b - 1) as usize)).map_err(Fault::Error)?.0;
-            let to = text.byte_of_char(CharOffset((e - 1) as usize)).map_err(Fault::Error)?.0;
-            return Ok(PreparedWrite::PlainBuffer { from, to, eol: plan.eol, bom: plan.bom });
+            let (bytes, _) = write_bounds(text, start, end)?;
+            return Ok(PreparedWrite::PlainBuffer { from: bytes.start.0, to: bytes.end.0, eol: plan.eol, bom: plan.bom });
         }
         let bytes = self.encode_write_fallback(start, end, coding)?;
         self.store_variable(lcsu, coding)?;
@@ -335,11 +402,11 @@ impl Leaf<'_> {
     ) -> std::result::Result<(), WriteRegionError> {
         match prepared {
             PreparedWrite::PlainString { string, eol, bom } => {
-                if bom { write_output_bytes(file, &[239, 187, 191])?; }
+                if bom { write_output_bytes(file, UTF8_BOM)?; }
                 self.stream_write_string(file, string, PlainWritePlan { eol, bom })
             }
             PreparedWrite::PlainBuffer { from, to, eol, bom } => {
-                if bom { write_output_bytes(file, &[239, 187, 191])?; }
+                if bom { write_output_bytes(file, UTF8_BOM)?; }
                 self.stream_write_buffer(file, from, to, PlainWritePlan { eol, bom })
             }
             PreparedWrite::Encoded(bytes) => {
@@ -385,18 +452,10 @@ impl Leaf<'_> {
             write_output_bytes(file, view.bytes)?;
             return Ok(());
         }
-        let mut scratch = Vec::with_capacity(64 * 1024);
+        let mut scratch = Vec::with_capacity(OUTPUT_BATCH);
         let mut rest = view.bytes;
         while !rest.is_empty() {
-            let mut cut = rest.len().min(64 * 1024);
-            if view.multibyte && cut < rest.len() && matches!(rest[cut - 1], 0xC0 | 0xC1) {
-                cut += 1;
-            }
-            if view.multibyte {
-                encode_internal_slice(&rest[..cut], plan.eol, &mut scratch);
-            } else {
-                encode_eol_slice(&rest[..cut], plan.eol, &mut scratch);
-            }
+            let cut = encode_string_batch(rest, view.multibyte, plan.eol, &mut scratch);
             flush_scratch(file, &mut scratch)?;
             rest = &rest[cut..];
         }
@@ -429,16 +488,10 @@ impl Leaf<'_> {
         let (bytes, chars, multibyte) = if let Some(view) = self.vm.str_view(start) {
             (view.bytes.to_vec(), view.chars, view.multibyte)
         } else {
-            let b = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
-            let e = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
             let text = self.vm.current_text().map_err(Fault::Error)?;
-            if !(1 <= b && b <= e && e <= text.z().map_err(Fault::Error)?) {
-                return Err(Fault::Range(start, end));
-            }
-            let from = text.byte_of_char(CharOffset((b - 1) as usize)).map_err(Fault::Error)?;
-            let to = text.byte_of_char(CharOffset((e - 1) as usize)).map_err(Fault::Error)?;
-            let raw = text.internal_bytes(from..to).map_err(Fault::Error)?.into_owned();
-            (raw, (e - b) as usize, text.multibyte())
+            let (bytes, chars) = write_bounds(text, start, end)?;
+            let raw = text.internal_bytes(bytes).map_err(Fault::Error)?.into_owned();
+            (raw, chars, text.multibyte())
         };
         let system = self.string_coding(coding, Value::NIL)?;
         let ascii_compat = self.vector_get(system.attrs, Value::integer(5).map_err(Fault::Error)?)? != Value::NIL;

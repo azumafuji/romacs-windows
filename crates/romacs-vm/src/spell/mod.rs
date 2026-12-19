@@ -13,7 +13,13 @@ pub(crate) mod words;
 use self::dict::Language;
 use self::marks::Marks;
 use self::service::SpellAnswer;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
+
+/// A completed job. Only this case needs the displayed buffer's rules.
+pub(crate) struct Delivery {
+    id: u64,
+    errors: Vec<Vec<Range<usize>>>,
+}
 
 /// One text's spelling state. Off while it has no language. A copy (a
 /// world image, a cloned buffer) keeps the languages and checks anew.
@@ -66,8 +72,12 @@ impl SpellText {
     }
 
     /// The misspelled ranges overlapping R.
-    pub(crate) fn errors_in(&self, r: Range<usize>) -> &[Range<usize>] {
+    pub(crate) fn errors_in(&self, r: Range<usize>) -> Vec<Range<usize>> {
         self.marks.errors_in(r)
+    }
+
+    pub(crate) fn errors_from(&self, at: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.marks.errors_from(at)
     }
 
     /// Why the last check's dictionaries failed to load, if they did.
@@ -84,13 +94,27 @@ impl SpellText {
     /// marks if a word was accepted since they were made: whether the
     /// marks changed.
     pub(crate) fn land(&mut self) -> bool {
-        let changed = self.catch_up();
-        let Some((id, slot)) = &self.out else { return changed };
-        let Some(answer) = service::take(slot) else { return changed };
+        match self.receive() {
+            ControlFlow::Break(changed) => changed,
+            ControlFlow::Continue(answer) => self.land_matching(&answer, |_| true),
+        }
+    }
+
+    /// Take an answer to land, or finish with whether old marks went away.
+    pub(crate) fn receive(&mut self) -> ControlFlow<bool, Delivery> {
+        if self.catch_up() { return ControlFlow::Break(true); }
+        let Some((id, slot)) = &self.out else { return ControlFlow::Break(false) };
+        let Some(answer) = service::take(slot) else { return ControlFlow::Break(false) };
         let id = *id;
         self.out = None;
         self.problems = answer.problems;
-        self.marks.land(id, &answer.errors) || changed
+        ControlFlow::Continue(Delivery { id, errors: answer.errors })
+    }
+
+    /// Report additions only if they match. Removing old marks always
+    /// counts, and the text keeps every new error.
+    pub(crate) fn land_matching(&mut self, answer: &Delivery, matches: impl FnMut(Range<usize>) -> bool) -> bool {
+        self.marks.land_matching(answer.id, &answer.errors, matches)
     }
 
     /// Forget the marks if a word was accepted since they were made, and
@@ -99,9 +123,8 @@ impl SpellText {
         let accepted = service::accepted();
         if accepted == self.accepted || !self.on() { return false; }
         self.accepted = accepted;
-        self.marks.reset();
         self.out = None;
-        true
+        self.marks.reset()
     }
 
     /// Whether all of R is checked.

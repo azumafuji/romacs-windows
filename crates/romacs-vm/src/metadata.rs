@@ -1,9 +1,9 @@
 //! Declaration metadata, following GNU byte-run.el's executable bodies.
-use super::*;
+use super::{HashSet, Primitive, Result, Value, Vm, data, hash};
 
 impl Vm {
     pub(super) fn metadata_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{MakeObsolete, MakeObsoleteVariable, SetAdvertisedCallingConvention};
         if !match p {
             MakeObsolete | SetAdvertisedCallingConvention => n == 3,
             MakeObsoleteVariable => (3..=4).contains(&n),

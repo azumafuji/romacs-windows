@@ -46,22 +46,17 @@ highlight = "simplest-path"
 [sources]
 unknown-registry = "deny"
 # Temporarily "warn" while the fork-pinning workflow is active: sessions
-# pin crate forks in Cargo.toml (cosmic-text, winit, wgpu, zune-image, …)
+# pin crate forks in Cargo.toml (winit, …)
 # and each new one otherwise fails CI until allowlisted here. Tighten back
 # to "deny" — with the accumulated allow-git entries kept — once the
 # workflow ends.
 unknown-git = "warn"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-  "https://github.com/eval-exec/cosmic-text",
   # Pinned Wayland connection and window-lifetime fixes in Cargo.toml.
   "https://github.com/thanosapollo/winit",
   # Embedded terminal parser, grid and PTY lifecycle.
   "https://github.com/alacritty/alacritty.git",
-  # The opt-in Vulkan native-presentation timing seam (wgpu-hal).
-  "https://github.com/eval-exec/wgpu",
-  # The JPEG banding decoder fixes (zune-image).
-  "https://github.com/eval-exec/zune-image",
   # Bundled tree-sitter grammars at the commits GNU's ts modes pin, where no
   # crates.io release has those sources (etc/tree-sitter/README.md).
   "https://github.com/tree-sitter/tree-sitter-c",

@@ -6,12 +6,13 @@
 //! ordinary scalable fonts. The metrics GNU reports come from
 //! `ftcrfont_open` (src/ftcrfont.c): a cairo scaled font's per-glyph
 //! `x_advance` rounded via `lround` (cairo hint-metrics rounds advances to
-//! integer pixels over FreeType's hinted loads) and `lround`ed cairo font
+//! integer pixels over `FreeType`'s hinted loads) and `lround`ed cairo font
 //! extents for ascent/descent.
 //!
-//! This module reproduces that with FreeType directly:
-//! - per-glyph width = hinted `FT_Load_Char(FT_LOAD_DEFAULT)` advance,
-//!   rounded from 26.6 to integer pixels (cairo hint-metrics equivalent);
+//! This module reproduces that with `FreeType` directly:
+//! - per-glyph width = the `FT_LOAD_TARGET_LIGHT` advance (Cairo's load
+//!   under Fontconfig's default hintslight), rounded from 26.6 to integer
+//!   pixels (cairo hint-metrics equivalent);
 //! - ascent/descent = rounded FT size metrics (what cairo's font extents
 //!   report for an FT backend with hint-metrics on).
 //!
@@ -22,6 +23,8 @@
 //! The GSUB/GPOS `otf_capability` reader uses ttf-parser.
 
 use romacs_display_protocol::font::FontVariationCoord;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 
 /// Metrics of one font file probed at an exact pixel size, shaped like the
 /// `font-info` elements GNU fills in `ftcrfont_open` + `font_open_entity`.
@@ -36,41 +39,8 @@ pub struct FontPxMetrics {
     pub max_width: i32,
     pub space_width: i32,
     pub average_width: i32,
-    /// ftcrfont_open's `underline_position' and `underline_thickness'.
+    /// `ftcrfont_open`'s `underline_position` and `underline_thickness`.
     pub underline: romacs_display_protocol::font::FontUnderline,
-}
-
-/// Hinted horizontal advances measured in device pixels for ASCII printable
-/// glyphs of one exact opened font instance.
-///
-/// GNU's Cairo display backend stores these integer advances on the opened
-/// font and xdisp uses them directly for ordinary characters.  Keeping the
-/// coordinate domain in the type prevents a HiDPI device width from being
-/// mistaken for logical layout geometry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceAsciiAdvances {
-    device_pixel_size: u32,
-    widths: [i32; 128],
-}
-
-impl DeviceAsciiAdvances {
-    #[must_use]
-    pub const fn device_pixel_size(&self) -> u32 {
-        self.device_pixel_size
-    }
-
-    /// Convert one printable ASCII advance to the logical-pixel domain used
-    /// by the display matrix.
-    #[must_use]
-    pub fn logical_advance(
-        &self,
-        ch: char,
-        device_scale: romacs_display_protocol::geometry::DeviceScale,
-    ) -> Option<f32> {
-        let index = usize::try_from(u32::from(ch)).ok()?;
-        let width = *self.widths.get(index)?;
-        (width > 0).then(|| width as f32 / device_scale.get())
-    }
 }
 
 use freetype::Library;
@@ -80,6 +50,17 @@ use freetype::freetype_sys as ft;
 #[expect(unsafe_code, reason = "FreeType's variation calls, which freetype-rs does not wrap")]
 mod variations;
 
+pub(crate) fn open_face(library: &Library, file: &str, selector: u32) -> Option<freetype::Face> {
+    library.new_face(file, isize::try_from(selector).ok()?).ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Measured {
+    metrics: FontPxMetrics,
+    /// The common hinted advance when this face has every printable ASCII glyph.
+    ascii: Option<i64>,
+}
+
 /// Probe `file`[`face_index`] like GNU `font_open_entity`: try
 /// `pixel_size`, bumping upward (at most 15 times) until average
 /// width and height are positive.
@@ -88,9 +69,9 @@ fn probe_px_metrics(
     face_index: u32,
     pixel_size: u32,
     wght: Option<f32>,
-) -> Option<FontPxMetrics> {
+) -> Option<Measured> {
     let library = Library::init().ok()?;
-    let mut face = library.new_face(file, face_index as isize).ok()?;
+    let mut face = open_face(&library, file, face_index)?;
     // Variable fonts: GNU probes the MATCHED named instance (the
     // cairo scaled font carries the fontconfig pattern's wght), not
     // the default instance — thin/bold advances differ from regular
@@ -99,49 +80,15 @@ fn probe_px_metrics(
         apply_wght_axis(&library, &mut face, wght);
     }
     let start = pixel_size.max(1);
-    for psize in start..=start + 15 {
-        if let Some(metrics) = probe_at_exact_px(&face, psize)
-            && metrics.average_width > 0
-            && metrics.height > 0
+    for psize in start..=start.saturating_add(15) {
+        if let Some(found) = probe_at_exact_px(&face, psize)
+            && found.metrics.average_width > 0
+            && found.metrics.height > 0
         {
-            return Some(metrics);
+            return Some(found);
         }
     }
     None
-}
-
-/// Open one exact Fontconfig/FreeType face at its device-pixel size
-/// and capture the per-glyph advances GNU's Cairo backend gives xdisp
-/// for ASCII printables.
-pub fn probe_device_ascii_advances(
-    file: &str,
-    face_selector: u32,
-    device_pixel_size: u32,
-    wght: Option<f32>,
-) -> Option<DeviceAsciiAdvances> {
-    let library = Library::init().ok()?;
-    let mut face = library.new_face(file, face_selector as isize).ok()?;
-    if let Some(wght) = wght {
-        apply_wght_axis(&library, &mut face, wght);
-    }
-    let device_pixel_size = device_pixel_size.max(1);
-    face.set_pixel_sizes(device_pixel_size, device_pixel_size).ok()?;
-
-    let mut widths = [0; 128];
-    let load_flags = LoadFlag::TARGET_LIGHT;
-    for byte in 32u8..127 {
-        if face.load_char(usize::from(byte), load_flags).is_err()
-            && face.load_glyph(0, load_flags).is_err()
-        {
-            continue;
-        }
-        let advance = face.glyph().advance().x;
-        widths[usize::from(byte)] = ((advance + 32) >> 6) as i32;
-    }
-    Some(DeviceAsciiAdvances {
-        device_pixel_size,
-        widths,
-    })
 }
 
 /// The `wght` design-axis values of a variable font's fvar NAMED
@@ -151,13 +98,14 @@ pub fn probe_device_ascii_advances(
 ///
 /// GNU/fontconfig expose named instances as separate font entities,
 /// so weight resolution snaps a request to the nearest instance
-/// rather than synthesizing an arbitrary axis value
-/// (font_match::resolve_requested_weight).
+/// rather than synthesizing an arbitrary axis value (the renderer's
+/// emergency weight matching snaps to these).
+#[must_use]
 pub fn named_instance_wght_values(file: &str, face_index: u32) -> Vec<u16> {
     let Ok(library) = Library::init() else {
         return Vec::new();
     };
-    let Ok(mut face) = library.new_face(file, face_index as isize) else {
+    let Some(mut face) = open_face(&library, file, face_index) else {
         return Vec::new();
     };
     let Some(var) = variations::of(&library, &mut face) else {
@@ -170,19 +118,39 @@ pub fn named_instance_wght_values(file: &str, face_index: u32) -> Vec<u16> {
         .named_styles
         .iter()
         .filter_map(|coords| coords.get(wght))
-        // FT_Fixed 16.16 → integer CSS weight.
-        .map(|&value| (value as f64 / 65536.0).round())
-        .filter(|value| (1.0..=1000.0).contains(value))
-        .map(|value| value as u16)
+        .filter_map(|&value| named_weight(value))
         .collect();
     weights.sort_unstable();
     weights.dedup();
     weights
 }
 
+fn named_weight(value: ft::FT_Fixed) -> Option<u16> {
+    // Only positive CSS weights survive. Round a 16.16 half unit upward.
+    let weight = u16::try_from(value.checked_add(0x8000)? >> 16).ok()?;
+    (1..=1000).contains(&weight).then_some(weight)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "variation identities and replay store 16.16 design coordinates at f32 precision"
+)]
+fn design_units(value: ft::FT_Fixed) -> f32 {
+    value as f32 / 65536.0
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "FreeType takes 16.16 units, truncating fractional bits and saturating at FT_Fixed bounds"
+)]
+fn fixed_units(value: f32) -> ft::FT_Fixed {
+    (f64::from(value) * 65536.0) as ft::FT_Fixed
+}
+
 /// Decode the complete axis tuple selected by a Fontconfig/FreeType
-/// encoded face selector. FreeType numbers named instances from one in
+/// encoded face selector. `FreeType` numbers named instances from one in
 /// bits 16-30; the raw collection face remains in bits 0-15.
+#[must_use]
 pub fn named_instance_variation_coords(
     file: &str,
     face_selector: u32,
@@ -194,7 +162,7 @@ pub fn named_instance_variation_coords(
     let Ok(library) = Library::init() else {
         return Vec::new();
     };
-    let Ok(mut face) = library.new_face(file, (face_selector & 0xffff) as isize) else {
+    let Some(mut face) = open_face(&library, file, face_selector & 0xffff) else {
         return Vec::new();
     };
     let Some(var) = variations::of(&library, &mut face) else {
@@ -207,21 +175,8 @@ pub fn named_instance_variation_coords(
         .iter()
         .zip(coords)
         .filter(|&(axis, value)| *value != axis.default)
-        .filter_map(|(axis, value)| FontVariationCoord::try_new(axis.tag as u32, *value as f32 / 65536.0))
+        .filter_map(|(axis, value)| FontVariationCoord::try_new(u32::try_from(axis.tag).ok()?, design_units(*value)))
         .collect()
-}
-
-/// PostScript name of the exact FreeType face or named instance.
-///
-/// `face_selector` intentionally keeps Fontconfig's high named-instance
-/// bits; opening that selector is what makes FreeType report names such
-/// as `NotoSans-Bold` instead of the variable file's default name.
-pub fn postscript_name(file: &str, face_selector: u32) -> Option<String> {
-    let library = Library::init().ok()?;
-    library
-        .new_face(file, face_selector as isize)
-        .ok()?
-        .postscript_name()
 }
 
 /// Set the `wght` design axis (OT axis units == CSS weight), leaving
@@ -233,7 +188,7 @@ fn apply_wght_axis(library: &Library, face: &mut freetype::Face, wght: f32) {
     let coords: Vec<ft::FT_Fixed> = var
         .axes
         .iter()
-        .map(|axis| if axis.tag == WGHT { (f64::from(wght) * 65536.0) as ft::FT_Fixed } else { axis.default })
+        .map(|axis| if axis.tag == WGHT { fixed_units(wght) } else { axis.default })
         .collect();
     variations::set_design_coordinates(face, &coords);
 }
@@ -241,9 +196,19 @@ fn apply_wght_axis(library: &Library, face: &mut freetype::Face, wght: f32) {
 /// The `wght` axis tag.
 const WGHT: ft::FT_ULong = u32::from_be_bytes(*b"wght") as ft::FT_ULong;
 
-fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMetrics> {
-    face.set_pixel_sizes(pixel_size, pixel_size).ok()?;
+/// Hinted 26.6 advances and extents round half up in the Cairo driver.
+pub(crate) fn hinted_pixels(value: impl Into<i64>) -> i64 {
+    value.into().saturating_add(32) >> 6
+}
 
+struct Widths {
+    space: i32,
+    max: i32,
+    average: i32,
+    ascii: Option<i64>,
+}
+
+fn printable_widths(face: &freetype::Face) -> Option<Widths> {
     // ASCII printables loop (ftcrfont.c ftcrfont_open): per-glyph
     // width is the hinted advance rounded to integer pixels (cairo
     // lround of x_advance with hint-metrics on). Glyphs a char is
@@ -260,17 +225,29 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
     // would widen some glyphs (Noto '@'-class) to 2px where GNU
     // reports 1.
     let load_flags = LoadFlag::TARGET_LIGHT;
+    let mut same = true;
+    let mut cell = 0;
     for c in 32u8..127 {
-        if face.load_char(c as usize, load_flags).is_err()
-            && face.load_glyph(0, load_flags).is_err()
-        {
-            continue;
+        let loaded = match face.get_char_index(usize::from(c)) {
+            Some(id) if id != 0 => face.load_glyph(id, load_flags),
+            _ => {
+                same = false;
+                face.load_char(usize::from(c), load_flags)
+            }
+        };
+        if loaded.is_err() {
+            same = false;
+            if face.load_glyph(0, load_flags).is_err() { continue; }
         }
+        // Layout uses horiAdvance, the GNU metric uses advance.x.
+        let width = hinted_pixels(face.glyph().metrics().horiAdvance);
+        if c == 32 { cell = width; }
+        same &= width == cell;
         // 26.6 fixed-point hinted advance → integer pixels, round
         // half up (lround semantics for the non-negative advances
         // fonts produce).
         let advance = face.glyph().advance().x;
-        let this_width = ((advance + 32) >> 6) as i32;
+        let this_width = i32::try_from(hinted_pixels(advance)).ok()?;
         if this_width > 0 {
             if this_width > max_width {
                 max_width = this_width;
@@ -278,20 +255,31 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
             if c == 32 {
                 space_width = this_width;
             }
-            average_width += this_width as i64;
+            average_width += i64::from(this_width);
             n += 1;
         }
     }
     if n > 0 {
         average_width /= n;
     }
+    Some(Widths {
+        space: space_width,
+        max: max_width,
+        average: i32::try_from(average_width).ok()?,
+        ascii: (same && cell > 0).then_some(cell),
+    })
+}
 
+fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<Measured> {
+    face.set_pixel_sizes(pixel_size, pixel_size).ok()?;
+
+    let widths = printable_widths(face)?;
     // Font extents (cairo_scaled_font_extents → lround): for an FT
     // backend with hint-metrics on these are the grid-fitted size
     // metrics.
     let size_metrics = face.size_metrics()?;
-    let ascent = ((size_metrics.ascender + 32) >> 6) as i32;
-    let descent = ((-size_metrics.descender + 32) >> 6) as i32;
+    let ascent = i32::try_from(hinted_pixels(size_metrics.ascender)).ok()?;
+    let descent = i32::try_from(hinted_pixels(size_metrics.descender.checked_neg()?)).ok()?;
 
     // ftcrfont_open: a scalable face's underline metrics, scaled to
     // the size, a thick line raised by half its thickness; none for
@@ -299,22 +287,23 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
     let raw = face.raw();
     let scalable = raw.face_flags & freetype::freetype_sys::FT_FACE_FLAG_SCALABLE != 0;
     let underline = if scalable && raw.units_per_EM > 0 {
-        let scale = |units: i64| (units * i64::from(pixel_size) / i64::from(raw.units_per_EM)) as i32;
+        let scale = |units: i64| i32::try_from(units * i64::from(pixel_size) / i64::from(raw.units_per_EM)).ok();
         romacs_display_protocol::font::FontUnderline::scaled(
-            scale(-i64::from(raw.underline_position)), scale(i64::from(raw.underline_thickness)))
+            scale(-i64::from(raw.underline_position))?, scale(i64::from(raw.underline_thickness))?)
     } else {
         romacs_display_protocol::font::FontUnderline::default()
     };
-    Some(FontPxMetrics {
+    let metrics = FontPxMetrics {
         pixel_size,
-        height: ascent + descent,
+        height: ascent.checked_add(descent)?,
         ascent,
         descent,
-        max_width,
-        space_width,
-        average_width: average_width as i32,
+        max_width: widths.max,
+        space_width: widths.space,
+        average_width: widths.average,
         underline,
-    })
+    };
+    Some(Measured { metrics, ascii: widths.ascii })
 }
 
 // The probe tests exercise the FreeType functions against real fonts.
@@ -463,7 +452,7 @@ pub fn observe_file<A: Clone + Eq + std::hash::Hash, V: Clone>(
     Some(value)
 }
 
-type PxMetricsCache = std::sync::Mutex<FileCache<(u32, u32, Option<u32>), FontPxMetrics>>;
+type PxMetricsCache = std::sync::Mutex<FileCache<(u32, u32, Option<u32>), Measured>>;
 type OtfCapabilityCache = std::sync::Mutex<FileCache<u32, Option<OtfCapability>>>;
 
 fn px_metrics_cache() -> &'static PxMetricsCache {
@@ -487,7 +476,25 @@ pub fn probe_font_px_metrics(
 ) -> Option<FontPxMetrics> {
     observe_file(px_metrics_cache(), file, (face_index, pixel_size, wght.map(f32::to_bits)), || {
         probe_px_metrics(file, face_index, pixel_size, wght)
-    })
+    }).map(|found| found.metrics)
+}
+
+/// Keep an existing ASCII measurement with this opening of the file.
+/// A cache miss, a different file during open, a variation override or a
+/// bumped size leaves the layout engine to resolve the actual characters.
+pub(crate) fn scalable_face(
+    library: &Library, file: &str, selector: u32, px: u32,
+) -> Option<(freetype::Face, Option<i64>)> {
+    let before = FontFileIdentity::for_file(file);
+    let face = open_face(library, file, selector)?;
+    if !face.is_scalable() { return None; }
+    face.set_pixel_sizes(0, px).ok()?;
+    let ascii = before.filter(|id| Some(id) == FontFileIdentity::for_file(file).as_ref())
+        .and_then(|id| px_metrics_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .hit(file, &(selector, px, None), Some(&id)))
+        .filter(|found| found.metrics.pixel_size == px)
+        .and_then(|found| found.ascii);
+    Some((face, ascii))
 }
 
 /// The GSUB/GPOS capability of `file`[`face_index`], read once per
@@ -528,71 +535,94 @@ fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut offset: u64) -> s
 /// megabytes, and a larger one (a sparse file's, say) is not allocated.
 const LAYOUT_TABLE_LIMIT: u64 = 64 << 20;
 
+struct FontFile {
+    file: std::fs::File,
+    len: u64,
+}
+
+impl FontFile {
+    /// Require the entire range to fit even where only its prefix is parsed.
+    fn read(&self, offset: u64, length: u64, need: u64) -> std::io::Result<Option<Vec<u8>>> {
+        if offset.checked_add(length).is_none_or(|end| end > self.len) {
+            return Ok(None);
+        }
+        let mut data = vec![0; usize::try_from(length.min(need)).map_err(std::io::Error::other)?];
+        read_exact_at(&self.file, &mut data, offset)?;
+        Ok(Some(data))
+    }
+
+    /// A collection face follows the complete offset array. Its directory
+    /// records still name offsets from the beginning of the file.
+    fn directory(&self, index: u32) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(mut header) = self.read(0, 12, 12)? else { return Ok(None) };
+        let start = if let Some(faces) = ttf_parser::fonts_in_collection(&header) {
+            let first = 12 + 4 * u64::from(faces);
+            if index >= faces || first > self.len {
+                return Ok(None);
+            }
+            let mut offset = [0; 4];
+            read_exact_at(&self.file, &mut offset, 12 + 4 * u64::from(index))?;
+            let start = u64::from(u32::from_be_bytes(offset));
+            if start < first || start + 12 > self.len {
+                return Ok(None);
+            }
+            read_exact_at(&self.file, &mut header, start)?;
+            if &header[..4] == b"ttcf" {
+                return Ok(None);
+            }
+            start
+        } else if index == 0 {
+            0
+        } else {
+            return Ok(None);
+        };
+        let records = u16::from_be_bytes([header[4], header[5]]);
+        let length = 12 + 16 * u64::from(records);
+        self.read(start, length, length)
+    }
+
+    fn table(&self, record: Option<ttf_parser::TableRecord>, prefix: Option<u64>) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(record) = record else { return Ok(None) };
+        let length = u64::from(record.length);
+        let need = match prefix {
+            Some(size) => size,
+            None if length <= LAYOUT_TABLE_LIMIT => length,
+            None => return Ok(None),
+        };
+        self.read(u64::from(record.offset), length, need)
+    }
+}
+
 /// The capability of `file`'s face `face_index`, read table by table rather than
 /// whole: a font collection runs to tens of megabytes, of which the table
 /// directory and the tables a face needs are a small part. Ok(None) for a
 /// face ttf-parser refuses, as `otf_capability_from_bytes` would.
 fn read_capability(file: &str, face_index: u32) -> std::io::Result<Option<OtfCapability>> {
     let file = std::fs::File::open(file)?;
-    let len = file.metadata()?.len();
-    // The first NEED of FILE's LENGTH bytes at OFFSET; None where the
-    // LENGTH bytes run past its end.
-    let read = |offset: u64, length: u64, need: u64| -> std::io::Result<Option<Vec<u8>>> {
-        if offset.checked_add(length).is_none_or(|end| end > len) {
-            return Ok(None);
-        }
-        let mut data = vec![0; usize::try_from(length.min(need)).map_err(std::io::Error::other)?];
-        read_exact_at(&file, &mut data, offset)?;
-        Ok(Some(data))
-    };
-    let be32 = |bytes: &[u8], at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    // Where the face's directory starts, as `RawFace::parse` finds it: a
-    // collection's face at its offset, which follows the whole offset array.
-    let Some(header) = read(0, 12, 12)? else { return Ok(None) };
-    let start = if &header[..4] == b"ttcf" {
-        let faces = be32(&header, 8);
-        let first = 12 + 4 * u64::from(faces);
-        if face_index >= faces || first > len {
-            return Ok(None);
-        }
-        let Some(offset) = read(12 + 4 * u64::from(face_index), 4, 4)? else { return Ok(None) };
-        let offset = u64::from(be32(&offset, 0));
-        if offset < first {
-            return Ok(None);
-        }
-        offset
-    } else if face_index == 0 {
-        0
-    } else {
-        return Ok(None);
-    };
-    // The face's directory alone; its records hold offsets in the file.
-    let Some(face_header) = read(start, 12, 12)? else { return Ok(None) };
-    if &face_header[..4] == b"ttcf" {
-        return Ok(None);
-    }
-    let records = u64::from(u16::from_be_bytes([face_header[4], face_header[5]]));
-    let directory_length = 12 + 16 * records;
-    let Some(directory) = read(start, directory_length, directory_length)? else { return Ok(None) };
+    let font = FontFile { len: file.metadata()?.len(), file };
+    let Some(directory) = font.directory(face_index)? else { return Ok(None) };
     let Ok(raw) = ttf_parser::RawFace::parse(&directory, 0) else { return Ok(None) };
-    // The first NEED bytes of each table as `Face::parse` collects it from
-    // the whole file: the directory's last record of the tag, absent when it
-    // runs past the end. head, hhea and maxp are parsed from their first 54,
-    // 36 and 6 bytes; a layout table is read whole, and one larger than any
-    // font's (a sparse file's, say) is absent rather than allocated.
-    let record = |tag: &[u8; 4]| {
-        let record = raw.table_records.into_iter().filter(|record| &record.tag.to_bytes() == tag).last()?;
-        Some((u64::from(record.offset), u64::from(record.length)))
-    };
-    let prefix = |tag, need| record(tag).map_or(Ok(None), |(offset, length)| read(offset, length, need));
-    let whole = |tag| match record(tag) {
-        Some((offset, length)) if length <= LAYOUT_TABLE_LIMIT => read(offset, length, length),
-        _ => Ok(None),
-    };
-    let (Some(head), Some(hhea), Some(maxp)) = (prefix(b"head", 54)?, prefix(b"hhea", 36)?, prefix(b"maxp", 6)?) else {
+
+    // As in Face::parse, the last record for each tag wins, even if truncated.
+    let (mut head, mut hhea, mut maxp, mut gsub, mut gpos) = (None, None, None, None, None);
+    for record in raw.table_records {
+        match &record.tag.to_bytes() {
+            b"head" => head = Some(record),
+            b"hhea" => hhea = Some(record),
+            b"maxp" => maxp = Some(record),
+            b"GSUB" => gsub = Some(record),
+            b"GPOS" => gpos = Some(record),
+            _ => {}
+        }
+    }
+    let (Some(head), Some(hhea), Some(maxp)) = (
+        font.table(head, Some(54))?,
+        font.table(hhea, Some(36))?,
+        font.table(maxp, Some(6))?,
+    ) else {
         return Ok(None);
     };
-    let (gsub, gpos) = (whole(b"GSUB")?, whole(b"GPOS")?);
+    let (gsub, gpos) = (font.table(gsub, None)?, font.table(gpos, None)?);
     let tables = ttf_parser::RawFaceTables {
         head: &head,
         hhea: &hhea,

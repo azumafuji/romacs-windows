@@ -1,5 +1,5 @@
 //! What the rooting types (`romacs_brand`) leave to source checks, over the
-//! converted modules (`CONVERTED`):
+//! converted modules (`converted`):
 //!
 //! - A dispatch moves the raw handler's engine (`Eng`), so nothing after it
 //!   reaches the engine; a store through the raw register pointer, or a stale
@@ -12,14 +12,31 @@
 //!   declare no global mutable state and leak nothing.
 //! - Minting a permission: one `Key` in the crate, and the `unchecked` mints
 //!   and deferred runs in converted modules are counted, so they only go down.
+#[path = "support/source_files.rs"]
+mod source_files;
 #[path = "support/rust_tokens.rs"]
 mod rust_tokens;
 use rust_tokens::{tokens, Token};
 use std::path::Path;
 
-/// Modules converted to rooting as a type (`romacs_brand`): these checks cover
-/// what the types leave.
-const CONVERTED: &[&str] = &["autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs", "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs", "host_input.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs", "threaded.rs", "threaded_signal.rs", "threaded_lend.rs", "traversal.rs"];
+/// Modules converted to rooting as a type, including every part of the engine.
+fn converted() -> impl Iterator<Item = String> {
+    [
+        "autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs",
+        "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs",
+        "host_input.rs", "window/change.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs",
+        "reader/parse/input.rs", "reader/parse/escape.rs", "threaded.rs",
+    ].into_iter().map(str::to_owned)
+        .chain(rust_files("command_loop/keyseq"))
+        .chain(rust_files("threaded").into_iter().filter(|file| !file.ends_with("_tests.rs")))
+}
+
+fn rust_files(dir: &str) -> Vec<String> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    source_files::under(&src.join(dir), Some("rs")).into_iter()
+        .map(|path| path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/"))
+        .collect()
+}
 
 fn source(name: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap()
@@ -32,6 +49,8 @@ const BRAND: &str = "../../romacs-brand/src/lib.rs";
 /// SOURCE's tokens with `#[cfg(test)]` items removed.
 fn production(source: &str) -> Vec<Token> {
     use Token::{Ident, Punct};
+    const ITEMS: &[&str] = &["fn", "mod", "impl", "struct", "enum", "union", "trait", "const", "static", "use",
+                             "type", "extern", "unsafe", "async", "macro_rules"];
     let toks = tokens(source);
     let is = |k: usize, t: &Token| toks.get(k) == Some(t);
     let mut keep = vec![true; toks.len()];
@@ -57,8 +76,6 @@ fn production(source: &str) -> Vec<Token> {
                     j += 1;
                 }
             }
-            const ITEMS: &[&str] = &["fn", "mod", "impl", "struct", "enum", "union", "trait", "const", "static", "use",
-                                     "type", "extern", "unsafe", "async", "macro_rules"];
             let item = matches!(toks.get(j), Some(Ident(word)) if ITEMS.contains(&word.as_str()));
             let (mut depth, mut nested) = (0usize, 0usize);
             let end = loop {
@@ -110,7 +127,7 @@ fn enclosing_brace(toks: &[Token], close: &[Option<usize>], at: usize) -> Option
 
 /// Whether the expression ending at the token before AFTER is in tail
 /// position: only closes of tail blocks, `else` branches and match arms
-/// follow it to the end of its function's body (BODY_END).
+/// follow it to the end of its function's body (`BODY_END`).
 fn tail_after(toks: &[Token], close: &[Option<usize>], mut after: usize, body_end: usize) -> bool {
     use Token::{Ident, Punct};
     let arm = |o: usize| o >= 2 && toks[o - 1] == Punct('>') && toks[o - 2] == Punct('=');
@@ -181,9 +198,8 @@ fn closures(toks: &[Token], close: &[Option<usize>]) -> Vec<(usize, usize, bool)
             while j < toks.len() {
                 match toks[j] {
                     Punct('(' | '[' | '{') => depth += 1,
-                    Punct(')' | ']' | '}') if depth == 0 => break,
+                    Punct(')' | ']' | '}' | ',' | ';') if depth == 0 => break,
                     Punct(')' | ']' | '}') => depth -= 1,
-                    Punct(',' | ';') if depth == 0 => break,
                     _ => {}
                 }
                 j += 1;
@@ -195,9 +211,112 @@ fn closures(toks: &[Token], close: &[Option<usize>]) -> Vec<(usize, usize, bool)
     out
 }
 
-/// Uses of the raw handle in FILES other than as an argument of a call in
-/// tail position, outside closures; and handles named other than `e`. With
-/// the number of tail handoffs seen.
+/// A bare use of the engine moves it or captures it inside a closure.
+enum EngineUse {
+    Direct,
+    Captured,
+}
+
+fn engine_use(toks: &[Token], closures: &[(usize, usize, bool)], k: usize) -> Option<EngineUse> {
+    use Token::{Ident, Punct};
+    if toks[k] != Ident("e".into()) {
+        return None;
+    }
+    let (prev, next) = (&toks[k - 1], toks.get(k + 1));
+    // Ignore field access, method calls, borrows and dereferences.
+    let used_through = matches!(next, Some(Punct('.' | ':')))
+        || matches!(prev, Punct('.' | '&' | '*'))
+        || (*prev == Ident("mut".into()) && k >= 2 && toks[k - 2] == Punct('&'));
+    // Neither occurrence in `let [mut] e = e` hands the engine on.
+    let rebinds_itself = *prev == Punct('=') && k >= 3 && toks[k - 2] == Ident("e".into())
+        && (toks[k - 3] == Ident("let".into())
+            || (toks[k - 3] == Ident("mut".into()) && toks.get(k - 4) == Some(&Ident("let".into()))));
+    let binding = (*prev == Ident("let".into()) || (*prev == Ident("mut".into()) && toks[k - 2] == Ident("let".into())))
+        && next == Some(&Punct('=')) && toks.get(k + 2) == Some(&Ident("e".into()));
+    if used_through || rebinds_itself || binding {
+        return None;
+    }
+    let mut usage = EngineUse::Direct;
+    for &(head, end, binds_e) in closures {
+        if head < k && k <= end {
+            if binds_e {
+                return None; // A leaf closure owns its own `e`.
+            }
+            usage = EngineUse::Captured;
+        }
+    }
+    Some(usage)
+}
+
+/// Find the start of a path, turbofish or parenthesized function pointer.
+fn callee_start(toks: &[Token], close: &[Option<usize>], mut start: usize) -> usize {
+    use Token::{Ident, Punct};
+    if start > 0 && toks[start - 1] == Punct(')') {
+        start = (0..start - 1).rev().find(|&j| close[j] == Some(start - 1)).unwrap_or(start);
+    } else if start > 0 && toks[start - 1] == Punct('>') {
+        let mut depth = 0;
+        let mut j = start - 1;
+        while j > 0 {
+            match toks[j] {
+                Punct('>') => depth += 1,
+                Punct('<') => {
+                    depth -= 1;
+                    if depth == 0 { break; }
+                }
+                _ => {}
+            }
+            j -= 1;
+        }
+        start = j.saturating_sub(2);
+    }
+    // A path may include the `$name` of a handler in a macro.
+    while start > 0 && matches!(&toks[start - 1], Ident(w) if !matches!(w.as_str(), "return" | "let" | "mut" | "else" | "unsafe")) {
+        start -= 1;
+        if start > 0 && toks[start - 1] == Punct('$') {
+            start -= 1;
+        }
+        while start >= 2 && toks[start - 1] == Punct(':') && toks[start - 2] == Punct(':') {
+            start -= 2;
+        }
+    }
+    start
+}
+
+/// Is token K a direct argument of a call returned from BODY?
+fn tail_handoff(toks: &[Token], close: &[Option<usize>], body: std::ops::Range<usize>, k: usize) -> bool {
+    use Token::{Ident, Punct};
+    // A typed handler takes the same engine inside the audited core's Hot.
+    let hot = matches!(toks.get(k - 3..k + 7),
+        Some([Punct('('), Ident(ty), Punct('{'), _, Punct(','), Ident(field), Punct(':'), Ident(brand), Punct('}'), Punct(',')])
+            if ty == "Hot" && field == "_f" && brand == "PhantomData");
+    let argument = matches!(toks[k - 1], Punct('(' | ',')) && matches!(toks.get(k + 1), Some(Punct(',' | ')')));
+    if !hot && !argument {
+        return false;
+    }
+    let call = (body.start..k).rev().find(|&j| toks[j] == Punct('(') && close[j].is_some_and(|c| c > k));
+    let Some(call) = call else { return false };
+    let mut start = callee_start(toks, close, call);
+    let mut end = close[call].unwrap();
+    // In `unsafe { CALL }` the block is the expression.
+    while start >= 2 && toks[start - 1] == Punct('{') && close[start - 1] == Some(end + 1) && toks[start - 2] == Ident("unsafe".into()) {
+        start -= 2;
+        end += 1;
+    }
+    // Past an attribute on the expression (`#[cfg(..)] unsafe { .. }`).
+    while toks[start - 1] == Punct(']') {
+        let attr = (0..start).rev().find(|&j| close[j] == Some(start - 1)).unwrap();
+        if attr == 0 || toks[attr - 1] != Punct('#') {
+            break;
+        }
+        start = attr - 1;
+    }
+    let explicit = toks[start - 1] == Ident("return".into()) && matches!(toks.get(end + 1), Some(Punct(';' | '}' | ',')));
+    let block_tail = matches!(toks[start - 1], Punct('{' | ';' | '}')) || (toks[start - 1] == Punct('>') && toks[start - 2] == Punct('='));
+    explicit || (block_tail && tail_after(toks, close, end + 1, body.end))
+}
+
+/// Report misnamed handles and non-tail uses. Count accepted handoffs too,
+/// so a scanner that recognizes no engine cannot pass.
 fn non_tail_handoffs(files: &[(String, Vec<Token>)]) -> (Vec<String>, usize) {
     use Token::{Ident, Punct};
     let mut problems = vec![];
@@ -214,7 +333,6 @@ fn non_tail_handoffs(files: &[(String, Vec<Token>)]) -> (Vec<String>, usize) {
             let Some(Ident(function)) = toks.get(named) else { continue };
             let Some(open_params) = (i + 2..toks.len()).find(|&k| toks[k] == Punct('(')) else { continue };
             let close_params = close[open_params].unwrap();
-            // The handle's parameter, and its name.
             let mut takes = false;
             for k in open_params..close_params {
                 if toks[k + 1] == Punct(':') && toks.get(k + 2) == Some(&Ident("Eng".into())) && toks.get(k + 3) == Some(&Punct('<')) {
@@ -231,81 +349,10 @@ fn non_tail_handoffs(files: &[(String, Vec<Token>)]) -> (Vec<String>, usize) {
             }
             let body_end = close[open].unwrap();
             for k in open + 1..body_end {
-                if toks[k] != Ident("e".into()) {
-                    continue;
-                }
-                let (prev, next) = (&toks[k - 1], toks.get(k + 1));
-                // Not the bare handle: its field or method, another's field
-                // named `e`, a borrow, a deref, a binding's own name, or
-                // `let [mut] e = e`.
-                let used_through = matches!(next, Some(Punct('.' | ':')))
-                    || *prev == Punct('.') || *prev == Punct('&') || *prev == Punct('*')
-                    || (*prev == Ident("mut".into()) && k >= 2 && toks[k - 2] == Punct('&'));
-                let rebinds_itself = *prev == Punct('=') && k >= 3 && toks[k - 2] == Ident("e".into())
-                    && (toks[k - 3] == Ident("let".into()) || (toks[k - 3] == Ident("mut".into()) && toks.get(k - 4) == Some(&Ident("let".into()))));
-                let binding = (*prev == Ident("let".into()) || (*prev == Ident("mut".into()) && toks[k - 2] == Ident("let".into())))
-                    && next == Some(&Punct('=')) && toks.get(k + 2) == Some(&Ident("e".into()));
-                if used_through || rebinds_itself || binding {
-                    continue;
-                }
-                // Inside a closure that binds its own `e` (a leaf's), it is
-                // that closure's; in any other closure, a capture.
-                let around: Vec<&(usize, usize, bool)> = closures.iter().filter(|&&(head, end, _)| head < k && k <= end).collect();
-                if around.iter().any(|&&(_, _, own)| own) {
-                    continue;
-                }
-                let captured = !around.is_empty();
-                // An argument of a call: `CALLEE ( .. e .. )`, the call in
-                // tail position.
-                let in_call = matches!(prev, Punct('(' | ',')) && matches!(next, Some(Punct(',' | ')')));
-                let call_open = (open..k).rev().find(|&j| toks[j] == Punct('(') && close[j].is_some_and(|c| c > k));
-                let at_tail = in_call && call_open.is_some_and(|call_open| {
-                    let mut start = call_open;
-                    // The callee: a path, a turbofish, or a parenthesized pointer.
-                    if start > 0 && toks[start - 1] == Punct(')') {
-                        start = (0..start - 1).rev().find(|&j| close[j] == Some(start - 1)).unwrap_or(start);
-                    } else if start > 0 && toks[start - 1] == Punct('>') {
-                        let mut depth = 0;
-                        let mut j = start - 1;
-                        while j > 0 {
-                            match toks[j] { Punct('>') => depth += 1, Punct('<') => { depth -= 1; if depth == 0 { break; } } _ => {} }
-                            j -= 1;
-                        }
-                        start = j.saturating_sub(2);
-                    }
-                    // A path of names, a macro's `$name` among them.
-                    while start > 0 && matches!(&toks[start - 1], Ident(_)) && !matches!(&toks[start - 1], Ident(w) if matches!(w.as_str(), "return" | "let" | "mut" | "else" | "unsafe")) {
-                        start -= 1;
-                        if start > 0 && toks[start - 1] == Punct('$') {
-                            start -= 1;
-                        }
-                        while start >= 2 && toks[start - 1] == Punct(':') && toks[start - 2] == Punct(':') {
-                            start -= 2;
-                        }
-                    }
-                    let mut end = close[call_open].unwrap();
-                    // Out through `unsafe { CALL }`: the block is the expression.
-                    while start >= 2 && toks[start - 1] == Punct('{') && close[start - 1] == Some(end + 1) && toks[start - 2] == Ident("unsafe".into()) {
-                        start -= 2;
-                        end += 1;
-                    }
-                    // Past an attribute on the expression (`#[cfg(..)] unsafe { .. }`).
-                    while toks[start - 1] == Punct(']') {
-                        let attr = (0..start).rev().find(|&j| close[j] == Some(start - 1)).unwrap();
-                        if attr == 0 || toks[attr - 1] != Punct('#') {
-                            break;
-                        }
-                        start = attr - 1;
-                    }
-                    // A `return`'s value is the call itself: nothing after it.
-                    let explicit = toks[start - 1] == Ident("return".into()) && matches!(toks.get(end + 1), Some(Punct(';' | '}' | ',')));
-                    let block_tail = matches!(toks[start - 1], Punct('{' | ';' | '}')) || (toks[start - 1] == Punct('>') && toks[start - 2] == Punct('='));
-                    explicit || (block_tail && tail_after(toks, &close, end + 1, body_end))
-                });
-                if captured || !at_tail {
-                    problems.push(format!("{file}: {function} hands its engine on in a non-tail call"));
-                } else {
-                    handoffs += 1;
+                match engine_use(toks, &closures, k) {
+                    None => {}
+                    Some(EngineUse::Direct) if tail_handoff(toks, &close, open..body_end, k) => handoffs += 1,
+                    Some(_) => problems.push(format!("{file}: {function} hands its engine on in a non-tail call")),
                 }
             }
         }
@@ -315,14 +362,15 @@ fn non_tail_handoffs(files: &[(String, Vec<Token>)]) -> (Vec<String>, usize) {
 
 #[test]
 fn converted_modules_hand_their_engine_on_only_in_tail_position() {
-    let files: Vec<(String, Vec<Token>)> = CONVERTED.iter().map(|f| (f.to_string(), production(&source(f)))).collect();
+    let files: Vec<_> = converted().map(|file| {
+        let tokens = production(&source(&file));
+        (file, tokens)
+    }).collect();
     let (problems, handoffs) = non_tail_handoffs(&files);
     assert!(handoffs > 100, "found the engine's handoffs: {handoffs}");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// The check finds each way of using the handle's turn after a dispatch,
-/// and passes the tail shapes the engine writes.
 #[test]
 fn a_test_only_field_or_arm_is_stripped_and_what_follows_kept() {
     let kept = |source: &str| production(source).iter().map(|t| format!("{t:?}")).collect::<Vec<_>>().join(" ");
@@ -343,9 +391,8 @@ fn a_test_only_field_or_arm_is_stripped_and_what_follows_kept() {
     assert!(!tuple.contains("\"b\"") && tuple.contains("\"a\""), "{tuple}");
 }
 
-#[test]
-fn the_tail_check_tells_handoffs_apart() {
-    let source = r#"
+/// Accepted and rejected handoffs, including a handler generated by a macro.
+const HANDOFF_CASES: &str = r#"
         unsafe fn next(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value { ((*pc).handler)(e, r, pc) }
         unsafe fn tail(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             if c { return next(e, r, pc); }
@@ -358,6 +405,11 @@ fn the_tail_check_tells_handoffs_apart() {
                 B => { stuff(); next(e, r, pc) }
                 _ => return unsafe { next(e, r, pc) },
             }
+        }
+        fn typed(e: Eng<'_, '_>) -> Value { body(Hot { e, _f: PhantomData }, r, pc) }
+        fn typed_bound(e: Eng<'_, '_>) -> Value {
+            let v = body(Hot { e, _f: PhantomData }, r, pc);
+            v
         }
         unsafe fn bound(e: Eng<'_, '_>, r: *mut Value, pc: *const Inst) -> Value {
             let v = next(e, r, pc);
@@ -434,9 +486,13 @@ fn the_tail_check_tells_handoffs_apart() {
             };
         }
     "#;
-    let (problems, _) = non_tail_handoffs(&[("seeded.rs".into(), tokens(source))]);
+
+#[test]
+fn the_tail_check_tells_handoffs_apart() {
+    let (problems, handoffs) = non_tail_handoffs(&[("seeded.rs".into(), tokens(HANDOFF_CASES))]);
+    assert_eq!(handoffs, 12, "accepted handoffs in the fixture");
     let flagged: Vec<&str> = problems.iter().map(|p| p.split(": ").nth(1).unwrap().split(' ').next().unwrap()).collect();
-    assert_eq!(flagged, ["bound", "statement", "argument", "wrapped", "bare_closure", "rebound", "returned_method", "turbofish",
+    assert_eq!(flagged, ["typed_bound", "bound", "statement", "argument", "wrapped", "bare_closure", "rebound", "returned_method", "turbofish",
                          "aliased", "pointer_local", "nested_shadow", "other_field", "renamed", "name"], "{problems:?}");
 }
 
@@ -446,8 +502,8 @@ fn the_tail_check_tells_handoffs_apart() {
 #[test]
 fn orchestration_bodies_keep_their_own_frames() {
     let mut problems = vec![];
-    for file in CONVERTED {
-        let text = source(file);
+    for file in converted() {
+        let text = source(&file);
         let lines: Vec<&str> = text.lines().collect();
         for (n, line) in lines.iter().enumerate() {
             let Some(at) = line.find("fn ") else { continue };
@@ -536,40 +592,28 @@ fn the_state_and_key_checks_find_their_targets() {
         static HOOK: Option<fn(u8) -> Value> = None;
     "#;
     assert_eq!(statics_holding_value(statics), ["SAVED", "KEPT", "RAW", "PAIRED", "POOL", "WALK", "HOOK"]);
-    let keys = r#"
+    let keys = r"
         unsafe impl Key for EngineKey {}
         unsafe impl crate::brand::Key for AnotherKey {}
         unsafe impl brand::Key for Third {}
         unsafe impl<T> Key for Generic<T> {}
         // unsafe impl Key for Commented {}
         fn key_for() {}
-    "#;
+    ";
     assert_eq!(key_impls(keys), 4);
 }
 
 #[test]
 fn no_global_state_holds_a_value() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut problems = vec![];
-    let mut stack = vec![src.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if path.extension().is_none_or(|e| e != "rs") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            let relative = path.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
-            for name in statics_holding_value(&text) {
-                problems.push(format!("{relative}: the static {name} holds a Value"));
-            }
-            if CONVERTED.contains(&relative.as_str()) {
-                problems.extend(global_state(&relative, &text));
-            }
+    let converted: std::collections::BTreeSet<_> = converted().collect();
+    for file in rust_files("") {
+        let text = source(&file);
+        for name in statics_holding_value(&text) {
+            problems.push(format!("{file}: the static {name} holds a Value"));
+        }
+        if converted.contains(&file) {
+            problems.extend(global_state(&file, &text));
         }
     }
     problems.extend(global_state("romacs-brand", &source(BRAND)));
@@ -610,7 +654,7 @@ const MINTS: &[(&str, &[&str], usize)] = &[
     // The engine's entry for callers not yet converted (S1 gives them `Gc`).
     ("threaded.rs", &["Gc", ":", ":", "unchecked"], 1),
     // A lazy body's expansion runs under its builder's hold (`lend::deferred`).
-    ("threaded.rs", &["lend", ":", ":", "deferred"], 1),
+    ("threaded/calls.rs", &["lend", ":", ":", "deferred"], 1),
     // The embedder's command: its Rust caller holds no Value (`Toplevel` closes this).
     ("command.rs", &["threaded", ":", ":", "toplevel"], 1),
     // `autoload_do_load` for callers not yet converted: `macroexpand_steps` and
@@ -623,20 +667,8 @@ const MINTS: &[(&str, &[&str], usize)] = &[
 
 #[test]
 fn permissions_come_from_one_key_and_counted_mints() {
-    let mut keys = 0;
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                keys += key_impls(&std::fs::read_to_string(&path).unwrap());
-            }
-        }
-    }
-    assert_eq!(keys, 1, "one key (`src/threaded_lend.rs`)");
+    let keys: usize = rust_files("").iter().map(|file| key_impls(&source(file))).sum();
+    assert_eq!(keys, 1, "one key (`src/threaded/lend.rs`)");
     let brand = source(BRAND);
     assert!(brand.contains("pub unsafe trait Key"), "the rules read the rooting types");
     assert_eq!(key_impls(&brand), 0, "a key is its user's, not the rooting types'");
@@ -644,8 +676,8 @@ fn permissions_come_from_one_key_and_counted_mints() {
     for &pattern in MINT_PATTERNS {
         assert_eq!(count(&toks, pattern), 0, "romacs-brand mints `{}`", pattern.concat());
     }
-    for &file in CONVERTED {
-        let toks = production(&source(file));
+    for file in converted() {
+        let toks = production(&source(&file));
         for &pattern in MINT_PATTERNS {
             let ratchet = MINTS.iter().find(|&&(f, p, _)| f == file && p == pattern).map_or(0, |&(_, _, n)| n);
             let found = count(&toks, pattern);

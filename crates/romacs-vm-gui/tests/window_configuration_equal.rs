@@ -1,6 +1,6 @@
 //! window-configuration-equal-p compares layouts on the real batch host:
 //! whatever point is, and with a window recreated in the same place counting as
-//! the same (window.c compare_window_configurations).  The expected answers are
+//! the same (window.c `compare_window_configurations`).  The expected answers are
 //! pinned GNU's.
 #[path = "support/installed.rs"]
 mod installed;

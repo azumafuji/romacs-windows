@@ -85,11 +85,70 @@ found in C, as a bulk edit replaces rows one ID at a time."
       (tabulated-list-delete-entry)
       (gnosis-dashboard-table--insert (list (list id cols))))))
 
+(defun gnosis-dashboard-table--flush-run (beg end entries)
+  "Replace buffer region BEG..END with printed ENTRIES and return end point."
+  (delete-region beg end)
+  (goto-char beg)
+  (tabulated-list-print-entries (nreverse entries) nil nil nil)
+  (point))
+
+(defun gnosis-dashboard-table-replace-many (replacements)
+  "Print rows whose IDs appear in REPLACEMENTS anew, in one buffer pass.
+REPLACEMENTS is a hash table mapping row IDs to column vectors.
+Run `gnosis-dashboard-table-after-insert-functions' once over the updated span."
+  (when (> (hash-table-count replacements) 0)
+    (let ((orig-pt (copy-marker (point) t))
+          (orig-bol (copy-marker (pos-bol) t))
+          orig-replaced)
+      (unwind-protect
+          (let ((inhibit-read-only t) first-beg last-end)
+            (goto-char (point-min))
+            (while (not (eobp))
+              (let* ((id (tabulated-list-get-id))
+                     (cols (and id (gethash id replacements))))
+                (if (not cols)
+                    (forward-line 1)
+                  (let ((run-beg (point)) run-entries)
+                    (unless first-beg (setq first-beg run-beg))
+                    (when (= run-beg orig-bol)
+                      (set-marker-insertion-type orig-bol nil)
+                      (setq orig-replaced t))
+                    (while (and (not (eobp))
+                                (not (and run-entries (= (point) orig-bol)))
+                                (setq id (tabulated-list-get-id))
+                                (setq cols (gethash id replacements)))
+                      (push (list id cols) run-entries)
+                      (forward-line 1))
+                    (setq last-end (gnosis-dashboard-table--flush-run
+                                    run-beg (point) run-entries))))))
+            (when first-beg
+              (gnosis-dashboard-table--drawn first-beg last-end)))
+        (goto-char (if orig-replaced orig-bol orig-pt))
+        (set-marker orig-pt nil)
+        (set-marker orig-bol nil)))))
+
 (defun gnosis-dashboard-table-delete (id)
   "Remove the row of ID."
   (save-excursion
     (when (gnosis-dashboard-table-goto id)
       (tabulated-list-delete-entry))))
+
+(defun gnosis-dashboard-table-delete-many (id-set)
+  "Remove all rows whose IDs appear in hash table ID-SET, in one pass."
+  (when (> (hash-table-count id-set) 0)
+    (save-excursion
+      (let ((inhibit-read-only t))
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let ((id (tabulated-list-get-id)))
+            (if (not (and id (gethash id id-set)))
+                (forward-line 1)
+              (let ((run-beg (point)))
+                (while (and (not (eobp))
+                            (setq id (tabulated-list-get-id))
+                            (gethash id id-set))
+                  (forward-line 1))
+                (delete-region run-beg (point))))))))))
 
 (provide 'gnosis-dashboard-table)
 ;;; gnosis-dashboard-table.el ends here

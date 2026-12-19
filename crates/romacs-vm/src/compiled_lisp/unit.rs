@@ -1,5 +1,4 @@
-//! One compiled unit: the VM2 function tree a top-level form compiled to,
-//! and the constants its code holds, as bytes; and back into a VM.
+//! Encode and restore the function tree and constants of a compiled top-level form.
 //!
 //! Constants are a graph of nodes, so sharing and cycles survive. Its
 //! functions are encoded by the shared function codec (`function_codec`),
@@ -13,7 +12,7 @@
 use super::codec::{Reader, Writer};
 use crate::data::Object;
 use crate::function_codec::{self, BodyRefs, CodeRefs, Ref, Symbols, read_ref, read_refs, write_ref};
-use crate::*;
+use crate::{Arc, Closure, Function, HashMap, Result, Value, Vm, data};
 
 /// The artifact's interned symbol names, shared by its units.
 #[derive(Default)]
@@ -94,6 +93,7 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
     fn function(&mut self, id: usize) -> Result<usize> {
+        let id = self.vm.current_code(id);
         if let Some(&i) = self.function_of.get(&id) {
             return Ok(i);
         }
@@ -101,7 +101,7 @@ impl<'a> Encoder<'a> {
         // compiled or decoded first, as its first call would.
         // REENTRY(force_lazy, held): an open compiler builder holds collection
         self.vm.force_lazy(id)?;
-        self.vm.materialize_pending_function(id)?;
+        self.vm.functions.materialize_pending(id, self.vm.slots.len())?;
         if self.vm.functions[id].lazy.is_some() {
             return Err("a lazily held function body".into());
         }
@@ -112,7 +112,7 @@ impl<'a> Encoder<'a> {
         Ok(index)
     }
     fn symbol_index(&mut self, slot: usize) -> usize {
-        if self.vm.generated_slots.contains_key(&slot) || self.vm.reclaimable(slot) {
+        if self.vm.slots.identity(slot).is_some() || self.vm.reclaimable(slot) {
             let next = self.uninterned_names.len();
             let index = *self.uninterned.entry(slot).or_insert(next);
             if index == next {
@@ -195,12 +195,12 @@ impl<'a> Encoder<'a> {
     }
     /// A closure's mutable capture: shared by the unit's closures that hold
     /// it, as in the compile process. Not stored when Lisp holds its lexical
-    /// pair (`aref' slot 2): the unit would rebuild the two apart.
+    /// pair (`aref` slot 2): the unit would rebuild the two apart.
     fn cell(&mut self, v: Value, out: &mut Writer) -> Result<()> {
-        if self.vm.cell_pairs.get(v.payload() as usize).is_some() {
+        if self.vm.cell_pairs.get(v.payload()).is_some() {
             return Err(unserialisable("a capture whose lexical pair is shared"));
         }
-        let content = self.vm.read_capture_cell(v.payload() as usize);
+        let content = self.vm.read_capture_cell(v.payload());
         out.byte(NODE_CELL);
         let r = self.value(content)?;
         write_ref(out, r);
@@ -225,30 +225,54 @@ impl<'a> Encoder<'a> {
         write_ref(out, doc);
         Ok(())
     }
+    fn string(&mut self, s: &data::LispString, out: &mut Writer) -> Result<()> {
+        out.byte(NODE_STRING);
+        out.byte(u8::from(s.is_multibyte()));
+        out.data(s.bytes());
+        let runs: Vec<_> = s.properties.runs().iter(0..s.bytes().len())
+            .filter(|(_, set)| !set.is_empty()).collect();
+        out.n(runs.len());
+        for (range, set) in runs {
+            out.n(range.start);
+            out.n(range.end);
+            out.n(set.props().len());
+            for p in set.props() {
+                let key = crate::store_val::key_from_store(p.key);
+                // Keys are written by name, which only an interned symbol's gives back.
+                let name = self.vm.property_key_name(key)
+                    .ok_or_else(|| unserialisable("a text property keyed by a symbol that is not interned"))?;
+                let key = self.names.of(name);
+                out.n(key);
+                let r = self.value(self.vm.store_pool.resolve(&p.value))?;
+                write_ref(out, r);
+            }
+        }
+        Ok(())
+    }
+
     fn encode_node(&mut self, v: Value) -> Result<Vec<u8>> {
         let mut out = Writer::default();
-        if v.tag() == 3 {
-            let (car, cdr) = self.vm.cons_pair(v)?;
-            out.byte(NODE_CONS);
-            let (a, b) = (self.value(car)?, self.value(cdr)?);
-            write_ref(&mut out, a);
-            write_ref(&mut out, b);
-            return Ok(out.bytes);
+        match v.tag() {
+            3 => {
+                let (car, cdr) = self.vm.cons_pair(v)?;
+                out.byte(NODE_CONS);
+                let (a, b) = (self.value(car)?, self.value(cdr)?);
+                write_ref(&mut out, a);
+                write_ref(&mut out, b);
+            }
+            4 => self.closure(v, &mut out)?,
+            5 => self.cell(v, &mut out)?,
+            _ => self.object_node(v, &mut out)?,
         }
-        if v.tag() == 5 {
-            self.cell(v, &mut out)?;
-            return Ok(out.bytes);
+        Ok(out.bytes)
+    }
+
+    fn object_node(&mut self, v: Value, out: &mut Writer) -> Result<()> {
+        let object = self.vm.object(v)?;
+        if let Object::CharTable(_) = object {
+            return self.char_table(v, out);
         }
-        if v.tag() == 4 {
-            self.closure(v, &mut out)?;
-            return Ok(out.bytes);
-        }
-        if let Ok(Object::CharTable(_)) = self.vm.object(v) {
-            self.char_table(v, &mut out)?;
-            return Ok(out.bytes);
-        }
-        let object = self.vm.object(v)?.clone();
-        match object {
+        match object.clone() {
             Object::Float(f) => {
                 out.byte(NODE_FLOAT);
                 out.u(f.to_bits());
@@ -257,40 +281,18 @@ impl<'a> Encoder<'a> {
                 out.byte(NODE_BIGNUM);
                 out.data(&n.to_signed_bytes_le());
             }
-            Object::String(s) | Object::RawString(s) => {
-                out.byte(NODE_STRING);
-                out.byte(u8::from(s.is_multibyte()));
-                out.data(s.bytes());
-                let runs: Vec<_> = s.properties.runs().iter(0..s.bytes().len())
-                    .filter(|(_, set)| !set.is_empty()).collect();
-                out.n(runs.len());
-                for (range, set) in runs {
-                    out.n(range.start);
-                    out.n(range.end);
-                    out.n(set.props().len());
-                    for p in set.props() {
-                        let key = crate::store_val::key_from_store(p.key);
-                        // Keys are written by name, which only an interned symbol's gives back.
-                        let name = self.vm.property_key_name(key)
-                            .ok_or_else(|| unserialisable("a text property keyed by a symbol that is not interned"))?;
-                        let key = self.names.of(name);
-                        out.n(key);
-                        let r = self.value(self.vm.store_pool.resolve(&p.value))?;
-                        write_ref(&mut out, r);
-                    }
-                }
-            }
+            Object::String(s) | Object::RawString(s) => self.string(&s, out)?,
             Object::Bytes(b) => {
                 out.byte(NODE_BYTES);
                 out.data(&b);
             }
             Object::Vector(items) => {
                 out.byte(NODE_VECTOR);
-                self.refs(&mut out, &items)?;
+                self.refs(out, &items)?;
             }
             Object::Record(items) => {
                 out.byte(NODE_RECORD);
-                self.refs(&mut out, &items)?;
+                self.refs(out, &items)?;
             }
             Object::BoolVector(b) => {
                 out.byte(NODE_BOOL_VECTOR);
@@ -299,10 +301,10 @@ impl<'a> Encoder<'a> {
             }
             other => return Err(unserialisable(object_kind(&other))),
         }
-        Ok(out.bytes)
+        Ok(())
     }
     /// A constant of the function being encoded: an earlier constant of
-    /// that function `equal-including-properties' to V when there is one.
+    /// that function `equal-including-properties` to V when there is one.
     fn constant(&mut self, consts: &mut Vec<Value>, v: Value) -> Result<Ref> {
         // A char-table is mutable, and two equal ones stay two: by identity.
         if matches!(v.tag(), 0 | 3) && v != Value::NIL && !matches!(self.vm.object(v), Ok(Object::CharTable(_))) {
@@ -366,12 +368,15 @@ fn object_kind(o: &Object) -> &'static str {
     }
 }
 
+/// A string's property intervals: START, END and each (key, value) reference.
+type RefIntervals = Vec<(usize, usize, Vec<(usize, Ref)>)>;
+
 /// A decoded node, its references still unresolved.
 enum Node {
     Cons(Ref, Ref),
     Float(f64),
     Bignum(Vec<u8>),
-    String(bool, Vec<u8>, Vec<(usize, usize, Vec<(usize, Ref)>)>),
+    String(bool, Vec<u8>, RefIntervals),
     Bytes(Vec<u8>),
     Vector(Vec<Ref>),
     Record(Vec<Ref>),
@@ -438,9 +443,12 @@ impl Install<'_> {
         let nodes = (0..n).map(|_| read_node(r)).collect::<Result<Vec<_>>>()?;
         let n = r.count()?;
         let symbols = Symbols { names: self.slots, uninterned: &uninterned, specials: Some(self.specials) };
-        let (headers, refs): (Vec<Function>, Vec<Option<BodyRefs>>) = (0..n)
+        let (mut headers, refs): (Vec<Function>, Vec<Option<BodyRefs>>) = (0..n)
             .map(|_| function_codec::read_function(r, self.bytes, symbols, vm).map(|(f, l)| (f, Some(l))))
             .collect::<Result<Vec<_>>>()?.into_iter().unzip();
+        for function in &mut headers {
+            function.artifact = true;
+        }
         let entry = r.n()?;
         validate(&headers, &refs, &nodes, entry)?;
         let (ids, _) = function_codec::install(vm, headers, refs, self.bytes, self.slots, |vm, ids| {
@@ -452,7 +460,7 @@ impl Install<'_> {
 }
 
 /// What starts the reason a unit refuses a constant it cannot keep: the
-/// walk then stores its file as source (`compile_walk'), a refusal by
+/// walk then stores its file as source (`compile_walk`), a refusal by
 /// design, not a failed compile.
 pub(super) const UNSERIALISABLE: &str = "a constant that cannot be serialised";
 
@@ -499,40 +507,94 @@ fn resolve_ref(r: Ref, values: &[Value], names: &[usize], uninterned: &[usize]) 
     })
 }
 
+fn allocate_node(vm: &mut Vm, node: &Node, ids: &[usize]) -> Result<Value> {
+    Ok(match node {
+        Node::Cons(..) => vm.alloc_cons(Value::NIL, Value::NIL),
+        Node::Float(f) => vm.allocate_object(Object::Float(*f)),
+        Node::Bignum(bytes) => vm.allocate_object(Object::Bignum(crate::data::Bignum::from_signed_bytes_le(bytes))),
+        Node::String(multibyte, bytes, _) => {
+            if *multibyte && !internal_encoding(bytes) {
+                return Err("compiled Lisp artifact: bad string".into());
+            }
+            vm.allocate_object(data::string_object(data::LispString::from_bytes(bytes.clone(), *multibyte)))
+        }
+        Node::Bytes(bytes) => vm.allocate_object(Object::Bytes(bytes.clone())),
+        Node::Vector(items) => vm.allocate_object(Object::Vector(vec![Value::NIL; items.len()])),
+        Node::Record(items) => vm.allocate_object(Object::Record(vec![Value::NIL; items.len()])),
+        Node::BoolVector(len, bytes) => {
+            if bytes.len() != len.div_ceil(8) {
+                return Err("compiled Lisp artifact: bad bool-vector".into());
+            }
+            vm.allocate_object(Object::BoolVector(Box::new(data::BoolVector { len: *len, bytes: bytes.clone() })))
+        }
+        Node::Cell(_) => Value::reference(vm.alloc_cell(Value::NIL), 5),
+        Node::CharTable(_, extras, _) => {
+            let mut table = crate::char_table::CharTable::new(Value::NIL);
+            table.initialize(extras.len(), Value::NIL)?;
+            vm.allocate_object(Object::CharTable(Box::new(table)))
+        }
+        Node::Closure(f, ..) => vm.alloc_closure(Closure { function: ids[*f], captures: vec![], metadata: vec![], document: Value::NIL }),
+    })
+}
+
+fn fill_properties(vm: &mut Vm, v: Value, len: usize, runs: &RefIntervals, names: &[usize],
+                   resolve: impl Fn(&Ref) -> Result<Value>) -> Result<()> {
+    // The funnel charged the string plain; its runs are charged here.
+    let properties = |vm: &Vm| match vm.object(v) {
+        Ok(Object::String(s) | Object::RawString(s)) => s.properties.storage_bytes(),
+        _ => 0,
+    };
+    let plain = properties(vm);
+    for (start, end, props) in runs {
+        if start >= end || *end > len {
+            return Err("compiled Lisp artifact: bad text property run".into());
+        }
+        for (key, value) in props {
+            let key = names.get(*key).ok_or("compiled Lisp artifact: bad property name")?;
+            let key = vm.property_key(&vm.symbol_names[*key]).ok_or("compiled Lisp artifact: bad property name")?;
+            let sv = vm.intern_store_val(resolve(value)?);
+            if let Object::String(s) | Object::RawString(s) = vm.object_mut(v)? {
+                s.properties.put_pairs(s.bytes().len(), *start..*end, &[(crate::store_val::store_key(key), sv, romacs_store::Typed::None)], false);
+            }
+        }
+    }
+    vm.allocation.allocated += properties(vm).saturating_sub(plain) as u64;
+    Ok(())
+}
+
+fn fill_char_table(vm: &mut Vm, v: Value, [purpose, default, parent]: &[Ref; 3], extras: &[Ref],
+                   runs: &[(usize, usize, Ref)], resolve: impl Fn(&Ref) -> Result<Value>) -> Result<()> {
+    let (purpose, default, parent) = (resolve(purpose)?, resolve(default)?, resolve(parent)?);
+    let extras = extras.iter().map(&resolve).collect::<Result<Vec<_>>>()?;
+    let runs = runs.iter().map(|(from, to, value)| Ok((*from, *to, resolve(value)?))).collect::<Result<Vec<_>>>()?;
+    if parent != Value::NIL && !matches!(vm.object(parent), Ok(Object::CharTable(_))) {
+        return Err("compiled Lisp artifact: bad char-table parent".into());
+    }
+    vm.watch_syntax_cons(default);
+    for &(_, _, value) in &runs { vm.watch_syntax_cons(value); }
+    let table = vm.char_table_mut(v)?;
+    let plain = table.storage_bytes(false);
+    table.set_purpose(purpose);
+    table.set_default(default);
+    table.set_parent(parent);
+    table.set_extras(&extras);
+    for (from, to, value) in runs {
+        if value != Value::NIL {
+            table.set_range(from, to, value).map_err(|_| "compiled Lisp artifact: bad char-table run")?;
+        }
+    }
+    // The funnel charged the table empty; its values are charged here.
+    let filled = table.storage_bytes(false);
+    vm.allocation.allocated += filled.saturating_sub(plain) as u64;
+    Ok(())
+}
+
 /// Allocate every node, then fill them in, so cycles resolve; closures
 /// take their function ids from IDS.
 fn materialise(vm: &mut Vm, nodes: &[Node], ids: &[usize], names: &[usize], uninterned: &[usize]) -> Result<Vec<Value>> {
     let mut values = Vec::with_capacity(nodes.len());
     for node in nodes {
-        values.push(match node {
-            Node::Cons(..) => {
-                vm.alloc_cons(Value::NIL, Value::NIL)
-            }
-            Node::Float(f) => vm.allocate_object(Object::Float(*f)),
-            Node::Bignum(bytes) => vm.allocate_object(Object::Bignum(crate::data::Bignum::from_signed_bytes_le(bytes))),
-            Node::String(multibyte, bytes, _) => {
-                if *multibyte && !internal_encoding(bytes) {
-                    return Err("compiled Lisp artifact: bad string".into());
-                }
-                vm.allocate_object(data::string_object(data::LispString::from_bytes(bytes.clone(), *multibyte)))
-            }
-            Node::Bytes(bytes) => vm.allocate_object(Object::Bytes(bytes.clone())),
-            Node::Vector(items) => vm.allocate_object(Object::Vector(vec![Value::NIL; items.len()])),
-            Node::Record(items) => vm.allocate_object(Object::Record(vec![Value::NIL; items.len()])),
-            Node::BoolVector(len, bytes) => {
-                if bytes.len() != len.div_ceil(8) {
-                    return Err("compiled Lisp artifact: bad bool-vector".into());
-                }
-                vm.allocate_object(Object::BoolVector(Box::new(data::BoolVector { len: *len, bytes: bytes.clone() })))
-            }
-            Node::Cell(_) => Value::reference(vm.alloc_cell(Value::NIL), 5),
-            Node::CharTable(_, extras, _) => {
-                let mut table = crate::char_table::CharTable::new(Value::NIL);
-                table.initialize(extras.len(), Value::NIL)?;
-                vm.allocate_object(Object::CharTable(Box::new(table)))
-            }
-            Node::Closure(f, ..) => vm.alloc_closure(Closure { function: ids[*f], captures: vec![], metadata: vec![], document: Value::NIL }),
-        });
+        values.push(allocate_node(vm, node, ids)?);
     }
     let resolve = |r: &Ref| resolve_ref(*r, &values, names, uninterned);
     let all = |rs: &[Ref]| rs.iter().map(resolve).collect::<Result<Vec<_>>>();
@@ -550,53 +612,12 @@ fn materialise(vm: &mut Vm, nodes: &[Node], ids: &[usize], names: &[usize], unin
                     *slots = filled;
                 }
             }
-            Node::String(_, bytes, runs) => {
-                // The funnel charged the string plain; its runs are charged here.
-                let properties = |vm: &Vm| match vm.object(v) {
-                    Ok(Object::String(s) | Object::RawString(s)) => s.properties.storage_bytes(),
-                    _ => 0,
-                };
-                let plain = properties(vm);
-                for (start, end, props) in runs {
-                    if start >= end || *end > bytes.len() {
-                        return Err("compiled Lisp artifact: bad text property run".into());
-                    }
-                    for (key, value) in props {
-                        let key = names.get(*key).ok_or("compiled Lisp artifact: bad property name")?;
-                        let key = vm.property_key(&vm.symbol_names[*key]).ok_or("compiled Lisp artifact: bad property name")?;
-                        let sv = vm.intern_store_val(resolve(value)?);
-                        if let Object::String(s) | Object::RawString(s) = vm.object_mut(v)? {
-                            s.properties.put_pairs(s.bytes().len(), *start..*end, &[(crate::store_val::store_key(key), sv, romacs_store::Typed::None)], false);
-                        }
-                    }
-                }
-                vm.allocation.allocated += properties(vm).saturating_sub(plain) as u64;
-            }
+            Node::String(_, bytes, runs) => fill_properties(vm, v, bytes.len(), runs, names, resolve)?,
             Node::Cell(content) => {
                 let content = resolve(content)?;
-                vm.cells.set(v.payload() as usize, content);
+                vm.cells.set(v.payload(), content);
             }
-            Node::CharTable([purpose, default, parent], extras, runs) => {
-                let (purpose, default, parent, extras) = (resolve(purpose)?, resolve(default)?, resolve(parent)?, all(extras)?);
-                let runs = runs.iter().map(|(from, to, value)| Ok((*from, *to, resolve(value)?))).collect::<Result<Vec<_>>>()?;
-                if parent != Value::NIL && !matches!(vm.object(parent), Ok(Object::CharTable(_))) {
-                    return Err("compiled Lisp artifact: bad char-table parent".into());
-                }
-                let table = vm.char_table_mut(v)?;
-                let plain = table.storage_bytes(false);
-                table.set_purpose(purpose);
-                table.set_default(default);
-                table.set_parent(parent);
-                table.set_extras(&extras);
-                for (from, to, value) in runs {
-                    if value != Value::NIL {
-                        table.set_range(from, to, value).map_err(|_| "compiled Lisp artifact: bad char-table run")?;
-                    }
-                }
-                // The funnel charged the table empty; its values are charged here.
-                let filled = table.storage_bytes(false);
-                vm.allocation.allocated += filled.saturating_sub(plain) as u64;
-            }
+            Node::CharTable(fields, extras, runs) => fill_char_table(vm, v, fields, extras, runs, resolve)?,
             Node::Closure(_, captures, metadata, document) => {
                 let (captures, metadata, document) = (all(captures)?, all(metadata)?, resolve(document)?);
                 // The funnel charged the closure empty (data.rs `alloc_closure').

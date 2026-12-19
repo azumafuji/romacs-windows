@@ -8,7 +8,8 @@
 //! stretch's left edge, the cell's full height with each edge rounded on
 //! its own, so rails on rows one under another meet as one.
 
-use super::super::vertex::{RectVertex, RoundedRectVertex};
+use super::geometry::add_rect;
+use super::super::vertex::RectVertex;
 use super::WgpuRenderer;
 use super::clip::clip_geometry;
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer, RuleStyle};
@@ -103,8 +104,8 @@ impl WgpuRenderer {
     /// is `Some(true)`, of text rows when `Some(false)`, of every row when
     /// None, moved by OFFSET, to RECTS.
     pub(super) fn append_rules(&self, rects: &mut Vec<RectVertex>, frame: &FrameGlyphBuffer, chrome: Option<bool>, (dx, dy): (f32, f32)) {
-        for glyph in &frame.glyphs {
-            let FrameGlyph::Stretch { x, y, width, height, row_role, clip_rect, face_id, rule: Some(style), .. } = glyph else { continue };
+        for glyph in frame.rows.glyphs_where(|flags| flags.marks) {
+            let FrameGlyph::Stretch { x, y, width, height, row_role, clip_rect, face_id, rule: Some(style), .. } = &*glyph else { continue };
             if chrome.is_some_and(|chrome| row_role.is_chrome() != chrome) {
                 continue;
             }
@@ -112,28 +113,19 @@ impl WgpuRenderer {
             let cell = Rect::new(x + dx, y + dy, *width, *height);
             let clip = clip_rect.map(|c| Rect::new(c.x + dx, c.y + dy, c.width, c.height));
             for r in rule_rects(*style, cell, clip, self.scale_factor) {
-                self.add_rect(rects, r.x, r.y, r.width, r.height, &color);
+                add_rect(rects, r.x, r.y, r.width, r.height, &color);
             }
         }
     }
 
-    /// Add the vectors FRAME's stretches draw, moved by OFFSET: its text
-    /// rows' tree connectors to ROUNDED and every row's rules to RECTS.
-    pub(super) fn append_stretch_vectors(&self, (rounded, rects): (&mut Vec<RoundedRectVertex>, &mut Vec<RectVertex>), frame: &FrameGlyphBuffer, offset: (f32, f32)) {
-        self.append_tree_connectors(rounded, frame, false, offset);
-        self.append_rules(rects, frame, None, offset);
-    }
-
-    /// Draw the root frame's stretch vectors of its text rows, or of its
-    /// chrome rows when `want_overlay`: tree connectors and midline rules,
-    /// over their rows' backgrounds.
+    /// Draw a frame's stretch vectors of its text rows, or of its chrome
+    /// rows when `want_overlay`: tree connectors and midline rules, over
+    /// their rows' backgrounds.
     pub(super) fn draw_stretch_vectors(&mut self, ctx: &mut super::frame_pass::FramePassCtx<'_, '_>, want_overlay: bool) {
         self.draw_tree_connectors(ctx, want_overlay);
         let mut rects = Vec::new();
-        self.append_rules(&mut rects, ctx.params.frame_glyphs, Some(want_overlay), (0.0, 0.0));
-        if !rects.is_empty() {
-            self.draw_rect_vertex_layer(&mut ctx.pass, &rects);
-        }
+        self.append_rules(&mut rects, ctx.params.frame_glyphs, Some(want_overlay), ctx.params.offset);
+        self.draw_rect_vertex_layer(&mut ctx.pass, ctx.pipes.rect(), &rects);
     }
 }
 

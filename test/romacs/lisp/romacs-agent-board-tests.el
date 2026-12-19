@@ -255,8 +255,15 @@ Record each chat shown in `shown' as (SESSION ACTION)."
               (should-not (romacs-agent-settled-p (romacs-agent-get "a")))
               (romacs-agent-board-toggle-settled)
               ;; S: every finished thread at once.
-              (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
-                (romacs-agent-board-settle-finished))
+              (let ((chat (romacs-agent-log-chat (romacs-agent-get "a") t)))
+                (unwind-protect
+                    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+                      (with-current-buffer chat
+                        (romacs-agent-log--edit-draft (lambda () (goto-char (point-max)) (insert "batch draft"))))
+                      (romacs-agent-board-settle-finished)
+                      (should (buffer-live-p chat))
+                      (should (equal "batch draft" (with-current-buffer chat (romacs-agent-log--draft-raw)))))
+                  (when (buffer-live-p chat) (kill-buffer chat))))
               (should (romacs-agent-settled-p (romacs-agent-get "a")))
               (should (romacs-agent-settled-p (romacs-agent-get "b")))))
         (delete-directory dir t)))))
@@ -316,7 +323,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
                 (should-not (gethash "lead" romacs-agent-tools--pending)))))
         (delete-directory dir t)))))
 
-(ert-deftest romacs-agent-board-keys-open-and-parent-drilldown ()
+(ert-deftest romacs-agent-board-keys-open ()
   (romacs-agent-board-tests--with
     (let ((lead (mk "lead" "lead" 'idle 10)))
       (mk "w1" "worker 1" 'running 20 :options '(:parent "lead"))
@@ -324,18 +331,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
       (romacs-agent-board-tests--board
         (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("lead")))
         (romacs-agent-board-open)
-        (should (equal shown (list (list lead '(display-buffer-same-window))))))
-      (unwind-protect
-          (cl-letf (((symbol-function 'romacs-agent-know-sessions) #'ignore)
-                    ((symbol-function 'romacs-agent-history-list) #'ignore)
-                    ((symbol-function 'romacs-agent-history-items) #'ignore))
-            (save-window-excursion
-              (romacs-agent-board-open-threads lead)
-              (with-current-buffer romacs-agent-board--name
-                (should (equal romacs-agent-board--words '("parent:lead")))
-                (should (equal (romacs-agent-board-tests--ids (romacs-list-shown-rows)) '("w1" "w2"))))))
-        (when-let* ((buf (get-buffer romacs-agent-board--name)))
-          (kill-buffer buf))))))
+        (should (equal shown (list (list lead '(display-buffer-same-window)))))))))
 
 (ert-deftest romacs-agent-board-undo-settle-restores-single-and-batch ()
   (romacs-agent-board-tests--with
@@ -485,6 +481,20 @@ Record each chat shown in `shown' as (SESSION ACTION)."
           (should (equal (substring-no-properties archived-mark) (romacs-agent-glyph 'board-settled)))
           (should (eq (get-text-property 0 'face archived-mark) 'romacs-agent-dim)))))))
 
+(ert-deftest romacs-agent-board-footer-follows-a-replacement-map ()
+  (romacs-agent-board-tests--with
+    (mk "live" "Live" 'running 5)
+    (romacs-agent-board-tests--board
+      (let ((first (make-sparse-keymap))
+            (second (make-sparse-keymap)))
+        (keymap-set first "a" #'quit-window)
+        (keymap-set second "b" #'quit-window)
+        (use-local-map first)
+        (should (string-search "a close" (romacs-agent-board--footer)))
+        ;; Changing maps here edits neither map.
+        (use-local-map second)
+        (should (string-search "b close" (romacs-agent-board--footer)))))))
+
 (ert-deftest romacs-agent-board-footer-shows-settle-finished-count ()
   (romacs-agent-board-tests--with
     (mk "live" "Live" 'running 5)
@@ -493,6 +503,12 @@ Record each chat shown in `shown' as (SESSION ACTION)."
     (romacs-agent-board-tests--board
       (let ((footer (substring-no-properties (romacs-agent-board--footer))))
         (should (string-search "S settle 2" footer)))
+      (setq romacs-agent-board--words '("done 1"))
+      (romacs-agent-board--redraw)
+      (should (string-search "S settle 1" (romacs-agent-board--footer)))
+      (setq romacs-agent-board--words nil)
+      (romacs-agent-board--redraw)
+      (should (string-search "S settle 2" (romacs-agent-board--footer)))
       (dolist (id '("done1" "done2"))
         (let ((s (romacs-agent-get id)))
           (setf (romacs-agent-state s) 'running)
@@ -624,7 +640,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
 
 (ert-deftest romacs-agent-board-drawer-placement-and-toggle ()
   (require 'romacs-popup)
-  (cl-letf (((symbol-function 'romacs-layer--root-frame) (lambda () (selected-frame)))
+  (cl-letf (((symbol-function 'romacs-chrome-root-frame) (lambda (&rest _) (selected-frame)))
             ((symbol-function 'frame-internal-border-width) (lambda (_) 6))
             ((symbol-function 'frame-native-width) (lambda (_) 2000))
             ((symbol-function 'frame-char-width) (lambda (_) 10))
@@ -644,17 +660,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
               ((symbol-function 'romacs-agent-board--show) (lambda () (setq shown t))))
       (romacs-agents)
       (should (equal dismissed romacs-agent-board--name))
-      (should-not shown)
-      ;; Filtering to delegated threads shows/refreshes instead of toggling closed.
-      (setq dismissed nil)
-      (unwind-protect
-          (romacs-agent-board-tests--with
-            (let ((parent (mk "lead" "Lead" 'idle 10)))
-              (romacs-agent-board-open-threads parent)
-              (should shown)
-              (should-not dismissed)))
-        (when-let* ((buf (get-buffer romacs-agent-board--name)))
-          (kill-buffer buf))))))
+      (should-not shown))))
 
 ;;; In a window
 
@@ -672,7 +678,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
               (romacs-agents)
               (should (eq (window-buffer) (get-buffer "*romacs-agents*")))
               (should (derived-mode-p 'romacs-agent-board-mode))
-              (should (= romacs-list--width (1- (window-body-width))))
+              (should (= romacs-list-drawn-width (1- (window-body-width))))
               (romacs-list-next 30)
               (set-window-start nil (save-excursion (romacs-list-previous 5) (point)))
               (let ((at (plist-get (romacs-list-row) :id))

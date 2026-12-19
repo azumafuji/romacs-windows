@@ -480,3 +480,74 @@ fn the_global_engine_renders_pages() {
     assert_eq!(heights, [155, 155, 160]);
     engine.close(doc);
 }
+
+/// Leases and drops a document of its own `count` times over.
+fn churn(engine: &Engine, name: &str, count: usize) -> DocId {
+    let mut last = None;
+    for index in 0..count {
+        let lease = engine.lease(&fixture(&format!("{name}-{index}")), None).expect("lease");
+        last = Some(lease.info().id);
+    }
+    last.expect("at least one lease")
+}
+
+#[test]
+fn a_released_lease_stays_warm_until_many_others_follow_it() {
+    let engine = Engine::with_workers(2);
+    let path = fixture("lease-warm");
+    let first = engine.lease(&path, None).expect("lease").info().id;
+    let again = engine.lease(&path, None).expect("lease again");
+    assert_eq!(again.info().id, first);
+    assert_eq!(again.info().pages, 3);
+    drop(again);
+    let latest = churn(&engine, "lease-churn", 20);
+    assert_eq!(engine.text(first, 1), Err(Error::NotOpen(first)));
+    assert!(engine.text(latest, 1).expect("the latest stays open").contains("Hello"));
+    let reopened = engine.lease(&path, None).expect("lease after eviction");
+    assert_ne!(reopened.info().id, first);
+}
+
+#[test]
+fn a_held_lease_and_a_viewer_open_outlive_any_number_of_released_ones() {
+    let engine = Engine::with_workers(2);
+    let path = fixture("lease-viewed");
+    let viewed = engine.open(&path, None).expect("open").id;
+    let held = engine.lease(&fixture("lease-held"), None).expect("lease");
+    let asked = engine.lease(&path, None).expect("lease the viewed one");
+    assert_eq!(asked.info().id, viewed);
+    drop(asked);
+    churn(&engine, "lease-pressure", 20);
+    assert!(engine.text(viewed, 1).expect("viewed stays open").contains("Hello"));
+    assert!(engine.text(held.info().id, 1).expect("held stays open").contains("Hello"));
+}
+
+#[test]
+fn a_file_rewritten_in_place_leases_afresh() {
+    let engine = Engine::with_workers(1);
+    let path = fixture("lease-rewritten");
+    let before = engine.lease(&path, None).expect("lease").info().id;
+    let mut bytes = pdf_bytes();
+    bytes.extend_from_slice(b"% rewritten\n");
+    std::fs::write(&path, bytes).expect("rewrite");
+    assert_ne!(engine.lease(&path, None).expect("lease again").info().id, before);
+}
+
+#[test]
+fn search_pages_answers_each_page_and_a_cancel_withdraws_the_rest() {
+    let Held { engine, doc, release } = held("search-pages");
+    let (sender, receiver) = channel();
+    let cancelled = engine.search_pages(doc, &[1, 2, 3], "world", move |page, _| {
+        sender.send(page).expect("send");
+    });
+    cancelled.cancel();
+    let (sender, found) = channel();
+    engine.search_pages(doc, &[1, 2, 3], "world", move |page, hits| {
+        sender.send((page, hits.expect("search").len())).expect("send");
+    });
+    release.send(()).expect("release");
+    let mut pages: Vec<_> = (0..3).map(|_| found.recv_timeout(WAIT).expect("a page")).collect();
+    pages.sort_unstable();
+    assert_eq!(pages, [(1, 1), (2, 0), (3, 0)]);
+    drain(&engine, doc);
+    assert!(receiver.try_recv().is_err());
+}

@@ -17,6 +17,7 @@ pub const CAPABILITIES: &[&str] = &[
     "addresses",
     "tags",
     "part",
+    "html",
     "tag",
     "send",
     "configure",

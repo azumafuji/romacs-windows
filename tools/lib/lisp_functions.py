@@ -12,9 +12,8 @@ is counted apart (`data`).  `lines` is the form's whole span.
 A deliberately long function is declared in the comment lines directly above
 it: `;; SMELL(long-function): reason`.
 
-Romacs's own Lisp is lisp/bundled.json's: its subsystem directories, its
-off-path halves, and `romacs-*' files elsewhere under lisp/, never a bundled
-package.  tools/lib/smells.py holds the count over LONG_FUNCTION_LINES to the
+Romacs's own Lisp is lisp/bundled.json's (tools/lib/lisp_layout.py is_own_lisp): its
+`romacs-*', `runtime' and `owned' libraries and its off-path halves, never a bundled package.  tools/lib/smells.py holds the count over LONG_FUNCTION_LINES to the
 merge-base's, and no function already over it may grow.
 
 usage: lisp_functions.py report [--root ROOT] [--over N]   the functions spanning N lines or more, by code lines
@@ -26,23 +25,20 @@ import re
 import subprocess
 import sys
 from collections import namedtuple
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lisp_layout  # noqa: E402
 
 LONG_FUNCTION_LINES = 40
-# The ratchet warns before it holds: its findings fail a check only once
-# ENFORCING is true, from ENFORCED_FROM on, so the branches in flight when it
-# came are told, not bounced.
-ENFORCING = False
-ENFORCED_FROM = '2026-11-23 06:00'
 KIND = 'long_functions'
-# The findings the switch holds: these Lisp ones, and tools/lib/rust_functions.py's.
-WARNED = (f'{KIND}: ', 'long_rust_functions: ')
 DEFINERS = frozenset(('defun', 'defmacro', 'defsubst', 'cl-defun', 'cl-defmacro', 'cl-defsubst',
                       'cl-defmethod', 'cl-defgeneric', 'cl-iter-defun', 'iter-defun', 'define-inline',
                       'define-minor-mode', 'define-globalized-minor-mode', 'define-derived-mode'))
 # Where a definer's docstring is, when not after its argument list (the fourth element).
 DOC_AT = {'define-minor-mode': 2, 'define-globalized-minor-mode': 4, 'define-derived-mode': 4}
-LAYOUT = 'lisp/bundled.json'
+LAYOUT = lisp_layout.LAYOUT
 MARK = re.compile(r'\bSMELL\(long-function\):[ \t]*\S')
 
 # A node of the reader: KIND is 'list' (a vector, record or propertized string
@@ -289,23 +285,20 @@ def functions(text):
 
 def own(layout, path):
     """Whether PATH, from the root, is Romacs's own Lisp by LAYOUT (lisp/bundled.json's data)."""
-    p = PurePosixPath(path)
-    if p.suffix != '.el' or p.parts[:1] != ('lisp',) or len(p.parts) < 2:
-        return False
-    top = p.parts[1] if len(p.parts) > 2 else None
-    if top == layout['packages']:
-        return False
-    return top in {*layout['directories'], *layout['off_path']} or p.name.startswith('romacs-')
+    return lisp_layout.is_own_lisp(layout, path)
 
 
 def census(layout, sources):
     """({key: (path, Function)}, [what could not be read]) of the own files among
     SOURCES, (path, text) pairs.  A key is `PATH NAME', a second definition of
     a name in one file `PATH NAME#2'."""
+    return source_census((path, text) for path, text in sources if own(layout, path))
+
+
+def source_census(sources):
+    """Index the definitions in selected (path, text) pairs and report unreadable files."""
     found, errors = {}, []
     for path, text in sorted(sources):
-        if not own(layout, path):
-            continue
         try:
             for f in functions(text):
                 key, k = f'{path} {f.name}', 1
@@ -369,15 +362,6 @@ def rises(base, tree, base_keys=None, tree_keys=None, limit=LONG_FUNCTION_LINES,
                      f'merge-base; new: {", ".join(f"{name} ({place})" for _, place, name in new)}; '
                      f'fix: split each into functions of one job, or {declare}')
     return grown
-
-
-def held(findings):
-    """(failing, warned) of a check's FINDINGS: the long-function ones only
-    warn until ENFORCING."""
-    if ENFORCING:
-        return list(findings), []
-    ours = [f for f in findings if f.startswith(WARNED)]
-    return [f for f in findings if f not in ours], ours
 
 
 # Reading a tree: the working tree, or a commit's objects.

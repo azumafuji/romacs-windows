@@ -1,8 +1,6 @@
 use romacs_vm::{CommandEvent, Vm};
-fn text(vm: &mut Vm, source: &str) -> String {
-    let v = vm.eval_source(source).unwrap();
-    v.display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as text;
 #[test]
 fn command_primitives_unicode_counts_bounds_and_lines() {
     let mut vm = Vm::new();
@@ -127,7 +125,7 @@ fn explicit_nil_unbinds_default_character_range() {
 #[test]
 fn unicode_default_lookup_and_event_diversity_do_not_retain_a_binding_per_event() {
     let mut stats = Vec::new();
-    for n in [100, 200, 400] {
+    for n in [100_u32, 200, 400] {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
         vm.eval_source("(make-sparse-keymap)").unwrap();
@@ -135,7 +133,7 @@ fn unicode_default_lookup_and_event_diversity_do_not_retain_a_binding_per_event(
         // too: this measures only what the key lookup retains.
         vm.eval_source("(setq buffer-undo-list t)").unwrap();
         assert_eq!(text(&mut vm, "(key-binding [955])"), "self-insert-command");
-        for c in 1000..1000 + n {
+        for c in 1000..1000 + i64::from(n) {
             vm.command_event(CommandEvent::Character(c)).unwrap();
             vm.eval_source("(erase-buffer)").unwrap();
             vm.collect_garbage();
@@ -146,7 +144,7 @@ fn unicode_default_lookup_and_event_diversity_do_not_retain_a_binding_per_event(
             "event-diversity n={n} collections={} objects={} bytes={}",
             s.collections, s.live_objects, s.live_bytes
         );
-        assert!(s.collections >= n as u64);
+        assert!(s.collections >= u64::from(n));
         stats.push((s.live_objects, s.live_bytes));
     }
     assert_eq!(stats[0], stats[1]);
@@ -219,8 +217,8 @@ fn recent_keys_record_events_and_their_commands() {
     assert_eq!(text(&mut vm, "(list (length (recent-keys)) (length (recent-keys t)) (aref (recent-keys t) 0))"), "(150 300 98)");
 }
 
-/// keyboard.c Flossage_size against pinned GNU (`emacs -Q --batch`): the
-/// limit, its bounds as `user-error's, and a smaller limit dropping the
+/// keyboard.c `Flossage_size` against pinned GNU (`emacs -Q --batch`): the
+/// limit, its bounds as `user-error`'s, and a smaller limit dropping the
 /// oldest keys. help.el calls it at load, which completing M-x reaches.
 #[test]
 fn lossage_size_reads_and_sets_the_recent_keys_limit_as_gnu() {
@@ -237,9 +235,9 @@ fn lossage_size_reads_and_sets_the_recent_keys_limit_as_gnu() {
     assert_eq!(text(&mut vm, "(list (lossage-size 120) (lossage-size) (length (recent-keys t)))"), "(120 120 120)");
 }
 
-/// keyboard.c command_loop_1 runs whatever the key is bound to: a closure
-/// (keymap-popup binds them) runs and becomes `this-command' and then
-/// `last-command' itself, as in pinned GNU.
+/// keyboard.c `command_loop_1` runs whatever the key is bound to: a closure
+/// (keymap-popup binds them) runs and becomes `this-command` and then
+/// `last-command` itself, as in pinned GNU.
 #[test]
 fn a_closure_binding_runs_as_the_command() {
     let mut vm = Vm::new();

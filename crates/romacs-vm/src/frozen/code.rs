@@ -16,10 +16,13 @@
 //! by name, keeps its order.
 use super::{
     Arc, Closure, Counts, Decoded, Edge, Function, GeneratedName, HashMap, HashSet, Label, LazyBody, Name, NameSet, Op, Form,
-    Reader, Refusal, Result, Step, Value, Vm, Walk, Writer, decode_object, expand, prim, sections, symbol_entry,
+    Reader, Refusal, Result, Step, Value, Vm, Walk, Writer, decode_data, expand, prim,
 };
 use crate::compiled_lisp::codec::{Reader as Bytes, Writer as Out};
 use crate::function_codec::{self, BodyRefs, CodeRefs, Ref, Symbols};
+
+mod lazy;
+use lazy::LazyParts;
 
 const MAGIC: &[u8; 8] = b"VM2FRZ03";
 /// The magic, then eleven words: the counts of conses, objects, symbols,
@@ -37,17 +40,13 @@ const NAME_ANONYMOUS: u8 = 2;
 /// The code format a graph's bodies are in: a hash (FNV-1a) of the
 /// compiler's identity.
 pub(super) fn code_format() -> u64 {
-    env!("VM2_COMPILER_ID").bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    crate::COMPILER_ID.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Whether BYTES are a code graph.
 pub(super) fn is_code(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
 }
-
-/// A function as the walk found it: its eager code (decoded without being
-/// installed, `Vm::function_code`) or its lazy body.
-enum Code { Eager(Arc<Function>), Lazy(Arc<Function>) }
 
 /// What stops a walk.
 pub(super) enum Stop {
@@ -74,7 +73,7 @@ pub(super) struct CodeWalk<'a> {
     closures: Vec<usize>,
     cells: Vec<usize>,
     subrs: Vec<usize>,
-    functions: Vec<(usize, Code)>,
+    functions: Vec<(usize, Arc<Function>)>,
     function_of: HashMap<usize, usize>,
     /// Each symbol descriptor's symbol, NIL for a name the encoding added.
     symbol_values: Vec<Value>,
@@ -197,7 +196,7 @@ impl<'a> CodeWalk<'a> {
         match value.tag() {
             4 => {
                 let Some(closure) = value.index_if(4).and_then(|i| vm.closures.get(i)) else { return Err(Stop::Refused(self.data.refusal(node))) };
-                self.data.memo.insert(value.0, Edge::Closure(self.closures.len()));
+                self.data.memo.insert(value.0, self.closures.len());
                 self.closures.push(node);
                 items.push(Item::Function(closure.function, parent));
                 if let Some(entry) = self.interactive(value) { items.push(Item::Value(entry, parent, Label::Interactive)); }
@@ -207,31 +206,36 @@ impl<'a> CodeWalk<'a> {
             }
             5 => {
                 let Some(cell) = value.index_if(5) else { return Err(Stop::Refused(self.data.refusal(node))) };
-                self.data.memo.insert(value.0, Edge::Cell(self.cells.len()));
+                self.data.memo.insert(value.0, self.cells.len());
                 self.cells.push(node);
                 let content = vm.cell_pairs.get(cell).unwrap_or_else(|| vm.read_capture_cell(cell));
                 items.push(Item::Value(content, parent, Label::Cell));
             }
             _ => {
                 if prim::name(value).is_none() { return Err(Stop::Refused(self.data.refusal(node))); }
-                self.data.memo.insert(value.0, Edge::Subr(self.subrs.len()));
+                self.data.memo.insert(value.0, self.subrs.len());
                 self.subrs.push(node);
             }
         }
         Ok(())
     }
 
-    /// Enter function ID, reached from the closure node PARENT: the values
-    /// its code names, the functions it makes closures of, and the symbols
-    /// it names, which it mentions. Its work, each spent before it is done
-    /// and within LIMIT: its held body's bytes / 64, then its ops.
+    /// Visit the current version under the closure's stable ID.
+    /// Charge the held bytes / 64 and each op to LIMIT before visiting its edges.
     fn enter_function(&mut self, id: usize, parent: Option<usize>, items: &mut Vec<Item>, limit: usize) -> std::result::Result<(), Stop> {
         let vm = self.data.vm;
-        let f = vm.functions.get(id).ok_or_else(|| Stop::Unavailable("invalid function".into()))?;
-        self.work += vm.function_held_bytes(id) / 64;
+        let anchor = vm.functions.get(id).ok_or_else(|| Stop::Unavailable("invalid function".into()))?;
+        let f = anchor.current.map_or(anchor, |version| &vm.functions[version]);
+        self.work += f.pending.as_ref().map_or(0, |p| p.body.len()) / 64;
         if self.work > limit { return Err(Stop::TooLarge); }
-        let code = if f.lazy.is_some() { Code::Lazy(Arc::clone(f)) } else { Code::Eager(vm.function_code(id).map_err(Stop::Unavailable)?) };
-        self.work += match &code { Code::Eager(f) | Code::Lazy(f) => f.code.len() };
+        // Decode without installing. A seed leaves the sender's pending
+        // bodies held, and its lazy bodies still lazy.
+        let f = if f.lazy.is_none() && f.pending.is_some() {
+            Arc::new(vm.functions.decode_pending(f, vm.slots.len()).map_err(Stop::Unavailable)?)
+        } else {
+            Arc::clone(f)
+        };
+        self.work += f.code.len();
         if self.work > limit { return Err(Stop::TooLarge); }
         self.function_of.insert(id, self.functions.len());
         let mut constants = 0;
@@ -239,11 +243,15 @@ impl<'a> CodeWalk<'a> {
             items.push(Item::Value(v, parent, Label::Constant(constants)));
             constants += 1;
         };
-        let (Code::Eager(f) | Code::Lazy(f)) = &code;
-        for v in f.params.iter().flatten().flat_map(|form| form_objects(vm, form)) { constant(v, items); }
+        let mut objects = |forms: &[Form], items: &mut Vec<Item>| {
+            form_objects(forms, &mut |object| {
+                if let Ok(value) = object.value(vm) { constant(value, items); }
+            });
+        };
+        if let Some(params) = &f.params { objects(params, items); }
         if let Some(lazy) = &f.lazy {
             items.push(Item::Value(lazy.body, parent, Label::Body));
-            for v in lazy.args.iter().flat_map(|form| form_objects(vm, form)) { constant(v, items); }
+            objects(&lazy.args, items);
         }
         for op in &f.code {
             match *op {
@@ -252,18 +260,23 @@ impl<'a> CodeWalk<'a> {
                 op => if let Some(slot) = op_symbol(op) { items.push(Item::Value(Value::reference(slot + 1, 7), parent, Label::Root)) },
             }
         }
-        self.functions.push((id, code));
+        self.functions.push((id, f));
         Ok(())
     }
 }
 
-/// The objects FORM holds (`Form::Object`), in order.
-fn form_objects(vm: &Vm, form: &Form) -> Vec<Value> {
-    match form {
-        Form::Object(object) => object.value(vm).into_iter().collect(),
-        Form::List(items) | Form::Vector(items) => items.iter().flat_map(|form| form_objects(vm, form)).collect(),
-        Form::Dotted(items, tail) => items.iter().chain(std::iter::once(&**tail)).flat_map(|form| form_objects(vm, form)).collect(),
-        _ => vec![],
+/// Visit header objects in the same order as the function codec.
+fn form_objects(forms: &[Form], visit: &mut impl FnMut(&crate::handle::FormObject)) {
+    for form in forms {
+        match form {
+            Form::Object(object) => visit(object),
+            Form::List(items) | Form::Vector(items) => form_objects(items, visit),
+            Form::Dotted(items, tail) => {
+                form_objects(items, visit);
+                form_objects(std::slice::from_ref(tail), visit);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -291,7 +304,7 @@ impl CodeRefs for CodeWalk<'_> {
     }
     fn name(&mut self, name: &str) -> usize {
         let vm = self.data.vm;
-        if let Some(&slot) = vm.names.get(name) && vm.in_initial_obarray(slot) {
+        if let Some(&slot) = vm.names.get(name) && vm.named_slot(slot) {
             return self.descriptor(Value::reference(slot + 1, 7));
         }
         if let Some(&d) = self.names.get(name) { return d; }
@@ -329,7 +342,7 @@ impl CodeWalk<'_> {
     }
 
     fn write_generated(&mut self, out: &mut Out, id: GeneratedName) {
-        if let Some(&slot) = self.data.vm.generated_symbols.get(&id) {
+        if let Some(slot) = self.data.vm.slots.generated_slot(id) {
             out.byte(NAME_SYMBOL);
             let d = self.descriptor(Value::reference(slot + 1, 7));
             out.n(d);
@@ -342,46 +355,18 @@ impl CodeWalk<'_> {
         }
     }
 
-    fn encode_function(&mut self, code: &Code) -> Result<Vec<u8>> {
-        match code {
-            Code::Eager(f) => {
-                let mut bytes = vec![EAGER];
-                bytes.extend(function_codec::encode(self, f)?);
-                Ok(bytes)
-            }
-            Code::Lazy(f) => {
-                let mut out = Out::default();
-                out.byte(LAZY);
-                function_codec::write_header(self, &mut out, f)?;
-                self.write_lazy(&mut out, f.lazy.as_deref().ok_or("not lazy")?)?;
-                Ok(out.bytes)
-            }
+    fn encode_function(&mut self, f: &Function) -> Result<Vec<u8>> {
+        if let Some(lazy) = &f.lazy {
+            let mut out = Out::default();
+            out.byte(LAZY);
+            function_codec::write_header(self, &mut out, f)?;
+            self.write_lazy(&mut out, lazy)?;
+            Ok(out.bytes)
+        } else {
+            let mut bytes = vec![EAGER];
+            bytes.extend(function_codec::encode(self, f)?);
+            Ok(bytes)
         }
-    }
-
-    fn write_lazy(&mut self, out: &mut Out, lazy: &LazyBody) -> Result<()> {
-        let body = self.value(lazy.body)?;
-        function_codec::write_ref(out, body);
-        out.n(lazy.args.len());
-        for form in &lazy.args { function_codec::write_form(self, out, form)?; }
-        out.n(lazy.names.len());
-        for name in &lazy.names { self.write_name(out, name); }
-        for flags in [&lazy.cells, &lazy.lates] {
-            out.n(flags.len());
-            for &b in flags { out.byte(u8::from(b)); }
-        }
-        out.n(lazy.shadows.len());
-        for shadow in &lazy.shadows {
-            match shadow { None => out.byte(0xff), Some(id) => self.write_generated(out, *id) }
-        }
-        for mut sorted in [lazy.local_specials.iter().collect::<Vec<&String>>(), lazy.pending_specials.iter().collect()] {
-            sorted.sort();
-            out.n(sorted.len());
-            for name in sorted { let d = self.name(name); out.n(d); }
-        }
-        let flags = [lazy.dynamic_scope, lazy.deferred, lazy.evaluated, lazy.file_level, lazy.interpreting];
-        out.byte(flags.iter().enumerate().fold(0, |acc, (i, &b)| acc | (u8::from(b) << i)));
-        Ok(())
     }
 
     /// The generated names in the order the sender made them, as
@@ -390,7 +375,7 @@ impl CodeWalk<'_> {
         let vm = self.data.vm;
         let mut order: Vec<(GeneratedName, u8, usize)> = self.symbol_values.iter().enumerate()
             .filter(|&(d, _)| !self.data.symbols[d].1)
-            .filter_map(|(d, v)| Some((*vm.generated_slots.get(&(v.index_if(7)? - 1))?, NAME_SYMBOL, d)))
+            .filter_map(|(d, v)| Some((vm.slots.identity(v.index_if(7)? - 1)?, NAME_SYMBOL, d)))
             .chain(self.anonymous.iter().enumerate().map(|(k, &id)| (id, NAME_ANONYMOUS, k)))
             .collect();
         order.sort_unstable();
@@ -398,31 +383,31 @@ impl CodeWalk<'_> {
     }
 
     /// The encoding of the graph the walk entered, with ROOT.
-    pub(super) fn encode(&mut self, root: Spine) -> Result<Vec<u8>> {
-        let functions: Vec<(usize, Code)> = std::mem::take(&mut self.functions);
-        let mut function_bytes = Vec::with_capacity(functions.len());
-        for (_, code) in &functions { function_bytes.push(self.encode_function(code)?); }
-        self.functions = functions;
-        let closures = self.closures.iter().map(|&node| self.closure_entry(self.data.nodes[node].value)).collect::<Result<Vec<_>>>()?;
-        let cells = self.cells.iter().map(|&node| self.cell_entry(self.data.nodes[node].value)).collect::<Result<Vec<_>>>()?;
-        let subrs = self.subrs.iter().map(|&node| prim::name(self.data.nodes[node].value).unwrap_or_default().as_bytes().to_vec()).collect::<Vec<_>>();
-        let generated = self.generated_order().into_iter().map(|(kind, i)| {
-            let mut w = Writer(vec![kind]);
-            w.u64(i as u64);
-            w.0
-        }).collect::<Vec<_>>();
-        let counts = [self.data.cons_nodes.len() + self.spine.len(), self.data.object_nodes.len(), self.data.symbols.len(), closures.len(), cells.len(),
-                      function_bytes.len(), subrs.len(), generated.len()];
-        let mut sections: Vec<Vec<u8>> = self.data.object_nodes.iter().map(|&node| {
-            let mut w = Writer(vec![]);
-            let object = self.data.vm.object_if(self.data.nodes[node].value).ok_or("a discovered object is gone")?;
-            self.data.encode_object(&mut w, object);
-            Ok(w.0)
-        }).collect::<Result<_>>()?;
-        sections.extend(self.data.symbols.iter().map(|(name, _)| name.as_bytes().to_vec()));
-        let flags: Vec<bool> = self.data.object_nodes.iter().map(|_| false).chain(self.data.symbols.iter().map(|s| s.1)).collect();
-        sections.extend(closures.into_iter().chain(cells).chain(function_bytes).chain(subrs).chain(generated));
-        self.layout(&counts, root, &sections, &flags)
+    pub(super) fn encode(mut self, root: Spine) -> Result<Vec<u8>> {
+        let mut function_bytes = Vec::with_capacity(self.functions.len());
+        for (_, code) in std::mem::take(&mut self.functions) { function_bytes.push(self.encode_function(&code)?); }
+        let generated = self.generated_order();
+        let counts = [self.data.cons_nodes.len() + self.spine.len(), self.data.object_nodes.len(), self.data.symbols.len(),
+                      self.closures.len(), self.cells.len(), function_bytes.len(), self.subrs.len(), generated.len()];
+        let mut w = Writer(MAGIC.to_vec());
+        for n in counts { w.u64(n as u64); }
+        let blob_at = w.0.len();
+        w.u64(0);
+        w.u64(self.spine_edge(root).word());
+        w.u64(code_format());
+        debug_assert_eq!(w.0.len(), HEADER);
+        let mut sections = Vec::with_capacity(counts[3..].iter().sum());
+        for &node in &self.closures { sections.push(self.closure_entry(self.data.nodes[node].value)?); }
+        for &node in &self.cells { sections.push(self.cell_entry(self.data.nodes[node].value)?); }
+        sections.extend(function_bytes);
+        sections.extend(self.subrs.iter().map(|&node| prim::name(self.data.nodes[node].value).unwrap_or_default().as_bytes().to_vec()));
+        for (kind, i) in generated {
+            let mut entry = Writer(vec![kind]);
+            entry.u64(i as u64);
+            sections.push(entry.0);
+        }
+        let spine = self.spine.iter().map(|&(car, cdr)| (self.spine_edge(car), self.spine_edge(cdr)));
+        self.data.write_graph(w, blob_at, spine, sections).map_err(|(_, why)| why)
     }
 
     fn closure_entry(&self, v: Value) -> Result<Vec<u8>> {
@@ -451,36 +436,6 @@ impl CodeWalk<'_> {
         }
         Ok(w.0)
     }
-
-    /// The bytes: the header with COUNTS, ROOT and the code format, the
-    /// cons pairs, the table of SECTIONS (each flagged per FLAGS, false
-    /// past it), and the blob.
-    fn layout(&self, counts: &[usize; 8], root: Spine, sections: &[Vec<u8>], flags: &[bool]) -> Result<Vec<u8>> {
-        let mut w = Writer(MAGIC.to_vec());
-        for &n in counts { w.u64(n as u64); }
-        let blob_len: usize = sections.iter().map(Vec::len).sum();
-        w.u64(blob_len as u64);
-        w.u64(self.spine_edge(root).word());
-        w.u64(code_format());
-        debug_assert_eq!(w.0.len(), HEADER);
-        for &node in &self.data.cons_nodes {
-            let (car, cdr) = self.data.vm.cons_pair(self.data.nodes[node].value)?;
-            w.u64(self.data.edge(car).word());
-            w.u64(self.data.edge(cdr).word());
-        }
-        for &(car, cdr) in &self.spine {
-            w.u64(self.spine_edge(car).word());
-            w.u64(self.spine_edge(cdr).word());
-        }
-        let mut offset = 0;
-        for (i, section) in sections.iter().enumerate() {
-            w.u64(offset as u64);
-            w.u64(section.len() as u64 | (u64::from(flags.get(i).copied().unwrap_or(false)) << 63));
-            offset += section.len();
-        }
-        for section in sections { w.0.extend_from_slice(section); }
-        Ok(w.0)
-    }
 }
 
 // Decoding.
@@ -502,41 +457,37 @@ struct Graph {
 
 fn decode(bytes: &[u8]) -> Result<Graph> {
     if bytes.len() < HEADER || !is_code(bytes) { return Err("not a frozen region".into()); }
-    let mut r = Reader { bytes, at: 8 };
+    let mut r = Reader::new(bytes, 8)?;
     let mut count = || r.count();
     let (conses, objects, symbols, closures, cells) = (count()?, count()?, count()?, count()?, count()?);
     let (functions, subrs, generated, blob_len) = (count()?, count()?, count()?, count()?);
     let root_word = r.u64()?;
     if r.u64()? != code_format() { return Err("frozen code format differs".into()); }
     let counts = Counts { conses, objects, symbols, closures, cells, subrs };
-    let root = Edge::parse(root_word, &counts)?;
-    let entries = objects + symbols + closures + cells + functions + subrs + generated;
-    let (pairs, table) = sections(&mut r, &counts, entries, blob_len)?;
-    let mut at = table.iter().map(|&(start, end, interned)| (&bytes[start..end], start..end, interned));
-    let data_objects = at.by_ref().take(objects).map(|(b, ..)| decode_object(b, &counts)).collect::<Result<Vec<_>>>()?;
-    let names = at.by_ref().take(symbols).map(|(b, _, interned)| symbol_entry(b, interned)).collect::<Result<Vec<_>>>()?;
+    let extra = closures + cells + functions + subrs + generated;
+    let (data, tail) = decode_data(r, &counts, root_word, extra, blob_len)?;
+    let mut at = tail.map(|(range, _)| (&bytes[range.clone()], range));
     let closures = at.by_ref().take(closures).map(|(b, ..)| decode_closure(b, &counts)).collect::<Result<Vec<_>>>()?;
     let cells = at.by_ref().take(cells).map(|(b, ..)| decode_cell(b, &counts)).collect::<Result<Vec<_>>>()?;
-    let functions = at.by_ref().take(functions).map(|(_, range, _)| range).collect();
+    let functions = at.by_ref().take(functions).map(|(_, range)| range).collect();
     let subrs = at.by_ref().take(subrs).map(|(b, ..)| std::str::from_utf8(b).map(str::to_owned).map_err(|_| "frozen subr name is not UTF-8".into()))
         .collect::<Result<Vec<_>>>()?;
     let generated = at.map(|(b, ..)| decode_generated(b)).collect::<Result<Vec<_>>>()?;
-    Ok(Graph { data: Decoded { conses: pairs, objects: data_objects, symbols: names, root }, counts, closures, cells, functions, subrs, generated })
+    Ok(Graph { data, counts, closures, cells, functions, subrs, generated })
 }
 
 fn decode_closure(bytes: &[u8], counts: &Counts) -> Result<ClosureEntry> {
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes, 0)?;
     // An ordinal into the graph's functions, bounded by `validate`.
     let function = usize::try_from(r.u64()?).map_err(|_| "frozen closure function is invalid")?;
-    let mut edges = || -> Result<Vec<Edge>> { let n = r.count()?; (0..n).map(|_| Edge::parse(r.u64()?, counts)).collect() };
-    let (captures, metadata) = (edges()?, edges()?);
+    let (captures, metadata) = (r.edges(counts)?, r.edges(counts)?);
     let (document, interactive) = (Edge::parse(r.u64()?, counts)?, Edge::parse(r.u64()?, counts)?);
     if !r.done() { return Err("frozen closure has trailing bytes".into()); }
     Ok(ClosureEntry { function, captures, metadata, document, interactive })
 }
 
 fn decode_cell(bytes: &[u8], counts: &Counts) -> Result<CellEntry> {
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes, 0)?;
     let entry = match r.u8()? {
         0 => CellEntry::Content(Edge::parse_content(r.u64()?, counts)?),
         1 => match Edge::parse(r.u64()?, counts)? { pair @ Edge::Cons(_) => CellEntry::Pair(pair), _ => return Err("frozen cell pair is no cons".into()) },
@@ -547,7 +498,7 @@ fn decode_cell(bytes: &[u8], counts: &Counts) -> Result<CellEntry> {
 }
 
 fn decode_generated(bytes: &[u8]) -> Result<(u8, usize)> {
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes, 0)?;
     // An ordinal into the descriptors or the anonymous names, bounded where
     // the names are made (`code_symbols`).
     let entry = (r.u8()?, usize::try_from(r.u64()?).map_err(|_| "frozen generated name is invalid")?);
@@ -556,21 +507,6 @@ fn decode_generated(bytes: &[u8]) -> Result<(u8, usize)> {
 }
 
 // Placement.
-
-/// A lazy body as decoded, its references unresolved.
-struct LazyParts {
-    body: Ref,
-    args: Vec<Form>,
-    args_objects: Vec<Ref>,
-    params_objects: Vec<Ref>,
-    names: Vec<Name>,
-    cells: Vec<bool>,
-    lates: Vec<bool>,
-    shadows: Vec<Option<GeneratedName>>,
-    local_specials: NameSet<String>,
-    pending_specials: NameSet<String>,
-    flags: u8,
-}
 
 /// What a placement resolves edges and references to: each descriptor's
 /// symbol, each closure, cell and subr, and the bases the conses and
@@ -621,7 +557,7 @@ type Functions = (Vec<Function>, Vec<Option<BodyRefs>>, Vec<Option<LazyParts>>);
 impl Vm {
     /// Place the code graph BYTES as private, mutable values (O7m §2.3):
     /// its root.
-    pub(crate) fn place_code(&mut self, bytes: &Arc<Vec<u8>>) -> Result<Value> {
+    pub(super) fn place_code(&mut self, bytes: &Arc<Vec<u8>>) -> Result<Value> {
         let graph = decode(bytes)?;
         let (symbols, slots, anonymous) = self.code_symbols(&graph)?;
         let subrs = graph.subrs.iter().map(|name| prim::subr_named(name).ok_or_else(|| format!("unknown-subr {name}")))
@@ -630,15 +566,15 @@ impl Vm {
         let table = Symbols { names: &slots, uninterned: &slots, specials: None };
         let (functions, refs, lazies) = self.code_functions(&graph, bytes, table, &anonymous)?;
         validate(&graph, &functions, &refs, &lazies)?;
+        let root = graph.data.root;
         let (_, resolve) = function_codec::install(self, functions, refs, bytes, &slots, |vm, ids| {
-            let placed = vm.place_shells(&graph, ids, symbols, subrs)?;
-            vm.fill_code(&graph, &placed)?;
+            let placed = vm.place_shells(graph, ids, symbols, subrs)?;
             for (lazy, &id) in lazies.into_iter().zip(ids) {
                 if let Some(lazy) = lazy { vm.place_lazy(id, lazy, &placed)?; }
             }
             Ok(move |r| placed.resolve(r))
         })?;
-        resolve(Ref::Node(usize::try_from(graph.data.root.word()).map_err(|_| "frozen root is invalid")?))
+        resolve(Ref::Node(usize::try_from(root.word()).map_err(|_| "frozen root is invalid")?))
     }
 
     /// GRAPH's symbols, interned by name or made afresh, the generated
@@ -663,7 +599,7 @@ impl Vm {
         for ((name, interned), symbol) in names.iter().zip(&mut symbols) {
             let value = match *symbol {
                 Some(value) => value,
-                None if *interned => self.intern(name),
+                None if *interned => self.named_symbol(name),
                 None => self.uninterned_symbol(name),
             };
             *symbol = Some(value);
@@ -696,56 +632,23 @@ impl Vm {
         Ok((functions, refs, lazies))
     }
 
-    fn read_lazy(&self, r: &mut Bytes, table: Symbols, anonymous: &[GeneratedName], params_objects: Vec<Ref>)
-        -> Result<LazyParts>
-    {
-        let body = function_codec::read_ref(r)?;
-        let mut args_objects = vec![];
-        let args = function_codec::read_forms(r, table, self, &mut args_objects)?;
-        let n = r.count()?;
-        let names = (0..n).map(|_| { let kind = r.byte()?; self.read_name(r, kind, table, anonymous) }).collect::<Result<Vec<_>>>()?;
-        let mut flags = || -> Result<Vec<bool>> { let n = r.count()?; (0..n).map(|_| Ok(r.byte()? != 0)).collect() };
-        let (cells, lates) = (flags()?, flags()?);
-        let n = r.count()?;
-        let shadows = (0..n).map(|_| match r.byte()? {
-            0xff => Ok(None),
-            kind => match self.read_name(r, kind, table, anonymous)? { Name::Generated(id) => Ok(Some(id)), Name::Source(_) => Err("frozen shadow is invalid".into()) },
-        }).collect::<Result<Vec<_>>>()?;
-        let mut specials = || -> Result<NameSet<String>> {
-            let n = r.count()?;
-            (0..n).map(|_| Ok(self.symbol_names[*table.names.get(r.n()?).ok_or("frozen special is invalid")?].clone())).collect()
-        };
-        let (local_specials, pending_specials) = (specials()?, specials()?);
-        Ok(LazyParts { body, args, args_objects, params_objects, names, cells, lates, shadows, local_specials, pending_specials, flags: r.byte()? })
-    }
-
-    fn read_name(&self, r: &mut Bytes, kind: u8, table: Symbols, anonymous: &[GeneratedName]) -> Result<Name> {
-        let bad = || "frozen lazy name is invalid".to_owned();
-        let slot = |r: &mut Bytes| table.names.get(r.n()?).copied().ok_or_else(bad);
-        Ok(match kind {
-            NAME_SOURCE => Name::Source(self.symbol_names[slot(r)?].clone()),
-            NAME_SYMBOL => Name::Generated(*self.generated_slots.get(&slot(r)?).ok_or_else(bad)?),
-            NAME_ANONYMOUS => Name::Generated(*anonymous.get(r.n()?).ok_or_else(bad)?),
-            _ => return Err(bad()),
-        })
-    }
-
     /// GRAPH's closure and cell shells, then its conses and objects
     /// (`place_private`): what its edges resolve to.
-    fn place_shells(&mut self, graph: &Graph, ids: &[usize], symbols: Vec<Value>, subrs: Vec<Value>) -> Result<Placed> {
+    fn place_shells(&mut self, graph: Graph, ids: &[usize], symbols: Vec<Value>, subrs: Vec<Value>) -> Result<Placed> {
         let closures = graph.closures.iter()
             .map(|c| self.alloc_closure(Closure { function: ids[c.function], captures: vec![], metadata: vec![], document: Value::NIL }))
             .collect();
         let cells = graph.cells.iter().map(|_| self.alloc_cell(Value::NIL)).collect();
         let placed = Placed { symbols, closures, cells, subrs, conses: self.conses.len(), objects: self.objects.len(), counts: graph.counts };
-        self.place_private(&graph.data, &|edge| placed.value(edge))?;
+        self.place_private(graph.data, &|edge| placed.value(edge))?;
+        self.fill_code(&graph.closures, &graph.cells, &placed)?;
         Ok(placed)
     }
 
-    /// Fill GRAPH's closures and cells, pair the cells Lisp held the
+    /// Fill the closures and cells, pair the cells Lisp held the
     /// lexical pairs of, and register its commands' specs.
-    fn fill_code(&mut self, graph: &Graph, placed: &Placed) -> Result<()> {
-        for (entry, &closure) in graph.closures.iter().zip(&placed.closures) {
+    fn fill_code(&mut self, closures: &[ClosureEntry], cells: &[CellEntry], placed: &Placed) -> Result<()> {
+        for (entry, &closure) in closures.iter().zip(&placed.closures) {
             let captures: Vec<Value> = entry.captures.iter().map(|&e| placed.value(e)).collect();
             let metadata: Vec<Value> = entry.metadata.iter().map(|&e| placed.value(e)).collect();
             // The funnel charged the closure empty (data.rs `alloc_closure').
@@ -755,7 +658,7 @@ impl Vm {
             c.metadata = metadata;
             c.document = placed.value(entry.document);
         }
-        for (entry, &cell) in graph.cells.iter().zip(&placed.cells) {
+        for (entry, &cell) in cells.iter().zip(&placed.cells) {
             match *entry {
                 CellEntry::Content(e) => self.cells.set(cell, placed.value(e)),
                 CellEntry::Pair(e) => {
@@ -765,34 +668,13 @@ impl Vm {
                 }
             }
         }
-        for (entry, &closure) in graph.closures.iter().zip(&placed.closures) {
+        for (entry, &closure) in closures.iter().zip(&placed.closures) {
             let command = placed.value(entry.interactive);
             if command != Value::NIL {
                 let (spec, thunk) = self.cons_pair(command)?;
                 self.register_interactive_spec(closure, spec, thunk)?;
             }
         }
-        Ok(())
-    }
-
-    /// Function ID's lazy body, from LAZY: compiled at its first call here.
-    fn place_lazy(&mut self, id: usize, lazy: LazyParts, placed: &Placed) -> Result<()> {
-        let resolve = |refs: &[Ref]| refs.iter().map(|&r| placed.resolve(r)).collect::<Result<Vec<_>>>();
-        let (args_objects, params_objects) = (resolve(&lazy.args_objects)?, resolve(&lazy.params_objects)?);
-        let mut args = lazy.args;
-        function_codec::fill_objects(self, &mut args, &mut args_objects.into_iter())?;
-        let mut params = self.functions[id].params.clone();
-        if let Some(params) = &mut params { function_codec::fill_objects(self, params, &mut params_objects.into_iter())?; }
-        let flag = |i: u8| lazy.flags & (1 << i) != 0;
-        let body = LazyBody {
-            body: placed.resolve(lazy.body)?, args, names: lazy.names, cells: lazy.cells, lates: lazy.lates, shadows: lazy.shadows,
-            local_specials: lazy.local_specials.into(), pending_specials: lazy.pending_specials, dynamic_scope: flag(0), deferred: flag(1),
-            evaluated: flag(2), file_level: flag(3), interpreting: flag(4),
-        };
-        let f = Arc::get_mut(self.functions.change(id)).ok_or("a placed function is shared")?;
-        f.capture_mutations = vec![true; f.captures];
-        f.lazy = Some(Arc::new(body));
-        f.params = params;
         Ok(())
     }
 }
@@ -807,9 +689,7 @@ fn validate(graph: &Graph, functions: &[Function], refs: &[Option<BodyRefs>], la
         }
     }
     for (f, lazy) in functions.iter().zip(lazies) {
-        if let Some(lazy) = lazy
-            && [lazy.names.len(), lazy.cells.len(), lazy.lates.len(), lazy.shadows.len()].iter().any(|&n| n != f.captures)
-        {
+        if let Some(lazy) = lazy && !lazy.matches_captures(f.captures) {
             return Err("frozen lazy body does not match its function".into());
         }
     }
@@ -817,6 +697,73 @@ fn validate(graph: &Graph, functions: &[Function], refs: &[Option<BodyRefs>], la
     for cell in &graph.cells {
         if let CellEntry::Pair(pair) = cell && !pairs.insert(pair.word()) {
             return Err("frozen cells share a lexical pair".into());
+        }
+    }
+    Ok(())
+}
+
+/// Independent wire fixture for (VECTOR . VECTOR). Each two-byte name
+/// at an odd index is uninterned, so VM2FRZ03 appends its identity in
+/// creation order as a kind byte and an eight-byte descriptor.
+#[cfg(test)]
+fn shared_vector_encoding(names: &[(String, bool)], code: bool) -> Vec<u8> {
+    let count = names.len() as u64;
+    let generated = if code { count / 2 } else { 0 };
+    let vector = 9 + 8 * count;
+    let blob = vector + 2 * count + 9 * generated;
+    let mut words = vec![1, 1, count];
+    if code { words.extend([0, 0, 0, 0, generated]); }
+    words.extend([blob, 3, if code { code_format() } else { 0 }]);
+    // Both cons edges name object zero. Its entry starts the table.
+    words.extend([8, 8, 0, vector]);
+    for i in 0..count {
+        words.extend([vector + 2 * i, 2 | (u64::from(i % 2 == 0) << 63)]);
+    }
+    for i in 0..generated { words.extend([vector + 2 * count + 9 * i, 9]); }
+    let mut expected = (if code { b"VM2FRZ03" } else { b"VM2FRZ01" }).to_vec();
+    expected.extend(words.into_iter().flat_map(u64::to_le_bytes));
+    expected.push(2);
+    expected.extend(count.to_le_bytes());
+    for i in 1..=count { expected.extend(((i << 3) | 7).to_le_bytes()); }
+    for (name, _) in names { expected.extend(name.as_bytes()); }
+    for i in 0..generated {
+        expected.push(1);
+        expected.extend((2 * i + 1).to_le_bytes());
+    }
+    expected
+}
+
+#[test]
+fn shared_vectors_keep_their_bytes_and_every_table_range_is_checked() -> Result<()> {
+    let mut vm = Vm::new();
+    for count in 0..10 {
+        let names: Vec<_> = (0..count).map(|i| (format!("q{i}"), i % 2 == 0)).collect();
+        let symbols = names.iter().map(|(name, interned)| {
+            if *interned { vm.intern(name) } else { vm.uninterned_symbol(name) }
+        }).collect();
+        let vector = vm.allocate_object(crate::data::Object::Vector(symbols));
+        let root = vm.alloc_cons(vector, vector);
+        let data = vm.encode_frozen(root).map_err(|_| "a data graph")?;
+        let mut walk = CodeWalk::new(&vm);
+        assert!(walk.walk(root, usize::MAX).is_ok());
+        let code = walk.encode(Spine::Value(root))?;
+        assert_eq!(data, shared_vector_encoding(&names, false));
+        assert_eq!(code, shared_vector_encoding(&names, true));
+        assert_eq!(super::decode(&data)?.symbols, names);
+        assert_eq!(decode(&code)?.data.symbols, names);
+        for n in 0..data.len() { assert!(super::decode(&data[..n]).is_err()); }
+        for n in 0..code.len() { assert!(decode(&code[..n]).is_err()); }
+        for i in 0..=names.len() + names.len() / 2 {
+            let mut bad = code.clone();
+            let at = HEADER + 16 + i * 16;
+            bad[at + 8..at + 16].fill(0xff);
+            assert!(decode(&bad).is_err());
+            if i <= names.len() {
+                let mut bad = data.clone();
+                let at = super::HEADER + 16 + i * 16;
+                bad[at + 8..at + 16].fill(0xff);
+                assert!(super::decode(&bad).is_err());
+            }
         }
     }
     Ok(())

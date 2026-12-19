@@ -1,6 +1,6 @@
 use romacs_vm::Vm;
 
-/// casefiddle.c case_character reads the current buffer's case tables for
+/// casefiddle.c `case_character` reads the current buffer's case tables for
 /// strings, characters and regions alike: a nil entry is identity
 /// (downcase/upcase in buffer.h), capitalize's in-word characters take the
 /// downcase table, and a word start without a titlecase property takes
@@ -43,7 +43,7 @@ fn casing_honours_custom_case_tables_as_gnu_does() {
     assert_eq!(mine, format!("{gnu:?}"));
 }
 
-/// case_character turns a downcased capital sigma at a word's end into
+/// `case_character` turns a downcased capital sigma at a word's end into
 /// final sigma only when the downcase table changed it: with an empty
 /// table (nil entries) or an explicit identity entry, capitalize and
 /// capitalize-region leave the sigma alone.

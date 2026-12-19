@@ -216,8 +216,17 @@ impl Client {
     fn gone(&self) -> String { format!("the keeper (pid {}) of this session is gone", self.keeper.pid) }
 
     fn silent(&self) -> impl Fn() -> String {
-        let (pid, path) = (self.keeper.pid, self.path.clone());
-        move || if pid == 0 { format!("no keeper answers at {}", path.display()) } else { format!("the keeper (pid {pid}) did not answer") }
+        let pid = self.keeper.pid;
+        move || if pid == 0 { "no keeper answers".to_owned() } else { format!("the keeper (pid {pid}) did not answer") }
+    }
+
+    /// ERROR naming the socket: what an attach's caller names itself, and
+    /// a reconnect, a heal or an exec, which come long after it, must.
+    fn at_socket(&self, error: WaitError) -> WaitError {
+        match error {
+            WaitError::Failed(message) => WaitError::Failed(format!("{message} (socket {})", self.path.display())),
+            WaitError::Interrupted => WaitError::Interrupted,
+        }
     }
 
     /// The next record, if one has come.
@@ -395,10 +404,13 @@ impl Client {
     /// the link is broken ([`Self::heal`]).
     ///
     /// # Errors
-    /// Stopped; no keeper answers, or another incarnation does.
+    /// Stopped; no keeper answers, or another incarnation does, naming the socket.
     pub fn reconnect_with(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
         let found = self.find_again(self.deadline(), stop);
-        found.and_then(|fresh| self.adopt(fresh)).map_err(|error| self.break_link(error))
+        found.and_then(|fresh| self.adopt(fresh)).map_err(|error| {
+            let error = self.at_socket(error);
+            self.break_link(error)
+        })
     }
 
     /// A new connection to the keeper where it listens, tried until DEADLINE.
@@ -422,11 +434,12 @@ impl Client {
     /// [`Self::heal`], the waits stopped by STOP.
     ///
     /// # Errors
-    /// Stopped; no keeper answers in time, or another incarnation does.
+    /// Stopped; no keeper answers in time, or another incarnation does,
+    /// naming the socket.
     pub fn heal_with(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<(), WaitError> {
         if self.broken.is_none() { return Ok(()); }
-        let fresh = Self::open(&self.path, self.spoken(), self.deadline(), stop)?;
-        self.adopt(fresh)
+        let fresh = Self::open(&self.path, self.spoken(), self.deadline(), stop).map_err(|error| self.at_socket(error))?;
+        self.adopt(fresh).map_err(|error| self.at_socket(error))
     }
 
     fn handed(&mut self, kind: u16, payload: &[u8], fds: &[BorrowedFd<'_>]) -> Result<(Row, Vec<OwnedFd>), String> {
@@ -550,10 +563,11 @@ impl Client {
     /// it again.
     ///
     /// # Errors
-    /// The new binary's refusal of the table, in which case nothing
-    /// changed; or as [`Self::reconnect`].
+    /// The new binary's refusal of the table, naming the socket, in which
+    /// case nothing changed; or as [`Self::reconnect`].
     pub fn exec(&mut self, path: &Path) -> Result<(), String> {
-        self.plain(kind::EXEC, Writer::default().bytes(path.as_os_str().as_encoded_bytes()))?;
+        let asked = self.plain(kind::EXEC, Writer::default().bytes(path.as_os_str().as_encoded_bytes()));
+        asked.map_err(|error| self.at_socket(error.into()).to_string())?;
         self.reconnect()
     }
 

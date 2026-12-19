@@ -98,7 +98,7 @@ impl EditEntry {
     }
 }
 
-/// A window showing one buffer: its id and `shows' generation.
+/// A window showing one buffer: its id and `shows` generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct View {
     window: u64,
@@ -277,7 +277,7 @@ impl Typing {
 
     /// The step that began last ends; LOCAL unless it was thrown out of. A
     /// step thrown out of hands its keys to the step around it. Whether the
-    /// step needs its selected window (`end').
+    /// step needs its selected window (`end`).
     fn ending(&mut self, local: bool) -> Option<Active> {
         let step = self.active.pop()?;
         if step.keys.is_empty() {
@@ -385,8 +385,9 @@ impl TypingPicture {
         Self { window_id, view_generation, text_revision, base, segments, point, clips }
     }
 
-    /// The window as END says the layout painted it, CURSOR_PAINTED when its
+    /// The window as END says the layout painted it, `CURSOR_PAINTED` when its
     /// cursor was drawn: its painted buffer bytes and cursor.
+    #[must_use]
     pub fn painted(&self, end: &crate::WindowEnd, cursor_painted: bool) -> Option<SubmittedWindow> {
         (end.id == self.window_id).then(|| SubmittedWindow {
             window_id: end.id,
@@ -416,7 +417,8 @@ impl TypingPicture {
     /// The buffer bytes display RANGE shows, strings left out.
     fn to_buffer(&self, range: Range<usize>) -> Vec<Range<usize>> {
         if self.segments.is_empty() {
-            return vec![self.base + range.start..self.base + range.end];
+            let shown = self.base + range.start..self.base + range.end;
+            return vec![shown];
         }
         self.segments.iter().filter_map(|s| {
             let (start, end) = (range.start.max(s.display), range.end.min(s.display + s.len));
@@ -429,7 +431,7 @@ impl Vm {
     /// After a world restore: the counter past every revision the image's
     /// buffers carry, which another process's counter gave them.
     pub(crate) fn reseed_text_revisions(&self) {
-        for object in self.objects.iter() {
+        for object in &self.objects {
             if let crate::data::Object::Buffer(buffer) = object {
                 TEXT_REVISION.fetch_max(buffer.body().edits_revision().saturating_add(1), Ordering::Relaxed);
             }
@@ -516,5 +518,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "typing_tests.rs"]
 mod tests;

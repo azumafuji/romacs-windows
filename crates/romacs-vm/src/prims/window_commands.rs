@@ -1,11 +1,11 @@
 //! window.el's window commands, natively: what the command loop calls in
 //! place of their Lisp while that Lisp is the world's own
-//! (command_loop/dispatch.rs `native'). Each does what its Lisp does,
+//! (`command_loop/dispatch.rs` `native`). Each does what its Lisp does,
 //! through the window primitives the Lisp calls.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use crate::known::Known;
 
-/// Whether `ignore-window-parameters' is nil.
+/// Whether `ignore-window-parameters` is nil.
 fn parameters_heard(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     Ok(cx.known_value(Known::IgnoreWindowParameters)?.is_none_or(|v| v == Value::NIL))
 }
@@ -15,14 +15,14 @@ fn parameters_heard(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
 // `window-no-other-p' refuses, unless the selected window's `other-window'
 // parameter is a function, which then does it.
 defsubr! { name = "other-window", gnu = "window.el:4023", effect = Global,
-fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value) -> Step {
+fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value) -> Next {
     let original = cx.windows().selected_window()?;
     let heard = parameters_heard(cx)?;
     if heard {
         let key = cx.known_symbol(Known::OtherWindow);
         let function = cx.windows().parameter(original, key)?;
         if super::vars::function_p(cx, function)? {
-            return Ok(Step::Call { f: function, args: vec![count, all_frames], then: answered, saved: vec![] });
+            return Ok(Step::Call { f: function, args: vec![count, all_frames], then: super::RETURNED, saved: vec![] });
         }
     }
     let mut count = count.integer_value().ok_or_else(|| Fault::Wrong("fixnump", count))?;
@@ -31,8 +31,10 @@ fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value
     // A window met again with COUNT unchanged since: every window left is
     // one not to select, so stop there selecting none (the Lisp's throw).
     let mut first_refused: Option<(Value, i64)> = None;
+    let mut steps = crate::quit::Steps::default();
     while count != 0 {
-        window = cx.windows().next_window(window, Value::NIL, all_frames, count > 0)?;
+        if steps.tick() { cx.quittable(Leaf::native_poll)?; }
+        window = cx.quittable(|cx| cx.windows().next_window(window, Value::NIL, all_frames, count > 0))?;
         if let Some((refused, at)) = first_refused && refused == window {
             if count == at { return Ok(Step::Done(Value::NIL)); }
         } else if heard && cx.windows().parameter(window, no_other)? != Value::NIL {
@@ -50,8 +52,6 @@ fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value
     super::window::select(cx, window, false, Some(Value::NIL))
 }}
 
-fn answered(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
-
 fn messaged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     super::window::select(cx, saved[0], false, Some(Value::NIL))
 }
@@ -63,7 +63,7 @@ fn messaged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // returns; else the next window on the selected frame, then on the
 // visible frames.
 defsubr! { name = "other-window-for-scrolling", gnu = "window.c:7052", effect = Global,
-fn other_window_for_scrolling(cx) -> Step {
+fn other_window_for_scrolling(cx) -> Next {
     let selected = cx.windows().selected_window()?;
     let scroll_window = known_or_nil(cx, Known::MinibufferScrollWindow)?;
     if scroll_window != Value::NIL && cx.windows().window_minibuffer_p(selected)? != Value::NIL {
@@ -71,7 +71,7 @@ fn other_window_for_scrolling(cx) -> Step {
     }
     let buffer = known_or_nil(cx, Known::OtherWindowScrollBuffer)?;
     if cx.lifecycle_live_p(buffer) {
-        let window = cx.windows().get_buffer_window(buffer, Value::NIL)?;
+        let window = cx.quittable(|cx| cx.windows().get_buffer_window(buffer, Value::NIL))?;
         if window != Value::NIL { return scrolled(cx, window, &[]); }
         let f = cx.known_symbol(Known::DisplayBuffer);
         return Ok(Step::Call { f, args: vec![buffer, Value::TRUE, Value::NIL], then: scrolled, saved: vec![] });
@@ -81,10 +81,10 @@ fn other_window_for_scrolling(cx) -> Step {
         return Ok(Step::Call { f: default, args: vec![], then: scrolled, saved: vec![] });
     }
     let lambda = cx.known_symbol(Known::Lambda);
-    let mut window = cx.windows().next_window(selected, lambda, Value::NIL, true)?;
+    let mut window = cx.quittable(|cx| cx.windows().next_window(selected, lambda, Value::NIL, true))?;
     if window == selected {
         let visible = cx.known_symbol(Known::Visible);
-        window = cx.windows().next_window(window, lambda, visible, true)?;
+        window = cx.quittable(|cx| cx.windows().next_window(window, lambda, visible, true))?;
     }
     scrolled(cx, window, &[])
 }}

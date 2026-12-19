@@ -44,18 +44,12 @@ pub(crate) fn connector(tree: &Snapshot) -> TreeConnector {
 /// stayed scrolled above the viewport.
 pub(crate) fn extend_stretches(frame: &mut romacs_display_protocol::FrameGlyphBuffer, from: usize, top: f32, height: f32, visible: bool) {
     if !visible {
-        for k in (from..frame.glyphs.len()).rev() {
-            if matches!(frame.glyphs[k], romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. }) {
-                frame.glyphs.remove(k);
-            }
-        }
+        frame.rows.retain_from(from, |glyph| !matches!(glyph, romacs_display_protocol::FrameGlyph::Stretch { tree: Some(_), .. }));
         return;
     }
-    for k in from..frame.glyphs.len() {
-        if let romacs_display_protocol::FrameGlyph::Stretch { y, height: h, tree: Some(_), .. } = &mut frame.glyphs[k] {
-            (*y, *h) = (top, height);
-        }
-    }
+    frame.rows.update(from..frame.rows.len(), |_, glyph| if let romacs_display_protocol::FrameGlyph::Stretch { y, height: h, tree: Some(_), .. } = glyph {
+        (*y, *h) = (top, height);
+    });
 }
 
 /// Stretch every tree connector in OPS to span the row's full HEIGHT from

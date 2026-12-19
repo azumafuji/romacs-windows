@@ -3,81 +3,72 @@
 //! `reverse` and `secure-hash-algorithms`, editfns.c `propertize`.
 //! Verified by value in `tests/frontier5.rs`. Every body is a T1 leaf: it reads its arguments into
 //! owned Rust data and allocates its one result; nothing collects in between.
-use super::*;
-use crate::lstring::char_string;
+use super::{Fault, Leaf, Value};
+use crate::quit::KERNEL_CHUNK;
 use std::result::Result;
 
-// `memory-signal-data' (alloc.c:7508): `MEMORY_FULL' in gc.rs; VM2 has no such
+// `memory-signal-data' (alloc.c:7508): `MEMORY_FULL' in gc.rs; Romacs has no such
 // variable, so GNU's startup.el:1738 rewrite is not observable (VM2-FR5-2).
 use crate::gc::MEMORY_FULL;
 
-/// GNU `FOR_EACH_TAIL` (lisp.h:5839) then `CHECK_LIST_END (tail, tail)`: the
-/// elements of LIST, `(wrong-type-argument listp TERMINATOR)` for a dotted
-/// list, and `(circular-list TAIL)` naming the tail at which Brent's check
-/// fired (the tortoise teleports at power-of-two multiples of 4096 steps).
-/// LIST's elements, polled every 4096 (`Leaf::native_poll`, which quits only
-/// inside the caller's own scope): nothing is made from them yet.
-fn list_elements(cx: &mut Leaf<'_>, list: Value) -> Result<Vec<Value>, Fault> {
-    let mut out = Vec::new();
-    let mut tail = list;
-    let mut tortoise = list;
-    let mut steps = 0u64;
-    while let Some((car, cdr)) = cx.pair(tail) {
-        out.push(car);
-        tail = cdr;
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps & 4095 == 0 {
-            if steps.is_power_of_two() { tortoise = tail; }
-            cx.native_poll()?;
+/// Append raw bytes for unibyte text and character codes for multibyte
+/// text. Release the view for a quit poll and resume at the next character.
+fn append_string(cx: &mut Leaf<'_>, string: Value, values: &mut Vec<Value>) -> Result<(), Fault> {
+    let start = values.len();
+    loop {
+        let stop = cx.native_stop();
+        let view = cx.string_view_from(string, values.len() - start)?;
+        values.reserve(view.len());
+        let mut stopped = false;
+        for part in view.char_parts(KERNEL_CHUNK) {
+            values.extend(part.map(Value::expect_fixnum));
+            if stop.due() { stopped = true; break; }
         }
-    }
-    if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
-    Ok(out)
-}
-
-/// Character codes of STRING as fns.c reads them: SREF bytes for unibyte,
-/// decoded characters (raw bytes as #x3FFF80..) for multibyte.
-/// STRING's character codes, a part at a time, the quit probe asked
-/// between parts. Stopped, the poll quits, or, nothing to quit for after
-/// all, the codes are taken again unpolled: nothing is made from them yet.
-fn string_codes(cx: &mut Leaf<'_>, string: Value) -> Result<Vec<Value>, Fault> {
-    let code = |c: u32| Value::integer(i64::from(c)).map_err(Fault::Error);
-    let stop = cx.native_stop();
-    let (mut codes, mut stopped) = (Vec::new(), false);
-    for part in cx.string_view_from(string, 0)?.char_parts(crate::quit::KERNEL_CHUNK) {
-        for c in part { codes.push(code(c)?); }
-        if stop.due() { stopped = true; break; }
-    }
-    if stopped {
+        if !stopped { return Ok(()); }
         cx.native_poll()?;
-        codes = cx.string_view(string)?.chars().map(code).collect::<Result<_, _>>()?;
     }
-    Ok(codes)
-}
-
-fn allocate_vector(cx: &mut Leaf<'_>, values: Vec<Value>) -> Value {
-    cx.vector_from(values)
 }
 
 defsubr! { name = "make-vector", gnu = "alloc.c:3530", effect = Pure,
 fn make_vector(cx, length: Value, init: Value) {
     // CHECK_TYPE (FIXNATP (length) && XFIXNAT (length) <= PTRDIFF_MAX, Qwholenump, length)
-    let n = length.integer_value().and_then(|n| usize::try_from(n).ok())
+    let n = length.index_value()
         .ok_or_else(|| Fault::Wrong("wholenump", length))?;
     // allocate_vectorlike: beyond VECTOR_ELTS_MAX, or a failed malloc, is
     // memory_full (alloc.c:4130), which signals `memory-signal-data`.
     let mut values = Vec::new();
     values.try_reserve_exact(n).map_err(|_| Fault::Error(MEMORY_FULL.into()))?;
     values.resize(n, init);
-    Ok(allocate_vector(cx, values))
+    Ok(cx.vector_from(values))
 }}
 
 defsubr! { name = "vconcat", gnu = "fns.c:750", effect = Pure,
 fn vconcat(cx; rest sequences) {
     // Its walks quit: the vector is made only after them.
-    cx.quittable(|cx| vconcat_values(cx, sequences)).map(|values| allocate_vector(cx, values))
+    cx.quittable(|cx| vconcat_values(cx, sequences)).map(|values| cx.vector_from(values))
 }}
+
+/// The walk borrows the source only between polls. A vector needs one
+/// slice copy per part. A bool vector expands each packed bit to a Lisp value.
+fn append_vector(cx: &mut Leaf<'_>, source: Value, values: &mut Vec<Value>) -> Result<(), Fault> {
+    let mut start = 0;
+    loop {
+        let limit = start + KERNEL_CHUNK;
+        let len = if let Some(slots) = cx.vector_slots(source) {
+            if start == 0 { values.reserve(slots.len()); }
+            values.extend_from_slice(&slots[start..limit.min(slots.len())]);
+            slots.len()
+        } else {
+            let bits = cx.bool_vector_ref(source)?;
+            if start == 0 { values.reserve(bits.len); }
+            values.extend((start..limit.min(bits.len)).map(|i| Value::from_bool(bits.get(i).unwrap())));
+            bits.len
+        };
+        if len <= limit { return Ok(()); }
+        cx.native_poll()?;
+        start = limit;
+    }
+}
 
 /// `concat_to_vector` (fns.c:1114): every argument's type and length is
 /// checked, in order, before the result exists.
@@ -86,20 +77,13 @@ fn vconcat_values(cx: &mut Leaf<'_>, sequences: &[Value]) -> Result<Vec<Value>, 
     for &arg in sequences {
         if arg == Value::NIL { continue; }
         if cx.pair(arg).is_some() {
-            values.extend(list_elements(cx, arg)?);
-        } else if let Ok(items) = cx.vector_values(arg) {
-            values.extend(items);
-        } else if let Ok(bits) = cx.bool_vector(arg) {
-            // Its bits (a copy) a chunk at a time, polled between.
-            let len = bits.len;
-            for start in (0..len).step_by(crate::quit::KERNEL_CHUNK) {
-                if start > 0 { cx.native_poll()?; }
-                values.extend((start..(start + crate::quit::KERNEL_CHUNK).min(len)).map(|i| if bits.get(i).unwrap() { Value::TRUE } else { Value::NIL }));
-            }
+            values = cx.list_elements_into(arg, values)?;
+        } else if cx.is_vector(arg) || cx.is_bool_vector(arg) {
+            append_vector(cx, arg, &mut values)?;
         } else if cx.is_readable_string(arg) {
-            values.extend(string_codes(cx, arg)?);
+            append_string(cx, arg, &mut values)?;
         } else {
-            // GNU also accepts closures; VM2 closures have no GNU slots.
+            // GNU also accepts closures; Romacs closures have no GNU slots.
             return Err(Fault::Wrong("sequencep", arg));
         }
     }
@@ -110,9 +94,9 @@ defsubr! { name = "propertize", gnu = "editfns.c:3296", effect = Pure,
 fn propertize(cx, string: Value; rest properties) {
     // Number of args must be odd; the data names the SYMBOL (editfns.c:3309).
     let nargs = 1 + properties.len();
-    if nargs % 2 == 0 {
+    if nargs.is_multiple_of(2) {
         let name = cx.intern("propertize");
-        return Err(Fault::WrongNumberOfArguments(name, Value::integer(nargs as i64).unwrap()));
+        return Err(Fault::WrongNumberOfArguments(name, Value::integer(nargs).unwrap()));
     }
     cx.string_view(string)?;
     // properties = (PN VN ... P1 V1); add_properties walks that list, so
@@ -130,7 +114,7 @@ fn propertize(cx, string: Value; rest properties) {
 /// invented for an argument GNU accepts.
 fn property_key(cx: &mut Leaf<'_>, key: Value) -> Result<crate::properties::Key, Fault> {
     crate::properties::Key::of(key).ok_or_else(|| {
-        let message = cx.string("VM2 string properties need a symbol key");
+        let message = cx.string("Romacs VM string properties need a symbol key");
         let data = cx.cons(key, Value::NIL);
         let data = cx.cons(message, data);
         let error = cx.intern("error");
@@ -139,12 +123,12 @@ fn property_key(cx: &mut Leaf<'_>, key: Value) -> Result<crate::properties::Key,
 }
 
 defsubr! { name = "secure-hash-algorithms", gnu = "fns.c:6092", effect = Pure,
-fn secure_hash_algorithms(cx) {
+fn secure_hash_algorithms(cx) -> Value {
     let mut list = Value::NIL;
     for name in ["md5", "sha1", "sha224", "sha256", "sha384", "sha512",
                  "sha3-224", "sha3-256", "sha3-384", "sha3-512"].into_iter().rev() {
         let symbol = cx.intern(name);
         list = cx.cons(symbol, list);
     }
-    Ok(list)
+    list
 }}

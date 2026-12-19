@@ -4,10 +4,11 @@
 As GNU's test/Makefile.in runs its own: each test file in a fresh process with
 a private HOME and the run's short, private XDG_RUNTIME_DIR, under SELECTOR,
 the default leaving out expensive and unstable tests.  With neither --module
-nor --file, every bundled package with suites runs.  A suite is a file under
+nor --file, every suite runs.  A suite is a file under
 test/packages (the bundled packages') or
 test/romacs/lisp (Romacs's own Lisp's) that defines a test; the rest are
-support files its suites require.  The run first prepares one batch world in a
+support files its suites require.  Tests imported from another selected
+suite run in their defining file.  The run first prepares one batch world in a
 store, which every file then restores rather than booting GNU's Lisp from
 source; a host that builds none runs each file from source.
 
@@ -36,11 +37,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'test/gnu'))
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 from ert_report import PREFIX, ReportError, parse_report
+import impact
 import lisp_layout
 
 SELECTOR_DEFAULT = '(not (or (tag :expensive-test) (tag :unstable)))'
 TIMEOUT_DEFAULT = 600.0
-SUITES = (ROOT / 'test/packages', ROOT / 'test/romacs/lisp')
+SUITES = tuple(ROOT / path for path in impact.ERT_ROOTS)
 SCRUBBED = ('DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'EMACSLOADPATH',
             'EMACS_TEST_JUNIT_REPORT', 'MAIL', 'MAILDIR', 'NOTMUCH_CONFIG', 'NOTMUCH_DATABASE')
 EMPTY_SELECTION = 'empty or invalid selection inventory'
@@ -50,14 +52,24 @@ REAPER = ROOT / 'tools/lib/reaper.py'
 
 
 def directories(root):
-    """The load-path directories of Romacs's own Lisp beyond GNU's (lisp/bundled.json):
-    its subsystem directories, then each bundled package, in runtime_load_path order
-    (crates/romacs-vm-gui/src/startup.rs)."""
-    return lisp_layout.romacs_load_path(root)
+    """ROOT's runtime load-path (lisp/bundled.json, tools/lib/lisp_layout.py load_path): lisp/,
+    its library directories, then each bundled package."""
+    return lisp_layout.load_path(root)
+
+
+def load_switches(directories):
+    """The host's `-L' switches for DIRECTORIES, in order.  This tree's own Lisp goes after
+    the host's load-path (`-L :DIR'): a Romacs host starts on it already, and a GNU host
+    keeps its own libraries rather than this tree's copies of them.  Any other directory, a
+    suite's or an external package's, goes ahead of the host's."""
+    lisp = ROOT / 'lisp'
+    return [arg for d in map(Path, directories)
+            for arg in ('-L', f'{os.pathsep}{d}' if d.is_relative_to(lisp) else str(d))]
 
 
 def is_suite(path):
-    return b'(ert-deftest' in path.read_bytes()
+    return any(b'(ert-deftest' in line and not line.lstrip().startswith(b';')
+               for line in path.read_bytes().splitlines())
 
 
 def suites_under(directory):
@@ -65,19 +77,15 @@ def suites_under(directory):
 
 
 def bundled_names(bases):
-    """What a test directory or MODULE may name: bundled packages and the libraries on the
-    load-path (lisp/, its directories, Romacs's and the packages')."""
-    lisp = ROOT / 'lisp'
-    path = {lisp, *bases, *(p for p in lisp.iterdir() if p.is_dir() and lisp_layout.is_gnu_directory(ROOT, p))}
-    return {base.name for base in bases} | {p.stem for d in path for p in d.glob('*.el')}
+    """What a test directory or MODULE may name: a directory of the load-path BASES, a bundled
+    package among them, or a library on it."""
+    return {base.name for base in bases} | {p.stem for d in bases for p in d.glob('*.el')}
 
 
 def packages(bases):
-    """Test directories of bundled code; GNU's own run under test/gnu."""
+    """Test directories named for a directory or a library of the load-path BASES."""
     names = bundled_names(bases)
-    gnu = {p.name for p in (ROOT / 'lisp').iterdir() if p.is_dir() and lisp_layout.is_gnu_directory(ROOT, p)}
-    return sorted(d for tests in SUITES for d in tests.iterdir()
-                  if d.is_dir() and d.name in names and d.name not in gnu)
+    return sorted(d for tests in SUITES for d in tests.iterdir() if d.is_dir() and d.name in names)
 
 
 def module_suites(module, bases):
@@ -88,38 +96,81 @@ def module_suites(module, bases):
     for directory in packages(bases):
         if directory.name == module:
             return suites_under(directory)
-    patterns = [module + '-tests.el', module + '-*-tests.el']
-    package, _, rest = module.partition('-')
-    if rest:
-        patterns += [f'{package}-test-{rest}.el', f'{package}-test-{rest}-*.el']
-    return sorted({p for tests in SUITES for pattern in patterns for p in tests.rglob(pattern) if is_suite(p)})
+    return sorted({p for tests in SUITES for pattern in impact.ert_patterns(module)
+                   for p in tests.rglob(pattern) if is_suite(p)})
 
 
-def all_suites(bases):
-    return [p for d in packages(bases) for p in suites_under(d)]
+def all_suites():
+    return [p for root in SUITES for p in suites_under(root)]
 
 
-def driver(path, selector):
+def listed_modules(bases):
+    """Match module names against one inventory instead of walking the tree per library."""
+    filenames = {p.name for p in all_suites()}
+    names = {d.name for d in packages(bases)}
+    for module in bundled_names(bases) - names:
+        if any(impact.ert_names(module, filenames)):
+            names.add(module)
+    return sorted(names)
+
+
+ELSEWHERE = 'romacs-test-ert--elsewhere'
+
+
+def suite_selector(selector, inventory):
+    """Lisp form keeping imported tests unless their suite has its own process: one form
+    for every file, which fills ELSEWHERE from INVENTORY, the run's selected files."""
+    if inventory is None:
+        return f"'{selector}"
+    # ert-run-tests-batch treats a top-level nil as t.
+    return (f"(list 'and (or '{selector} t) '(satisfies (lambda (test) "
+            f"(not (gethash (ert-test-file-name test) {ELSEWHERE})))))")
+
+
+def write_inventory(files, directory):
+    """The run's selected FILES, read once by every file's driver, or None for one file."""
+    if len(files) < 2:
+        return None
+    inventory = directory / 'selected.eld'
+    inventory.write_text('(' + ' '.join(json.dumps(str(p), ensure_ascii=False) for p in files) + ')\n',
+                         encoding='utf-8')
+    return inventory
+
+
+def driver(path, selector, inventory=None):
     quote = json.dumps(str(path), ensure_ascii=False)
     reporter = (ROOT / 'test/gnu/harness/romacs-real-ert-reporter.el').read_text()
-    return (f"(setq load-prefer-newer t)\n(require 'ert)\n(load {quote} nil t t)\n"
-            f"(setq ert-scoreboard-selector '{selector})\n(kill-emacs (progn {reporter}))\n")
+    elsewhere = '' if inventory is None else (
+        f"(defvar {ELSEWHERE} (make-hash-table :test 'equal))\n"
+        f"(with-temp-buffer (insert-file-contents {json.dumps(str(inventory), ensure_ascii=False)})\n"
+        f"  (dolist (file (read (current-buffer))) (puthash file t {ELSEWHERE})))\n"
+        f"(remhash {quote} {ELSEWHERE})\n")
+    return (f"(setq load-prefer-newer t)\n(require 'ert)\n{elsewhere}(load {quote} nil t t)\n"
+            f"(setq ert-scoreboard--suite-file {quote} ert-scoreboard-selector {selector})\n(kill-emacs (progn {reporter}))\n")
 
 
 def host_environment(home, runtime_dir, binary, store, compiled=False):
     """A file's private HOME, with worlds off unless the run has a world STORE: a
-    throwaway HOME would only start a world builder of its own.  COMPILED loads
-    libraries compiled, through the store's compiled-Lisp store."""
+    throwaway HOME would only start a world builder of its own.  The STORE is
+    also in ROMACS_WORLD_STORE, so a Romacs a test starts restores the same
+    world.  COMPILED loads libraries compiled, through the store's compiled-Lisp
+    store."""
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
     runtime = binary.parent / 'lisp'
     env.setdefault('ROMACS_LISP_DIR', str(runtime if runtime.is_dir() else ROOT / 'lisp'))
+    # The CLI pins both paths for every selection. Direct compatibility
+    # callers can use a host's installed Lisp or a local build's implicit root.
+    if env['ROMACS_LISP_DIR'] == str(ROOT / 'lisp') and not binary.is_relative_to(ROOT / 'target'):
+        env.setdefault('ROMACS_RUNTIME_ROOT', str(ROOT))
     env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=runtime_dir,
                ROMACS_TEST_RUNTIME_ROOT=runtime_dir,
                ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
     if store is None:
         env['ROMACS_WORLD'] = 'off'
+        env.pop('ROMACS_WORLD_STORE', None)
     else:
         env.pop('ROMACS_WORLD', None)
+        env['ROMACS_WORLD_STORE'] = str(store)
     for key in XDG:
         directory = home / key.lower()
         directory.mkdir()
@@ -196,23 +247,24 @@ def verdict(output, status):
         empty = str(error) == EMPTY_SELECTION
         return dict(NOTHING, status='empty' if empty else 'incomplete', reason=None if empty else str(error))
     counts, execution = report['summary'], report['execution']
-    return dict(status='pass' if status == 0 else 'fail', reason=None,
+    local = any(row.get('defined_here') and row['outcome'] != 'skipped' for row in report['results'].values())
+    return dict(status='pass' if status == 0 else 'fail', reason=None, local=local,
                 selected=execution['selected'], started=execution['started'],
                 completed=execution['terminal'], passed=counts['passed'],
                 failed=counts['failed'], skipped=counts['skipped'])
 
 
-def run_suite(path, selector, binary, timeout, load_paths, store, runtime_dir, compiled, interrupted):
+def run_suite(path, selector, inventory, binary, timeout, load_paths, store, runtime_dir, compiled,
+              interrupted):
     if interrupted():
         return None
     with tempfile.TemporaryDirectory(prefix='romacs-ert-') as temp:
         home = Path(temp)
         script = home / 'driver.el'
-        script.write_text(driver(path, selector))
+        script.write_text(driver(path, selector, inventory))
         env = host_environment(home, runtime_dir, binary, store, compiled)
         command = host_command(binary, store)
-        for directory in load_paths + [path.parent]:
-            command += ['-L', str(directory)]
+        command += load_switches(load_paths + [path.parent])
         started = time.monotonic()
         status = run_host(command + ['-l', str(script)], env, home, home / 'output', timeout, interrupted)
         if interrupted():
@@ -242,13 +294,36 @@ def report(result, logs):
             print(f"ERT incomplete: {shown(path)}: {result['reason']}", file=sys.stderr, flush=True)
 
 
+def focused(args):
+    roots = (ROOT / 'lisp', *SUITES)
+    if args.changed:
+        paths = [ROOT / name for name in impact.quick_ert(impact.changed(ROOT, args.base))]
+    else:
+        paths = [p.resolve() for p in args.related]
+    if not paths:
+        raise ValueError('No changed Lisp files in the ERT roots')
+    valid = {p for p in paths if p.suffix == '.el' and p.is_file() and any(p.is_relative_to(r) for r in roots)}
+    matches = impact.ert_suites(valid, ROOT / 'lisp', SUITES, transitive=args.transitive)
+    files = sorted(set().union(*matches.values()))
+    # A consumer cannot stand in for the edited suite's own tests.
+    coverage = {p: {p} if p in suites else suites for p, suites in matches.items()}
+    coverage.update((p, set()) for p in set(paths) - valid)
+    return files, coverage
+
+
 def selection(args, bases):
     files = args.file or [Path(p) for p in shlex.split(os.environ.get('TEST_FILES', ''))]
+    if args.related or args.changed:
+        if files or args.module:
+            raise ValueError('Focused selection cannot be combined with --file, TEST_FILES or a module')
+        return focused(args)
+    if args.transitive:
+        raise ValueError('--transitive needs --related or --changed')
     if files:
-        return sorted({p.resolve() for p in files})
+        return sorted({p.resolve() for p in files}), {}
     if args.module:
-        return module_suites(args.module, bases)
-    return all_suites(bases)
+        return module_suites(args.module, bases), {}
+    return all_suites(), {}
 
 
 def runtime_directory():
@@ -268,9 +343,12 @@ def run_files(args, files, binary, load_paths, interrupted):
             return []
         print(f'ERT batch world: prepared in {time.monotonic() - before:.2f}s' if store else
               f'ERT batch world: none ({why}); each file boots from source', flush=True)
+        inventory = write_inventory(files, Path(world))
+        selector = suite_selector(args.selector, inventory)
         with ThreadPoolExecutor(args.jobs) as pool:
-            futures = [pool.submit(run_suite, p, args.selector, binary, args.timeout, load_paths, store,
-                                   runtime_dir, args.compiled, interrupted) for p in files]
+            futures = [pool.submit(run_suite, p, selector, inventory, binary,
+                                   args.timeout, load_paths, store, runtime_dir, args.compiled, interrupted)
+                       for p in files]
             results = []
             for future in futures:
                 result = future.result()
@@ -283,9 +361,14 @@ def run_files(args, files, binary, load_paths, interrupted):
     return results
 
 
-def main(interrupted):
-    started = time.monotonic()
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument('--related', action='append', type=Path, metavar='FILE', help='Suites related to FILE')
+    focus.add_argument('--changed', action='store_true', help='Suites related to changed Lisp files')
+    parser.add_argument('--base', default=os.environ.get('ROMACS_BASE', 'beta'), help='Base for --changed')
+    parser.add_argument('--transitive', action='store_true', help='Include indirect library dependents')
+    parser.add_argument('--plan', action='store_true', help='Print selected suite files without running')
     parser.add_argument('--module', default=os.environ.get('MODULE', ''))
     parser.add_argument('--list', action='store_true')
     parser.add_argument('--binary', default=os.environ.get('ROMACS_TEST_BINARY'))
@@ -301,32 +384,54 @@ def main(interrupted):
     parser.add_argument('--compiled', action='store_true', default=os.environ.get('ROMACS_TEST_COMPILED') == '1',
                         help='Load libraries compiled, through the store (ROMACS_TEST_COMPILED=1)')
     args = parser.parse_args()
-    bases = directories(ROOT)
-    if args.list:
-        names = {d.name for d in packages(bases)}
-        names |= {name for name in bundled_names(bases) if module_suites(name, bases)}
-        print('\n'.join(sorted(names)))
-        return 0
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('timeout must be positive and finite')
     if args.jobs < 1:
         parser.error('jobs must be positive')
-    files = selection(args, bases)
+    return parser, args
+
+
+def main(interrupted):
+    started = time.monotonic()
+    parser, args = arguments()
+    bases = directories(ROOT)
+    if args.list:
+        print('\n'.join(listed_modules(bases)))
+        return 0
+    try:
+        files, coverage = selection(args, bases)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+    missing = {p for p, suites in coverage.items() if not suites}
+    for path in sorted(missing):
+        print(f'ERT incomplete: no related suites for {shown(path)}. Use --file or make check', file=sys.stderr)
     if not files:
         parser.error('No suites selected; make check-list names the modules')
     if any(not p.is_file() or p.suffix != '.el' for p in files):
         parser.error('Every selected suite must be an existing .el file')
+    if args.plan:
+        for path in files:
+            print(shown(path))
+        return 2 if missing else 0
     target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target'))
     binary = Path(args.binary or target / 'gate/romacs-vm-gui').expanduser().resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         parser.error('Prebuilt host missing; set ROMACS_TEST_BINARY to its executable')
+    # The CLI tests this checkout even when launched inside a different Romacs.
+    # compat_ert calls run_files directly to exercise an installed runtime.
+    os.environ.update(ROMACS_LISP_DIR=str(ROOT / 'lisp'), ROMACS_RUNTIME_ROOT=str(ROOT))
     if args.logs:
         args.logs.mkdir(parents=True, exist_ok=True)
-    print(f'ERT module={args.module or "all"} files={len(files)} selector={args.selector} '
+    scope = 'focused' if args.related or args.changed else args.module or 'all'
+    print(f'ERT module={scope} files={len(files)} selector={args.selector} '
           f'jobs={args.jobs} timeout={args.timeout:g}s host={binary}', flush=True)
     results = run_files(args, files, binary, bases, interrupted)
     if interrupted():
         return 1
+    return summarize(results, coverage, started)
+
+
+def summarize(results, coverage, started):
     total = {key: sum(r[key] for r in results) for key in ('selected', 'started', 'completed', 'passed', 'failed', 'skipped')}
     classes = {name: sum(r['status'] == name for r in results) for name in ('fail', 'timeout', 'incomplete')}
     print(f"ERT complete: files={len(results)} selected={total['selected']} started={total['started']} "
@@ -335,10 +440,14 @@ def main(interrupted):
           f"incomplete={classes['incomplete']} elapsed={time.monotonic() - started:.2f}s")
     if any(classes.values()):
         return 1
+    ran = {r['path'] for r in results if r.get('local')}
+    uncovered = {p for p, suites in coverage.items() if suites and suites.isdisjoint(ran)}
+    for path in sorted(uncovered):
+        print(f'ERT incomplete: no related test bodies completed for {shown(path)}', file=sys.stderr)
     if total['selected'] == total['skipped']:
         print('ERT incomplete: All selected tests skipped; no test bodies completed', file=sys.stderr)
-        return 1
-    return 0
+        return 2
+    return 2 if uncovered or not all(coverage.values()) else 0
 
 
 def cli():

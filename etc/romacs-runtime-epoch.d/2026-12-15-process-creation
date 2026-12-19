@@ -1,0 +1,1 @@
+The VM now loads lisp/vm/process-creation.el immediately before lisp/vm/subprocess.el to install process constructors and shared helpers.

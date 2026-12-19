@@ -28,7 +28,7 @@ pub struct Clock {
 pub fn matching(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock, exclude: bool) -> Result<Bitset, MailError> {
     let mut set = eval(fi, conn, expr, clock)?;
     if exclude {
-        set.and_not(&fi.excluded(compute_excl_mask(expr)));
+        fi.remove_excluded(&mut set, compute_excl_mask(expr));
     }
     Ok(set)
 }
@@ -42,13 +42,13 @@ fn eval(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock) -> Result<
         Expr::Term(term) => term_messages(fi, conn, term, clock),
         Expr::Not(inner) => {
             let mut all = fi.all();
-            all.and_not(&eval(fi, conn, inner, clock)?);
+            subtract_expr(fi, conn, &mut all, inner, clock)?;
             Ok(all)
         }
         Expr::Or(items) => {
             let mut set = Bitset::default();
             for item in items {
-                set.or(&eval(fi, conn, item, clock)?);
+                union_expr(fi, conn, &mut set, item, clock)?;
             }
             Ok(set)
         }
@@ -56,16 +56,225 @@ fn eval(fi: &FastIndex, conn: &Connection, expr: &Expr, clock: Clock) -> Result<
     }
 }
 
+fn validate_dates(expr: &Expr, clock: Clock) -> Result<(), MailError> {
+    match expr {
+        Expr::Not(inner) => validate_dates(inner, clock),
+        Expr::And(items) | Expr::Or(items) => {
+            for item in items {
+                validate_dates(item, clock)?;
+            }
+            Ok(())
+        }
+        Expr::Term(Term::Date(spec)) => {
+            parse_date_range(spec, clock.now, clock.utc_offset)?;
+            Ok(())
+        }
+        Expr::All | Expr::Term(_) => Ok(()),
+    }
+}
+
+fn positive_cost(fi: &FastIndex, expr: &Expr, clock: Clock) -> Result<usize, MailError> {
+    Ok(match expr {
+        Expr::All => usize::MAX,
+        Expr::Term(Term::Id(_)) => 1,
+        Expr::Term(Term::Thread(t)) => fi.thread_len(*t),
+        Expr::Term(Term::Tag(tag)) => fi.tag_set(tag).map_or(0, Bitset::count),
+        Expr::Term(Term::Folder(folder)) => fi.folder_set(folder).map_or(0, Bitset::count),
+        Expr::Term(Term::Date(spec)) => {
+            let range = parse_date_range(spec, clock.now, clock.utc_offset)?;
+            if range.start.is_none() && range.end.is_none() {
+                usize::MAX
+            } else {
+                fi.dated_slice(range.start, range.end).len()
+            }
+        }
+        Expr::Term(_) => 0,
+        Expr::And(_) | Expr::Or(_) | Expr::Not(_) => usize::MAX - 1,
+    })
+}
+
+fn union_expr(
+    fi: &FastIndex,
+    conn: &Connection,
+    set: &mut Bitset,
+    item: &Expr,
+    clock: Clock,
+) -> Result<(), MailError> {
+    match item {
+        Expr::Term(Term::Tag(tag)) => {
+            if let Some(bits) = fi.tag_set(tag) {
+                set.or(bits);
+            }
+        }
+        Expr::Term(Term::Folder(folder)) => {
+            if let Some(bits) = fi.folder_set(folder) {
+                set.or(bits);
+            }
+        }
+        _ => set.or(&eval(fi, conn, item, clock)?),
+    }
+    Ok(())
+}
+
+fn subtract_expr(
+    fi: &FastIndex,
+    conn: &Connection,
+    set: &mut Bitset,
+    inner: &Expr,
+    clock: Clock,
+) -> Result<(), MailError> {
+    match inner {
+        Expr::Term(Term::Tag(tag)) => {
+            if let Some(bits) = fi.tag_set(tag) {
+                set.and_not(bits);
+            }
+        }
+        Expr::Term(Term::Folder(folder)) => {
+            if let Some(bits) = fi.folder_set(folder) {
+                set.and_not(bits);
+            }
+        }
+        _ => set.and_not(&eval(fi, conn, inner, clock)?),
+    }
+    Ok(())
+}
+
+fn intersect_positive(
+    fi: &FastIndex,
+    conn: &Connection,
+    set: &mut Bitset,
+    item: &Expr,
+    clock: Clock,
+) -> Result<(), MailError> {
+    match item {
+        Expr::All => {}
+        Expr::Term(Term::Tag(tag)) => match fi.tag_set(tag) {
+            Some(bits) => set.and(bits),
+            None => *set = Bitset::default(),
+        },
+        Expr::Term(Term::Folder(folder)) => match fi.folder_set(folder) {
+            Some(bits) => set.and(bits),
+            None => *set = Bitset::default(),
+        },
+        Expr::Term(Term::Date(spec)) => {
+            let range = parse_date_range(spec, clock.now, clock.utc_offset)?;
+            if range.start.is_none() && range.end.is_none() {
+                return Ok(());
+            }
+            let slice = fi.dated_slice(range.start, range.end);
+            if slice.len() > set.count().saturating_mul(2) {
+                *set = set
+                    .iter()
+                    .filter(|&id| fi.date_within(id, range.start, range.end))
+                    .collect();
+            } else {
+                let mut next = Bitset::default();
+                for &(_, id) in slice.iter().rev() {
+                    if set.contains(id as usize) {
+                        next.insert(id as usize);
+                    }
+                }
+                *set = next;
+            }
+        }
+        _ => set.and(&eval(fi, conn, item, clock)?),
+    }
+    Ok(())
+}
+
+struct BestPositive {
+    idx: usize,
+    cost: usize,
+    date: Option<(Option<i64>, Option<i64>)>,
+}
+
+fn eval_first_positive(
+    fi: &FastIndex,
+    conn: &Connection,
+    items: &[Expr],
+    clock: Clock,
+) -> Result<Option<(Bitset, usize)>, MailError> {
+    let mut best: Option<BestPositive> = None;
+    let mut pos_count = 0usize;
+    let mut only_idx = 0usize;
+    for (idx, item) in items.iter().enumerate() {
+        if !matches!(item, Expr::Not(_)) {
+            pos_count += 1;
+            only_idx = idx;
+        }
+    }
+    if pos_count == 0 {
+        return Ok(None);
+    }
+    if pos_count == 1 {
+        return Ok(Some((eval(fi, conn, &items[only_idx], clock)?, only_idx)));
+    }
+    for (idx, item) in items.iter().enumerate() {
+        if matches!(item, Expr::Not(_)) {
+            continue;
+        }
+        let (cost, parsed_date) = match item {
+            Expr::Term(Term::Date(spec)) => {
+                let r = parse_date_range(spec, clock.now, clock.utc_offset)?;
+                let c = if r.start.is_none() && r.end.is_none() {
+                    usize::MAX
+                } else {
+                    fi.dated_slice(r.start, r.end).len()
+                };
+                (c, Some((r.start, r.end)))
+            }
+            _ => (positive_cost(fi, item, clock)?, None),
+        };
+        if best.as_ref().is_none_or(|b| cost < b.cost) {
+            best = Some(BestPositive { idx, cost, date: parsed_date });
+        }
+    }
+    let Some(best) = best else {
+        return Ok(None);
+    };
+    let set = match best.date {
+        Some((s, e)) => fi.dated(s, e),
+        None => eval(fi, conn, &items[best.idx], clock)?,
+    };
+    Ok(Some((set, best.idx)))
+}
+
 /// The text terms of an `and` go to FTS5 as one `MATCH`; a `not` item
 /// removes its messages instead of adding its complement.
 fn eval_and(fi: &FastIndex, conn: &Connection, items: &[Expr], clock: Clock) -> Result<Bitset, MailError> {
-    let fts: Vec<String> = items.iter().filter_map(try_pure_fts_match).map(|m| format!("({m})")).collect();
-    let mut set = if fts.is_empty() { fi.all() } else { fts_messages(conn, &fts.join(" AND "))? };
-    for item in items.iter().filter(|e| try_pure_fts_match(e).is_none()) {
-        match item {
-            Expr::Not(inner) => set.and_not(&eval(fi, conn, inner, clock)?),
-            _ => set.and(&eval(fi, conn, item, clock)?),
+    let has_fts = items.iter().any(|e| try_pure_fts_match(e).is_some());
+    let (mut set, skip_idx) = if has_fts {
+        let fts: Vec<String> = items
+            .iter()
+            .filter_map(try_pure_fts_match)
+            .map(|m| format!("({m})"))
+            .collect();
+        (fts_messages(conn, &fts.join(" AND "))?, None)
+    } else if let Some((s, idx)) = eval_first_positive(fi, conn, items, clock)? {
+        (s, Some(idx))
+    } else {
+        (fi.all(), None)
+    };
+    for (idx, item) in items.iter().enumerate() {
+        if skip_idx == Some(idx) || (has_fts && try_pure_fts_match(item).is_some()) {
+            continue;
         }
+        if matches!(item, Expr::Not(_)) {
+            continue;
+        }
+        if set.count() == 0 {
+            validate_dates(item, clock)?;
+            continue;
+        }
+        intersect_positive(fi, conn, &mut set, item, clock)?;
+    }
+    for item in items {
+        let Expr::Not(inner) = item else { continue };
+        if set.count() == 0 {
+            validate_dates(inner, clock)?;
+            continue;
+        }
+        subtract_expr(fi, conn, &mut set, inner, clock)?;
     }
     Ok(set)
 }
@@ -179,5 +388,64 @@ impl<'a> Scoped<'a> {
     fn fts_has(&self, fts: &str, id: i64) -> Result<bool, MailError> {
         let mut stmt = self.conn.prepare_cached("SELECT 1 FROM fts WHERE fts MATCH ?1 AND rowid = ?2")?;
         Ok(stmt.exists(rusqlite::params![fts, id])?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::parser::parse_query;
+
+    fn seed_db() -> (Connection, FastIndex) {
+        let conn = Connection::open_in_memory().expect("sqlite");
+        conn.execute_batch(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY, thread_id INTEGER, excluded_mask INTEGER, date INTEGER, message_id TEXT);
+             CREATE TABLE tags (message_id INTEGER, tag TEXT);
+             CREATE TABLE files (message_id INTEGER, folder TEXT);
+             CREATE TABLE threads (id INTEGER PRIMARY KEY, newest INTEGER);
+             INSERT INTO threads VALUES (1, 1700001000), (2, 1700002000), (3, 1700003000);
+             INSERT INTO messages VALUES
+               (1, 1, 0, 1700001000, 'm1'),
+               (2, 1, 1, 1700001500, 'm2'),
+               (3, 2, 0, 1700002000, 'm3'),
+               (4, 3, 0, 1700003000, 'm4');
+             INSERT INTO tags VALUES
+               (1, 'inbox'), (1, 'unread'),
+               (2, 'inbox'), (2, 'spam'),
+               (3, 'inbox'), (3, 'rare'),
+               (4, 'archive');
+             INSERT INTO files VALUES
+               (1, 'INBOX'), (2, 'INBOX'), (3, 'INBOX'), (4, 'Archive');",
+        )
+        .expect("seed");
+        let fi = FastIndex::load(&conn).expect("load");
+        (conn, fi)
+    }
+
+    #[test]
+    fn eval_and_or_not_and_error_validation() {
+        let (conn, fi) = seed_db();
+        // 2023-11-14T00:00:00Z = 1699920000, 2023-11-15 = 1700006400, 2023-11-16 = 1700092800
+        let clock = Clock { now: 1_700_050_000, utc_offset: 0 };
+
+        let q = parse_query("tag:inbox and date:2023-11-14..2023-11-15").expect("parse");
+        let got: Vec<usize> = matching(&fi, &conn, &q, clock, true).expect("eval").iter().collect();
+        assert_eq!(got, vec![1, 3]);
+        let got_unexcl: Vec<usize> = matching(&fi, &conn, &q, clock, false).expect("eval").iter().collect();
+        assert_eq!(got_unexcl, vec![1, 2, 3]);
+
+        // Narrow tag + wide date
+        let q = parse_query("tag:rare and date:2020-01-01..2030-01-01").expect("parse");
+        assert_eq!(matching(&fi, &conn, &q, clock, true).expect("eval").iter().collect::<Vec<_>>(), vec![3]);
+
+        // Negation + OR without cloning all unnecessarily
+        let q = parse_query("(tag:inbox or tag:archive) and not tag:unread").expect("parse");
+        assert_eq!(matching(&fi, &conn, &q, clock, true).expect("eval").iter().collect::<Vec<_>>(), vec![3, 4]);
+
+        // Empty tag AND bad date must still report MailError::Query
+        let bad = parse_query("tag:nonexistent and date:not-a-date").expect("parse");
+        assert!(matches!(matching(&fi, &conn, &bad, clock, true), Err(MailError::Query(_))));
+        let bad_neg = parse_query("tag:nonexistent and not date:not-a-date").expect("parse");
+        assert!(matches!(matching(&fi, &conn, &bad_neg, clock, true), Err(MailError::Query(_))));
     }
 }

@@ -1,7 +1,7 @@
 //! `#s(...)` read and print syntax: GNU reads `#s(hash-table ...)` through
 //! `hash_table_from_plist` (src/lread.c:3153, dispatched at :3770-3780 from
 //! the `#s(` reader state at :3852) and prints tables through
-//! `print_object`'s PVEC_HASH_TABLE arm (src/print.c:2631-2675).
+//! `print_object`'s `PVEC_HASH_TABLE` arm (src/print.c:2631-2675).
 use romacs_vm::Vm;
 
 /// The reader builds a table from values it holds in `external_roots`, and an
@@ -52,7 +52,7 @@ fn reading_and_printing_tables_retains_no_objects_or_bytes() {
     )
     .unwrap();
     let mut vm = Vm::new();
-    let mut settle = |vm: &mut Vm| {
+    let settle = |vm: &mut Vm| {
         vm.load_file(&file).unwrap();
         vm.collect_garbage();
         let stats = vm.heap_stats();

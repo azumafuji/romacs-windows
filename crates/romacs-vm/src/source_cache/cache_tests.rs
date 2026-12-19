@@ -1,12 +1,88 @@
-//! A collection keeps a `(lambda ...)` list's compiled closure
+//! Source guards and lambda lists. A collection keeps a list's compiled closure
 //! (`lambda_lists`) while the list lives, moved with what it holds when the
-//! heap moves. The mode-line segments' forms: `display_tests.rs`.
+//! heap moves. The mode-line segments' forms: `display/tests.rs`.
 use super::*;
+
+#[test]
+fn a_failed_compile_restores_the_outer_expansion_names() {
+    let mut vm = Vm::new();
+    vm.eval_source("(defmacro sc-bad () '(lambda (&rest) sc-generated))").unwrap();
+    let before = vm.source_cache_stats().compilations;
+    vm.mutator.expanded_symbols = Some(NameSet::from_iter(["sc-outer".to_owned()]));
+    let error = vm.eval_source_raw("(sc-bad)").unwrap_err();
+    assert_eq!(error, "invalid lambda argument list");
+    let names = vm.mutator.expanded_symbols.take().unwrap();
+    assert!(names.contains("sc-outer"));
+    assert!(names.contains("sc-generated"));
+    assert!(!names.contains("sc-bad"));
+    assert_eq!(vm.source_cache_stats().compilations, before);
+    assert_eq!((vm.mutator.compile_depth, vm.mutator.gc_holds), (0, 0));
+    assert_eq!(vm.eval_source("(+ 40 2)").unwrap().as_integer().unwrap(), 42);
+    assert!(vm.mutator.expanded_symbols.is_none());
+}
 
 /// The value of the variable NAME.
 fn variable(vm: &mut Vm, name: &str) -> Value {
     let slot = vm.slot(name);
     vm.var(slot)
+}
+
+#[test]
+fn a_lambda_snapshot_copies_shared_bytes_once() {
+    let mut vm = Vm::new();
+    vm.eval_source(
+        "(progn (defvar cache-list nil)
+                (let ((s (make-string 64 120)))
+                  (clear-string s)
+                  (setq cache-list (list 'lambda nil (list 'quote (make-vector 32 s)))))
+                (funcall cache-list))",
+    ).unwrap();
+    let list = variable(&mut vm, "cache-list");
+    let bytes: usize = vm.lambda_lists[&list.0].snapshot.iter().filter_map(|node| match node {
+        LambdaNode::Bytes(_, bytes) => Some(bytes.len()),
+        _ => None,
+    }).sum();
+    assert_eq!(bytes, 64);
+}
+
+#[test]
+fn shared_lambda_nodes_preserve_identity() -> Result<()> {
+    let mut vm = Vm::new();
+    let root = vm.eval_source_raw(
+        r#"(let* ((s (copy-sequence "text")) (b (unibyte-string 200))
+                  (c (cons s b)) (v (vector c c)))
+             (vector v v c c s s b b))"#,
+    )?;
+    let snapshot = LambdaList::snapshot(root, vm.conses(), |v| vm.object_if(v)).unwrap();
+    assert_eq!(snapshot.len(), 5);
+    let entry = LambdaList { snapshot, closure: Value::NIL, world: 0 };
+    assert!(entry.unchanged(vm.conses(), |v| vm.object_if(v)));
+    let copy = vm.byte_string(&[200]);
+    vm.objects.update_element(root.object_index()?, 7, copy).unwrap();
+    assert!(!entry.unchanged(vm.conses(), |v| vm.object_if(v)));
+    Ok(())
+}
+
+#[test]
+fn lambda_snapshots_stop_at_the_limit_and_on_cycles() -> Result<()> {
+    let mut vm = Vm::new();
+    let cycle = vm.alloc_cons(Value::NIL, Value::NIL);
+    vm.conses.set_cdr(cycle.index(3)?, cycle);
+    let vector = vm.allocate_object(data::Object::Vector(vec![Value::NIL]));
+    vm.objects.update_element(vector.object_index()?, 0, vector).unwrap();
+    let distinct = (1..LAMBDA_WALK_LIMIT).map(|_| vm.byte_string(&[200])).collect();
+    let full = vm.allocate_object(data::Object::Vector(distinct));
+    let larger = vm.alloc_cons(Value::NIL, full);
+    let wide = vm.allocate_object(data::Object::Vector(vec![Value::NIL; LAMBDA_WALK_LIMIT]));
+    let nested = vm.allocate_object(data::Object::Vector(vec![wide]));
+    let snapshot = |value| LambdaList::snapshot(value, vm.conses(), |v| vm.object_if(v));
+    assert_eq!(snapshot(full).unwrap().len(), LAMBDA_WALK_LIMIT);
+    assert!(snapshot(larger).is_none());
+    assert!(snapshot(wide).is_some());
+    assert!(snapshot(nested).is_none());
+    assert!(snapshot(cycle).is_none());
+    assert!(snapshot(vector).is_none());
+    Ok(())
 }
 
 /// A list's entry goes with the list, and only then.
@@ -34,28 +110,34 @@ fn a_moved_lambda_list_keeps_its_closure() {
     vm.set_gc_moving(true);
     vm.eval_source(
         "(progn (defvar cache-expansions 0)
-                (defmacro cache-counted () (setq cache-expansions (1+ cache-expansions)) 10)
+                (defmacro cache-counted (v) (setq cache-expansions (1+ cache-expansions)) (aref (aref v 0) 0))
                 (defvar cache-list nil)
+                (defvar cache-byte nil)
                 (let ((garbage (make-list 2000 (copy-sequence \"g\"))))
-                  (setq cache-list (list 'lambda '(x) (list '+ 'x (list 'cache-counted) (length garbage))))))",
+                  (setq cache-byte (unibyte-string 200)
+                        cache-list (list 'lambda '(x) (list '+ 'x (list 'cache-counted (vector cache-byte cache-byte)) (length garbage))))))",
     )
     .unwrap();
     let call = |vm: &mut Vm| vm.eval_source("(list (funcall cache-list 1) cache-expansions)").unwrap().display().unwrap();
-    assert_eq!(call(&mut vm), "(2011 1)");
+    assert_eq!(call(&mut vm), "(2201 1)");
+    let byte = variable(&mut vm, "cache-byte");
     let before = (variable(&mut vm, "cache-list"), vm.source_cache_stats().lambda_compiles);
     vm.collect_garbage();
     let list = variable(&mut vm, "cache-list");
     assert_ne!(list, before.0, "the fixture must move the list");
+    assert_ne!(variable(&mut vm, "cache-byte"), byte, "the fixture must move the byte string");
     assert!(vm.lambda_lists.contains_key(&list.0), "kept under the moved key");
-    assert_eq!(call(&mut vm), "(2011 1)");
+    assert_eq!(call(&mut vm), "(2201 1)");
     assert_eq!(vm.source_cache_stats().lambda_compiles, before.1, "compiled once");
+    vm.eval_source("(aset cache-byte 0 220)").unwrap();
+    assert_eq!(call(&mut vm), "(2221 2)");
 }
 
 /// Every Value ENTRY's snapshot names, read from the nodes themselves.
 fn snapshot_values(entry: &LambdaList) -> Vec<Value> {
     entry.snapshot.iter().flat_map(|node| match node {
         LambdaNode::Cons(node, car, cdr) => vec![*node, *car, *cdr],
-        LambdaNode::Text(node, ..) => vec![*node],
+        LambdaNode::Text(node, ..) | LambdaNode::Bytes(node, _) => vec![*node],
         LambdaNode::Vector(node, items) => std::iter::once(*node).chain(items.iter().copied()).collect(),
     }).collect()
 }
@@ -128,3 +210,45 @@ fn a_live_entry_is_traced_once_per_collection() {
     assert!(vm.lambda_lists.contains_key(&late.0), "the last round's list was traced, so kept");
 }
 
+/// A constant expander returns its literal by identity. Changing it leaves
+/// the macro's function cell untouched, but invalidates both kinds of call.
+#[test]
+fn changing_an_expansion_in_place_invalidates_source_and_prepared_calls() {
+    let mut vm = Vm::new();
+    vm.eval_source("(defmacro sc-constant () '(+ 1 2))").unwrap();
+    let slot = vm.slot("sc-constant");
+    let version = vm.slots[slot].version;
+    let ordinary = |vm: &mut Vm| vm.eval_source_raw("(sc-constant)").unwrap().as_integer().unwrap();
+    let handle = vm.prepare_source("(lambda () (sc-constant))").unwrap();
+    let prepared = |vm: &mut Vm| vm.invoke_prepared_raw(handle, &[]).unwrap().as_integer().unwrap();
+    assert_eq!((ordinary(&mut vm), prepared(&mut vm)), (3, 3));
+    let before = vm.source_cache_stats();
+    assert_eq!((ordinary(&mut vm), prepared(&mut vm)), (3, 3));
+    assert_eq!(vm.source_cache_stats().hits, before.hits + 1);
+    assert_eq!(vm.source_cache_stats().compilations, before.compilations);
+
+    vm.eval_source("(setcar (cdr (macroexpand '(sc-constant))) 40)").unwrap();
+    assert_eq!(vm.slots[slot].version, version);
+    let stale = vm.source_cache_stats();
+    assert_eq!((ordinary(&mut vm), prepared(&mut vm)), (42, 42));
+    let fresh = vm.source_cache_stats();
+    assert_eq!(fresh.invalidations, stale.invalidations + 2);
+    assert_eq!(fresh.compilations, stale.compilations + 2);
+}
+
+#[test]
+fn clearing_lookups_keeps_prepared_code_and_the_lisp_counters() {
+    let mut vm = Vm::new();
+    let handle = vm.prepare_source("(lambda () '(kept))").unwrap();
+    vm.eval_source("(+ 40 2)").unwrap();
+    vm.eval_source("(+ 40 2)").unwrap();
+    vm.source_cache.stats.disk_hits = 9;
+    let stats = vm.source_cache_stats();
+    vm.cache_primitive(Primitive::CacheClear, 0).unwrap();
+    vm.collect_garbage();
+    let value = vm.invoke_prepared_raw(handle, &[]).unwrap();
+    assert_eq!(vm.display(value).unwrap(), "(kept)");
+    let counters = vm.cache_primitive(Primitive::CacheStats, 0).unwrap();
+    assert_eq!(vm.display(counters).unwrap(), format!("[{} {} {} 9 0]", stats.hits, stats.compilations, stats.invalidations));
+    assert_eq!(vm.prepared_ir(PreparedHandle(handle.0 + 1)).unwrap_err(), "invalid prepared handle");
+}

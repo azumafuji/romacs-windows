@@ -26,7 +26,7 @@ thread_local! {
 }
 #[cfg(test)]
 pub fn pike_fallback_count() -> u64 {
-    PIKE_FALLBACK_COUNT.with(|c| c.get())
+    PIKE_FALLBACK_COUNT.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -37,7 +37,7 @@ thread_local! {
 }
 #[cfg(test)]
 pub fn matcher_entry_count() -> u64 {
-    MATCHER_ENTRY_COUNT.with(|c| c.get())
+    MATCHER_ENTRY_COUNT.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -90,7 +90,7 @@ pub enum RegexEngineOverride {
     Production,
     Backtracker,
     PikeVm,
-    /// Every forward search of a linear-eligible pattern runs in the linear
+    /// Every search of a linear-eligible pattern runs in the linear
     /// matcher from its first candidate (no work budget).
     LinearSearch,
 }
@@ -156,5 +156,3 @@ pub fn with_backtracker_forced<R>(f: impl FnOnce() -> R) -> R {
 pub fn with_pike_forced<R>(f: impl FnOnce() -> R) -> R {
     with_regex_engine_override(RegexEngineOverride::PikeVm, f)
 }
-
-// SyntaxClass is defined in `syntax_class` (moved from romacs-core's syntax module).

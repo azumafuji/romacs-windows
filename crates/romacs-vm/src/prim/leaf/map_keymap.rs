@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value, char_table, data};
 impl Leaf<'_> {
     fn unicode_property_table(&self, table: Value) -> Option<&crate::char_table::CharTable> {
         let data::Object::CharTable(table) = self.vm.object_if(table)? else {
@@ -9,8 +9,8 @@ impl Leaf<'_> {
     pub(crate) fn is_uniprop(&self, table: Value) -> bool {
         self.unicode_property_table(table).is_some()
     }
-    /// chartab.c Foptimize_char_table: collapse every sub-table whose slots
-    /// are all values equal (or `eq' when EQ) to the first, children first,
+    /// chartab.c `Foptimize_char_table`: collapse every sub-table whose slots
+    /// are all values equal (or `eq` when EQ) to the first, children first,
     /// in a new root, its ASCII slot read again.
     pub(crate) fn optimize_char_table(&mut self, table: Value, eq: bool) -> std::result::Result<(), Fault> {
         let root = self.map_table_root(table);
@@ -29,7 +29,7 @@ impl Leaf<'_> {
         }
         Ok(())
     }
-    /// set_char_table_ascii (table, char_table_ascii (table)).
+    /// `set_char_table_ascii` (table, `char_table_ascii` (table)).
     pub(crate) fn uniprop_reset_ascii(&mut self, table: Value) {
         let index = table.index_if(0).unwrap() - 1;
         if let Some(t) = self.vm.char_table_at_mut(index) {
@@ -84,7 +84,7 @@ impl Leaf<'_> {
         let table = self.vm.char_table_at_mut(table).expect("a char-table");
         table.expand(node.min_char() + index * 128, values).map_err(Fault::Error)
     }
-    /// GNU sub_char_table_set's uniprop_table_uncompress: expand C's
+    /// GNU `sub_char_table_set`'s `uniprop_table_uncompress`: expand C's
     /// compressed block in place before a write.
     pub(crate) fn uniprop_expand(&mut self, table: Value, c: usize) -> std::result::Result<(), Fault> {
         let mut node = self.map_table_root(table);
@@ -103,7 +103,7 @@ impl Leaf<'_> {
             }
         }
     }
-    /// GNU get_keymap: non-loading predicates recognize keymap autoloads;
+    /// GNU `get_keymap`: non-loading predicates recognize keymap autoloads;
     /// loading callers return the descriptor for a traced T2 call.
     pub(crate) fn map_resolve(
         &self,
@@ -146,13 +146,9 @@ impl Leaf<'_> {
 
     pub(crate) fn map_is_head(&self, value: Value) -> bool {
         // The tag first: a walk asks this of every binding, and only a
-        // symbol is worth the lookup by name.
+        // symbol is worth comparing with `keymap', the VM's own symbol.
         value.tag() == 7
-            && self
-                .vm
-                .names
-                .get("keymap")
-                .is_some_and(|&n| value == Value::reference(n + 1, 7))
+            && self.vm.known_slot_peek(crate::known::Known::Keymap).is_some_and(|n| value == Value::reference(n + 1, 7))
     }
     pub(crate) fn map_table_root(&self, value: Value) -> char_table::CharTableNodeHandle {
         let data::Object::CharTable(t) = self.vm.object_if(value).expect("rooted chartab") else {
@@ -215,7 +211,7 @@ impl Leaf<'_> {
         Ok(self.open_cursor(cursor))
     }
     fn open_cursor(&mut self, cursor: crate::map_keymap::Cursor) -> Value {
-        let index = Value::integer(self.vm.map_cursors.open(cursor) as i64).expect("a cursor's index fits a fixnum");
+        let index = Value::integer(self.vm.map_cursors.open(cursor)).expect("a cursor's index fits a fixnum");
         self.vm.hold_cursor(index);
         index
     }

@@ -1,56 +1,35 @@
-//! GNU src/fileio.c `insert-file-contents' (fileio.c:4057) and `write-region'
+//! GNU src/fileio.c `insert-file-contents` (fileio.c:4057) and `write-region`
 //! (fileio.c:5461): read a file into the current buffer, write buffer text or
 //! a string to a file. Both are T2: GNU calls Lisp while choosing the coding
-//! system and, for `insert-file-contents', after inserting
-//! (`after-insert-file-set-coding', `format-decode',
-//! `after-insert-file-functions'). Here are the checks, the read and the
-//! write; prims/insert_coding.rs decides, decodes and inserts, and
-//! prims/write_coding.rs chooses the coding system written. Both dispatch
-//! file name handlers as GNU does; `write-region' refuses the annotation
+//! system and, for `insert-file-contents`, after inserting
+//! (`after-insert-file-set-coding`, `format-decode`,
+//! `after-insert-file-functions`). `insert_file.rs` reads the bytes and
+//! `insert_coding.rs` decides, decodes and inserts. `write_coding.rs` chooses
+//! the coding system before the write here. Both primitives dispatch file
+//! name handlers as GNU does. `write-region` refuses the annotation
 //! functions.
 //!
-//! Supported subset (ledger/divergences VM2-FILEIO1 lists the rest):
-//!
-//! * Decoding: GNU's decision and coding.c's detection in its priority
-//!   order, through the native string decoder. Detection refuses where it
-//!   would need a detector VM2 lacks (ISO-2022 escapes, UTF-16 for 8-bit text
-//!   with NUL bytes, the charset, CCL and CJK categories), and text holding
-//!   raw bytes cannot enter a multibyte buffer.
-//! * Encoding: GNU's choose_write_coding_system, then the native string
-//!   encoder (`encode-coding-string''s coding types) over the region's text,
-//!   multibyte or unibyte.
-//! * Regular input files only; no REPLACE, no `~user'.
-use super::*;
+//! Coding systems and their limits are described in VM2-FILEIO1.
+//! Decoding follows the detection priorities in coding.c, then uses the
+//! string decoder. Encoding uses the same coding types as `encode-coding-string`.
+use super::{Fault, Leaf, Next, Out, Step, Value, checked_fixnum};
 use crate::prim::leaf::Kind;
 use crate::forwarded::VisitedModtime;
 use crate::prim::leaf::{metadata_modtime, visited_modtime_matches};
+use super::file_error::file_errno;
 use super::insert_coding;
+use super::write_visit;
+use super::insert_file::insert_expanded;
+use super::autosave::auto_saving;
 
 defsubr! { name = "visited-file-modtime", gnu = "fileio.c:6165", effect = Global,
 fn visited_file_modtime(cx) {
     let (state, _) = cx.fileio_modtime(Value::NIL)?;
-    match state {
-        VisitedModtime::Unknown => Ok(Value::integer(0).map_err(Fault::Error)?),
-        VisitedModtime::Missing => Ok(Value::integer(-1).map_err(Fault::Error)?),
-        VisitedModtime::Known { seconds, nanos, .. } => {
-            if var(cx, "current-time-list")? == Value::NIL {
-                let ticks = seconds as i128 * 1_000_000_000 + nanos as i128;
-                let ticks = i64::try_from(ticks).ok().and_then(|n| Value::integer(n).ok())
-                    .ok_or_else(|| refuse("visited-file-modtime requiring bignum ticks"))?;
-                return Ok(cx.cons(ticks, Value::integer(1_000_000_000).unwrap()));
-            }
-            let mut time = Value::NIL;
-            for n in [nanos % 1000 * 1000, nanos / 1000, seconds.rem_euclid(65536), seconds.div_euclid(65536)] {
-                let n = Value::integer(n).map_err(Fault::Error)?;
-                time = cx.cons(n, time);
-            }
-            Ok(time)
-        }
-    }
+    cx.visited_time(state)
 }}
 
 defsubr! { name = "verify-visited-file-modtime", gnu = "fileio.c:6121", effect = Global,
-fn verify_visited_file_modtime(cx; optional buffer: Value) -> Step {
+fn verify_visited_file_modtime(cx; optional buffer: Value) -> Next {
     let (state, name) = cx.fileio_modtime(buffer)?;
     let Some(name) = name else { return Ok(Step::Done(Value::TRUE)) };
     if state == VisitedModtime::Unknown { return Ok(Step::Done(Value::TRUE)) }
@@ -59,58 +38,19 @@ fn verify_visited_file_modtime(cx; optional buffer: Value) -> Step {
     Ok(Step::Done(if equal { Value::TRUE } else { Value::NIL }))
 }}
 
-fn float_modtime_nanos(f: f64) -> std::result::Result<i128, Fault> {
-    if f.is_nan() { return Err(Fault::Error("Invalid time specification".into())) }
-    if !f.is_finite() || !(-9223372036854775808.0..9223372036854775808.0).contains(&f) {
-        return Err(Fault::Error("Specified time is not representable".into()));
-    }
-    let bits = f.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let mantissa = (bits & ((1u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1u64 << 52 };
-    let signed = if bits >> 63 == 0 { mantissa as i128 } else { -(mantissa as i128) };
-    let numerator = signed * 1_000_000_000;
-    let power = if exponent == 0 { -1074 } else { exponent - 1023 - 52 };
-    Ok(if power >= 0 { numerator << power }
-        else if power > -128 { numerator >> -power }
-        else if numerator < 0 { -1 } else { 0 })
-}
-
 fn explicit_modtime(cx: &Leaf<'_>, time: Value) -> std::result::Result<VisitedModtime, Fault> {
     if let Some(flag) = time.integer_value() {
         return match flag {
             0 => Ok(VisitedModtime::Unknown), -1 => Ok(VisitedModtime::Missing),
-            _ => Err(Fault::Range3(time, Value::integer(-1).unwrap(), Value::integer(0).unwrap())),
+            _ => Err(Fault::Range3(time, Value::expect_fixnum(-1), Value::expect_fixnum(0))),
         }
     }
-    let invalid = || Fault::Error("Invalid time specification".into());
-    let ns: i128 = if cx.kind(time) == Kind::Float {
-        float_modtime_nanos(cx.float_value(time)?)?
-    } else {
-        let (high, tail) = cx.pair(time).ok_or_else(invalid)?;
-        let high = high.integer_value().ok_or_else(invalid)? as i128;
-        if let Some(hz) = tail.integer_value() {
-            if hz <= 0 { return Err(invalid()) }
-            (high * 1_000_000_000).div_euclid(hz as i128)
-        } else {
-            let (low, tail) = cx.pair(tail).ok_or_else(invalid)?;
-            let low = low.integer_value().ok_or_else(invalid)? as i128;
-            let (usec, psec) = if let Some((usec, rest)) = cx.pair(tail) {
-                (usec, cx.pair(rest).map_or(Value::integer(0).unwrap(), |(psec, _)| psec))
-            } else {
-                (if tail == Value::NIL { Value::integer(0).unwrap() } else { tail }, Value::integer(0).unwrap())
-            };
-            let usec = usec.integer_value().ok_or_else(invalid)? as i128;
-            let psec = psec.integer_value().ok_or_else(invalid)? as i128;
-            (high * 65536 + low) * 1_000_000_000 + usec * 1000 + psec.div_euclid(1000)
-        }
-    };
-    let seconds = i64::try_from(ns.div_euclid(1_000_000_000))
-        .map_err(|_| Fault::Error("Specified time is not representable".into()))?;
-    Ok(VisitedModtime::Known { seconds, nanos: ns.rem_euclid(1_000_000_000) as i64, size: None })
+    let (seconds, nanos) = super::time::timespec(cx, time)?;
+    Ok(VisitedModtime::Known { seconds, nanos, size: None })
 }
 
 defsubr! { name = "set-visited-file-modtime", gnu = "fileio.c:6177", effect = Global,
-fn set_visited_file_modtime(cx; optional time: Value) -> Step {
+fn set_visited_file_modtime(cx; optional time: Value) -> Next {
     if time != Value::NIL {
         let state = explicit_modtime(cx, time)?;
         cx.fileio_set_modtime(state)?;
@@ -125,52 +65,28 @@ fn visited_modtime_expanded(cx: &mut Leaf<'_>, name: Value, _: &[Value]) -> Next
     let path = file_name_path(cx, name)?;
     let meta = match crate::host::metadata(path) {
         Ok(meta) => meta,
-        Err(e) if matches!(crate::host::c_number(&e), Some(libc::ENOENT | libc::ENOTDIR)) => return Ok(Step::Done(Value::NIL)),
+        Err(e) if metadata_missing(&e) => return Ok(Step::Done(Value::NIL)),
         Err(e) => return Err(file_errno(cx, "Getting attributes", name, &e)),
     };
     cx.fileio_set_modtime(metadata_modtime(&meta))?;
     Ok(Step::Done(Value::NIL))
 }
 
-/// GNU `report_file_errno' (fileio.c:286) via `get_file_errno_data'
-/// (fileio.c:265): EEXIST drops STRING; ENOENT, EACCES and the rest choose
-/// the condition.
-pub(super) fn file_errno(cx: &mut Leaf<'_>, string: &str, name: Value, error: &std::io::Error) -> Fault {
-    file_signal(cx, string, name, crate::host::c_number(error), &crate::host::words(error))
-}
-
-/// `file_errno` of an error known by C's number ERRNO (None when it has
-/// none: a plain `file-error`, no number made up) and its WORDS.
-pub(super) fn file_signal(cx: &mut Leaf<'_>, string: &str, name: Value, errno: Option<i32>, words: &str) -> Fault {
-    let message = cx.string(words);
-    let tail = cx.cons(name, Value::NIL);
-    let errdata = cx.cons(message, tail);
-    if errno == Some(libc::EEXIST) {
-        return Fault::Signal(cx.intern("file-already-exists"), errdata);
+/// Both input paths reject the same conversions before decoding.
+pub(super) fn input_coding(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<(Value, Value), Fault> {
+    let spec = cx.coding_spec(coding)?;
+    let attrs = cx.vector_get(spec, checked_fixnum(0)?)?;
+    if cx.vector_get(attrs, checked_fixnum(9)?)? != Value::NIL {
+        return Err(Fault::unsupported("insert-file-contents with a post-read-conversion coding system"));
     }
-    let condition = cx.intern(match errno {
-        Some(libc::ENOENT) => "file-missing",
-        Some(libc::EACCES) => "permission-denied",
-        _ => "file-error",
-    });
-    let string = cx.string(string);
-    Fault::Signal(condition, cx.cons(string, errdata))
+    if cx.vector_get(attrs, checked_fixnum(6)?)? != Value::NIL {
+        return Err(Fault::unsupported("insert-file-contents with a decoding translation table"));
+    }
+    Ok((spec, attrs))
 }
 
-/// The named refusal every unsupported path takes: `(error "VM2 ...")'.
-pub(super) fn refuse(what: &str) -> Fault {
-    Fault::Error(format!("VM2 {what} is unsupported"))
-}
-
-/// The value of special variable NAME, nil when void (the C value of every
-/// variable read here is nil).
-pub(super) fn var(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<Value, Fault> {
-    let symbol = cx.intern(name);
-    Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
-}
-
-fn symbol_is(cx: &mut Leaf<'_>, v: Value, names: &[&str]) -> bool {
-    cx.is_symbol(v) && cx.symbol_name(v).is_ok_and(|n| names.contains(&n.as_str()))
+fn exclusive_create(cx: &Leaf<'_>, mustbenew: Value) -> bool {
+    cx.is_symbol(mustbenew) && cx.symbol_name(mustbenew).is_ok_and(|name| name == "excl")
 }
 
 /// GNU `Fexpand_file_name (NAME, Qnil)', then THEN with the expansion:
@@ -180,46 +96,19 @@ pub(super) fn expanding(cx: &mut Leaf<'_>, name: Value, then: crate::prim::Then,
     super::expand_file_name::expanding(cx, name, Value::NIL, then, saved)
 }
 
-/// ENCODE_FILE under a UTF-8 `file-name-coding-system': the host bytes of
-/// the file name VALUE, a raw-byte character as its byte.
-pub(super) fn file_name_bytes(cx: &Leaf<'_>, value: Value) -> std::result::Result<Vec<u8>, Fault> {
-    cx.file_name_bytes(value)
-}
-
 /// VALUE as the host path (`filename::host_path`).
 pub(super) fn file_name_path(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
     super::filename::host_path(cx, value)
 }
-
-/// DECODE_FILE under a UTF-8 `file-name-coding-system': the Lisp string
-/// of the host name BYTES, invalid sequences as raw-byte characters;
-/// unibyte when ASCII, as decode_coding leaves ASCII.
-pub(super) fn file_name_value(cx: &mut Leaf<'_>, bytes: &[u8]) -> Value {
-    if bytes.is_ascii() {
-        return cx.make_string(bytes.to_vec(), false);
-    }
-    cx.make_string(crate::text::octets_as_multibyte(bytes).0, true)
-}
-
-/// GNU `auto_saving': the mode bits an auto-save file is created with while
-/// `do-auto-save' writes (prims/autosave.rs), else None.
-pub(super) fn auto_saving(cx: &mut Leaf<'_>) -> std::result::Result<Option<u32>, Fault> {
-    Ok(var(cx, super::autosave::AUTO_SAVING)?.integer_value().map(|bits| bits as u32))
-}
-
 /// Whether the current buffer auto-saves into its visited file:
-/// Fstring_equal of its file name and its auto-save file name.
+/// `Fstring_equal` of its file name and its auto-save file name.
 pub(super) fn auto_saving_into_visited(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    let (file, auto) = (var(cx, "buffer-file-name")?, var(cx, "buffer-auto-save-file-name")?);
+    let (file, auto) = (cx.variable_or_nil("buffer-file-name")?, cx.variable_or_nil("buffer-auto-save-file-name")?);
     Ok(cx.is_string(file) && cx.is_string(auto) && cx.string_bytes(file)? == cx.string_bytes(auto)?)
 }
 
-pub(super) fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(value))
-}
-
 /// GNU's `handler = Ffind_file_name_handler (NAME, OPERATION); if
-/// (!NILP (handler)) return calln (handler, OPERATION, ARGS...)': the
+/// (!NILP (handler)) return calln (handler, OPERATION, ARGS...)`: the
 /// call when a handler is selected, whose value the primitive returns.
 pub(super) fn handler(cx: &mut Leaf<'_>, name: Value, operation: &str, args: Vec<Value>)
     -> std::result::Result<Option<Next>, Fault> {
@@ -227,135 +116,68 @@ pub(super) fn handler(cx: &mut Leaf<'_>, name: Value, operation: &str, args: Vec
     let f = find_file_name_handler(cx, name, operation)?;
     if f == Value::NIL { return Ok(None); }
     let args = std::iter::once(operation).chain(args).collect();
-    Ok(Some(Ok(Step::Call { f, args, then: returned, saved: vec![] })))
+    Ok(Some(Ok(Step::Call { f, args, then: super::RETURNED, saved: vec![] })))
 }
 
-/// GNU `file_offset' (fileio.c:3949): a non-negative integer, or a float
+/// GNU `file_offset` (fileio.c:3949): a non-negative integer, or a float
 /// with an exact non-negative integral value.
-fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, Fault> {
-    if let Some(n) = v.integer_value() {
-        if n >= 0 {
-            return Ok(n as u64);
-        }
+pub(super) fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, Fault> {
+    let offset = if let Some(n) = v.integer_value() {
+        u64::try_from(n).ok()
     } else if cx.kind(v) == Kind::Float {
-        let f = cx.float_value(v)?;
-        if (0.0..9.223_372_036_854_776e18).contains(&f) && f.fract() == 0.0 {
-            return Ok(f as u64);
-        }
-    }
-    Err(Fault::Wrong("file-offset", v))
+        crate::numbers::exact_unsigned(cx.float_value(v)?).filter(|&n| i64::try_from(n).is_ok())
+    } else { None };
+    offset.ok_or_else(|| Fault::Wrong("file-offset", v))
 }
 
-/// GNU Finsert_file_contents (fileio.c:4057) up to the coding decision:
-/// the read-only and visit checks, the handler dispatch, the open (a
-/// visited missing file goes on to notfound with no bytes), the
-/// regular-file refusal, the read of BEG..END and the lock
-/// checks. Every refusal precedes the first change to the buffer. GNU
-/// decides the coding system before reading when the buffer has text and
-/// after reading otherwise; insert_coding.rs follows both orders, so this
-/// reads first in either case and records where its
-/// `set-auto-coding-function' tail sample would start.
-/// REPLACE of a non-empty accessible region is insert_coding.rs's.
+#[test]
+fn file_offsets_require_a_whole_nonnegative_signed_offset() {
+    let mut vm = crate::Vm::new();
+    let mut cx = Leaf::new(&mut vm);
+    let limit = 9_223_372_036_854_775_808.0_f64;
+    for (n, expected) in [(0.0, 0), (-0.0, 0), (42.0, 42), (limit.next_down(), (1u64 << 63) - 1024)] {
+        let value = cx.float(n);
+        assert_eq!(file_offset(&cx, value).ok(), Some(expected));
+    }
+    for n in [-1.0, 0.5, 1.0_f64.next_up(), limit, limit.next_up(), f64::NAN, f64::INFINITY] {
+        let value = cx.float(n);
+        assert!(matches!(file_offset(&cx, value), Err(Fault::Wrong("file-offset", arg)) if arg == value));
+    }
+}
+
+// GNU Finsert_file_contents (fileio.c:4057) up to the coding decision: the
+// indirect-buffer (fileio.c:4143), read-only and visit checks, the handler
+// dispatch, the open (a visited missing file goes on to notfound with no
+// bytes), the regular-file refusal, the read of BEG..END and the lock checks.
+// Every refusal precedes the first change to the buffer. GNU decides the
+// coding system before reading when the buffer has text and after reading
+// otherwise; insert_coding.rs follows both orders, so this reads first in
+// either case and records where its `set-auto-coding-function' tail sample
+// would start.
+// REPLACE of a non-empty accessible region is insert_coding.rs's.
 defsubr! { name = "insert-file-contents", gnu = "fileio.c:4057", effect = Global,
 fn insert_file_contents(cx, filename: Value; optional visit: Value, beg: Value, end: Value,
-                        replace: Value) -> Step {
-    // fileio.c:4143: VM2 has no indirect buffers.
+                        replace: Value) -> Next {
+    let buffer = cx.current_buffer()?;
+    if visit != Value::NIL && cx.buffer_base(buffer) != Value::NIL { return Err(Fault::Error("Cannot do file visiting in an indirect buffer".into())); }
     super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
     let shape = cx.buffer_shape()?;
     // fileio.c:4126 empty_undo_list_p.
-    let empty_undo = visit != Value::NIL && var(cx, "buffer-undo-list")? == Value::NIL && shape.empty;
-    let empty_undo = if empty_undo { Value::TRUE } else { Value::NIL };
+    let empty_undo = Value::from_bool(visit != Value::NIL && cx.variable_or_nil("buffer-undo-list")? == Value::NIL && shape.empty);
     // fileio.c:4153-4155: CHECK_STRING inside Fexpand_file_name.
     if !cx.is_string(filename) { return Err(Fault::Wrong("stringp", filename)); }
     expanding(cx, filename, insert_expanded, vec![visit, beg, end, replace, empty_undo])
 }}
 
-/// fileio.c:4160-4167: a handler for the expanded ORIG inserts, and GNU's
-/// tail from `handled:' follows (insert_coding.rs `handled').
-fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
-    let [visit, beg, end, replace, empty_undo] = saved[..5] else { unreachable!() };
-    let operation = cx.intern("insert-file-contents");
-    let f = find_file_name_handler(cx, orig, operation)?;
-    if f != Value::NIL {
-        let args = vec![operation, orig, visit, beg, end, replace];
-        return Ok(Step::Call { f, args, then: insert_coding::handled, saved: vec![orig, visit, beg, end, replace, empty_undo, f] });
-    }
-    let path = file_name_path(cx, orig)?;
-    let shape = cx.buffer_shape()?;
-    let empty_undo = empty_undo != Value::NIL;
-    let visiting = visit != Value::NIL;
-    if visiting {
-        if beg != Value::NIL || end != Value::NIL {
-            return Err(Fault::Error("Attempt to visit less than an entire file".into()));
-        }
-        if !shape.empty && replace == Value::NIL {
-            return Err(Fault::Error("Cannot do file visiting in a non-empty buffer".into()));
-        }
-    }
-    let beg_offset = if beg != Value::NIL { file_offset(cx, beg)? } else { 0 };
-    let end_offset = if end != Value::NIL { file_offset(cx, end)? } else { u64::MAX }.max(beg_offset);
-    let read = |bytes, modtime, error, tail| insert_coding::Read {
-        orig, args: [visit, beg, end, replace], bytes, modtime, error, empty_undo,
-        had_text: !shape.empty, modifying: !visiting && end_offset > beg_offset, tail,
-    };
-    let file = match open_for_reading(&path) {
-        Ok(file) => file,
-        Err(error) => {
-            if !visiting {
-                return Err(file_errno(cx, "Opening input file", orig, &error));
-            }
-            if replace != Value::NIL && !shape.empty {
-                return Err(refuse("insert-file-contents REPLACE"));
-            }
-            // notfound (fileio.c:5016): visiting completes, then the error.
-            let modtime = if matches!(crate::host::c_number(&error), Some(libc::ENOENT | libc::ENOTDIR)) {
-                VisitedModtime::Missing
-            } else { VisitedModtime::Unknown };
-            // Kept as `file_errno` reads it, C's number and words, for `insert_coding::finish`.
-            return insert_coding::start(cx, read(None, modtime, Some((crate::host::c_number(&error), crate::host::words(&error))), None));
-        }
-    };
-    let meta = file.stat().map_err(|e| file_errno(cx, "Input file status", orig, &e))?;
-    if meta.file_type().is_dir() {
-        let error = crate::host::c_error(libc::EISDIR); // fileio.c:4234
-        return Err(file_errno(cx, "Read error", orig, &error));
-    }
-    if !meta.file_type().is_file() {
-        return Err(refuse("insert-file-contents of a non-regular file"));
-    }
-    let inhibit = var(cx, "inhibit-read-only")?; if !visiting && end_offset > beg_offset && replace == Value::NIL { cx.fileio_check_insertion(inhibit)?; } // REPLACE checks the ranges it changes.
-    // BEG..END through the boundary, which sees the bytes consumed; a seek
-    // or read error discards what was read.
-    let mut file = file;
-    let chunks = file.read_range_chunks(beg_offset, end_offset - beg_offset, romacs_store::CHUNK_BYTES)
-        .map_err(|e| file_errno(cx, "Read error", orig, &e))?;
-    let bytes = romacs_store::Piece::from_raw_chunks(chunks, false);
-    let tail = auto_coding_tail(bytes.len(), meta.len(), beg_offset, end_offset);
-    insert_coding::start(cx, read(Some(bytes), metadata_modtime(&meta), None, tail))
+/// A FIFO without a writer or a device must open without waiting so the
+/// caller can check its type. `O_NONBLOCK` has no effect on regular files.
+pub(super) fn open_for_reading(path: &std::path::Path) -> std::io::Result<crate::host::Input> {
+    crate::host::open_input(path, crate::host::NO_WAIT)
 }
 
-/// fileio.c:4344-4373: when the first 4 KiB read stops short of END,
-/// set-auto-coding-function sees 1 KiB of head and the tail from 3 KiB
-/// before the end of the file (or of END), never overlapping that read;
-/// a file ending at exactly 4 KiB gives an empty tail.
-fn auto_coding_tail(read_len: usize, size: u64, beg_offset: u64, end_offset: u64) -> Option<usize> {
-    (read_len >= 4 * 1024 && beg_offset + 4 * 1024 < end_offset).then(|| {
-        let start = if size.saturating_sub(3 * 1024) <= beg_offset + 4 * 1024 {
-            4 * 1024
-        } else {
-            size.saturating_sub(3 * 1024).min(end_offset.saturating_sub(3 * 1024)).saturating_sub(beg_offset)
-        };
-        start as usize
-    })
-}
-
-/// Open PATH for `insert-file-contents' with O_NONBLOCK, so a FIFO without a
-/// writer (or a device) opens at once and reaches the non-regular refusal
-/// instead of blocking in open(2); the flag does not affect the regular files
-/// that are read.
-fn open_for_reading(path: &std::path::Path) -> std::io::Result<crate::host::Input> {
-    let flags = crate::host::NO_WAIT;
-    crate::host::open_input(path, flags)
+/// GNU treats ENOENT and ENOTDIR as missing metadata.
+pub(super) fn metadata_missing(error: &std::io::Error) -> bool {
+    matches!(crate::host::c_number(error), Some(libc::ENOENT | libc::ENOTDIR))
 }
 
 // File name handler selection, shared by every file primitive: GNU's,
@@ -372,7 +194,7 @@ fn handler_member(cx: &mut Leaf<'_>, value: Value, list: Value) -> std::result::
         tail = rest;
         if tail == tortoise { return Err(Fault::Circular(tail)); }
         steps += 1;
-        if steps & 4095 == 0 {
+        if steps.is_multiple_of(4096) {
             cx.quittable(Leaf::native_poll)?;
             if steps.is_power_of_two() { tortoise = tail; }
         }
@@ -439,19 +261,19 @@ fn handler_excludes_operation(cx: &Leaf<'_>, operation: Value, mut operations: V
 pub(super) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operation: Value) -> Out {
     if !cx.is_string(filename) { return Err(Fault::Wrong("stringp", filename)); }
     let operations_key = cx.intern("operations");
-    let inhibited = if var(cx, "inhibit-file-name-operation")? == operation {
-        var(cx, "inhibit-file-name-handlers")?
+    let inhibited = if cx.variable_or_nil("inhibit-file-name-operation")? == operation {
+        cx.variable_or_nil("inhibit-file-name-handlers")?
     } else { Value::NIL };
-    let mut chain = var(cx, "file-name-handler-alist")?;
+    let mut chain = cx.variable_or_nil("file-name-handler-alist")?;
     let mut selected = Value::NIL;
     let mut position = None;
     let mut tortoise = chain;
     let mut steps = 0u64;
     while let Some((entry, tail)) = cx.pair(chain) {
         chain = tail;
-        if chain == tortoise { return Err(refuse("cyclic file-name-handler-alist")); }
+        if chain == tortoise { return Err(Fault::unsupported("cyclic file-name-handler-alist")); }
         steps += 1;
-        if steps & 4095 == 0 {
+        if steps.is_multiple_of(4096) {
             cx.quittable(Leaf::native_poll)?;
             if steps.is_power_of_two() { tortoise = chain; }
         }
@@ -501,7 +323,7 @@ fn file_name_handler_checks_regexp_before_operations() {
               (condition-case err (find-file-name-handler "/example" 'file-remote-p)
                 (error (car err)))))"#);
         for _ in 0..2 {
-            let result = vm.eval_source(&form).and_then(|value| value.display()).unwrap();
+            let result = vm.eval_source(&form).and_then(crate::handle::Local::display).unwrap();
             assert_eq!(result, expected, "{pattern} with {operations}");
         }
     }
@@ -519,37 +341,28 @@ fn file_name_handler_checks_mutated_regexp_again() {
           (find-file-name-handler "x" 'file-remote-p)
           (aset pattern 0 91)
           (condition-case err (find-file-name-handler "x" 'file-remote-p)
-            (error (car err)))))"#).and_then(|value| value.display()).unwrap();
+            (error (car err)))))"#).and_then(crate::handle::Local::display).unwrap();
     assert_eq!(result, "invalid-regexp");
 }
 
-/// GNU `fix_position' (editfns.c) for a region bound.
-fn position(cx: &Leaf<'_>, v: Value) -> std::result::Result<i64, Fault> {
-    if let Some(n) = v.integer_value() {
-        return Ok(n);
-    }
-    match cx.marker_position(v) {
-        Some(Some(n)) => Ok(n),
-        Some(None) => Err(Fault::Error("Marker does not point anywhere".into())),
-        None => Err(Fault::Wrong("integer-or-marker-p", v)),
-    }
-}
 defsubr! { name = "write-region", gnu = "fileio.c:5461", effect = Global,
-fn write_region(cx, start: Value, end: Value, filename: Value; optional append: Value,
-                visit: Value, lockname: Value, mustbenew: Value) -> Step {
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
+fn write_region(cx, start: Value, end: Value, filename: Value; optional append: Value, visit: Value, lockname: Value, mustbenew: Value) -> Next {
     // fileio.c:5539-5540 validate_region (editfns.c:2504): START and END
     // become ordered positions, once in range, before the name is expanded
     // or a handler sees them.
     let shape = cx.buffer_shape()?;
     let (start, end) = if start != Value::NIL && !cx.is_string(start) {
-        let (b, e) = (position(cx, start)?, position(cx, end)?);
-        let (b, e) = (Value::integer(b.min(e)).map_err(Fault::Error)?, Value::integer(b.max(e)).map_err(Fault::Error)?);
-        if !(shape.begv <= b.integer_value().unwrap() && e.integer_value().unwrap() <= shape.zv) {
+        let (b, e) = (cx.fixnum_or_marker(start)?, cx.fixnum_or_marker(end)?);
+        let (b, e) = (b.min(e), b.max(e));
+        let bounds = (checked_fixnum(b)?, checked_fixnum(e)?);
+        if !(shape.begv <= b && e <= shape.zv) {
             let buffer = cx.current_buffer()?;
             return Err(Fault::Range3(buffer, start, end));
         }
-        (b, e)
+        bounds
     } else { (start, end) };
+    if !cx.is_string(start) || write_visit::visiting(cx, visit) { cx.claim_write_region()?; }
     expanding(cx, filename, write_expanded, vec![start, end, append, visit, lockname, mustbenew])
 }}
 
@@ -557,8 +370,8 @@ fn write_region(cx, start: Value, end: Value, filename: Value; optional append: 
 // expanded FILENAME.
 fn write_expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     let [_, _, _, visit, _, mustbenew] = saved[..6] else { unreachable!() };
-    let path = file_name_path(cx, name)?;
-    let excl = symbol_is(cx, mustbenew, &["excl"]);
+    let path = cx.file_name_path(name)?;
+    let excl = exclusive_create(cx, mustbenew);
     if mustbenew != Value::NIL && !excl && crate::host::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir()) {
         // barf_or_query_if_file_exists checks directory before confirmation.
         let message = cx.string("File is a directory");
@@ -568,7 +381,7 @@ fn write_expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     }
     if mustbenew != Value::NIL && !excl && crate::host::symlink_metadata(&path).is_ok() {
         // barf_or_query_if_file_exists (fileio.c:5547) asks the user.
-        return Err(refuse("write-region MUSTBENEW confirmation"));
+        return Err(Fault::unsupported("write-region MUSTBENEW confirmation"));
     }
     let mut saved = saved.to_vec();
     saved.push(name);
@@ -580,38 +393,37 @@ fn write_expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
 /// else for the original VISIT, writes; a visit is then recorded.
 fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -> Next {
     let [start, end, append, visit, lockname, mustbenew, name] = saved[..7] else { unreachable!() };
-    let lock = if lockname != Value::NIL { lockname } else { visit_file };
+    let lock = if lockname == Value::NIL { visit_file } else { lockname };
     let operation = cx.intern("write-region");
     let mut f = find_file_name_handler(cx, name, operation)?;
     if f == Value::NIL && cx.is_string(visit) { f = find_file_name_handler(cx, visit, operation)?; }
     if f != Value::NIL {
         let args = vec![operation, start, end, name, append, visit, lock, mustbenew];
-        return Ok(Step::Call { f, args, then: write_handled, saved: vec![visit, visit_file] });
+        return write_visit::handler(cx, f, args, visit, visit_file);
     }
     // A nil START widens and means BEGV..ZV; else the validated region.
     let shape = cx.buffer_shape()?;
     let region = if start != Value::NIL && !cx.is_string(start) {
-        let (b, e) = (position(cx, start)?, position(cx, end)?);
+        let (b, e) = (cx.fixnum_or_marker(start)?, cx.fixnum_or_marker(end)?);
         Some((b.min(e), b.max(e)))
     } else { None };
     // build_annotations (fileio.c:5604) and the post-annotation call (5811);
     // an auto-save uses `buffer-auto-save-file-format' unless it is t.
-    let auto_format = var(cx, "buffer-auto-save-file-format")?;
-    let format = if auto_saving(cx)?.is_some() && auto_format != Value::TRUE { auto_format } else { var(cx, "buffer-file-format")? };
-    if var(cx, "write-region-annotate-functions")? != Value::NIL
-        || var(cx, "write-region-post-annotation-function")? != Value::NIL
+    let auto_format = cx.variable_or_nil("buffer-auto-save-file-format")?;
+    let format = if auto_saving(cx)?.is_some() && auto_format != Value::TRUE { auto_format } else { cx.variable_or_nil("buffer-file-format")? };
+    if cx.variable_or_nil("write-region-annotate-functions")? != Value::NIL
+        || cx.variable_or_nil("write-region-post-annotation-function")? != Value::NIL
         || (!cx.is_string(start) && format != Value::NIL) {
-        return Err(refuse("write-region annotations"));
+        return Err(Fault::unsupported("write-region annotations"));
     }
     // choose_write_coding_system's CODING_MODE_SELECTIVE_DISPLAY (fileio.c:5455).
-    if !cx.is_string(start) && var(cx, "selective-display")? == Value::TRUE {
-        return Err(refuse("write-region with selective-display t"));
+    if !cx.is_string(start) && cx.variable_or_nil("selective-display")? == Value::TRUE {
+        return Err(Fault::unsupported("write-region with selective-display t"));
     }
     // A nil START widens (fileio.c:5593) and then means BEGV..ZV.
     let (b, e) = match region { Some(r) => r, None => (1, shape.z) };
-    let fixnum = |n: i64| Value::integer(n).map_err(Fault::Error);
     let widen = start == Value::NIL;
-    let (start, end) = if cx.is_string(start) { (start, end) } else { (fixnum(b)?, fixnum(e)?) };
+    let (start, end) = if cx.is_string(start) { (start, end) } else { (checked_fixnum(b)?, checked_fixnum(e)?) };
     // fileio.c:5583 save_restriction_save holds from here through the coding
     // choice and the write, across its Lisp calls and non-local exits. The
     // arguments reach the body live, not quoted: `eval' copies constants.
@@ -633,56 +445,52 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
         )
     };
     let args = vec![start, end, name, append, visit, lock, mustbenew, visit_file];
-    insert_coding::cached_closure_then(cx, wrap_name, source, write_closure, args)
+    insert_coding::cached_closure_then(cx, wrap_name, source,
+        |_, f, saved| Ok(Step::Call { f, args: saved.to_vec(), then: super::RETURNED, saved: vec![] }),
+        args,
+    )
 }
-
-/// fileio.c:5567-5574: a handler wrote; a visit (SAVED: VISIT VISIT-FILE)
-/// is recorded, and the handler's value returned.
-fn write_handled(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
-    let [visit, visit_file] = saved[..2] else { unreachable!() };
-    if visit == Value::TRUE || cx.is_string(visit) {
-        cx.set_buffer_modified(Value::NIL, true)?;
-        cx.bset("buffer-file-name", visit_file)?;
-    }
-    Ok(Step::Done(val))
-}
-fn write_closure(_: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: closure, args: saved.to_vec(), then: written, saved: vec![] })
-}
-fn written(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 // Internal: write-region's tail inside its restriction extent, from the
 // coding choice on. Its arguments are write-region's, resolved as above.
 defsubr! { name = "romacs--write-region-body", gnu = "fileio.c:5617", effect = Global,
-fn write_region_body(cx, start: Value, end: Value, filename: Value, append: Value, visit: Value,
-                     lockname: Value, mustbenew: Value, visit_file: Value) -> Step {
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
+fn write_region_body(cx, start: Value, end: Value, filename: Value, append: Value, visit: Value, lockname: Value, mustbenew: Value, visit_file: Value) -> Next {
     use super::write_coding as w;
     if !cx.is_string(start) {
         for v in [start, end] { if v.integer_value().is_none() { return Err(Fault::Wrong("fixnump", v)); } }
     }
     let mut r = vec![Value::NIL; w::REGISTERS];
     r[..w::VAL].copy_from_slice(&[start, end, filename, append, visit, lockname, mustbenew, visit_file]);
-    r[w::FLAGS] = Value::integer(0).unwrap();
+    r[w::FLAGS] = Value::expect_fixnum(0);
+    if write_visit::visiting(cx, visit) {
+        r[w::BEFORE..].copy_from_slice(&write_visit::begin(cx, visit_file)?);
+    }
     w::choose(cx, r)
 }}
 
-/// e_write encodes through encode_coding_object (coding.c:8336), which runs
+/// `e_write` encodes through `encode_coding_object` (coding.c:8336), which runs
 /// CODING's pre-write conversion and translation tables even on the ASCII
-/// text `encode-coding-string' passes through unchanged. Neither is
+/// text `encode-coding-string` passes through unchanged. Neither is
 /// implemented: refuse before the file is opened.
 fn refuse_write_conversion(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<(), Fault> {
     let spec = cx.coding_spec(coding)?;
-    let attrs = cx.vector_get(spec, Value::integer(0).unwrap())?;
-    if cx.vector_get(attrs, Value::integer(10).unwrap())? != Value::NIL {
-        return Err(refuse("write-region with a pre-write-conversion coding system"));
+    let attrs = cx.vector_get(spec, Value::expect_fixnum(0))?;
+    if cx.vector_get(attrs, Value::expect_fixnum(10))? != Value::NIL {
+        return Err(Fault::unsupported("write-region with a pre-write-conversion coding system"));
     }
     if !cx.coding_encode_translation(attrs)?.is_empty() {
-        return Err(refuse("write-region with an encoding translation table"));
+        return Err(Fault::unsupported("write-region with an encoding translation table"));
     }
     Ok(())
 }
 
-/// The rest of write_region once the coding system R[VAL] is chosen
+/// Numeric APPEND seeks to a byte offset. Other non-nil values append at EOF.
+pub(super) fn numeric_append(cx: &Leaf<'_>, append: Value) -> bool {
+    append.integer_value().is_some() || cx.kind(append) == Kind::Float
+}
+
+/// The rest of `write_region` once the coding system R[VAL] is chosen
 /// (fileio.c:5623 onwards): validate, lock, stream-encode to file, sync, unlock, visit.
 pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     use super::write_coding as w;
@@ -698,22 +506,49 @@ pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     refuse_write_conversion(cx, coding)?;
     cx.fileio_validate_write_coding(start, end, coding)?;
     // NUMBERP (append): an offset to seek to (fileio.c:5638).
-    if append.integer_value().is_some() || cx.kind(append) == Kind::Float { file_offset(cx, append)?; }
+    if numeric_append(cx, append) { file_offset(cx, append)?; }
     // fileio.c:5629: Flock_file (LOCKNAME) before the file is opened, but
     // for an auto-save.
-    let saved = r.to_vec();
-    if auto_saving(cx)?.is_some() { return write_locked(cx, Value::NIL, &saved); }
-    Ok(Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved })
+    if auto_saving(cx)?.is_some() { return write_locked(cx, Value::NIL, r); }
+    super::write_pipe::before_lock(cx, r)
 }
 
-/// The open, stream-encode, sync and close, then Funlock_file (LOCKNAME), which
+pub(super) fn lock_output(cx: &mut Leaf<'_>, r: &[Value]) -> Step {
+    use super::write_coding as w;
+    let saved = r.to_vec();
+    Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved }
+}
+
+/// The open, stream-encode, sync and close, then `Funlock_file` (LOCKNAME), which
 /// GNU calls after the write and before reporting its error (fileio.c:5652,
 /// 5667, 5821). SAVED: the registers.
 fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     use super::write_coding as w;
     let r = &saved[..w::REGISTERS];
+    let (mut file, prepared) = match prepare_output(cx, r) {
+        Ok(pair) => pair,
+        Err(fault) => return write_complete(cx, r, Err(fault)),
+    };
+    let park = cx.can_park_file_io() && auto_saving(cx)?.is_none();
+    if (park || cx.vm_mut().has_outputs()) && let Some(key) = super::write_pipe::pipe_key(&file) {
+        if park { return super::write_pipe::start(cx, r, file, prepared, key); }
+        if let Err(fault) = cx.vm_mut().wait_for_output(key, false) {
+            drop(file);
+            return write_complete(cx, r, Err(fault));
+        }
+    }
+    let result = cx.fileio_emit_prepared(&mut file, prepared).and_then(|io| {
+        io.map(|()| file).map_err(|error| file_errno(cx, "Write error", r[w::FILENAME], &error))
+    });
+    write_complete(cx, r, result)
+}
+
+/// All output paths close before unlocking. Even on a quit the caller
+/// must get the same lock cleanup and no successful publication.
+pub(super) fn write_complete(cx: &mut Leaf<'_>, r: &[Value], result: Result<std::fs::File, Fault>) -> Next {
+    use super::write_coding as w;
     let mut saved = r.to_vec();
-    match write_file(cx, r) {
+    match result.and_then(|file| finish_output(cx, r, file)) {
         Ok(modtime) => saved.extend([Value::NIL, modtime]),
         Err(fault @ Fault::Claim(..)) => return Err(fault),
         Err(fault) => {
@@ -721,245 +556,108 @@ fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
             saved.extend([condition, data]);
         }
     }
-    if auto_saving(cx)?.is_some() { return write_unlocked(cx, Value::NIL, &saved); }
-    Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_unlocked, saved })
+    if auto_saving(cx)?.is_some() { return write_visit::unlocked(cx, Value::NIL, &saved); }
+    Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_visit::unlocked, saved })
 }
 
-/// After the unlock: the write's error, else the visit's bookkeeping.
-/// SAVED: the registers, then the error's condition (nil when none) and
-/// its data, or the visited file's modtime.
-fn write_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+/// Validate bounds and coding after the lock, before opening or truncating.
+fn prepare_output(cx: &mut Leaf<'_>, r: &[Value]) -> Result<(std::fs::File, super::leaf::PreparedWrite), Fault> {
     use super::write_coding as w;
-    let (condition, data) = (saved[w::REGISTERS], saved[w::REGISTERS + 1]);
-    if condition != Value::NIL { return Err(Fault::Signal(condition, data)); }
-    let (visit, visit_file) = (saved[w::VISIT], saved[w::VISIT_FILE]);
-    // fileio.c:5835-5857: an auto-save into the visited file unlocks it.
-    let into_visited = auto_saving(cx)?.is_some() && auto_saving_into_visited(cx)?;
-    if visit == Value::TRUE || cx.is_string(visit) {
-        let modtime = insert_coding::modtime_of(cx, data);
-        cx.fileio_set_modtime(modtime)?;
-        cx.set_buffer_modified(Value::NIL, true)?;
-        cx.bset("buffer-file-name", visit_file)?;
-    } else if visit != Value::NIL && into_visited {
-        cx.set_buffer_modified(Value::NIL, true)?;
-    }
-    if visit != Value::NIL && into_visited {
-        return Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![saved[w::LOCKNAME]], then: written_nil, saved: vec![] });
-    }
-    report_written(cx, saved[w::APPEND], visit, visit_file)
-}
-
-/// fileio.c:5859: an interactive write that is neither quiet (a VISIT
-/// other than nil, t or a string) nor an auto-save names the file it
-/// wrote, as `message' does.
-fn report_written(cx: &mut Leaf<'_>, append: Value, visit: Value, visit_file: Value) -> Next {
-    let quietly = visit != Value::NIL && visit != Value::TRUE && !cx.is_string(visit);
-    if quietly || auto_saving(cx)?.is_some() || var(cx, "noninteractive")? != Value::NIL {
-        return Ok(Step::Done(Value::NIL));
-    }
-    let format = if append.integer_value().is_some() || cx.kind(append) == Kind::Float { "Updated %s" }
-        else if append != Value::NIL { "Added to %s" } else { "Wrote %s" };
-    let format = cx.string(format);
-    Ok(Step::Call { f: cx.intern("message"), args: vec![format, visit_file], then: written_nil, saved: vec![] })
-}
-
-fn written_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
-
-/// Stream-encode and write the registers' region/string to the registers' file:
-/// its modtime as register data when visiting, else nil.
-fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
-    use super::write_coding as w;
-    let (name, append, visit, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::VISIT], r[w::MUSTBENEW]);
-    let visiting = visit == Value::TRUE || cx.is_string(visit);
+    use std::io::{Seek, SeekFrom};
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let (name, append, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::MUSTBENEW]);
     let path = file_name_path(cx, name)?;
-    let excl = symbol_is(cx, mustbenew, &["excl"]);
-    let mut options = crate::host::OpenOptions::new();
-    options.write(true);
-    let offset = if append.integer_value().is_some() || cx.kind(append) == Kind::Float {
-        Some(file_offset(cx, append)?)
-    } else {
-        None
-    };
-    if excl {
-        options.create_new(true);
-    } else {
-        options.create(true);
-    }
-    options.truncate(append == Value::NIL);
-    if append != Value::NIL && offset.is_none() {
-        options.append(true);
-    }
+    let excl = exclusive_create(cx, mustbenew);
+    let offset = numeric_append(cx, append).then(|| file_offset(cx, append)).transpose()?;
     let auto_save_bits = auto_saving(cx)?;
-    // Validate post-lock bounds and prepare payload before opening/truncating.
     let prepared = cx.fileio_prepare_write(r[w::START], r[w::END], r[w::VAL])?;
-    {
-        #[cfg(unix)] use std::os::unix::fs::OpenOptionsExt as _;
-        #[cfg(unix)] options.custom_flags(libc::O_NONBLOCK); // Windows has no FIFO an open waits on
-        // fileio.c:5645: an auto-save file is created with its mode bits.
-        if let Some(bits) = auto_save_bits { options.mode(bits); }
+    let mut options = crate::host::OpenOptions::new();
+    options.write(true)
+        .create_new(excl)
+        .create(!excl)
+        .truncate(append == Value::NIL)
+        .append(append != Value::NIL && offset.is_none());
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    // fileio.c:5645: an auto-save file is created with its mode bits.
+    if let Some(bits) = auto_save_bits { options.mode(bits); }
+    let mut file = crate::host::blocking("open-output", "acquisition", || crate::host::open_output(&path, &options))
+        .map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
+    if let Some(offset) = offset {
+        crate::host::blocking("seek-output", "escape", || file.seek(SeekFrom::Start(offset)))
+            .map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
     }
-    let mut file = crate::host::open_output(&path, &options).map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
-    {
-        use std::io::{Seek, SeekFrom};
-        if let Some(offset) = offset {
-            file.seek(SeekFrom::Start(offset)).map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
-        }
-        cx.fileio_emit_prepared(&mut file, prepared)?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
-        // fileio.c:5699: inhibit defaults to t. Retry EINTR; EINVAL (ENOSYS from
-        // Windows's ERROR_INVALID_FUNCTION) means this cannot be synced (devices, pipes).
-        if auto_save_bits.is_none() && var(cx, "write-region-inhibit-fsync")? == Value::NIL {
-            loop {
-                match cx.fileio_sync_output(&file) {
-                    Ok(()) => break,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) if crate::host::c_number(&e) == Some(libc::EINVAL) || cfg!(windows) && crate::host::c_number(&e) == Some(libc::ENOSYS) => break,
-                    Err(e) => return Err(file_errno(cx, "Write error", name, &e)),
-                }
-            }
-        }
+    Ok((file, prepared))
+}
+
+fn finish_output(cx: &mut Leaf<'_>, r: &[Value], file: std::fs::File) -> Out {
+    use super::write_coding as w;
+    let (name, visit) = (r[w::FILENAME], r[w::VISIT]);
+    let visiting = visit == Value::TRUE || cx.is_string(visit);
+    if auto_saving(cx)?.is_none() && cx.variable_or_nil("write-region-inhibit-fsync")? == Value::NIL {
+        sync_output(cx, &file, name)?;
     }
     let written_modtime = if visiting {
-        Some(metadata_modtime(&crate::host::file_metadata(&file).map_err(|e| file_errno(cx, "Output file status", name, &e))?))
+        let metadata = crate::host::blocking("fstat-output", "pure", || crate::host::file_metadata(&file))
+            .map_err(|e| file_errno(cx, "Output file status", name, &e))?;
+        Some(metadata_modtime(&metadata))
     } else { None };
-    cx.fileio_close_output(file).map_err(|e| file_errno(cx, "Write error", name, &e))?;
+    Leaf::fileio_close_output(file).map_err(|e| file_errno(cx, "Write error", name, &e))?;
     match written_modtime {
         Some(modtime) => insert_coding::modtime_value(cx, modtime),
         None => Ok(Value::NIL),
     }
 }
 
-// GNU defines `locate-file' in Lisp (lisp/files.el:1113) and only
-// `locate-file-internal' in C (src/lread.c:1590), so only the C entry point
-// belongs in the native substrate: GNU's own Lisp must supply the wrapper once
-// files.el loads. A native `locate-file' is a stand-in for GNU Lisp.
-defsubr! { name = "locate-file-internal", gnu = "lread.c:1590", effect = Global,
-fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Value, predicate: Value) -> Step {
-    cx.string_view(filename)?;
-    // openp: nil or t opens the file for reading; a natural number is an
-    // access(2) mode tested with AT_EACCESS; anything else is a function
-    // called on each candidate.
-    let mut roots = safe_elements(cx, path);
-    let nil_path = if path == Value::NIL { Value::TRUE } else { Value::NIL };
-    if path == Value::NIL { roots.push(Value::NIL); }
-    let roots = fresh_list(cx, roots);
-    let suffixes = if suffixes == Value::NIL {
-        let empty = cx.make_string(Vec::new(), cx.string_view(filename)?.is_multibyte());
-        cx.cons(empty, Value::NIL)
-    } else {
-        let suffixes = safe_elements(cx, suffixes);
-        fresh_list(cx, suffixes)
-    };
-    locate_next(cx, &[filename, roots, suffixes, predicate, nil_path])
-}}
-
-/// FOR_EACH_TAIL_SAFE: LIST's elements up to a cycle or dotted end.
-fn safe_elements(cx: &mut Leaf<'_>, list: Value) -> Vec<Value> {
-    let mut elements = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut tail = list;
-    while let Some((element, rest)) = cx.pair(tail) {
-        if !seen.insert(tail.0) { break; }
-        elements.push(element);
-        tail = rest;
-    }
-    elements
-}
-
-/// A fresh proper list of ELEMENTS, which the continuations can carry.
-fn fresh_list(cx: &mut Leaf<'_>, elements: Vec<Value>) -> Value {
-    elements.into_iter().rev().fold(Value::NIL, |list, element| cx.cons(element, list))
-}
-
-// Continuations share SAVED = [FILENAME ROOTS SUFFIXES PREDICATE NIL-PATH],
-// ROOTS being the elements not yet tried after the current one, and while
-// one root's suffixes are tried, [... BASE SUFFIXES-LEFT] after them.
-
-/// openp's next PATH element: NAME itself for a nil PATH, else
-/// (expand-file-name NAME ROOT).
-fn locate_next(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
-    let Some((root, rest)) = cx.pair(saved[1]) else { return Ok(Step::Done(Value::NIL)) };
-    let mut saved = saved.to_vec();
-    saved[1] = rest;
-    if saved[4] != Value::NIL { return locate_expanded(cx, saved[0], &saved); }
-    super::expand_file_name::expanding(cx, saved[0], root, locate_expanded, saved)
-}
-
-/// A result still relative expands against the buffer's directory.
-fn locate_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    if super::expand_file_name::rooted(&cx.string_bytes(expanded)?) { return locate_absolute(cx, expanded, saved); }
-    let directory = var(cx, "default-directory")?;
-    super::expand_file_name::expanding(cx, expanded, directory, locate_absolute, saved.to_vec())
-}
-
-/// Try each suffix on an absolute EXPANDED; skip an element left relative.
-fn locate_absolute(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    if !super::expand_file_name::rooted(&cx.string_bytes(expanded)?) { return locate_next(cx, saved); }
-    // openp drops a leading `/:' before trying the suffixes.
-    let text = cx.string_text(expanded)?;
-    let base = match text.strip_prefix("/:") { Some(rest) if text.len() > 2 => rest.to_owned(), _ => text };
-    let base = cx.make_string(base.into_bytes(), true);
-    let mut saved = saved[..5].to_vec();
-    saved.extend([base, saved[2]]);
-    locate_suffix(cx, &saved)
-}
-
-/// The next suffix of SAVED's root, or the next root once none is left.
-fn locate_suffix(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
-    let Some((suffix, rest)) = cx.pair(saved[6]) else { return locate_next(cx, &saved[..5]) };
-    let mut saved = saved.to_vec();
-    saved[6] = rest;
-    let (filename, predicate) = (saved[0], saved[3]);
-    let multibyte = cx.string_view(filename)?.is_multibyte();
-    let candidate = format!("{}{}", cx.string_text(saved[5])?, cx.string_text(suffix)?);
-    let candidate_value = cx.make_string(candidate.as_bytes().to_vec(), multibyte || !candidate.is_ascii());
-    let access_mode = predicate.integer_value().filter(|&n| n >= 0);
-    if predicate != Value::NIL && predicate != Value::TRUE && access_mode.is_none() {
-        saved.push(candidate_value);
-        return Ok(Step::Call { f: predicate, args: vec![candidate_value], then: locate_predicate_result, saved });
-    }
-    // lread.c openp selects after suffix concatenation, even for an
-    // absolute filename; with a handler, `file-readable-p' decides. A
-    // natural-number predicate tests access(2) without handlers.
-    if access_mode.is_none() {
-        let exists = cx.intern("file-exists-p");
-        if find_file_name_handler(cx, candidate_value, exists)? != Value::NIL {
-            saved.push(candidate_value);
-            return Ok(Step::Call { f: cx.intern("file-readable-p"), args: vec![candidate_value], then: locate_verdict, saved });
+/// fileio.c:5699: retry EINTR, ignore EINVAL (ENOSYS from Windows's
+/// `ERROR_INVALID_FUNCTION`) for devices and pipes.
+fn sync_output(cx: &mut Leaf<'_>, file: &std::fs::File, name: Value) -> std::result::Result<(), Fault> {
+    loop {
+        match Leaf::fileio_sync_output(file) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if crate::host::c_number(&e) == Some(libc::EINVAL)
+                || cfg!(windows) && crate::host::c_number(&e) == Some(libc::ENOSYS) => return Ok(()),
+            Err(e) => return Err(file_errno(cx, "Write error", name, &e)),
         }
     }
-    let found = match access_mode {
-        None => crate::host::probe(crate::host::Probe::IsFile, &candidate) && open_for_reading(std::path::Path::new(&candidate)).is_ok(),
-        Some(mode) => i32::try_from(mode).is_ok_and(|mode| cx.filesave_access(std::ffi::OsStr::new(&candidate), mode).is_ok())
-            && !crate::host::probe(crate::host::Probe::IsDir, &candidate),
-    };
-    if found { return Ok(Step::Done(candidate_value)); }
-    locate_suffix(cx, &saved)
-}
-
-/// openp's verdict on a function PREDICATE's RESULT for the candidate last
-/// in SAVED: nil rejects it, and a directory (`file-directory-p') needs
-/// `dir-ok'.
-fn locate_predicate_result(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
-    if result == Value::NIL { return locate_suffix(cx, &saved[..7]); }
-    if result == cx.intern("dir-ok") { return Ok(Step::Done(saved[7])); }
-    let directoryp = cx.intern("file-directory-p");
-    Ok(Step::Call { f: directoryp, args: vec![saved[7]], then: locate_not_directory, saved: saved.to_vec() })
-}
-
-fn locate_not_directory(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
-    locate_verdict(cx, if directory == Value::NIL { Value::TRUE } else { Value::NIL }, saved)
-}
-
-/// The candidate last in SAVED is found when VERDICT is non-nil.
-fn locate_verdict(cx: &mut Leaf<'_>, verdict: Value, saved: &[Value]) -> Next {
-    if verdict != Value::NIL { return Ok(Step::Done(saved[7])); }
-    locate_suffix(cx, &saved[..7])
 }
 
 // Romacs has no toolkit file dialog, so it answers as a GNU built without
 // one (no GTK, Motif, NS, NTGUI or Haiku) does.
 defsubr! { name = "next-read-file-uses-dialog-p", gnu = "fileio.c:6556", effect = Pure,
-fn next_read_file_uses_dialog_p(cx) {
-    let _ = cx;
-    Ok(Value::NIL)
+fn next_read_file_uses_dialog_p(_cx) -> Value {
+    Value::NIL
 }}
+
+#[test]
+fn write_region_meters_each_output_phase_on_the_evaluator() {
+    use crate::host::{Since, as_evaluator, take_blocked_by};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let file = serde_json::to_string(&path).unwrap();
+    let mut vm = crate::Vm::new();
+    for (visit, sync, seek) in [("t", "nil", "nil"), ("'silent", "t", "0")] {
+        let source = format!("(let ((create-lockfiles nil) (write-region-inhibit-fsync {sync}))
+                                 (write-region \"text\" nil {file} {seek} {visit}))");
+        let tallies = as_evaluator(None, || {
+            let _ = take_blocked_by(Since::Take);
+            // REENTRY(eval_source_raw, boundary): test fixture holds no Lisp values
+            vm.eval_source_raw(&source).unwrap();
+            take_blocked_by(Since::Take)
+        });
+        assert_eq!(crate::host::read_file(&path).unwrap(), b"text");
+        for (api, class, expected) in [
+            ("open-output", "acquisition", true),
+            ("seek-output", "escape", seek == "0"),
+            ("write-output", "escape", true),
+            ("sync-output", "escape", sync == "nil"),
+            ("fstat-output", "pure", visit == "t"),
+            ("close-output", "escape", true),
+        ] {
+            let count: u64 = tallies.iter().filter(|t| t.api == api && t.class == class).map(|t| t.calls).sum();
+            assert_eq!(count, u64::from(expected), "{api} in {tallies:?}");
+        }
+    }
+}

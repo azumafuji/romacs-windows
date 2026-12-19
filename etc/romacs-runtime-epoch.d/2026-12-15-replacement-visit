@@ -1,0 +1,1 @@
+A save by rename checks the visiting write with romacs--file-visit-id before marking text saved.

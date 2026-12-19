@@ -5,7 +5,7 @@
 //! whose entries are read from the frame. Every reader of the call stack
 //! goes through `Cursor`: GNU's backtrace primitives, `backtrace-eval`'s
 //! unrewind, the debugger and the profilers.
-use super::*;
+use super::{Let, Result, Value, Vm, forwarded, prim};
 use crate::threaded::Frame;
 
 /// A point in the merged call stack: the frames and native activations
@@ -119,7 +119,7 @@ pub(super) struct Activation {
     pub dynamic: usize,
 }
 /// A `save-excursion` in progress, for `backtrace-eval`'s unrewind (GNU
-/// SPECPDL_UNWIND_EXCURSION): its marker, the selected window when it
+/// `SPECPDL_UNWIND_EXCURSION`): its marker, the selected window when it
 /// showed the marker's buffer (else nil), and where it was made, as the
 /// activation count and the binding depth then. The pair orders it against
 /// both: one made in a caller just before a call is outside the callee's
@@ -154,20 +154,23 @@ pub(super) struct Backtrace {
     observed: Option<(usize, Vec<usize>)>,
 }
 impl Backtrace {
-    /// Continue the VM's activation sequence in the next active turn.
-    pub(super) fn hand_off_tokens(&self, next: &mut Self) {
+    /// The VM's activation sequence and startup log follow the running turn.
+    /// Leave the parked stack at its actual count, even while observing.
+    pub(super) fn hand_off_tokens(&mut self, next: &mut Self) {
         next.next_token = self.next_token;
+        self.next_token = self.calls_entered();
+        next.observed = self.observed.take();
     }
 
-    /// Whether `enter_within` can take a call: a token to give and room
-    /// for the activation without growing.
-    #[inline(always)]
+    /// Whether `enter` can take a call without observing it or growing
+    /// the activation stack.
+    #[inline]
     pub fn has_room(&self) -> bool {
         self.next_token != usize::MAX && self.frames.len() < self.frames.capacity()
     }
     /// Advance the call counter for a derived Lisp call while startup is not
     /// observed (`Vm::call_flags` has `CALL_OBSERVING` clear).
-    #[inline(always)]
+    #[inline]
     pub fn bump_derived_token(&mut self) {
         debug_assert_ne!(self.next_token, usize::MAX);
         self.next_token += 1;
@@ -176,26 +179,16 @@ impl Backtrace {
     /// (`threaded::Frame::derived`): its token, and the count of native
     /// activations below it. None while startup is observed, whose calls
     /// each record theirs.
-    #[inline(always)]
+    #[inline]
     pub fn derive_call(&mut self) -> Option<usize> {
         if self.next_token == usize::MAX { return None; }
-        self.next_token += 1;
+        self.bump_derived_token();
         Some(self.frames.len())
     }
-    /// `enter` when `has_room`: no call on its path.
-    #[inline(always)]
-    pub fn enter_within(&mut self, function: Value, args: Arguments, dynamic: usize) -> usize {
-        let mark = self.frames.len();
-        self.next_token += 1;
-        self.frames.push(Activation { token: self.next_token, function, args, dynamic });
-        mark
-    }
-    pub fn enter(
-        &mut self,
-        function: Value,
-        args: Arguments,
-        dynamic: usize,
-    ) -> usize {
+    /// Record a call. With `has_room` the caller needs neither a slow path
+    /// for observation nor an allocation for the frame.
+    #[inline]
+    pub fn enter(&mut self, function: Value, args: Arguments, dynamic: usize) -> usize {
         let mark = self.frames.len();
         let token = match self.next_token.checked_add(1) {
             Some(token) => {
@@ -204,22 +197,8 @@ impl Backtrace {
             }
             None => self.observed_call(function),
         };
-        self.frames.push(Activation {
-            token,
-            function,
-            args,
-            dynamic,
-        });
+        self.frames.push(Activation { token, function, args, dynamic });
         mark
-    }
-    /// Activation MARK's argument window in a register file, (STACK,
-    /// OFFSET, COUNT), unless its arguments were copied.
-    #[cfg(debug_assertions)]
-    pub fn registers_window(&self, mark: usize) -> Option<(usize, usize, usize)> {
-        match self.frames.get(mark)?.args {
-            Arguments::Registers { stack, offset, count } => Some((stack, offset, count)),
-            Arguments::Copied(_) => None,
-        }
     }
     /// ARGS copied, for a call whose registers do not outlive its entry.
     pub fn copied(&mut self, args: &[Value]) -> Arguments {
@@ -255,18 +234,16 @@ impl Backtrace {
         self.next_token = counter;
         calls
     }
+    #[inline]
     pub fn leave(&mut self, mark: usize) {
-        // Only an `apply` call copies its arguments (`copied`).
-        if self.arguments.is_empty() {
-            self.frames.truncate(mark);
-            return;
-        }
-        let copied = self.frames.get(mark..).into_iter().flatten().find_map(|frame| match &frame.args {
-            Arguments::Copied(range) => Some(range.start),
-            Arguments::Registers { .. } => None,
-        });
-        if let Some(start) = copied {
-            self.arguments.truncate(start);
+        // Only `apply` copies arguments. Release from the outermost copy.
+        if !self.arguments.is_empty() && let Some(leaving) = self.frames.get(mark..) {
+            for frame in leaving {
+                if let Arguments::Copied(range) = &frame.args {
+                    self.arguments.truncate(range.start);
+                    break;
+                }
+            }
         }
         self.frames.truncate(mark);
     }
@@ -313,7 +290,7 @@ impl Backtrace {
     /// Whether an activation from MARK up is flagged debug-on-exit. Tokens
     /// grow with the stack, so those are the tokens from MARK's.
     pub fn exit_flagged_from(&self, mark: usize) -> bool {
-        self.frames.get(mark).is_some_and(|frame| self.exit_flags.range(frame.token..).next().is_some())
+        self.has_exit_flags() && self.frames.get(mark).is_some_and(|frame| self.exit_flags.range(frame.token..).next().is_some())
     }
     /// Drop the flags of the activations from MARK up, which are leaving.
     pub fn drop_exit_flags_from(&mut self, mark: usize) {
@@ -321,7 +298,7 @@ impl Backtrace {
             self.exit_flags.split_off(&frame.token);
         }
     }
-    /// GNU set_backtrace_debug_on_exit for the activation TOKEN names. The
+    /// GNU `set_backtrace_debug_on_exit` for the activation TOKEN names. The
     /// tokens of activations that left stay until the set has doubled since
     /// they were last dropped, so a flag costs O(log n) amortized.
     pub fn set_debug_on_exit(&mut self, token: usize, on: bool) {
@@ -392,7 +369,7 @@ impl Vm {
     pub(super) fn backtrace_arguments(&self, entry: Entry) -> &[Value] {
         self.backtrace_arguments_if(entry).expect("an entry's arguments")
     }
-    /// `backtrace_arguments' for a reader that must not panic.
+    /// `backtrace_arguments` for a reader that must not panic.
     pub(super) fn backtrace_arguments_if(&self, entry: Entry) -> Option<&[Value]> {
         match entry {
             Entry::Native(k) => match &self.mutator.backtrace.frames.get(k)?.args {
@@ -423,7 +400,7 @@ impl Vm {
             let Some(slot) = function
                 .payload()
                 .checked_sub(1)
-                .and_then(|i| self.slots.get(i as usize))
+                .and_then(|i| self.slots.get(i))
             else {
                 return Ok(function);
             };
@@ -431,7 +408,7 @@ impl Vm {
         }
         Err(prim::Fault::CyclicFunctionIndirection(original))
     }
-    /// GNU get_backtrace_starting_at: the point whose innermost entry is
+    /// GNU `get_backtrace_starting_at`: the point whose innermost entry is
     /// BASE's (the innermost when BASE is nil; with BASE (N . FUNCTION), N
     /// out from FUNCTION's), if there is one. A walk out from the top, as
     /// GNU's.
@@ -444,7 +421,7 @@ impl Vm {
         if let Ok((n, rest)) = self.cons_pair(base)
             && let Some(n) = n.integer_value()
         {
-            offset = n.max(0) as usize;
+            offset = usize::try_from(n.max(0)).unwrap_or(usize::MAX);
             base = rest;
         }
         let mut at = self.backtrace_top();
@@ -485,7 +462,7 @@ impl Vm {
             Some(forwarded::Fwd::Buffer(i)) if kind != Let::Default => self.live_buffer_value(owner)
                 && owner
                     .index_if(0)
-                    .is_some_and(|index| self.per_buffer_local_p(index - 1, i)),
+                    .is_some_and(|index| self.objects.per_buffer_local_p(index - 1, i)),
             _ => true,
         }
     }
@@ -529,22 +506,22 @@ impl Vm {
         }
         if self.backtrace_lisp_local(at) {
             let local = self.owner_local(slot, owner).ok_or("missing local binding")?;
-            return Ok(self.local_value(local));
+            return Ok(self.objects.local_value(local));
         }
         self.tracked_binding(slot, at, owner);
         self.untracked(slot, |vm| vm.backtrace_live_value(slot, owner, kind == Let::Default))
     }
     /// ENTRY's own bindings, up to binding depth END, where the next entry
     /// in was called: live ones only, as (SYMBOL . VALUE) conses, oldest
-    /// first (GNU unrewind omits LET_LOCAL entries whose storage
+    /// first (GNU unrewind omits `LET_LOCAL` entries whose storage
     /// disappeared). SUCCESSORS, when given, are the sweep's.
     fn backtrace_frame_locals(&mut self, entry: Entry, end: usize, successors: Option<&[Option<usize>]>) -> Result<Vec<Value>> {
         let start = self.backtrace_dynamic(entry);
         let bindings = self.mutator.backtrace.binding_range(start, end).to_vec();
         let mut values = Vec::with_capacity(bindings.len());
-        let inert = self.intern(crate::binding_exchange::INERT_BINDING);
         for (at, symbol) in bindings {
-            if symbol == inert || !self.backtrace_binding_live(at) {
+            // The VM's own bindings, the inert one among them, are no Lisp's.
+            if self.vm_symbol(symbol) || !self.backtrace_binding_live(at) {
                 continue;
             }
             let successor = match successors {
@@ -577,12 +554,9 @@ impl Vm {
         }
     }
     pub(super) fn backtrace_locals(&mut self, n: Value, base: Value) -> prim::Out {
-        let level = n
-            .integer_value()
-            .filter(|n| *n >= 0)
-            .ok_or_else(|| prim::Fault::Wrong("wholenump", n))? as usize;
+        let level = n.index_value().ok_or_else(|| prim::Fault::Wrong("wholenump", n))?;
         if level == 0 {
-            return Err(prim::Fault::Wrong("wholenump", Value::integer(-1).unwrap()));
+            return Err(prim::Fault::Wrong("wholenump", Value::expect_fixnum(-1)));
         }
         let found = self.backtrace_start(base)?.and_then(|start| {
             let inner = self.backtrace_out(start, level - 1)?;
@@ -593,7 +567,7 @@ impl Vm {
         let values = self.backtrace_frame_locals(entry, end, None).map_err(prim::Fault::Error)?;
         Ok(self.list_value(&values))
     }
-    /// GNU get_backtrace_frame: the entry NFRAMES out from BASE's (the
+    /// GNU `get_backtrace_frame`: the entry NFRAMES out from BASE's (the
     /// innermost when BASE is nil), if there is one.
     pub(super) fn backtrace_frame_index(&self, nframes: Value, base: Value) -> std::result::Result<Option<Entry>, prim::Fault> {
         let count = nframes.integer_value().filter(|&n| n >= 0).ok_or_else(|| prim::Fault::Wrong("wholenump", nframes))?;
@@ -609,9 +583,17 @@ impl Vm {
             Value::NIL
         }
     }
+    /// A frame's FUNCTION as Lisp is shown it: a call of one of the VM's own
+    /// subrs names the subr, never its symbol (names.rs).
+    pub(crate) fn lisp_frame_function(&self, function: Value) -> Value {
+        match function.index_if(7).and_then(|n| n.checked_sub(1)) {
+            Some(slot) if self.own_slot(slot) => Some(self.slots[slot].function).filter(|&f| f != Value::UNBOUND).unwrap_or(Value::NIL),
+            _ => function,
+        }
+    }
     /// `mapbacktrace`'s (EVALD FUNCTION ARGS FLAGS) for ENTRY.
     pub(super) fn backtrace_frame_values(&mut self, entry: Entry) -> [Value; 4] {
-        let function = self.backtrace_function(entry);
+        let function = self.lisp_frame_function(self.backtrace_function(entry));
         let args = self.backtrace_arguments(entry).to_vec();
         let args = self.list_value(&args);
         let flags = self.backtrace_flags(entry);
@@ -658,11 +640,11 @@ impl Vm {
         }
         self.debug_hooks_changed();
     }
-    /// GNU specpdl_unrewind from the top of the stack to ENTRY's call, for
+    /// GNU `specpdl_unrewind` from the top of the stack to ENTRY's call, for
     /// `backtrace-eval`: each binding made since then, and each excursion
     /// begun inside ENTRY or a newer one, swaps its saved
     /// state with the current one, newest first. Watchers are not told
-    /// (SET_INTERNAL_THREAD_SWITCH). What it swapped, for
+    /// (`SET_INTERNAL_THREAD_SWITCH`). What it swapped, for
     /// `backtrace_rewind`, which swaps it back in the other order.
     pub(super) fn backtrace_unrewind(&mut self, entry: Entry) -> Result<[usize; 4]> {
         if self.tracking.is_some() {
@@ -724,13 +706,13 @@ impl Vm {
         }
     }
     /// The selected window when it shows the current buffer, else nil (GNU
-    /// save_excursion_save).
+    /// `save_excursion_save`).
     pub(super) fn excursion_window(&mut self) -> Result<Value> {
         let window = self.selected_window_value()?;
         Ok(if self.window(window)?.buffer == self.buffer_cell() { window } else { Value::NIL })
     }
-    /// One excursion: GNU save_excursion_save of the current state into its
-    /// record, then save_excursion_restore of the state it held: the saved
+    /// One excursion: GNU `save_excursion_save` of the current state into its
+    /// record, then `save_excursion_restore` of the state it held: the saved
     /// buffer and point (none when that buffer was killed), and the saved
     /// window's point when another window is selected and it still shows
     /// that buffer.

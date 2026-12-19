@@ -21,7 +21,7 @@
 (require 'romacs-key-hint)
 (require 'romacs-mail)
 (require 'romacs-mail-find)
-(require 'romacs-mail-show)
+(require 'romacs-mail-message)
 
 (declare-function mml-attach-file "mml" (file &optional type description disposition))
 (declare-function mml-secure-message-sign-pgpmime "mml-sec" ())
@@ -233,7 +233,7 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
                (subj-fit (romacs-mail-truncate-width subject subj-room))
                (subj-str (if (equal subject "(no subject)")
                              (propertize subj-fit 'face 'romacs-mail-muted)
-                           (romacs-mail-show--subject-heading subj-fit)))
+                           (romacs-mail-message-subject-heading subj-fit)))
                (lead (concat prefix subj-str))
                (room (- width (string-width lead) 4))
                (hints (if (> room 6)
@@ -241,38 +241,28 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
                         "")))
     (romacs-mail-find-escape-header (if (string-empty-p hints) lead (concat lead "   " hints)))))
 
-(defun romacs-mail-send--divider-width ()
-  "Return full window column width for the compose header-body divider."
-  (let ((win (get-buffer-window (current-buffer))))
-    (max 16 (1- (if win (window-body-width win) (frame-width))))))
+(defun romacs-mail-send--separator-overlay ()
+  "Return the compose divider overlay, creating it if needed."
+  (if (and (overlayp romacs-mail-send--sep-overlay)
+           (overlay-buffer romacs-mail-send--sep-overlay))
+      romacs-mail-send--sep-overlay
+    (save-excursion
+      (save-restriction
+        (widen)
+        (goto-char (point-min))
+        (when (re-search-forward (concat "^" (regexp-quote mail-header-separator) "$") nil t)
+          (setq romacs-mail-send--sep-overlay
+                (make-overlay (match-beginning 0) (match-end 0) nil t nil))
+          (overlay-put romacs-mail-send--sep-overlay 'evaporate t)
+          romacs-mail-send--sep-overlay)))))
 
-(defun romacs-mail-send--decorate-separator (&rest _)
-  "Style `mail-header-separator' visually as a subtle horizontal hairline."
-  (save-excursion
-    (save-restriction
-      (widen)
-      (goto-char (point-min))
-      (when (re-search-forward (concat "^" (regexp-quote mail-header-separator) "$") nil t)
-        (let ((beg (match-beginning 0))
-              (end (match-end 0))
-              (rule (propertize (make-string (romacs-mail-send--divider-width) ?─)
-                                'face 'romacs-mail-rail)))
-          (if (and (overlayp romacs-mail-send--sep-overlay)
-                   (overlay-buffer romacs-mail-send--sep-overlay))
-              (move-overlay romacs-mail-send--sep-overlay beg end)
-            (setq romacs-mail-send--sep-overlay (make-overlay beg end nil t nil))
-            (overlay-put romacs-mail-send--sep-overlay 'evaporate t))
-          (overlay-put romacs-mail-send--sep-overlay 'display rule))))))
-
-(defun romacs-mail-send--on-resize (_frame)
-  "Refit compose separator hairlines when windows resize."
-  (dolist (buf (buffer-list))
-    (when (buffer-live-p buf)
-      (with-current-buffer buf
-        (when (bound-and-true-p romacs-mail-compose-minor-mode)
-          (romacs-mail-send--decorate-separator))))))
-
-(add-hook 'window-size-change-functions #'romacs-mail-send--on-resize)
+(defun romacs-mail-send--decorate-separator (&optional window)
+  "Style `mail-header-separator' as a hairline fitted to WINDOW."
+  (when-let* ((overlay (romacs-mail-send--separator-overlay))
+              (win (or window (get-buffer-window (current-buffer)) (selected-window)))
+              (width (max 16 (1- (window-body-width win)))))
+    (overlay-put overlay 'display
+                 (propertize (make-string width ?─) 'face 'romacs-mail-rail))))
 
 (defun romacs-mail-send--fold-threading-headers ()
   "Fold `In-Reply-To' and `References' headers behind a compact summary."
@@ -415,7 +405,10 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
 (define-minor-mode romacs-mail-compose-minor-mode
   "Minor mode giving `message-mode' buffers Romacs Mail keys and chrome."
   :lighter nil
-  :keymap romacs-mail-compose-minor-mode-map)
+  :keymap romacs-mail-compose-minor-mode-map
+  (if romacs-mail-compose-minor-mode
+      (add-hook 'window-size-change-functions #'romacs-mail-send--decorate-separator nil t)
+    (remove-hook 'window-size-change-functions #'romacs-mail-send--decorate-separator t)))
 
 (with-eval-after-load 'flyspell
   (add-to-list 'flyspell-exclude-faces

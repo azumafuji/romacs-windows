@@ -1,7 +1,7 @@
 //! Native plans for the line commands, which replace.el
 //! and sort.el apply (`replace--apply-line-plan`). Not in GNU: GNU runs
 //! these loops in Lisp, deletion by deletion.
-use super::*;
+use super::{Integer, Value};
 
 // (romacs--line-events REGEXP KIND POINT START END): GNU's `keep-lines'
 // (KIND `keep') or `flush-lines' (`flush') loop for REGEXP from POINT to

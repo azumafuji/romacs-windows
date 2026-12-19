@@ -1,5 +1,7 @@
 //! Terminal window geometry reconciliation, follower tracking, and saved views.
 
+use std::collections::BTreeMap;
+
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
 use crate::{Value, Vm};
@@ -8,37 +10,43 @@ use super::binding::SavedView;
 /// The first byte of the row that shows CURSOR on the last of ROWS rows
 /// when the grid from SCREEN is taller than ROWS, else SCREEN.
 fn viewport_start(text: &str, screen: usize, cursor: usize, rows: usize) -> usize {
-    let breaks: Vec<usize> = text[screen..cursor].match_indices('\n').map(|(i, _)| screen + i + 1).collect();
-    if breaks.len() < rows { screen } else { breaks[breaks.len() - rows] }
+    text[screen..cursor].rmatch_indices('\n').nth(rows - 1)
+        .map_or(screen, |(i, _)| screen + i + 1)
+}
+
+/// Convert the two marker targets together while the buffer is borrowed.
+fn viewport_positions(text: &crate::text::TextBody, point: usize, start: usize) -> crate::Result<(Value, Value)> {
+    let position = |at| Value::integer(text.char_of_byte(ByteOffset(at))?.position());
+    Ok((position(point)?, position(start)?))
 }
 
 impl Vm {
     pub(crate) fn terminal_windows(&self, buffer: Value) -> Result<Vec<Value>, String> {
-        let mut windows = Vec::new();
-        for frame in self.frames() {
-            if let Ok(frame) = self.frame(frame)
-                && frame.live
-            {
-                self.window_leaves(frame.root, &mut windows)?;
-            }
-        }
-        windows.retain(|&w| self.window(w).is_ok_and(|win| win.buffer == buffer));
-        Ok(windows)
+        self.terminal_windows_for(buffer, &[])
     }
 
     pub(crate) fn terminal_family_windows(&self, primary: Value) -> Result<Vec<Value>, String> {
         let indirect = match self.object(primary)? {
-            Object::Buffer(b) => b.indirect.clone(),
-            _ => Vec::new(),
+            Object::Buffer(b) => b.indirect.as_slice(),
+            _ => &[],
         };
+        self.terminal_windows_for(primary, indirect)
+    }
+
+    fn terminal_frame_leaves(&self) -> crate::Result<Vec<Value>> {
         let mut windows = Vec::new();
-        for frame in self.frames() {
+        for frame in self.frame_list() {
             if let Ok(frame) = self.frame(frame)
                 && frame.live
             {
                 self.window_leaves(frame.root, &mut windows)?;
             }
         }
+        Ok(windows)
+    }
+
+    fn terminal_windows_for(&self, primary: Value, indirect: &[Value]) -> crate::Result<Vec<Value>> {
+        let mut windows = self.terminal_frame_leaves()?;
         windows.retain(|&w| {
             self.window(w)
                 .is_ok_and(|win| win.buffer == primary || indirect.contains(&win.buffer))
@@ -52,11 +60,10 @@ impl Vm {
             let buffer = self.window(window)?.buffer;
             let Some((point, start)) = self.window_place(window, buffer, window == selected)? else { continue };
             let Object::Buffer(text) = self.object(buffer)? else { return Err("Missing terminal buffer".into()) };
-            let position = |at| Value::integer(text.char_of_byte(ByteOffset(at))?.0 as i64 + 1);
-            let (point, start) = (position(point)?, position(start)?);
+            let (point, start) = viewport_positions(text, point, start)?;
             let state = self.window(window)?;
             let (hscroll, min_hscroll, suspend_auto_hscroll, old_point) =
-                (state.hscroll, state.min_hscroll, state.suspend_auto_hscroll, state.old_point);
+                (state.viewport.hscroll, state.viewport.min_hscroll, state.viewport.suspended, state.old_point);
             let old_point = if suspend_auto_hscroll && old_point != Value::NIL {
                 let marker = self.terminal_anchor(buffer, self.marker_position_value(old_point)?)?;
                 let bias = self.window_point_bias(buffer)?;
@@ -109,13 +116,14 @@ impl Vm {
             self.set_window_old_point(view.window, self.marker_position_value(view.old_point)?, buffer)?;
         }
         let window = self.window_mut(view.window)?;
-        (window.hscroll, window.min_hscroll, window.suspend_auto_hscroll) =
+        (window.viewport.hscroll, window.viewport.min_hscroll, window.viewport.suspended) =
             (view.hscroll, view.min_hscroll, view.suspend_auto_hscroll);
         if view.window == selected {
             let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Missing terminal buffer".into()) };
-            let byte = text.byte_of_char(CharOffset((point.as_integer()? - 1) as usize))?;
+            let offset = CharOffset::from_position(point.as_integer()?).ok_or("index out of range")?;
+            let byte = text.byte_of_char(offset)?;
             let accessible = text.accessible();
-            text.point = ByteOffset(byte.0.clamp(accessible.start.0, accessible.end.0));
+            text.point = byte.clamp(accessible.start, accessible.end);
         }
         Ok(())
     }
@@ -125,8 +133,7 @@ impl Vm {
             return Ok(());
         }
         let Object::Buffer(text) = self.object(buffer)? else { unreachable!("terminal buffer") };
-        let position = |byte| Value::integer(text.char_of_byte(ByteOffset(byte))?.0 as i64 + 1);
-        let (point, start) = (position(cursor)?, position(screen)?);
+        let (point, start) = viewport_positions(text, cursor, screen)?;
         for &window in following {
             let window = self.window(window)?;
             let (point_marker, start_marker) = (window.point, window.start);
@@ -177,6 +184,23 @@ impl Vm {
         Ok(())
     }
 
+    /// Keep window-tree order within each terminal, and creation order across terminals.
+    fn shown_terminals(&self, leaves: Vec<Value>) -> crate::Result<BTreeMap<(u64, usize), Vec<Value>>> {
+        let mut shown = BTreeMap::new();
+        for window in leaves {
+            let buffer = self.window(window)?.buffer;
+            if let Some(session) = self.buffer_state_if(buffer).and_then(|state| state.terminal)
+                && let Some(index) = self.terminal_bindings.index_of_session(session)
+            {
+                let binding = &self.terminal_bindings.bindings[index];
+                if binding.buffer == buffer {
+                    shown.entry((binding.order, index)).or_insert_with(Vec::new).push(window);
+                }
+            }
+        }
+        Ok(shown)
+    }
+
     /// Reconcile every visible terminal's PTY size against its controlling window's
     /// stable body and keep following viewports pinned to the cursor row.
     pub(crate) fn reconcile_terminal_geometry(&mut self) -> Result<(), String> {
@@ -185,14 +209,8 @@ impl Vm {
         }
         let leaves = self.leaf_windows()?;
         let selected = self.selected_window_value()?;
-        for index in 0..self.terminal_bindings.len() {
+        for ((_, index), showing) in self.shown_terminals(leaves)? {
             let buffer = self.terminal_bindings.bindings[index].buffer;
-            let mut showing = Vec::new();
-            for &w in &leaves {
-                if self.window(w)?.buffer == buffer {
-                    showing.push(w);
-                }
-            }
             let Some(control) = self.controlling_window(buffer, &showing)? else { continue };
             if let Some((columns, rows)) = self.stable_window_body(control)? {
                 let b = &self.terminal_bindings.bindings[index];
@@ -226,8 +244,7 @@ impl Vm {
         let Object::Buffer(text) = self.object(buffer)? else { return Ok(()) };
         let Ok(grid) = text.slice(ByteOffset(screen)..ByteOffset(cursor)) else { return Ok(()) };
         let wanted = screen + viewport_start(&grid, 0, grid.len(), rows);
-        let position = |byte| -> Result<Value, String> { Value::integer(text.char_of_byte(ByteOffset(byte))?.0 as i64 + 1) };
-        let (wanted_start, wanted_point) = (position(wanted)?, position(cursor)?);
+        let (wanted_point, wanted_start) = viewport_positions(text, cursor, wanted)?;
         if start != Some(wanted) {
             self.set_marker_object(start_marker, wanted_start, buffer)?;
         }
@@ -259,7 +276,7 @@ impl Vm {
             return Ok(());
         }
         let selected = self.selected_window_value()?;
-        for index in 0..self.terminal_bindings.len() {
+        for ((_, index), showing) in self.shown_terminals(self.terminal_frame_leaves()?)? {
             let b = &self.terminal_bindings.bindings[index];
             if b.revision.is_none() || b.alternate {
                 continue;
@@ -271,7 +288,7 @@ impl Vm {
                 }
                 _ => continue,
             };
-            for w in self.terminal_windows(buffer)? {
+            for w in showing {
                 if self.terminal_bindings.bindings[index].away.contains(&w) {
                     continue;
                 }
@@ -307,7 +324,17 @@ impl Vm {
 
 #[cfg(test)]
 mod tests {
-    use super::viewport_start;
+    use super::{viewport_positions, viewport_start};
+
+    #[test]
+    fn viewport_markers_use_characters_and_reject_split_codepoints() -> crate::Result<()> {
+        let text = crate::text::Text::new("aβ\n中🔔".as_bytes())?;
+        let (point, start) = viewport_positions(&text, 7, 1)?;
+        assert_eq!((point.as_integer()?, start.as_integer()?), (5, 2));
+        assert!(viewport_positions(&text, 5, 1).is_err());
+        Ok(())
+    }
+
 
     #[test]
     fn viewport_keeps_the_cursor_row_on_the_last_line() {

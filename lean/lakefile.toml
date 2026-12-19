@@ -1,5 +1,5 @@
 name = "romacs-specs"
-defaultTargets = ["RomacsStore"]
+defaultTargets = ["RomacsStore", "RomacsDisplay", "RomacsLayout"]
 
 [[lean_lib]]
 name = "RomacsStore"
@@ -9,3 +9,21 @@ srcDir = "../crates/romacs-store/lean"
 name = "follow-oracle"
 srcDir = "../crates/romacs-store/lean"
 root = "RomacsStore.FollowOracle"
+
+[[lean_lib]]
+name = "RomacsDisplay"
+srcDir = "../crates/romacs-display-runtime/lean"
+
+[[lean_exe]]
+name = "input-oracle"
+srcDir = "../crates/romacs-display-runtime/lean"
+root = "RomacsDisplay.InputOracle"
+
+[[lean_lib]]
+name = "RomacsLayout"
+srcDir = "../crates/romacs-layout/lean"
+
+[[lean_exe]]
+name = "grid-oracle"
+srcDir = "../crates/romacs-layout/lean"
+root = "RomacsLayout.GridOracle"

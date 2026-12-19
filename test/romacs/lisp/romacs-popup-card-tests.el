@@ -118,5 +118,24 @@ row, the rest joining that one: rows stay narrow, in order."
     (should (equal (romacs-popup-card-tests--keys rows)
                    '(("C-a" "C-b" "C-c" "C-d") ("C-e" "C-f" "C-g"))))))
 
+(ert-deftest romacs-popup-card-paging-keeps-alignment-and-footer ()
+  "A short last page keeps the help key on the same row as earlier pages."
+  (let* ((help-char ?!)
+         (entries '(("n" "next" nil global 0 next-line ("C-n"))
+                    ("<f2>" "files" t mode 1 prefix)
+                    ("r" "rename" nil mode 2 rename)
+                    ("p" "previous" nil mode 3 previous-line)
+                    ("C-s" "search" nil mode 4 isearch-forward)))
+         (pages (romacs-popup--card-pages entries 4 15))
+         (first (car pages)))
+    (should (equal (mapcar #'substring-no-properties pages)
+                   '("   n  next  C-n\n<f2>  +files\n\n1/3 · ! next"
+                     "r  rename\np  previous\n\n2/3 · ! next"
+                     "C-s  search\n\n\n3/3 · ! first")))
+    (should (equal (get-text-property 4 'display first) '(space :align-to 6)))
+    (should (eq (get-text-property (string-search "C-n" first) 'face first) 'romacs-popup-also))
+    (should (eq (get-text-property (string-search "+files" first) 'face first) 'romacs-popup-group))
+    (should-not (romacs-popup--card-pages entries 4 12))))
+
 (provide 'romacs-popup-card-tests)
 ;;; romacs-popup-card-tests.el ends here

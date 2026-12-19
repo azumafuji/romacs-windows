@@ -1,11 +1,12 @@
 //! Headless editor host for source-loaded Lisp tests and development probes,
-//! and GNU's `emacs --batch'.
+//! and GNU's `emacs --batch`.
 //!
 //! A GNU batch session boots from its own world (`romacs_vm::world`): the
 //! VM at GNU's dump point, the batch chain's loadup without its startup
 //! steps ([`chain`], `romacs--dumping`), keyed by this executable and
-//! [`recipe`], in `--world-store` or the user's cache
-//! (`world::default_store`) when that exists, unless ROMACS_WORLD=off. It
+//! [`recipe`], in `--world-store`, else `ROMACS_WORLD_STORE` ([`STORE_ENV`]),
+//! else the user's cache (`world::default_store`) when that exists, unless
+//! `ROMACS_WORLD=off`. It
 //! holds nothing of its builder's HOME, per-user directory or locale: each
 //! restored session takes the startup steps in its own process
 //! (`romacs-world-restart`), so one world serves every HOME and locale of
@@ -25,19 +26,20 @@
 use romacs_vm::Vm;
 #[cfg(unix)]
 use romacs_vm::world::store::{Launch, World};
-#[cfg(unix)]
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// `--batch ROMACS_LISP_DIRECTORY [--init-file FILE]' runs the forms on stdin
-/// over Romacs's own Lisp; any other `--batch' command line is GNU's
-/// ([`run_emacs`]). QUICK is a `-Q' before `--batch', STORE a
-/// `--world-store' before it.
-pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
-    let own = matches!(args.as_slice(), [dir] | [dir, _, _] if std::path::Path::new(dir).is_dir())
-        && (args.len() == 1 || args[1] == "--init-file");
-    if !own { return run_emacs(args, quick, store); }
+/// Whether ARGS, all of a command line after `--batch` with nothing before
+/// it, ask for Romacs's own batch session: `ROMACS_LISP_DIRECTORY
+/// [--init-file FILE]`.
+pub fn own(args: &[String]) -> bool {
+    matches!(args, [dir] | [dir, _, _] if std::path::Path::new(dir).is_dir())
+        && (args.len() == 1 || args[1] == "--init-file")
+}
+
+/// Run stdin forms over Romacs's own Lisp with the arguments matched by [`own`].
+pub fn run_forms(args: &[String]) -> Result<(), String> {
     let init = args.get(2).map(PathBuf::from);
     let root = PathBuf::from(&args[0]).canonicalize().map_err(|error| error.to_string())?;
     let mut source = String::new();
@@ -54,10 +56,8 @@ pub fn run(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(),
         if !noted.is_empty() {
             return Err(noted.iter().filter_map(|error| error["error"].as_str()).collect::<Vec<_>>().join("\n"));
         }
-        if let Some(path) = init {
-            if !super::user_init::load(&mut vm, &path)? {
-                return Err(format!("Explicit init file does not exist: {}", path.display()));
-            }
+        if let Some(path) = init && !super::user_init::load(&mut vm, &path)? {
+            return Err(format!("Explicit init file does not exist: {}", path.display()));
         }
         let value = vm.eval_source(&source)?.display()?;
         println!("{value}");
@@ -74,27 +74,30 @@ pub(super) fn attach_cells(vm: &mut Vm) {
     vm.set_layout_host(Some(Box::new(super::measure::Host { engine: std::rc::Rc::new(std::cell::RefCell::new(engine)) })));
 }
 
-/// GNU's `emacs --batch ARGS': the GNU-loadup chain `--loadup' shares with
-/// the batch package runner, then startup.el's `command-line' as a batch
+/// GNU's `emacs --batch ARGS`: the GNU-loadup chain `--loadup` shares with
+/// the batch package runner, then startup.el's `command-line` as a batch
 /// session takes it: the leading options it consumes, no init file and no
 /// packages (startup.el:1367), the end of initialization
-/// (`romacs--after-init'), then `command-line-1' over the rest (`-L',
-/// `-l', `-f', `--eval' and the others), then `(kill-emacs t)'
-/// (startup.el:1748-1751), all of it under `top-level''s catch, as GNU's
-/// `top_level_1` evaluates `normal-top-level'. An error that reaches top
-/// level goes to `command-error-function' as keyboard.c cmd_error sends it,
+/// (`romacs--after-init`), then `command-line-1` over the rest (`-L`,
+/// `-l`, `-f`, `--eval` and the others), then `(kill-emacs t)`
+/// (startup.el:1748-1751), all of it under `top-level`'s catch, as GNU's
+/// `top_level_1` evaluates `normal-top-level`. An error that reaches top
+/// level goes to `command-error-function` as keyboard.c `cmd_error` sends it,
 /// whose batch default prints it and ends the session with status 255;
-/// top_level_1's handler is GNU's C `error', so the debugger may run first.
-/// A throw to `top-level' abandons the rest and enters the command loop at
+/// `top_level_1`'s handler is GNU's C `error`, so the debugger may run first.
+/// A throw to `top-level` abandons the rest and enters the command loop at
 /// depth 0 (keyboard.c `command_loop`) under its own catch, as GNU's batch
 /// does: a throw out of that loop ends the session normally. The VM up to
 /// the chain's end is the batch world's ([`boot`]).
-fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
-    let (quick, args) = command_line_options(args, quick);
+pub fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(), String> {
+    let store = batch_store(store, |name| std::env::var_os(name));
     configure_compiled_lisp(store.as_deref(), false, None);
     super::spawn_evaluator(move || -> Result<(), String> {
         let mut vm = boot(store, false)?;
         attach_cells(&mut vm);
+        // The minibuffer reads piped stdin as GNU's batch does; a terminal
+        // stays unread, so a launch with nothing piped in never waits on it.
+        vm.set_batch_input(romacs_vm::BatchInput::stdin());
         // Pages for agents and tests, headless; the helper starts at the
         // first page. The session ends by `exit', which drops nothing, so
         // its hook ends the helper.
@@ -118,6 +121,18 @@ fn run_emacs(args: Vec<String>, quick: bool, store: Option<PathBuf>) -> Result<(
         vm.eval_source(&format!("(romacs--batch-top-level {} '({}))", if quick { "t" } else { "nil" }, args.join(" ")))?;
         Err("kill-emacs returned".into())
     })?.join().map_err(|_| "batch evaluator panicked".to_owned())?
+}
+
+/// The world store a batch session that names none on its command line
+/// takes from its environment: what a test runner hands the sessions its
+/// tests start, which inherit it, as its hosts take `--world-store`.
+const STORE_ENV: &str = "ROMACS_WORLD_STORE";
+
+/// A batch session's store: GIVEN by `--world-store`, else the one
+/// [`STORE_ENV`] names in GET's environment, absolute as `--world-store`
+/// makes it; none when that is unset or empty.
+fn batch_store(given: Option<PathBuf>, get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    given.or_else(|| std::path::absolute(get(STORE_ENV).filter(|store| !store.is_empty())?).ok())
 }
 
 /// The environment variables a compile process takes from the session that
@@ -220,10 +235,10 @@ pub fn configure_worker_compiled_lisp(store: PathBuf) {
 
 /// The installation's Lisp trees, every directory of it a session loads
 /// Lisp from by name: DIR, its lisp/ (canonical), with its bundled
-/// `load-path' (each walked whole), and the installation's themes,
-/// `custom-theme-load-path''s `t': the themes/ of `data-directory', the
-/// etc/ of RUNTIME_ROOT (forwarded.rs), which every session loads its stock
-/// theme from, wherever ROMACS_LISP_DIR puts lisp/. Canonical, as DIR is and
+/// `load-path` (each walked whole), and the installation's themes,
+/// `custom-theme-load-path`'s `t`: the themes/ of `data-directory`, the
+/// etc/ of `RUNTIME_ROOT` (forwarded.rs), which every session loads its stock
+/// theme from, wherever `ROMACS_LISP_DIR` puts lisp/. Canonical, as DIR is and
 /// as a load names its file, through a symlinked runtime root too.
 #[cfg(unix)]
 fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
@@ -234,11 +249,11 @@ fn installation_lisp(dir: &Path, runtime_root: &Path) -> Vec<PathBuf> {
     trees
 }
 
-/// Load compiled Lisp from STORE; COMPILES when this process may compile
-/// into it; DEFER_MISSES when no load may wait for a compile; COMPILING,
+/// Load compiled Lisp from STORE; WRITABLE when this process may compile
+/// into it; `DEFER_MISSES` when no load may wait for a compile; COMPILING,
 /// the file a compile process compiles.
 #[cfg(unix)]
-fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling: Option<&Path>) {
+fn configure_store(store: PathBuf, writable: bool, defer_misses: bool, compiling: Option<&Path>) {
     let Ok(dir) = super::startup::lisp_root(&super::startup::lisp_dir()) else { return };
     let Ok(exe) = std::env::current_exe() else { return };
     // The tree the Lisp lies in, by its true name (DIR is canonical): the
@@ -253,7 +268,7 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling
     let recipe = recipe(&dir);
     let worlds = store.join("worlds");
     let made = |name| { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().recursive(true).mode(0o700).create(store.join(name)).is_ok() };
-    let compiler = if compiles && made("home") && made("tmp") {
+    let compiler = if writable && made("home") && made("tmp") {
         vec![exe.into(), "--world-store".into(), worlds.clone().into(), "--compile-lisp".into()]
     } else {
         vec![]
@@ -311,7 +326,7 @@ fn configure_store(store: PathBuf, compiles: bool, defer_misses: bool, compiling
 /// written: it loads as source.
 #[cfg(unix)]
 pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String> {
-    let file = std::path::absolute(&file).map_err(|e| e.to_string())?;
+    let file = std::path::absolute(file).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var_os("HOME") { std::env::set_current_dir(home).map_err(|e| e.to_string())?; }
     configure_compiled_lisp(store.as_deref(), false, Some(&file));
     let failed = super::spawn_evaluator(move || -> Result<bool, String> {
@@ -473,7 +488,7 @@ fn boot(store: Option<PathBuf>, wait: bool) -> Result<Vm, String> {
                 Ok(len) => romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "world-build", "ok": true, "image_bytes": len})),
                 Err(error) => eprintln!("romacs-world: build failed: {error}"),
             }
-            std::process::exit(if result.is_ok() { 0 } else { 1 })
+            std::process::exit(i32::from(result.is_err()))
         }
         Launch::Chain { reason } => {
             diagnose(&serde_json::json!({"mode": "source", "reason": reason}));
@@ -569,7 +584,7 @@ pub(crate) fn recipe(dir: &Path) -> Vec<String> {
          format!("lisp {}", dir.display()), crate::startup::lisp_subdirs_recipe(dir)]
 }
 
-/// A builder's arguments for WORLD: its store, absolute, then `--batch'.
+/// A builder's arguments for WORLD: its store, absolute, then `--batch`.
 #[cfg(unix)]
 fn builder_args(world: &World) -> Vec<std::ffi::OsString> {
     vec!["--world-store".into(), world.store.clone().into(), "--batch".into()]
@@ -603,29 +618,29 @@ fn build(world: &World, dir: &Path) -> Result<usize, String> {
     })
 }
 
-/// The leading options startup.el `command-line' consumes before
-/// `command-line-1' (startup.el:1375-1440), as far as a batch session
-/// heeds them: whether one was -Q, and the rest.
-fn command_line_options(args: Vec<String>, mut quick: bool) -> (bool, Vec<String>) {
-    let mut rest = args.into_iter().peekable();
-    while let Some(arg) = rest.peek() {
-        match arg.as_str() {
-            "-Q" | "-quick" | "--quick" => quick = true,
-            "-q" | "-no-init-file" | "--no-init-file" | "-no-site-file" | "--no-site-file"
-            | "-no-x-resources" | "--no-x-resources" => {}
-            _ => break,
-        }
-        rest.next();
-    }
-    (quick, rest.collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `ROMACS_WORLD_STORE` names a batch session's store when its command
+    /// line names none, made absolute; unset or empty, it names none, and
+    /// `--world-store` wins over it.
+    #[test]
+    fn the_environment_names_a_store_the_command_line_does_not() {
+        let named = |given: Option<&str>, value: Option<&str>| {
+            batch_store(given.map(PathBuf::from), |name| (name == STORE_ENV).then_some(value).flatten().map(OsString::from))
+        };
+        assert_eq!(named(None, Some("/run/worlds")), Some(PathBuf::from("/run/worlds")));
+        let relative = named(None, Some("worlds")).unwrap();
+        assert!(relative.is_absolute() && relative.ends_with("worlds"), "{relative:?}");
+        assert_eq!(named(None, Some("")), None);
+        assert_eq!(named(None, None), None);
+        assert_eq!(named(Some("/argv/worlds"), Some("/run/worlds")), Some(PathBuf::from("/argv/worlds")));
+    }
+
     /// A runtime root reached through a symlink names its themes by their
     /// true path, as a load of a theme names its file.
+    #[cfg(unix)]
     #[test]
     fn the_installations_themes_are_named_by_their_true_path() {
         let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("romacs-installation-lisp-{}", std::process::id()));
@@ -642,6 +657,7 @@ mod tests {
     /// A compile process keys by the manifest of the world it restored,
     /// whatever was published since; any other process, or one that
     /// restored another store's world, by the published manifest.
+    #[cfg(unix)]
     #[test]
     fn a_compile_process_keys_by_the_world_it_restored() {
         let store = std::env::temp_dir().join(format!("romacs-compile-identity-{}", std::process::id()));
@@ -654,7 +670,7 @@ mod tests {
         let manifest = |name: &str| serde_json::json!({"records": [{"kind": "file-read",
             "path": store.join(name).to_str().unwrap(), "result": {"errno": libc::ENOENT}}]});
         let (v1, v2) = (manifest("v1.el"), manifest("v2.el"));
-        let published = store.join(format!("{}.json", key.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        let published = store.join(format!("{}.json", crate::world::hex(&key)));
         std::fs::write(&published, v2.to_string()).unwrap();
         let roots = [store.clone()];
         let digest = |m| romacs_vm::world::store::lisp_digest(m, &roots);

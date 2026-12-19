@@ -42,11 +42,10 @@ impl TextBody {
         let bytes: Vec<Range<usize>> = spans.iter().map(|span| span.bytes.clone()).collect();
         let mut place = romacs_store::Place::whole(self.len_bytes());
         let deleted = self.store.delete_spans(&bytes, &mut place).map_err(|_| "index out of range")?;
-        self.cursor.get_mut().reset();
-        self.bump_syntax_gen();
+        self.invalidate_positions();
         let mut len = self.len_bytes() + bytes.iter().map(ExactSizeIterator::len).sum::<usize>();
         for span in spans {
-            self.edit_derived(span.chars.start, span.chars.end, 0);
+            self.edit_derived(span.chars.start..span.chars.end, 0, span.bytes.start..span.bytes.end, 0);
             len -= span.bytes.len();
             self.edits.record(span.bytes.start, 0, len);
             self.unshown.charge(span.bytes.len());

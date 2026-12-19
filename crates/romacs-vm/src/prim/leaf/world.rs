@@ -1,5 +1,5 @@
 //! World builds: the startup phase (`crate::world`).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 impl Leaf<'_> {
     pub(crate) fn startup_phase(&mut self, on: bool) {
@@ -12,7 +12,7 @@ impl Leaf<'_> {
         if self.vm.tracking.is_some() {
             self.vm.tracked_property(symbol, None, crate::world::Access::Read, None);
         }
-        self.vm.observe_condition(symbol);
+        self.vm.observe_builtin_plist(symbol);
         self.symbol_plist(symbol)
     }
 
@@ -35,18 +35,9 @@ impl Leaf<'_> {
     }
 }
 
-/// A plist of ROWS, each key the keyword of its name.
-fn plist(cx: &mut Leaf<'_>, rows: &[(&str, Value)]) -> Value {
-    rows.iter().rev().fold(Value::NIL, |tail, &(key, value)| {
-        let key = cx.intern(&format!(":{key}"));
-        let tail = cx.cons(value, tail);
-        cx.cons(key, tail)
-    })
-}
-
 /// N as a fixnum, saturated.
 fn count(n: u64) -> Value {
-    Value::integer(i64::try_from(n).unwrap_or(i64::MAX).min(1 << 60)).unwrap_or(Value::NIL)
+    Value::expect_fixnum(n.min(1 << 60))
 }
 
 impl Leaf<'_> {
@@ -55,34 +46,36 @@ impl Leaf<'_> {
         self.vm.live_image_ask(dir, world);
     }
 
-    /// The last live image's generation, as `romacs--live-image-generation'
+    /// The last live image's generation, as `romacs--live-image-generation`
     /// says it: a number, or nil before the first.
     pub(crate) fn live_image_generation(&mut self) -> Value {
         self.vm.live_image_generation().map_or(Value::NIL, |generation| count(u64::from(generation)))
     }
 
-    /// The live images' state, as `romacs--live-image-state' says it.
-    pub(crate) fn live_image_state(&mut self) -> crate::prim::Out {
+    /// The live images' state, as `romacs--live-image-state` says it.
+    pub(crate) fn live_image_state(&mut self) -> Value {
         self.vm.live_image_poll();
         let (asked, running, abandoned, why, last) = self.vm.live_image_state();
         let (why, last) = (why.map(str::to_owned), last.cloned());
         let why = why.map_or(Value::NIL, |why| self.string(&why));
-        let last = match last {
-            None => Value::NIL,
-            Some(written) => self.written_plist(&written),
-        };
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        Ok(plist(self, &[("asked", flag(asked)), ("running", flag(running)), ("abandoned", count(abandoned)), ("why", why), ("last", last)]))
+        let last = last.as_ref().map_or(Value::NIL, |written| self.written_plist(written));
+        self.plist(&[
+            (":asked", Value::from_bool(asked)),
+            (":running", Value::from_bool(running)),
+            (":abandoned", count(abandoned)),
+            (":why", why),
+            (":last", last),
+        ])
     }
 
     /// WRITTEN as a plist: its file, time, generation and pass.
     fn written_plist(&mut self, written: &crate::world::save::Written) -> Value {
         let pass = &written.pass;
         let [p50, p99, max] = pass.cpu.map(|us| count(u64::from(us)));
-        let pass = plist(self, &[("steps", count(pass.steps as u64)), ("cpu-p50-us", p50), ("cpu-p99-us", p99), ("cpu-max-us", max)]);
+        let pass = self.plist(&[(":steps", count(pass.steps as u64)), (":cpu-p50-us", p50), (":cpu-p99-us", p99), (":cpu-max-us", max)]);
         let file = self.string(&written.path.to_string_lossy());
         let at = written.at.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_secs_f64());
         let at = self.float(at);
-        plist(self, &[("file", file), ("at", at), ("generation", count(u64::from(written.generation))), ("pass", pass)])
+        self.plist(&[(":file", file), (":at", at), (":generation", count(u64::from(written.generation))), (":pass", pass)])
     }
 }

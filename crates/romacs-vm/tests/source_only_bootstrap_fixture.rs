@@ -3,6 +3,7 @@
 mod source_only_bootstrap;
 use romacs_vm::Vm;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
+use source_only_bootstrap::lisp_path::{library, load_path};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -10,7 +11,7 @@ use std::path::PathBuf;
 #[test]
 fn source_only_fixture_omits_only_cl_loaddefs_and_cleans_up() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let production = root.join("lisp/emacs-lisp");
+    let production = SourceOnlyEmacsLisp::production(&root);
     let generated = fs::read(production.join("cl-loaddefs.el")).unwrap();
     assert!(
         !generated.is_empty(),
@@ -20,6 +21,8 @@ fn source_only_fixture_omits_only_cl_loaddefs_and_cleans_up() {
     {
         let fixture = SourceOnlyEmacsLisp::new(&root);
         directory = fixture.path().to_owned();
+        let path = fixture.load_path(&root);
+        assert!(path.contains(&directory) && !path.contains(&production), "the copy stands in production's place: {path:?}");
         let mut expected = BTreeSet::new();
         for entry in fs::read_dir(&production).unwrap() {
             let entry = entry.unwrap();
@@ -60,21 +63,21 @@ fn ordinary_search_path_still_loads_production_generated_support() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), root.join("lisp/emacs-lisp")])
+    vm.set_load_path(&load_path(&root))
         .unwrap();
     for file in [
-        "emacs-lisp/debug-early.el",
-        "emacs-lisp/byte-run.el",
-        "emacs-lisp/backquote.el",
+        "debug-early.el",
+        "byte-run.el",
+        "backquote.el",
         "subr.el",
         "keymap.el",
-        "emacs-lisp/pcase.el",
-        "emacs-lisp/gv.el",
+        "pcase.el",
+        "gv.el",
     ] {
-        vm.load_file(&root.join("lisp").join(file)).unwrap();
+        vm.load_file(&library(&root, file)).unwrap();
     }
     let result = vm
-        .load_file(&root.join("lisp/emacs-lisp/cl-lib.el"))
+        .load_file(&library(&root, "cl-lib.el"))
         .map(|_| ());
     assert!(
         result.is_err(),
@@ -96,10 +99,7 @@ fn ordinary_search_path_still_loads_production_generated_support() {
         std::path::Path::new(step["file"].as_str().unwrap())
             .canonicalize()
             .unwrap()
-            == root
-                .join("lisp/emacs-lisp/cl-loaddefs.el")
-                .canonicalize()
-                .unwrap()
+            == library(&root, "cl-loaddefs.el").canonicalize().unwrap()
     }));
     assert!(
         !steps

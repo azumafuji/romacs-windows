@@ -82,8 +82,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     let event_loop = {
         let any_thread = std::env::var("ROMACS_PROBE_ANY_THREAD")
-            .map(|v| v != "0")
-            .unwrap_or(true);
+            .map_or(true, |v| v != "0");
         tracing::info!("probe: building x11 event loop");
         let mut builder = EventLoop::builder();
         EventLoopBuilderExtX11::with_any_thread(&mut builder, any_thread);
@@ -91,6 +90,10 @@ fn main() {
         tracing::info!("probe: built x11 event loop (any_thread={})", any_thread);
         event_loop
     };
+    #[cfg(not(target_os = "linux"))]
+    let event_loop = EventLoop::builder()
+        .build()
+        .expect("failed to build event loop");
 
     tracing::info!("probe: entering run_app");
     let app = ProbeApp {

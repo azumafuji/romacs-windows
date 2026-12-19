@@ -26,7 +26,7 @@ impl Drop for Fixture {
 
 // Minimal real SFNTs: mandatory face tables and one script/default langsys
 // referencing a feature in each layout table. ttf-parser parses the bytes.
-fn layout_table(script: &[u8; 4], feature: &[u8; 4]) -> Vec<u8> {
+fn layout_table(script: [u8; 4], feature: [u8; 4]) -> Vec<u8> {
     let mut out = vec![0, 1, 0, 0, 0, 10, 0, 30, 0, 42, 0, 1];
     out.extend(script);
     out.extend([0, 8, 0, 4, 0, 0, 0, 0, 255, 255, 0, 1, 0, 0, 0, 1]);
@@ -35,7 +35,7 @@ fn layout_table(script: &[u8; 4], feature: &[u8; 4]) -> Vec<u8> {
     assert_eq!(out.len(), 44);
     out
 }
-fn sfnt(base: usize, feature: &[u8; 4]) -> Vec<u8> {
+fn sfnt(base: usize, feature: [u8; 4]) -> Vec<u8> {
     let mut head = vec![0; 54];
     head[18..20].copy_from_slice(&1000u16.to_be_bytes());
     let mut hhea = vec![0; 36];
@@ -44,8 +44,8 @@ fn sfnt(base: usize, feature: &[u8; 4]) -> Vec<u8> {
     hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
     let maxp = vec![0, 0, 0x50, 0, 0, 1];
     let tables = [
-        (b"GSUB", layout_table(b"latn", feature)),
-        (b"GPOS", layout_table(b"DFLT", b"kern")),
+        (b"GSUB", layout_table(*b"latn", feature)),
+        (b"GPOS", layout_table(*b"DFLT", *b"kern")),
         (b"head", head),
         (b"hhea", hhea),
         (b"maxp", maxp),
@@ -55,8 +55,8 @@ fn sfnt(base: usize, feature: &[u8; 4]) -> Vec<u8> {
     for (tag, bytes) in &tables {
         out.extend(*tag);
         out.extend([0; 4]);
-        out.extend(((base + offset) as u32).to_be_bytes());
-        out.extend((bytes.len() as u32).to_be_bytes());
+        out.extend(u32::try_from(base + offset).expect("fixture table offset").to_be_bytes());
+        out.extend(u32::try_from(bytes.len()).expect("fixture table length").to_be_bytes());
         offset += bytes.len();
     }
     for (_, bytes) in tables {
@@ -84,7 +84,7 @@ fn read(cache: &OtfCapabilityCache, file: &str, face: u32) -> Option<OtfCapabili
 
 #[test]
 fn unchanged_font_reads_once_and_preserves_both_layout_tables() {
-    let font = Fixture::new(&sfnt(0, b"liga"));
+    let font = Fixture::new(&sfnt(0, *b"liga"));
     let expected = otf_capability(font.path(), 0).unwrap();
     assert_eq!(expected.gsub[0].tag, "latn");
     assert_eq!(expected.gsub[0].lang_syses[0].features, ["liga"]);
@@ -114,12 +114,12 @@ fn unchanged_font_reads_once_and_preserves_both_layout_tables() {
 
 #[test]
 fn collection_faces_keep_distinct_capabilities() {
-    let first = sfnt(20, b"liga");
+    let first = sfnt(20, *b"liga");
     let second_offset = 20 + first.len();
-    let second = sfnt(second_offset, b"calt");
+    let second = sfnt(second_offset, *b"calt");
     let mut bytes = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
     bytes.extend(20u32.to_be_bytes());
-    bytes.extend((second_offset as u32).to_be_bytes());
+    bytes.extend(u32::try_from(second_offset).expect("fixture face offset").to_be_bytes());
     bytes.extend(first);
     bytes.extend(second);
     let font = Fixture::new(&bytes);
@@ -141,17 +141,17 @@ fn collection_faces_keep_distinct_capabilities() {
 #[test]
 fn reading_tables_answers_as_the_whole_file_does() {
     let collection = |gap: usize| {
-        let first = sfnt(20, b"liga");
+        let first = sfnt(20, *b"liga");
         let second_offset = 20 + first.len() + gap;
         let mut bytes = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
         bytes.extend(20u32.to_be_bytes());
         bytes.extend(u32::try_from(second_offset).unwrap().to_be_bytes());
         bytes.extend(first);
         bytes.extend(vec![0; gap]);
-        bytes.extend(sfnt(second_offset, b"calt"));
+        bytes.extend(sfnt(second_offset, *b"calt"));
         bytes
     };
-    let liga = sfnt(0, b"liga");
+    let liga = sfnt(0, *b"liga");
     let fixtures = [
         Fixture::new(&liga),
         Fixture::new(&collection(0)),
@@ -175,11 +175,33 @@ fn reading_tables_answers_as_the_whole_file_does() {
     assert_eq!(found, 9, "one face of each whole font, two of each collection");
 }
 
+#[test]
+fn last_record_wins_and_a_valid_prefix_cannot_rescue_a_truncated_table() {
+    let read = |bytes: &[u8]| {
+        let font = Fixture::new(bytes);
+        let capability = read_capability(font.path(), 0).unwrap();
+        assert_eq!(capability, otf_capability_from_bytes(bytes, 0));
+        capability
+    };
+    let mut bytes = sfnt(0, *b"liga");
+    // The second record now declares another GSUB, with GPOS's kern feature.
+    bytes[28..32].copy_from_slice(b"GSUB");
+    let capability = read(&bytes).unwrap();
+    assert_eq!(capability.gsub[0].lang_syses[0].features, ["kern"]);
+    assert!(capability.gpos.is_empty());
+
+    // Extend that record past EOF, then the mandatory head record after it.
+    bytes[40..44].copy_from_slice(&1000u32.to_be_bytes());
+    assert_eq!(read(&bytes), Some(OtfCapability::default()));
+    bytes[56..60].copy_from_slice(&1000u32.to_be_bytes());
+    assert_eq!(read(&bytes), None);
+}
+
 /// A layout table declared larger than any font's, in a sparse file that
 /// holds it, is absent rather than read.
 #[test]
 fn an_oversized_layout_table_is_not_read() {
-    let mut bytes = sfnt(0, b"liga");
+    let mut bytes = sfnt(0, *b"liga");
     // GSUB's is the first record: tag, checksum, offset, length.
     let gsub_offset = u64::from(u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
     bytes[24..28].copy_from_slice(&0xF000_0000u32.to_be_bytes());
@@ -192,12 +214,12 @@ fn an_oversized_layout_table_is_not_read() {
 
 #[test]
 fn replacement_in_place_changes_and_failures_do_not_pin_stale_metadata() {
-    let font = Fixture::new(&sfnt(0, b"liga"));
+    let font = Fixture::new(&sfnt(0, *b"liga"));
     let cache = new_cache();
     let mut reads = 0;
     let first = counted(&cache, font.path(), 0, &mut reads).unwrap();
     let original_time = std::fs::metadata(&font.0).unwrap().modified().unwrap();
-    let replacement = Fixture::new(&sfnt(0, b"calt"));
+    let replacement = Fixture::new(&sfnt(0, *b"calt"));
     std::fs::OpenOptions::new().write(true).open(&replacement.0)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(original_time))
@@ -207,7 +229,7 @@ fn replacement_in_place_changes_and_failures_do_not_pin_stale_metadata() {
     assert_ne!(first, second);
     assert_eq!(second.gsub[0].lang_syses[0].features, ["calt"]);
     // Same inode, same length, and restored mtime: ctime still invalidates.
-    std::fs::write(&font.0, sfnt(0, b"liga")).unwrap();
+    std::fs::write(&font.0, sfnt(0, *b"liga")).unwrap();
     std::fs::OpenOptions::new().write(true).open(&font.0)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(original_time))
@@ -221,20 +243,20 @@ fn replacement_in_place_changes_and_failures_do_not_pin_stale_metadata() {
     let before = reads;
     assert_eq!(counted(&cache, font.path(), 0, &mut reads), None);
     assert_eq!(reads, before, "unchanged readable parse failure is cached");
-    std::fs::write(&font.0, sfnt(0, b"liga")).unwrap();
+    std::fs::write(&font.0, sfnt(0, *b"liga")).unwrap();
     assert_eq!(
         counted(&cache, font.path(), 0, &mut reads),
         Some(first.clone())
     );
     std::fs::remove_file(&font.0).unwrap();
     assert_eq!(counted(&cache, font.path(), 0, &mut reads), None);
-    std::fs::write(&font.0, sfnt(0, b"liga")).unwrap();
+    std::fs::write(&font.0, sfnt(0, *b"liga")).unwrap();
     assert_eq!(counted(&cache, font.path(), 0, &mut reads), Some(first));
 }
 
 #[test]
 fn failed_read_is_retryable_and_cache_is_bounded() {
-    let bytes = sfnt(0, b"liga");
+    let bytes = sfnt(0, *b"liga");
     let font = Fixture::new(&bytes);
     let cache = new_cache();
     assert_eq!(
@@ -247,7 +269,7 @@ fn failed_read_is_retryable_and_cache_is_bounded() {
     cache.lock().unwrap().clear();
     let old = otf_capability_in(&cache, font.path(), 0, |path| {
             let data = std::fs::read(path)?;
-            std::fs::write(path, sfnt(0, b"calt"))?;
+            std::fs::write(path, sfnt(0, *b"calt"))?;
             Ok(otf_capability_from_bytes(&data, 0))
         })
         .unwrap();
@@ -271,7 +293,7 @@ fn failed_read_is_retryable_and_cache_is_bounded() {
 fn px_cache() -> PxMetricsCache {
     std::sync::Mutex::new(FileCache::new(256))
 }
-fn px_counted(cache: &PxMetricsCache, file: &str, px: u32, probes: &mut usize) -> Option<FontPxMetrics> {
+fn px_counted(cache: &PxMetricsCache, file: &str, px: u32, probes: &mut usize) -> Option<Measured> {
     observe_file(cache, file, (0, px, None), || {
         *probes += 1;
         probe_px_metrics(file, 0, px, None)
@@ -283,7 +305,7 @@ fn px_counted(cache: &PxMetricsCache, file: &str, px: u32, probes: &mut usize) -
 fn px_metrics_are_probed_once_per_unchanged_file_and_size() {
     let font = Fixture::new(&std::fs::read(romacs_test_fonts::noto_sans_mono_variable()).unwrap());
     let direct = probe_px_metrics(font.path(), 0, 19, None).unwrap();
-    assert_eq!(probe_font_px_metrics(font.path(), 0, 19, None), Some(direct));
+    assert_eq!(probe_font_px_metrics(font.path(), 0, 19, None), Some(direct.metrics));
     let cache = px_cache();
     let mut probes = 0;
     for _ in 0..5 {
@@ -298,6 +320,34 @@ fn px_metrics_are_probed_once_per_unchanged_file_and_size() {
     std::fs::OpenOptions::new().write(true).open(&font.0).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
     assert_eq!(px_counted(&cache, font.path(), 19, &mut probes), Some(direct));
     assert_eq!(probes, 3);
+}
+
+#[test]
+fn the_ascii_width_belongs_to_one_file_and_exact_size() {
+    let library = Library::init().unwrap();
+    let fixed = std::fs::read(&romacs_test_fonts::bundled_iosevka()[0]).unwrap();
+    let font = Fixture::new(&fixed);
+    let width = |size| scalable_face(&library, font.path(), 0, size).unwrap().1;
+    assert_eq!(width(20), None);
+    probe_font_px_metrics(font.path(), 0, 20, Some(400.0)).unwrap();
+    assert_eq!(width(20), None);
+    let measured = probe_font_px_metrics(font.path(), 0, 20, None).unwrap();
+    assert_eq!(width(20), Some(i64::from(measured.space_width)));
+    assert_eq!(width(19), None);
+    let data = std::fs::read(romacs_test_fonts::noto_sans_mono_variable()).unwrap();
+    let new = Fixture::new(&data);
+    std::fs::rename(&new.0, &font.0).unwrap();
+    assert_eq!(width(20), None, "a different file needs its own measurement");
+}
+
+#[test]
+fn absent_glyphs_cannot_prove_one_ascii_advance() {
+    let file = romacs_test_fonts::noto_color_emoji_colrv1();
+    let library = Library::init().unwrap();
+    let face = open_face(&library, file.to_str().unwrap(), 0).unwrap();
+    face.set_pixel_sizes(20, 20).unwrap();
+    assert_eq!(face.get_char_index(usize::from(b'A')).unwrap_or_default(), 0);
+    assert_eq!(printable_widths(&face).unwrap().ascii, None);
 }
 
 // The file is made unreadable with mode 000 on Unix; on Windows, by a handle

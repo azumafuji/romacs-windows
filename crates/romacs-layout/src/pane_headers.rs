@@ -2,9 +2,9 @@
 //! per window, all of them in faces published once from their shared
 //! palette, each row owned by its window (`GlyphRowRole::TabLine`).
 use crate::bars::{Marked, band_chars, band_pills, bind_band_chars, paint_band_glyphs, paint_ground, publish_band_faces};
-use crate::{Backend, Store, color, faces, validate_runs};
-use romacs_display_protocol::frame_glyphs::{GlyphRowRole, RuleStyle};
-use romacs_display_protocol::{DisplayWindowId, FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
+use crate::{Backend, Store, color, faces, px, validate_runs};
+use romacs_display_protocol::frame_glyphs::{FrameGlyphBuilder, GlyphRowRole, RuleStyle, StretchLook};
+use romacs_display_protocol::{DisplayWindowId, FaceId, Rect};
 use romacs_layout_input::{Face, FaceHandle, FaceRun, HeaderShape, PaneHeaderSnapshot, PaneHeaders, TextSlice};
 
 /// How far the hairline across a header's right-align room stays from
@@ -26,7 +26,7 @@ struct Collected { chars: Vec<(usize, char, usize)>, laid: Vec<Laid>, pill_keys:
 /// background, so the palette is realised once per distinct header
 /// background (the active one, the inactive one), and all of it published
 /// at once.
-pub(crate) fn paint_pane_headers(frame: &mut FrameGlyphBuffer, headers: &PaneHeaders, store: &mut Store) -> Result<(), String> {
+pub(crate) fn paint_pane_headers(frame: &mut FrameGlyphBuilder<'_>, headers: &PaneHeaders, store: &mut Store) -> Result<(), String> {
     validate(headers)?;
     if headers.headers.is_empty() { return Ok(()); }
     let Store { backend: Backend::Fonts(resolver), faces: cache, .. } = store else { return Err("a layout in character cells has no fonts".into()); };
@@ -50,7 +50,7 @@ pub(crate) fn paint_pane_headers(frame: &mut FrameGlyphBuffer, headers: &PaneHea
     bind_band_chars(frame, base, &pills, &realized, &chars, &all_pills, (cache, &mut fonts));
     for (((band, window), (range, places, char_pill)), (header, offset)) in bands.iter().zip(&laid).zip(headers.headers.iter().zip(offsets)) {
         frame.set_draw_context(*window, GlyphRowRole::TabLine, Some(band.bounds));
-        paint_band_glyphs(frame, band, &chars[range.clone()], places, char_pill, &pills, (base, &realized, &glyphless))?;
+        paint_band_glyphs(frame, band, &chars[range.clone()], places, char_pill, &pills, (base, &realized, &glyphless));
         if let Some(rule) = header.rule {
             let index = offset + rule.0 as usize;
             match header.shape {
@@ -90,7 +90,7 @@ fn grounded(headers: &PaneHeaders) -> (Vec<Face>, Vec<usize>) {
 /// Paint BAND's ground and pills as WINDOW's tab line and collect its
 /// characters into COLLECTED; a floating band's pills alone, over the
 /// pane's body.
-fn lay_out(frame: &mut FrameGlyphBuffer, band: &Marked, window: DisplayWindowId, realized: &[std::rc::Rc<faces::Realized>],
+fn lay_out(frame: &mut FrameGlyphBuilder<'_>, band: &Marked, window: DisplayWindowId, realized: &[std::rc::Rc<faces::Realized>],
            collected: &mut Collected, (cache, fonts): (&mut faces::Faces, &mut faces::Fonts<'_>)) {
     let (start, mut advances) = (collected.chars.len(), vec![]);
     collected.glyphless |= band_chars(band, realized, &mut collected.chars, &mut advances, cache, fonts);
@@ -108,9 +108,8 @@ fn lay_out(frame: &mut FrameGlyphBuffer, band: &Marked, window: DisplayWindowId,
 }
 
 /// HEADER's rectangle in the frame.
-#[expect(clippy::cast_precision_loss, reason = "a frame is far under 2^24 px")]
 fn bounds(header: &PaneHeaderSnapshot) -> Rect {
-    Rect::new(header.x as f32, header.y as f32, header.width as f32, header.height as f32)
+    Rect::new(px::of(header.x), px::of(header.y), px::of(header.width), px::of(header.height))
 }
 
 /// TEXT with its face runs moved OFFSET faces along: into its copy of the palette.
@@ -124,18 +123,18 @@ fn shifted(text: &TextSlice, offset: usize) -> TextSlice {
 /// PLACES lay it out, short of either end by `HAIRLINE_INSET`, on the
 /// midline of its text box, where its pill's is; none under
 /// `HAIRLINE_LEAST` long.
-fn hairline(frame: &mut FrameGlyphBuffer, band: &Marked, places: &[Option<(f32, f32)>], face: FaceId) {
+fn hairline(frame: &mut FrameGlyphBuilder<'_>, band: &Marked, places: &[Option<(f32, f32)>], face: FaceId) {
     let [_, _, _, right_marker, _] = band.marks.zones(band.text);
     let Some((x, width)) = places.get(right_marker.start).copied().flatten().filter(|_| !right_marker.is_empty()) else { return };
     if width - 2.0 * HAIRLINE_INSET < HAIRLINE_LEAST { return; }
     let (text_box, background) = (band.text_box(), band.faces[band.face].background);
-    frame.add_stretch(text_box.x + x + HAIRLINE_INSET, text_box.y, width - 2.0 * HAIRLINE_INSET, text_box.height, color(background), face, false);
-    if let Some(FrameGlyph::Stretch { rule, .. }) = frame.glyphs.last_mut() { *rule = Some(RuleStyle::Hairline); }
+    let look = StretchLook { rule: Some(RuleStyle::Hairline), ..StretchLook::default() };
+    frame.add_stretch((text_box.x + x + HAIRLINE_INSET, text_box.y, frame.slot_row(text_box.y)), (width - 2.0 * HAIRLINE_INSET, text_box.height), color(background), face, look);
 }
 
 /// A 1 px line in COLOUR along BAND's bottom edge, across its width: a
 /// strip ruled off the body, and off a column header line, below it.
-fn edge(frame: &mut FrameGlyphBuffer, band: &Marked, colour: [u8; 3]) {
+fn edge(frame: &mut FrameGlyphBuilder<'_>, band: &Marked, colour: [u8; 3]) {
     let bounds = band.bounds;
     frame.add_background(bounds.x, bounds.y + bounds.height - 1.0, bounds.width, 1.0, color(colour));
 }
@@ -143,7 +142,7 @@ fn edge(frame: &mut FrameGlyphBuffer, band: &Marked, colour: [u8; 3]) {
 /// A 1 px line along BOUNDS' bottom edge, across its width, in SNAPSHOT's
 /// header line rule colour when ROLE is its header line: a column header
 /// under a pane header ruled off the body.
-pub(crate) fn column_header_rule(frame: &mut FrameGlyphBuffer, snapshot: &romacs_layout_input::WindowSnapshot, role: GlyphRowRole, bounds: Rect) {
+pub(crate) fn column_header_rule(frame: &mut FrameGlyphBuilder<'_>, snapshot: &romacs_layout_input::WindowSnapshot, role: GlyphRowRole, bounds: Rect) {
     let Some(colour) = snapshot.header_line_rule.filter(|_| role == GlyphRowRole::HeaderLine) else { return };
     frame.add_background(bounds.x, bounds.y + bounds.height - 1.0, bounds.width, 1.0, color(colour));
 }

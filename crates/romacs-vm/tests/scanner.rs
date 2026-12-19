@@ -1,11 +1,8 @@
 //! `romacs--scanner-run` (prims/scanner.rs): a table tabulated from a Lisp
 //! step function, run over buffer text. The Lisp side and its tests are
-//! lisp/emacs-lisp/romacs-scanner.el and test/romacs/lisp/romacs-scanner-tests.el.
+//! lisp/languages/parsing/romacs-scanner.el and test/romacs/lisp/romacs-scanner-tests.el.
 use romacs_vm::Vm;
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
-}
+include!("support/eval_ok.rs");
 
 /// Two states, 129 entries each: in state 0 a semicolon is marked and a
 /// double quote goes to state 1; in state 1 a double quote goes back.
@@ -69,6 +66,8 @@ fn a_scan_stays_within_the_accessible_text_and_a_sound_table() {
 /// native compiler spends on the same machine written as an inlined loop
 /// (147 instructions a character, measured on pinned GNU at speed 2): the
 /// reason to write a scanner as a step function.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_scan_costs_a_tenth_of_the_loop_in_gnus_native_code() {
     let mut vm = vm();

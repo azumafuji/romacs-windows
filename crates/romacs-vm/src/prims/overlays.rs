@@ -1,5 +1,5 @@
 //! GNU buffer.c overlay ownership and backwards boundary queries.
-use super::*;
+use super::Value;
 
 defsubr! { name = "delete-all-overlays", gnu = "buffer.c:3847", effect = Global,
 fn delete_all_overlays(cx; optional buffer: Value) {
@@ -19,4 +19,10 @@ fn previous_overlay_change(cx, position: Value) {
 defsubr! { name = "overlay-properties", gnu = "buffer.c:3898", effect = Reads,
 fn overlay_properties(cx, overlay: Value) {
     cx.overlay_plist(overlay)
+}}
+
+defsubr! { name = "romacs--overlay-candidates", gnu = "subr.el:4473", effect = Reads,
+fn overlay_candidates(cx, beg: Value, end: Value, key: Value) {
+    // A conservative superset of overlays with a non-nil KEY in BEG..END.
+    cx.overlay_candidates(beg, end, key)
 }}

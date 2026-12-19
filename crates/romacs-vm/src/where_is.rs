@@ -45,12 +45,6 @@ impl From<Fault> for Stop {
 type Faulty<T> = std::result::Result<T, Fault>;
 type Walk<T> = std::result::Result<T, Stop>;
 
-fn symbolp(cx: &Leaf<'_>, object: Value) -> bool {
-    object == Value::NIL || object == Value::TRUE || cx.kind(object) == Kind::Symbol
-}
-fn stringp(cx: &Leaf<'_>, object: Value) -> bool {
-    matches!(cx.kind(object), Kind::String | Kind::Bytes)
-}
 fn integer(n: i64) -> Faulty<Value> {
     Value::integer(n).map_err(Fault::Error)
 }
@@ -133,7 +127,7 @@ pub(crate) fn keyelt_from(cx: &Leaf<'_>, wrappers: Wrappers, mut object: Value, 
                     properties = next;
                 }
             }
-        } else if stringp(cx, head) {
+        } else if cx.is_string(head) {
             object = tail;
         } else {
             break;
@@ -254,7 +248,7 @@ pub(crate) fn accessible(cx: &mut Leaf<'_>, start: Option<Reached>, prefix_lengt
 /// PREFIX's events as `accessible-keymaps` lists them: a string's 8-bit
 /// characters are meta characters.
 pub(crate) fn prefix_events(cx: &Leaf<'_>, prefix: Value) -> Faulty<Vec<Value>> {
-    if !stringp(cx, prefix) { return cx.vector_values(prefix); }
+    if !cx.is_string(prefix) { return cx.vector_values(prefix); }
     let (mut events, mut at) = (Vec::new(), 0);
     while let Some((c, width)) = cx.string_char_at(prefix, at) {
         let c = i64::from(c);
@@ -269,7 +263,7 @@ pub(crate) fn prefix_events(cx: &Leaf<'_>, prefix: Value) -> Faulty<Vec<Value>> 
 fn mouse_prefix(cx: &Leaf<'_>, events: &[Value]) -> Faulty<bool> {
     const MODIFIERS: [&str; 12] = ["A", "C", "H", "M", "S", "s", "up", "down", "drag", "click", "double", "triple"];
     const EVENTS: [&str; 11] = ["menu-bar", "tab-bar", "tool-bar", "tab-line", "header-line", "mode-line", "mouse-1", "mouse-2", "mouse-3", "mouse-4", "mouse-5"];
-    let Some(&first) = events.first().filter(|&&event| symbolp(cx, event)) else { return Ok(false) };
+    let Some(&first) = events.first().filter(|&&event| cx.kind(event) == Kind::Symbol) else { return Ok(false) };
     let name = cx.symbol_name(first)?;
     let mut base = name.as_str();
     while let Some((modifier, rest)) = base.split_once('-') {
@@ -283,8 +277,8 @@ fn mouse_prefix(cx: &Leaf<'_>, events: &[Value]) -> Faulty<bool> {
 /// from MAPS, in order, the key sequence of those SELECT gives a value,
 /// with that value.  NOMENUS skips the keymaps under a mouse or menu prefix.
 fn bound(cx: &mut Leaf<'_>, maps: &[Value], nomenus: bool, mut select: impl FnMut(&Leaf<'_>, Value) -> Faulty<Option<Value>>) -> Faulty<Vec<(Value, Value)>> {
-    let walks = cx.internal_value(WALKS).and_then(Value::integer_value).unwrap_or(0);
-    cx.set_internal_value(WALKS, integer(walks + 1)?);
+    let walks = cx.hidden_value_if_bound(WALKS).and_then(Value::integer_value).unwrap_or(0);
+    cx.set_hidden_value(WALKS, integer(walks + 1)?);
     let mut rows = Rows { nomenus, select: &mut select, found: Vec::new() };
     for &map in maps {
         let top = Reached { keys: Vec::new(), map: keymap_loaded(cx, map)? };
@@ -311,7 +305,7 @@ fn eql_key(cx: &Leaf<'_>, value: Value) -> Eql {
 /// changed since the last.
 fn cached(cx: &mut Leaf<'_>, maps: &[Value]) -> Faulty<Value> {
     let generation = integer(i64::try_from(cx.keymap_generation() & 0x0fff_ffff_ffff_ffff).unwrap_or(0))?;
-    if let Some(Ok(cache)) = cx.internal_value(CACHE).map(|cache| cx.vector_values(cache))
+    if let Some(Ok(cache)) = cx.hidden_value_if_bound(CACHE).map(|cache| cx.vector_values(cache))
         && let [of, at, table] = cache[..]
         && at == generation
         && cx.vector_values(of)? == maps
@@ -330,7 +324,7 @@ fn cached(cx: &mut Leaf<'_>, maps: &[Value]) -> Faulty<Value> {
     let table = cx.eql_table(&entries);
     let of = cx.vector(maps);
     let cache = cx.vector(&[of, generation, table]);
-    cx.set_internal_value(CACHE, cache);
+    cx.set_hidden_value(CACHE, cache);
     Ok(table)
 }
 
@@ -346,7 +340,7 @@ fn candidates(cx: &mut Leaf<'_>, maps: &[Value], definition: Value, noindirect: 
             None => cx.vector(&[]),
         });
     }
-    cx.set_internal_value(CACHE, Value::NIL);
+    cx.set_hidden_value(CACHE, Value::NIL);
     let (structural, wrappers) = (definition.tag() == 3, Wrappers::new(cx));
     let found = bound(cx, maps, nomenus, |cx, binding| {
         let binding = if noindirect { binding } else { keyelt(cx, wrappers, binding)? };

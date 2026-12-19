@@ -19,7 +19,7 @@ pub struct WindowCursor {
     pub height: f32,
     pub style: CursorStyle,
     pub color: Color,
-    /// Foreground for the glyph under a box cursor. Default Color::BLACK for
+    /// Foreground for the glyph under a box cursor. Default `Color::BLACK` for
     /// non-selected/decorative cursors that never invert text.
     pub cursor_fg: Color,
     /// True for the selected window's cursor.
@@ -104,38 +104,6 @@ pub struct FringeBitmapData {
     pub period: u8,
     /// Vertical alignment within the row: 0 = center, 1 = top, 2 = bottom.
     pub align: u8,
-}
-
-/// Stipple pattern: XBM bitmap data for tiled background patterns
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct StipplePattern {
-    /// Pattern width in pixels
-    pub width: u32,
-    /// Pattern height in pixels
-    pub height: u32,
-    /// Raw XBM bits: row-by-row, each row is (width+7)/8 bytes, LSB-first
-    pub bits: Vec<u8>,
-}
-
-impl StipplePattern {
-    /// The standard built-in mono bitmaps `:stipple` accepts by name, matching
-    /// the X11 `bitmaps` GNU loads (and compiles in). Portable — no file lookup
-    /// — so `:stipple "gray3"` (also `face-default-stipple`'s default) works on
-    /// every platform. Bits are XBM: row-major, `(width+7)/8` bytes/row,
-    /// LSB-first.
-    pub fn builtin(name: &str) -> Option<Self> {
-        let (width, height, bits): (u32, u32, &[u8]) = match name {
-            "gray" | "gray1" => (2, 2, &[0x01, 0x02]),
-            "gray3" => (4, 4, &[0x01, 0x00, 0x04, 0x00]),
-            "light_gray" => (4, 2, &[0x08, 0x02]),
-            _ => return None,
-        };
-        Some(Self {
-            width,
-            height,
-            bits: bits.to_vec(),
-        })
-    }
 }
 
 /// A root-frame window drawn as a pane (ledger/divergences VM2-PANE-CHROME),

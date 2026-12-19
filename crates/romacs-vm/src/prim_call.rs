@@ -47,22 +47,16 @@ pub(crate) struct CallDesc {
 /// P's descriptor.
 pub(crate) fn legacy_call(p: Primitive) -> &'static CallDesc {
     static TABLE: OnceLock<Vec<CallDesc>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let mut table = vec![describe(Primitive::Car); crate::legacy_primitive_count()];
-        for p in crate::legacy_primitives() {
-            table[p as usize] = describe(p);
-        }
-        table
-    });
+    let table = TABLE.get_or_init(|| crate::PRIMITIVES.iter().map(|&(_, p)| describe(p)).collect());
     &table[p as usize]
 }
 
 fn describe(p: Primitive) -> CallDesc {
-    CallDesc { kernel: crate::threaded::primitive_target(p), adapter: adapter(p), flags: flags(p) }
+    CallDesc { kernel: p.kernel::<true>(), adapter: adapter(p), flags: flags(p) }
 }
 
 fn adapter(p: Primitive) -> Adapter {
-    use Primitive::*;
+    use Primitive::{DefineError, DisplayError, ErrorMessage, Get, Put};
     match p {
         DisplayError => Adapter::DisplayError,
         DefineError | ErrorMessage | Get | Put => Adapter::Condition,
@@ -75,7 +69,7 @@ fn adapter(p: Primitive) -> Adapter {
 /// Audited: these run no Lisp (a table's test is native: Romacs has no Lisp
 /// test functions), read no frame and do not collect.
 fn flags(p: Primitive) -> u8 {
-    use Primitive::*;
+    use Primitive::{Aref, Assq, BufferSubstring, Get, Gethash, HashTableCount, MatchString, Puthash, Remhash, SymbolValue};
     match p {
         Gethash | Puthash | Remhash | HashTableCount | SymbolValue | Aref | Assq | Get
         | BufferSubstring | MatchString => NO_ACTIVATION,

@@ -117,6 +117,7 @@ import tempfile
 import time
 
 import live_oracle as live
+import private_runtime
 
 PHASES = ('self-insert', 'C-n', 'C-f')
 KEYS = {'self-insert': ['a'], 'C-n': ['-M', 'ctrl', 'n', '-m', 'ctrl'],
@@ -455,7 +456,7 @@ class Session:
         home = self.home
         path = os.environ.get('PATH', '/usr/bin:/bin')
         env = {'PATH': f'{self.args.tools}:{path}' if self.args.tools else path,
-               'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1', 'XDG_RUNTIME_DIR': str(self.root),
+               'HOME': str(home), 'LANG': 'C.UTF-8', 'ROMACS_DIAGNOSTICS': '1', **private_runtime.runtime_env(self.root),
                'XDG_CONFIG_HOME': str(home / 'config'), 'XDG_CACHE_HOME': str(home / 'cache'),
                'XDG_DATA_HOME': str(home / 'data'), 'XDG_STATE_HOME': str(self.root / 'state' if self.shared_home else home / 'state'),
                'TMPDIR': str(self.root), 'WLR_BACKENDS': 'headless', 'WLR_RENDERER': 'pixman',
@@ -484,9 +485,8 @@ class Session:
         self.environ = env = self.env()
         log = (self.root / 'compositor.log').open('w')
         self.compositor = subprocess.Popen([shutil.which('labwc', path=env['PATH']) or 'labwc', '-C', str(config)],
-                                           env=env, stdout=log, stderr=log)
-        self.wait(lambda: any(p.is_socket() for p in self.root.glob('wayland-*')), 20, 'compositor')
-        env['WAYLAND_DISPLAY'] = next(p.name for p in self.root.glob('wayland-*') if p.is_socket())
+                                           env=private_runtime.compositor_env(env, self.root), stdout=log, stderr=log)
+        env['WAYLAND_DISPLAY'] = str(self.wait(lambda: next((p for p in self.root.glob('wayland-*') if p.is_socket()), None), 20, 'compositor'))
         subprocess.run([shutil.which('wlr-randr', path=env['PATH']) or 'wlr-randr', '--output', 'HEADLESS-1',
                         '--custom-mode', self.args.mode], env=env, check=True, timeout=15)
         # A held key gives the seat a keyboard before the client starts.
@@ -625,8 +625,8 @@ class Session:
     def wait(self, pred, timeout, what):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            if pred():
-                return
+            if value := pred():
+                return value
             if self.process is not None and self.process.poll() is not None:
                 raise Invalid(f'{what}: binary exited {self.process.returncode}')
             time.sleep(.05)

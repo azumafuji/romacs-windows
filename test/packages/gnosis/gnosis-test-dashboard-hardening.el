@@ -326,7 +326,8 @@ are deleted, and with none drawn, deleting refuses."
       (tabulated-list-sort 0)
       (should callbacks)
       (should (equal '(3 4) (mapcar #'car tabulated-list-entries)))
-      (should (equal '(2 1) (mapcar #'car gnosis-dashboard--pending-entries)))
+      ;; Rows still streaming in are their IDs, read as they are drawn.
+      (should (equal '(2 1) gnosis-dashboard--pending-entries))
       (let* ((entries tabulated-list-entries)
              (snapshot (copy-tree entries t))
              (pending gnosis-dashboard--pending-entries)

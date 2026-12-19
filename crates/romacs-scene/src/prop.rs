@@ -1,19 +1,18 @@
 //! Node properties: the keys a `set` op names, their values, and the typecheck.
 //!
 //! `get` and `set` are the only code that knows which kind carries which
-//! property, so the diff validator, the motion sampler and the codec all go
-//! through them.
+//! property, so the diff validator and the motion sampler both go through
+//! them.
 
 use std::sync::Arc;
 
 use kurbo::BezPath;
 
 use crate::node::{
-    AnchorId, Cap, Cells, Channel, Color, Dim, FillRule, Fit, Flex, Font, ImageSource, Join, Kind,
-    Node,
+    AnchorId, Cap, Channel, Color, Dim, FillRule, Fit, Flex, ImageSource, Join, Kind, Node,
 };
 
-/// A property key. The discriminant is the wire tag (§2.7).
+/// A property key.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Prop {
     X,
@@ -50,10 +49,6 @@ pub enum Prop {
     Cap,
     Dash,
     DashOffset,
-    Text,
-    Font,
-    Color,
-    Wrap,
     Source,
     Fit,
     ShaderSource,
@@ -65,7 +60,6 @@ pub enum Prop {
     CameraYaw,
     CameraPitch,
     CameraDistance,
-    Cells,
 }
 
 impl Prop {
@@ -94,14 +88,12 @@ pub enum Value {
     Floats(Arc<[f32]>),
     Flex(Option<Flex>),
     Anchor(Option<AnchorId>),
-    Font(Font),
     Image(ImageSource),
     Fit(Fit),
     Rule(FillRule),
     Join(Join),
     Cap(Cap),
     Channels(Arc<[Channel]>),
-    Cells(Cells),
 }
 
 impl Value {
@@ -129,28 +121,51 @@ pub enum PropError {
     OutOfRange,
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "numeric properties use f32, exact for every valid z index and mesh handle"
+)]
+fn integer(value: i64) -> Value {
+    Value::Num(value as f32)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "check requires whole numbers in the range -1000000 to 16777216 for these properties"
+)]
+fn checked_integer<T: TryFrom<i32>>(value: f32) -> Result<T, PropError> {
+    T::try_from(value as i32).map_err(|_| PropError::OutOfRange)
+}
+
 /// The value of `prop` on `node`, or `None` when its kind has no such property.
 #[must_use]
 pub fn get(node: &Node, prop: Prop) -> Option<Value> {
     let c = &node.common;
     let t = &c.transform;
     let num = |v: f32| Some(Value::Num(v));
-    match (prop, &node.kind) {
-        (Prop::X, _) => num(t.x),
-        (Prop::Y, _) => num(t.y),
-        (Prop::Rotate, _) => num(t.rotate),
-        (Prop::ScaleX, _) => num(t.scale_x),
-        (Prop::ScaleY, _) => num(t.scale_y),
-        (Prop::OriginX, _) => num(t.origin_x),
-        (Prop::OriginY, _) => num(t.origin_y),
-        (Prop::Opacity, _) => num(c.opacity),
-        (Prop::Z, _) => num(c.z as f32),
-        (Prop::Visible, _) => Some(Value::Bool(c.visible)),
-        (Prop::Clip, _) => Some(Value::Bool(c.clip)),
-        (Prop::Width, _) => Some(Value::Dim(c.width)),
-        (Prop::Height, _) => Some(Value::Dim(c.height)),
-        (Prop::Grow, _) => num(c.grow),
-        (Prop::Anchor, _) => Some(Value::Anchor(c.anchor)),
+    match prop {
+        Prop::X => num(t.x),
+        Prop::Y => num(t.y),
+        Prop::Rotate => num(t.rotate),
+        Prop::ScaleX => num(t.scale_x),
+        Prop::ScaleY => num(t.scale_y),
+        Prop::OriginX => num(t.origin_x),
+        Prop::OriginY => num(t.origin_y),
+        Prop::Opacity => num(c.opacity),
+        Prop::Z => Some(integer(i64::from(c.z))),
+        Prop::Visible => Some(Value::Bool(c.visible)),
+        Prop::Clip => Some(Value::Bool(c.clip)),
+        Prop::Width => Some(Value::Dim(c.width)),
+        Prop::Height => Some(Value::Dim(c.height)),
+        Prop::Grow => num(c.grow),
+        Prop::Anchor => Some(Value::Anchor(c.anchor)),
+        _ => get_kind(&node.kind, prop),
+    }
+}
+
+fn get_kind(kind: &Kind, prop: Prop) -> Option<Value> {
+    let num = |v: f32| Some(Value::Num(v));
+    match (prop, kind) {
         (Prop::Flex, Kind::Group { flex, .. }) => Some(Value::Flex(*flex)),
         (Prop::Target, Kind::Group { target, .. }) => Some(Value::Bool(*target)),
         (Prop::Radius, Kind::Rect(r)) => num(r.radius),
@@ -173,10 +188,6 @@ pub fn get(node: &Node, prop: Prop) -> Option<Value> {
         (Prop::Cap, Kind::Path(p)) => Some(Value::Cap(p.cap)),
         (Prop::Dash, Kind::Path(p)) => Some(Value::Floats(p.dash.clone())),
         (Prop::DashOffset, Kind::Path(p)) => num(p.dash_offset),
-        (Prop::Text, Kind::Text(x)) => Some(Value::Str(x.text.clone())),
-        (Prop::Font, Kind::Text(x)) => Some(Value::Font(x.font.clone())),
-        (Prop::Color, Kind::Text(x)) => Some(Value::Color(x.color)),
-        (Prop::Wrap, Kind::Text(x)) => Some(Value::Bool(x.wrap)),
         (Prop::Source, Kind::Image(i)) => Some(Value::Image(i.source.clone())),
         (Prop::Fit, Kind::Image(i)) => Some(Value::Fit(i.fit)),
         (Prop::ShaderSource, Kind::Shader(s)) => Some(Value::Str(s.source.clone())),
@@ -186,16 +197,18 @@ pub fn get(node: &Node, prop: Prop) -> Option<Value> {
         }
         (Prop::Fps, Kind::Shader(s)) => num(f32::from(s.fps)),
         (Prop::Channels, Kind::Shader(s)) => Some(Value::Channels(s.channels.as_slice().into())),
-        (Prop::Mesh, Kind::Model(m)) => num(m.mesh as f32),
+        (Prop::Mesh, Kind::Model(m)) => Some(integer(i64::from(m.mesh))),
         (Prop::CameraYaw, Kind::Model(m)) => num(m.camera.yaw),
         (Prop::CameraPitch, Kind::Model(m)) => num(m.camera.pitch),
         (Prop::CameraDistance, Kind::Model(m)) => num(m.camera.distance),
-        (Prop::Cells, Kind::Cells(g)) => Some(Value::Cells(g.clone())),
         _ => None,
     }
 }
 
 /// Set `prop` on `node` to `value`, checking kind, type and range.
+///
+/// # Errors
+/// Returns [`PropError`] for an unsupported property, wrong type or out-of-range value.
 pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
     if get(node, prop).is_none() {
         return Err(PropError::NotOnKind);
@@ -203,22 +216,29 @@ pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
     check(prop, &value)?;
     let c = &mut node.common;
     let t = &mut c.transform;
-    match (prop, &mut node.kind, value) {
-        (Prop::X, _, Value::Num(v)) => t.x = v,
-        (Prop::Y, _, Value::Num(v)) => t.y = v,
-        (Prop::Rotate, _, Value::Num(v)) => t.rotate = v,
-        (Prop::ScaleX, _, Value::Num(v)) => t.scale_x = v,
-        (Prop::ScaleY, _, Value::Num(v)) => t.scale_y = v,
-        (Prop::OriginX, _, Value::Num(v)) => t.origin_x = v,
-        (Prop::OriginY, _, Value::Num(v)) => t.origin_y = v,
-        (Prop::Opacity, _, Value::Num(v)) => c.opacity = v,
-        (Prop::Z, _, Value::Num(v)) => c.z = v as i32,
-        (Prop::Visible, _, Value::Bool(v)) => c.visible = v,
-        (Prop::Clip, _, Value::Bool(v)) => c.clip = v,
-        (Prop::Width, _, Value::Dim(v)) => c.width = v,
-        (Prop::Height, _, Value::Dim(v)) => c.height = v,
-        (Prop::Grow, _, Value::Num(v)) => c.grow = v,
-        (Prop::Anchor, _, Value::Anchor(v)) => c.anchor = v,
+    match (prop, value) {
+        (Prop::X, Value::Num(v)) => t.x = v,
+        (Prop::Y, Value::Num(v)) => t.y = v,
+        (Prop::Rotate, Value::Num(v)) => t.rotate = v,
+        (Prop::ScaleX, Value::Num(v)) => t.scale_x = v,
+        (Prop::ScaleY, Value::Num(v)) => t.scale_y = v,
+        (Prop::OriginX, Value::Num(v)) => t.origin_x = v,
+        (Prop::OriginY, Value::Num(v)) => t.origin_y = v,
+        (Prop::Opacity, Value::Num(v)) => c.opacity = v,
+        (Prop::Z, Value::Num(v)) => c.z = checked_integer(v)?,
+        (Prop::Visible, Value::Bool(v)) => c.visible = v,
+        (Prop::Clip, Value::Bool(v)) => c.clip = v,
+        (Prop::Width, Value::Dim(v)) => c.width = v,
+        (Prop::Height, Value::Dim(v)) => c.height = v,
+        (Prop::Grow, Value::Num(v)) => c.grow = v,
+        (Prop::Anchor, Value::Anchor(v)) => c.anchor = v,
+        (_, value) => return set_kind(&mut node.kind, prop, value),
+    }
+    Ok(())
+}
+
+fn set_kind(kind: &mut Kind, prop: Prop, value: Value) -> Result<(), PropError> {
+    match (prop, kind, value) {
         (Prop::Flex, Kind::Group { flex, .. }, Value::Flex(v)) => *flex = v,
         (Prop::Target, Kind::Group { target, .. }, Value::Bool(v)) => *target = v,
         (Prop::Radius, Kind::Rect(r), Value::Num(v)) => r.radius = v,
@@ -241,22 +261,17 @@ pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
         (Prop::Cap, Kind::Path(p), Value::Cap(v)) => p.cap = v,
         (Prop::Dash, Kind::Path(p), Value::Floats(v)) => p.dash = v,
         (Prop::DashOffset, Kind::Path(p), Value::Num(v)) => p.dash_offset = v,
-        (Prop::Text, Kind::Text(x), Value::Str(v)) => x.text = v,
-        (Prop::Font, Kind::Text(x), Value::Font(v)) => x.font = v,
-        (Prop::Color, Kind::Text(x), Value::Color(v)) => x.color = v,
-        (Prop::Wrap, Kind::Text(x), Value::Bool(v)) => x.wrap = v,
         (Prop::Source, Kind::Image(i), Value::Image(v)) => i.source = v,
         (Prop::Fit, Kind::Image(i), Value::Fit(v)) => i.fit = v,
         (Prop::ShaderSource, Kind::Shader(s), Value::Str(v)) => s.source = v,
         (Prop::Uniforms, Kind::Shader(s), Value::Floats(v)) => s.uniforms = v.to_vec(),
         (Prop::Uniform(i), Kind::Shader(s), Value::Num(v)) => s.uniforms[usize::from(i)] = v,
-        (Prop::Fps, Kind::Shader(s), Value::Num(v)) => s.fps = v as u16,
+        (Prop::Fps, Kind::Shader(s), Value::Num(v)) => s.fps = checked_integer(v)?,
         (Prop::Channels, Kind::Shader(s), Value::Channels(v)) => s.channels = v.to_vec(),
-        (Prop::Mesh, Kind::Model(m), Value::Num(v)) => m.mesh = v as u32,
+        (Prop::Mesh, Kind::Model(m), Value::Num(v)) => m.mesh = checked_integer(v)?,
         (Prop::CameraYaw, Kind::Model(m), Value::Num(v)) => m.camera.yaw = v,
         (Prop::CameraPitch, Kind::Model(m), Value::Num(v)) => m.camera.pitch = v,
         (Prop::CameraDistance, Kind::Model(m), Value::Num(v)) => m.camera.distance = v,
-        (Prop::Cells, Kind::Cells(g), Value::Cells(v)) => *g = v,
         _ => return Err(PropError::WrongType),
     }
     Ok(())
@@ -297,8 +312,6 @@ fn check(prop: Prop, value: &Value) -> Result<(), PropError> {
             ok(v.iter().all(|x| x.is_finite())
                 && (prop != Prop::Dash || v.iter().all(|x| *x >= 0.0)))
         }
-        (Prop::Font, Value::Font(f)) => ok(f.size.is_finite() && f.size > 0.0),
-        (Prop::Cells, Value::Cells(g)) => ok(cells_valid(g)),
         (_, Value::Color(c)) => ok([c.r, c.g, c.b, c.a].iter().all(|x| (0.0..=1.0).contains(x))),
         (Prop::PathData, Value::Path(p)) => ok(p
             .elements()
@@ -317,18 +330,6 @@ fn path_el_points(el: kurbo::PathEl) -> Vec<kurbo::Point> {
         PathEl::CurveTo(a, b, c) => vec![a, b, c],
         PathEl::ClosePath => vec![],
     }
-}
-
-/// A grid's shape agrees with its contents.
-#[must_use]
-pub(crate) fn cells_valid(g: &Cells) -> bool {
-    let n = usize::from(g.cols) * usize::from(g.rows);
-    g.glyphs.len() == n
-        && (g.shades.is_empty() || g.shades.len() == n)
-        && !g.palette.is_empty()
-        && g.shades.iter().all(|s| usize::from(*s) < g.palette.len())
-        && g.font.size.is_finite()
-        && g.font.size > 0.0
 }
 
 /// Every property a kind carries, for validating a whole inserted node.
@@ -371,7 +372,6 @@ pub(crate) fn props_of(kind: &Kind) -> Vec<Prop> {
             Prop::Dash,
             Prop::DashOffset,
         ],
-        Kind::Text(_) => &[Prop::Font, Prop::Color],
         Kind::Image(_) => &[],
         Kind::Model(_) => &[
             Prop::Mesh,
@@ -380,7 +380,6 @@ pub(crate) fn props_of(kind: &Kind) -> Vec<Prop> {
             Prop::CameraDistance,
         ],
         Kind::Shader(_) => &[Prop::Uniforms, Prop::Fps],
-        Kind::Cells(_) => &[Prop::Cells],
     };
     common.into_iter().chain(own.iter().copied()).collect()
 }

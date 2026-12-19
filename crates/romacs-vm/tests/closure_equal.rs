@@ -8,6 +8,7 @@ mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 const CASES: &[&str] = &[
         "(progn (defvar my-h nil) (dotimes (_ 3) (add-hook 'my-h (lambda () (message \"hi\")))) (length my-h))",
@@ -42,8 +43,8 @@ fn closures_compare_as_pinned_gnu() {
     let expected = gnu_batch::outputs(&CASES.iter().map(|c| format!("(prin1 {c})")).collect::<Vec<_>>());
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(|| {
         let mut vm = gnu_lisp(&[]);
-        CASES.iter().map(|c| vm.eval_source(&format!("(prin1-to-string {c})")).and_then(romacs_vm::Local::display)
-            .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s))).collect::<Vec<_>>()
+        CASES.iter().map(|c| eval_printed(&mut vm, &format!("(prin1-to-string {c})"))
+            .unwrap_or_else(|error| format!("error: {error}"))).collect::<Vec<_>>()
     }).unwrap().join().unwrap();
     for ((case, expected), actual) in CASES.iter().zip(&expected).zip(&actual) {
         assert_eq!(actual, expected, "{case}");

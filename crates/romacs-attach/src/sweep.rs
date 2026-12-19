@@ -15,9 +15,9 @@ pub struct Totals {
 /// Whether process PID is alive (signal 0 reaches it, or exists but is
 /// another user's).
 fn alive(pid: i32) -> bool {
-    // SAFETY: kill with signal 0 only checks that the process exists.
-    let reached = unsafe { libc::kill(pid, 0) == 0 };
-    reached || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    rustix::process::Pid::from_raw(pid).is_some_and(|pid| {
+        rustix::process::test_kill_process(pid).map_or_else(|e| e == rustix::io::Errno::PERM, |()| true)
+    })
 }
 
 /// ROOT's `staging/<pid>` directories whose process is gone, removed.
@@ -33,7 +33,7 @@ fn sweep_staging(root: &Path) -> std::io::Result<()> {
 }
 
 /// The files to remove from FILES (mtime, bytes, path), oldest first, so
-/// that what stays is within 80% of BUDGET bytes and MAX_FILES files; none
+/// that what stays is within 80% of BUDGET bytes and `MAX_FILES` files; none
 /// unless one bound is passed.
 #[must_use]
 pub fn evictions<P: Clone>(mut files: Vec<(std::time::SystemTime, u64, P)>, budget: u64, max_files: u64) -> Vec<P> {
@@ -55,6 +55,10 @@ pub fn evictions<P: Clone>(mut files: Vec<(std::time::SystemTime, u64, P)>, budg
 }
 
 /// Sweep ROOT (`$XDG_CACHE_HOME/romacs/attach`): its totals after.
+///
+/// # Errors
+/// Returns an error if inspecting an entry or removing a stale directory
+/// or evicted file fails.
 pub fn sweep(root: &Path, budget: u64, max_files: u64) -> std::io::Result<Totals> {
     sweep_staging(root)?;
     let mut files = vec![];

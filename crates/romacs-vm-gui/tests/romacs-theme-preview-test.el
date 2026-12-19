@@ -2,7 +2,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
-;; lisp/ui/romacs-custom.el's preview in a `--loadup' session, which starts in
+;; lisp/ui/themes/romacs-custom.el's preview in a `--loadup' session, which starts in
 ;; the stock theme.  The keys of a real selection:
 ;; harness/theme_preview_live.py.
 
@@ -308,5 +308,27 @@ enabled now back after it."
       (romacs-should (equal (romacs-theme-preview-read) '(tokyonight-night nil nil))))
     (romacs-should (equal (car asked) "Load custom theme: "))
     (romacs-should (member "tokyonight-night" (cadr asked)))))
+
+(romacs-deftest romacs-theme-preview-live-reload-clears-legacy-advice-and-property ()
+  (let ((saved-orig romacs-custom--orig-load-theme))
+    (unwind-protect
+        (progn
+          (fset 'load-theme saved-orig)
+          (makunbound 'romacs-custom--orig-load-theme)
+          (fset 'romacs-custom--settle-load-theme
+                (lambda (orig &rest args) (apply orig args)))
+          (advice-add 'load-theme :around 'romacs-custom--settle-load-theme)
+          (put 'load-theme 'interactive-form '(interactive (romacs-theme-preview-read)))
+          (load "romacs-custom" nil t)
+          (romacs-should (eq (commandp 'load-theme) t))
+          (romacs-should (null (get 'load-theme 'interactive-form)))
+          (romacs-should (null (advice-member-p 'romacs-custom--settle-load-theme 'load-theme)))
+          (romacs-should (equal (interactive-form 'load-theme)
+                                '(interactive (romacs-theme-preview-read))))
+          (romacs-should (eq romacs-custom--orig-load-theme saved-orig)))
+      (when (fboundp 'romacs-custom--settle-load-theme)
+        (advice-remove 'load-theme 'romacs-custom--settle-load-theme)
+        (fmakunbound 'romacs-custom--settle-load-theme))
+      (put 'load-theme 'interactive-form nil))))
 
 ;;; romacs-theme-preview-test.el ends here

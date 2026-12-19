@@ -2,7 +2,9 @@
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 loader = importlib.machinery.SourceFileLoader('romacs_lint', str(Path(__file__).resolve().parents[1] / 'romacs-lint'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -13,6 +15,20 @@ OLD = "lisp/session/a.el:10: warning: in f: `x' is a free variable; fix: `defvar
 MOVED = "lisp/session/a.el:42: warning: in f: `x' is a free variable; fix: `defvar' it, or bind it"
 NEW = "lisp/session/a.el:50: error: in g: `h' is not defined: fix: require its library"
 HINT = "lisp/session/b.el:3: hint: in k: `syntax-ppss': served another way"
+
+
+class EnvironmentTest(unittest.TestCase):
+    def test_installed_host_discovers_its_runtime_unless_explicit(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(lint.os.environ, {}, clear=True):
+            binary = Path(tmp) / 'bin/romacs-vm-gui'
+            binary.with_suffix('.worlds').mkdir(parents=True)
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            env = lint.environment(binary, home)
+            self.assertNotIn('ROMACS_RUNTIME_ROOT', env)
+            self.assertNotIn('ROMACS_LISP_DIR', env)
+            lint.os.environ['ROMACS_RUNTIME_ROOT'] = '/explicit'
+            self.assertEqual(lint.environment(binary, Path(tmp))['ROMACS_RUNTIME_ROOT'], '/explicit')
 
 
 class AddedTest(unittest.TestCase):

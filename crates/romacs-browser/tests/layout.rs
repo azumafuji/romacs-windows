@@ -44,7 +44,7 @@ fn every_layout_matches_c_at_the_floor() {
         return;
     }
     let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/cef-dll-sys");
-    let bindings = std::fs::read_to_string(vendor.join("src/bindings/x86_64_unknown_linux_gnu.rs")).expect("the bindings");
+    let bindings = std::fs::read_to_string(vendor.join("src/bindings/linux_gnu.rs")).expect("the bindings");
     let checks = assertions(&bindings);
     assert!(checks.len() > 1000, "found only {} layout assertions: has bindgen's form changed?", checks.len());
     let source = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cef-layout.c");

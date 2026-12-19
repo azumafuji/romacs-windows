@@ -3,8 +3,17 @@
 //! `treesit-language-source-alist', and the loader finds it after the
 //! user's grammar directories and before the system's, never for a
 //! language `treesit-load-name-override-list' names.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 #[path = "support/installed.rs"]
 mod installed;
+#[path = "../../romacs-vm/tests/support/lisp_path.rs"]
+mod lisp_path;
+use lisp_path::{library, load_path};
 use romacs_vm_gui::grammars;
 use romacs_vm::Vm;
 use std::path::{Path, PathBuf};
@@ -13,35 +22,19 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A VM on Romacs's loadup chain (tests/advised_commands.rs's), with the
-/// bundled grammars and a `user-emacs-directory' of its own.
+/// A VM on Romacs's loadup chain (`tests/advised_commands.rs`'s), with the
+/// bundled grammars and a `user-emacs-directory` of its own.
 fn bootstrapped(user: &Path) -> Vm {
     grammars::register();
     let root = root();
     let mut vm = Vm::new();
     vm.eval_source("(setq noninteractive t)").unwrap();
     vm.set_frame_geometry(80, 25, 1, 1).unwrap();
-    let lisp = root.join("lisp");
-    let mut names: Vec<String> = std::fs::read_dir(&lisp).unwrap()
-        .filter_map(|entry| entry.ok().filter(|e| e.path().is_dir()).and_then(|e| e.file_name().into_string().ok()))
-        .filter(|name| !["term", "RCS", "CVS", "Old", "vm", "packages"].contains(&name.as_str()) && !name.starts_with('='))
-        .collect();
-    names.sort();
-    let mut paths = vec![lisp.clone()];
-    paths.extend(names.iter().rev().filter(|n| *n != "obsolete").map(|n| lisp.join(n)));
-    vm.set_load_path(&paths).unwrap();
+    vm.set_load_path(&load_path(&root)).unwrap();
     vm.install_lisp_prelude().unwrap();
-    vm.load_file(&root.join("lisp/session/romacs-loadup-bootstrap.el")).unwrap();
+    vm.load_file(&library(&root, "romacs-loadup-bootstrap.el")).unwrap();
     vm.eval_source(&format!("(setq user-emacs-directory {:?} treesit-extra-load-path nil)", format!("{}/", user.display()))).unwrap();
     vm
-}
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
-
-fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(f).unwrap().join().unwrap()
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -60,7 +53,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
     let user = scratch("load");
-    let report = on_big_stack(move || {
+    let report = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         let exe = std::env::current_exe().unwrap().display().to_string();
         vec![
@@ -111,18 +104,15 @@ fn an_override_hides_the_bundled_grammar() {
 }
 
 /// A library in the user's grammar directory is tried before the bundled
-/// grammar: here this process's own C library under json's name, which
-/// opens but has no `tree_sitter_json', so loading json reports GNU's
+/// grammar: here a library under json's name (`library_without_json`), which
+/// opens but has no `tree_sitter_json`, so loading json reports GNU's
 /// symbol-error instead of finding the bundled json. In a batch session of
 /// the executable, whose grammar cache is its own.
 #[test]
 fn a_library_in_the_users_grammar_directory_comes_first() {
-    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-    let libc = maps.lines().filter_map(|line| line.split_whitespace().nth(5))
-        .find(|path| path.ends_with("/libc.so.6")).expect("this process maps libc.so.6");
     let user = scratch("shadow");
     std::fs::create_dir_all(user.join("tree-sitter")).unwrap();
-    std::os::unix::fs::symlink(libc, user.join("tree-sitter/libtree-sitter-json.so")).unwrap();
+    std::os::unix::fs::symlink(library_without_json(&user), user.join("tree-sitter/libtree-sitter-json.so")).unwrap();
     let form = format!("(progn (setq user-emacs-directory {:?})
         (princ (list (car (cdr (treesit-language-available-p 'json t))) (treesit-language-available-p 'python))))",
         format!("{}/", user.display()));
@@ -132,21 +122,41 @@ fn a_library_in_the_users_grammar_directory_comes_first() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "(symbol-error t)");
 }
 
-/// Each bundled grammar matches its `treesit-language-source-alist' recipe.
+/// A library that opens but has no `tree_sitter_json`: this process's own
+/// C library, from its maps.
+#[cfg(target_os = "linux")]
+fn library_without_json(_: &Path) -> PathBuf {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    maps.lines().filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| path.ends_with("/libc.so.6")).expect("this process maps libc.so.6").into()
+}
+
+/// A library that opens but has no `tree_sitter_json`: an empty one, linked
+/// in DIR by the C compiler Rust links with, as macOS keeps its C library
+/// only in the shared cache, which no symlink reaches.
+#[cfg(target_os = "macos")]
+fn library_without_json(dir: &Path) -> PathBuf {
+    let library = dir.join("libempty.dylib");
+    let linked = std::process::Command::new("cc").args(["-dynamiclib", "-x", "c", "/dev/null", "-o"]).arg(&library).status().unwrap();
+    assert!(linked.success(), "cc -dynamiclib");
+    library
+}
+
+/// Each bundled grammar matches its `treesit-language-source-alist` recipe.
 /// Read the recipes from Lisp and evaluate them as the libraries would.
 #[test]
 fn bundled_grammars_match_the_install_recipes() {
     let user = scratch("pins");
-    let report = on_big_stack(move || {
+    let report = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
-        let mut files: Vec<String> = ["progmodes", "textmodes"].iter().flat_map(|dir| {
-            std::fs::read_dir(root().join("lisp").join(dir)).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
+        let mut files: Vec<String> = ["languages", "languages/c"].iter().flat_map(|dir| {
+            std::fs::read_dir(root().join("lisp").join(dir)).unwrap().filter_map(Result::ok).map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "el")
                     && std::fs::read_to_string(p).is_ok_and(|t| t.contains("'treesit-language-source-alist")))
                 .map(|p| format!("{:?}", p.display().to_string()))
                 .collect::<Vec<_>>()
         }).collect();
-        files.push(format!("{:?}", root().join("lisp/treesit.el").display().to_string()));
+        files.push(format!("{:?}", library(&root(), "treesit.el").display().to_string()));
         printed(&mut vm, &format!("(let (recipes)
             (dolist (file (list {}))
               (with-temp-buffer
@@ -168,13 +178,13 @@ fn bundled_grammars_match_the_install_recipes() {
     assert_eq!(report, "nil");
 }
 
-/// lisp/romacs-treesit.el around `after-find-file': a visit's parse reaches
+/// lisp/languages/treesit/romacs-treesit.el around `after-find-file`: a visit's parse reaches
 /// the mode's parser; a visit that cannot use one (unibyte, NOMODES, a file
 /// whose local mode overrules the guess) neither fails nor leaves one behind.
 #[test]
 fn a_visit_parses_early_and_leaves_no_parse_unused() {
     let directory = scratch("visit");
-    on_big_stack(move || {
+    on_evaluator(move || {
         let mut vm = bootstrapped(&directory);
         let body = "int a;\n".repeat(1000);
         let write = |name: &str, text: String| {
@@ -206,7 +216,7 @@ fn typing_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str) {
     typing_buffer_after(vm, feature, mode, text, "retur");
 }
 
-/// `typing_buffer' with point after the first AFTER.
+/// `typing_buffer` with point after the first AFTER.
 fn typing_buffer_after(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &str) {
     let source = format!(
         "(progn (require 'treesit) (require '{feature}) (load \"romacs-treesit\") \
@@ -230,13 +240,13 @@ fn type_n(vm: &mut Vm) -> (String, bool) {
     (face, vm.deferred_parse_done())
 }
 
-/// A key whose reparse fits `romacs-treesit-parse-budget' is parsed before
-/// its frame, which shows the character with its final face: `retur' typed
-/// to `return' is a keyword in that frame, in C, Rust and Python alike.
+/// A key whose reparse fits `romacs-treesit-parse-budget` is parsed before
+/// its frame, which shows the character with its final face: `retur` typed
+/// to `return` is a keyword in that frame, in C, Rust and Python alike.
 #[test]
 fn a_key_within_the_parse_budget_shows_its_final_face() {
     let user = scratch("final-face");
-    let faces = on_big_stack(move || {
+    let faces = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n"),
          ("rust-ts-mode", "rust-ts-mode", "fn f() -> i32 {\n    retur 0;\n}\n"),
@@ -261,7 +271,7 @@ fn a_key_within_the_parse_budget_shows_its_final_face() {
 #[test]
 fn a_key_past_the_parse_budget_shows_before_its_parse() {
     let user = scratch("past-budget");
-    let seen = on_big_stack(move || {
+    let seen = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         let mut seen = Vec::new();
         for budget in [1, 0] {
@@ -319,12 +329,12 @@ fn typed_rounds(vm: &mut Vm, key: char, rounds: usize) -> Vec<(String, bool, Str
     }).collect()
 }
 
-/// A C buffer whose comment `/* ... *' runs over the lines after it, point
-/// after its last `*', the window showing it: a `/' closes it.
+/// A C buffer whose comment `/* ... *` runs over the lines after it, point
+/// after its last `*`, the window showing it: a `/` closes it.
 const OPEN_COMMENT: &str = "int a;\n/* start\nint b;\nint c; *\nint d;\n";
 
-/// The face of OPEN_COMMENT's `int b' once a `/' closed the comment, its
-/// frame built as `frame' builds it, then settled.
+/// The face of `OPEN_COMMENT`'s `int b` once a `/` closed the comment, its
+/// frame built as `frame` builds it, then settled.
 fn closed_comment_face(vm: &mut Vm, frame: impl FnOnce(&mut Vm)) -> String {
     vm.eval_source("(let ((last-command-event ?/)) (self-insert-command 1))").unwrap();
     frame(vm);
@@ -341,7 +351,7 @@ fn closed_comment_face(vm: &mut Vm, frame: impl FnOnce(&mut Vm)) -> String {
 #[test]
 fn a_frame_without_pre_redisplay_loses_no_changed_ranges() {
     let user = scratch("changed-ranges");
-    let faces = on_big_stack(move || {
+    let faces = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         vm.set_background_wake(std::sync::Arc::new(|| {}));
         // A: the reparse on its thread lands before the frame's layout.
@@ -376,13 +386,13 @@ fn a_frame_without_pre_redisplay_loses_no_changed_ranges() {
     assert_eq!(faces, ("font-lock-comment-face".into(), "font-lock-comment-face".into()));
 }
 
-/// An embedded parser nothing asks once its text is out of view (JSDoc in
-/// `js-ts-mode'), and the parser of a killed indirect buffer, hold no key
+/// An embedded parser nothing asks once its text is out of view (`JSDoc` in
+/// `js-ts-mode`), and the parser of a killed indirect buffer, hold no key
 /// of the buffer back from its parse before its frame.
 #[test]
 fn parsers_nothing_asks_hold_no_key_back() {
     let user = scratch("unasked");
-    let runs = on_big_stack(move || {
+    let runs = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         vm.set_background_wake(std::sync::Arc::new(|| {}));
         let text = format!("/** Add.\n * @param {{number}} x the thing\n */\nfunction f(x) {{\n  return x;\n}}\n{}function g(y) {{\n  retur y;\n}}\n",
@@ -414,7 +424,7 @@ fn parsers_nothing_asks_hold_no_key_back() {
 #[test]
 fn keys_in_a_woken_session_show_their_settled_faces() {
     let user = scratch("woken");
-    let runs = on_big_stack(move || {
+    let runs = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         vm.set_background_wake(std::sync::Arc::new(|| {}));
         [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n", "retur", 'n'),
@@ -435,4 +445,3 @@ fn keys_in_a_woken_session_show_their_settled_faces() {
         }
     }
 }
-

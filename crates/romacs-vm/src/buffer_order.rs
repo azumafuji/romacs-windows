@@ -8,8 +8,9 @@
 //! as roots (`visit_values`), as it did the Lisp list this replaces. It walks
 //! the links, never the arena: the arena keeps the session's peak number of
 //! nodes, and a collection's work must be the live buffers', not that
-//! history's. A name slot (`#:vm2-buffer:NAME`) is a symbol Lisp can set, so
-//! it roots nothing the order may rely on.
+//! history's. A name slot (`#:vm2-buffer:NAME`) is the VM's own symbol,
+//! which no Lisp name reaches (names.rs), but the order roots its buffers
+//! itself and relies on no name slot.
 use crate::Value;
 
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
@@ -18,11 +19,16 @@ pub(crate) struct BufferOrder {
     free: Vec<u32>,
     head: Option<u32>,
     tail: Option<u32>,
+    // The visit index itself is cold after image restore. An image which
+    // has never held a visit can still start indexing at the first write.
+    pub(crate) has_visits: bool,
 }
 
 #[derive(Clone, Copy, Debug, romacs_snapshot::Snapshot)]
 struct Node {
     buffer: Value,
+    // Creation, record and bury only ever add to the two ends.
+    rank: i64,
     prev: Option<u32>,
     next: Option<u32>,
 }
@@ -54,24 +60,33 @@ impl BufferOrderWalk {
 }
 
 impl BufferOrder {
+    pub(crate) fn entry(&self, node: u32) -> (i64, Value) {
+        let n = &self.nodes[node as usize];
+        (n.rank, n.buffer)
+    }
+
     /// BUFFER joins at the back; its node.
-    pub(crate) fn push_back(&mut self, buffer: Value) -> u32 {
-        let node = Node { buffer, prev: self.tail, next: None };
-        let at = match self.free.pop() {
-            Some(at) => { self.nodes[at as usize] = node; at }
-            None => { self.nodes.push(node); (self.nodes.len() - 1) as u32 }
+    pub(crate) fn push_back(&mut self, buffer: Value) -> crate::Result<u32> {
+        let node = Node { buffer, rank: 0, prev: self.tail, next: None };
+        let at = if let Some(at) = self.free.pop() {
+            self.nodes[at as usize] = node;
+            at
+        } else {
+            let at = u32::try_from(self.nodes.len()).map_err(|_| "Too many live buffers")?;
+            self.nodes.push(node);
+            at
         };
         self.link_after_tail(at);
-        at
+        Ok(at)
     }
     /// NODE leaves the order and its place is freed.
-    pub(crate) fn release(&mut self, node: u32) {
+    fn release(&mut self, node: u32) {
         self.unlink(node);
         self.nodes[node as usize].buffer = Value::NIL;
         self.free.push(node);
     }
-    /// NODE moves to the front (record_buffer).
-    pub(crate) fn move_to_front(&mut self, node: u32) {
+    /// NODE moves to the front (`record_buffer`).
+    fn move_to_front(&mut self, node: u32) {
         if self.head == Some(node) { return; }
         self.unlink(node);
         let n = &mut self.nodes[node as usize];
@@ -80,10 +95,11 @@ impl BufferOrder {
             Some(head) => self.nodes[head as usize].prev = Some(node),
             None => self.tail = Some(node),
         }
+        self.nodes[node as usize].rank = self.head.map_or(0, |h| self.nodes[h as usize].rank - 1);
         self.head = Some(node);
     }
-    /// NODE moves to the back (Fbury_buffer_internal).
-    pub(crate) fn move_to_back(&mut self, node: u32) {
+    /// NODE moves to the back (`Fbury_buffer_internal`).
+    fn move_to_back(&mut self, node: u32) {
         if self.tail == Some(node) { return; }
         self.unlink(node);
         let n = &mut self.nodes[node as usize];
@@ -123,6 +139,7 @@ impl BufferOrder {
             Some(tail) => self.nodes[tail as usize].next = Some(at),
             None => self.head = Some(at),
         }
+        self.nodes[at as usize].rank = self.tail.map_or(0, |t| self.nodes[t as usize].rank + 1);
         self.tail = Some(at);
     }
     fn unlink(&mut self, at: u32) {
@@ -131,6 +148,25 @@ impl BufferOrder {
         match next { Some(n) => self.nodes[n as usize].prev = prev, None => self.tail = prev }
         let n = &mut self.nodes[at as usize];
         (n.prev, n.next) = (None, None);
+    }
+}
+
+impl crate::Vm {
+    pub(crate) fn lead_order_node(&mut self, node: u32) {
+        if self.buffer_order.head == Some(node) { return; }
+        self.buffer_order.move_to_front(node);
+        self.reorder_visit(node);
+    }
+
+    pub(crate) fn bury_order_node(&mut self, node: u32) {
+        if self.buffer_order.tail == Some(node) { return; }
+        self.buffer_order.move_to_back(node);
+        self.reorder_visit(node);
+    }
+
+    pub(crate) fn release_order_node(&mut self, node: u32) {
+        if let Some(visits) = &mut self.list_indexes.visits { visits.remove(node); }
+        self.buffer_order.release(node);
     }
 }
 
@@ -157,7 +193,7 @@ mod tests {
     #[test]
     fn steps_keep_the_order_and_reuse_freed_nodes() {
         let mut o = BufferOrder::default();
-        let [a, b, c] = [1, 2, 3].map(|n| o.push_back(v(n)));
+        let [a, b, c] = [1, 2, 3].map(|n| o.push_back(v(n)).unwrap());
         assert_eq!(order(&o), [1, 2, 3]);
         o.move_to_front(b);
         assert_eq!(order(&o), [2, 1, 3]);
@@ -168,12 +204,12 @@ mod tests {
         assert_eq!(order(&o), [1, 3, 2]);
         o.release(c);
         assert_eq!(order(&o), [1, 2]);
-        let d = o.push_back(v(4));
-        assert_eq!(d, c, "a freed node is reused");
+        let reused = o.push_back(v(4)).unwrap();
+        assert_eq!(reused, c, "a freed node is reused");
         assert_eq!(order(&o), [1, 2, 4]);
-        for node in [a, b, d] { o.release(node); }
+        for node in [a, b, reused] { o.release(node); }
         assert_eq!(order(&o), Vec::<u64>::new());
-        o.push_back(v(5));
+        o.push_back(v(5)).unwrap();
         assert_eq!(order(&o), [5]);
         check_arena(&o);
     }
@@ -181,7 +217,7 @@ mod tests {
     #[test]
     fn collection_visits_only_the_linked_nodes() {
         let mut o = BufferOrder::default();
-        let nodes: Vec<u32> = (1..=100).map(|n| o.push_back(v(n))).collect();
+        let nodes: Vec<u32> = (1..=100).map(|n| o.push_back(v(n)).unwrap()).collect();
         for &node in &nodes[2..] { o.release(node); }
         let mut seen = Vec::new();
         o.visit_values(&mut |b| seen.push(b.0));
@@ -193,7 +229,7 @@ mod tests {
     #[should_panic(expected = "buffer order has unlinked nodes")]
     fn a_walk_detects_a_node_lost_from_the_arena() {
         let mut o = BufferOrder::default();
-        let [_, b, _] = [1, 2, 3].map(|n| o.push_back(v(n)));
+        let [_, b, _] = [1, 2, 3].map(|n| o.push_back(v(n)).unwrap());
         o.unlink(b);
         o.visit_values(&mut |_| {});
     }
@@ -202,7 +238,7 @@ mod tests {
     #[should_panic(expected = "broken back link")]
     fn a_cyclic_root_walk_stops_before_visiting_a_buffer_twice() {
         let mut o = BufferOrder::default();
-        let [a, b] = [1, 2].map(|n| o.push_back(v(n)));
+        let [a, b] = [1, 2].map(|n| o.push_back(v(n)).unwrap());
         o.nodes[b as usize].next = Some(a);
         let mut count = 0;
         o.visit_values(&mut |_| {

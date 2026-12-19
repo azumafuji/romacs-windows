@@ -3,8 +3,8 @@
 //! One thread, FIFO, at most [`MAX_QUEUED_LOADS`] requests waiting. It reads
 //! and parses OBJ files and builds the [`ModelScene`]; it never touches wgpu.
 //! Results come back on a channel the render thread drains; while any load
-//! is pending the render loop polls (the `has_pending_images` pattern), so
-//! an idle editor still completes a load.
+//! is pending the render loop polls, so an idle editor still completes a
+//! load.
 //!
 //! Cancellation is a flag per request, polled between 1 MB reads, inside the
 //! incremental parse (also within one long line) and through scene
@@ -71,16 +71,17 @@ pub(crate) fn load_scene(
     ModelScene::new_cancellable(parsed, &scene_poll).map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+type PhaseObserver = (std::path::PathBuf, Arc<dyn Fn(&'static str) + Send + Sync>);
+
 /// Test-only observers of the phase a load is in, each for one file:
 /// called from the parser's and the scene's own cancellation polls
 /// ("parse", "scene"), so a test can act while a load is genuinely inside
 /// that phase. Keyed by path, so tests running in one process (plain
 /// `cargo test`) never see or replace each other's observers.
 #[cfg(test)]
-#[allow(clippy::type_complexity)]
-pub(crate) static PROBES: std::sync::Mutex<
-    Vec<(std::path::PathBuf, Arc<dyn Fn(&'static str) + Send + Sync>)>,
-> = std::sync::Mutex::new(Vec::new());
+pub(crate) static PROBES: std::sync::Mutex<Vec<PhaseObserver>> = std::sync::Mutex::new(Vec::new());
+
 
 #[cfg(test)]
 pub(crate) fn probe(phase: &'static str, path: &std::path::Path) {

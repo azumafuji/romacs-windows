@@ -1,7 +1,7 @@
-//! GNU window.c `recenter', `scroll-up', `scroll-down' and
-//! `move-to-window-line', and simple.el's `line-move', directly over
+//! GNU window.c `recenter`, `scroll-up`, `scroll-down` and
+//! `move-to-window-line`, and simple.el's `line-move`, directly over
 //! `romacs-layout`'s pure queries.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
 
 defsubr! { name = "recenter", gnu = "window.c:7219", effect = Global,
 fn recenter(cx; optional arg: Value, redisplay: Value) {
@@ -38,4 +38,17 @@ defsubr! { name = "romacs--line-move", gnu = "simple.el:8077", effect = Global,
 fn romacs_line_move(cx, arg: Value; optional try_vscroll: Value) {
     let lines = arg.integer_value().ok_or_else(|| Fault::Wrong("fixnump", arg))?;
     Ok(if cx.quittable(|cx| cx.line_move(lines, try_vscroll != Value::NIL))? { Value::TRUE } else { Value::NIL })
+}}
+
+defsubr! { name = "line-move-to-column", gnu = "simple.el:8430", effect = Global,
+fn line_move_to_column(cx, column: Value) {
+    // simple.el tests zerop before asking move-to-column for a whole number.
+    let goal = match column.integer_value() {
+        Some(n) if n >= 0 => n,
+        None if super::arith::zerop(cx, column)? => 0,
+        _ => return Err(Fault::Wrong("wholenump", column)),
+    };
+    let ignore = cx.known_value(crate::known::Known::LineMoveIgnoreInvisible)?.is_some_and(|v| v != Value::NIL);
+    cx.quittable(|cx| cx.line_move_to_column(goal, ignore))?;
+    Ok(Value::NIL)
 }}

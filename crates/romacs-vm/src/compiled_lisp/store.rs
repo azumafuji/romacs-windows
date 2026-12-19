@@ -12,20 +12,15 @@
 //! resolved path, the observed inputs (host records, `host::replay`'s
 //! kind, and the files the compile loaded), the name table and the units.
 use super::codec::{Reader, Writer};
-use crate::host;
+pub(crate) use crate::digest::hex;
+use crate::{COMPILER_ID, host};
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8] = b"RLC7\n";
-/// The compiler identity hashes the artifact codec along with the rest of the VM.
-const COMPILER_ID: &str = env!("VM2_COMPILER_ID");
 /// The default cap on the store's artifacts, in bytes.
 pub(super) const BUDGET: u64 = 256 << 20;
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 /// This compiler generation's directory: older generations are pruned.
 pub(super) fn generation(store: &Path) -> PathBuf {
@@ -107,7 +102,7 @@ fn map_strings(value: &Json, f: &dyn Fn(&str) -> Option<String>) -> Json {
 }
 
 /// Why an artifact's file loads as source, or that it is compiled: the
-/// compile refused it (`Source`: `no-byte-compile', say) or failed
+/// compile refused it (`Source`: `no-byte-compile`, say) or failed
 /// (`Error`). Either loads as source.
 pub(super) enum Status {
     Compiled,
@@ -460,7 +455,11 @@ fn remove_generation(dir: &Path, removed: &mut Vec<PathBuf>) {
 
 /// The CURRENT generation's use log rewritten to KEPT's lines, in order.
 fn rewrite_use_log(current: &Path, kept: &[(usize, String)]) -> std::io::Result<()> {
-    let text: String = kept.iter().map(|(_, line)| format!("{line}\n")).collect();
+    let mut text = String::new();
+    for (_, line) in kept {
+        text.push_str(line);
+        text.push('\n');
+    }
     let temporary = current.join(format!(".use.log.{}", host::pid()));
     // HOST(via prune): reached from the store's entry
     host::write_store_file(&temporary, text)?;
@@ -499,7 +498,8 @@ pub(super) fn history(store: &Path) -> Vec<PathBuf> {
 #[cfg(unix)]
 pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8; 32]> {
     use std::os::unix::fs::MetadataExt;
-    static MEMO: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (String, [u8; 32])>>> = std::sync::Mutex::new(None);
+    type Stamp = (String, [u8; 32]);
+    static MEMO: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Stamp>>> = std::sync::Mutex::new(None);
     let file = host::open_world_file(source)?;
     let meta = host::file_metadata(&file)?;
     let identity = format!("{}-{}-{}-{}.{}-{}.{}", meta.dev(), meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec(),
@@ -512,20 +512,23 @@ pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8;
     let ids = store.join("ids");
     let cached = ids.join(&identity);
     let cached_digest = host::read_store_file(&cached).ok().and_then(|text| {
-        (0..32).map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()
-    });
-    let digest = match cached_digest {
-        Some(digest) => digest.try_into().expect("32 bytes"),
-        None => {
-            use std::io::Read;
-            let mut bytes = vec![];
-            (&file).read_to_end(&mut bytes)?;
-            let digest: [u8; 32] = Sha256::digest(&bytes).into();
-            if subdir(store).and_then(|()| subdir(&ids)).is_ok() {
-                let _ = host::write_store_file(&cached, hex(&digest));
-            }
-            digest
+        let mut digest = [0; 32];
+        for (i, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
         }
+        Some(digest)
+    });
+    let digest = if let Some(digest) = cached_digest {
+        digest
+    } else {
+        use std::io::Read;
+        let mut bytes = vec![];
+        (&file).read_to_end(&mut bytes)?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        if subdir(store).and_then(|()| subdir(&ids)).is_ok() {
+            let _ = host::write_store_file(&cached, hex(&digest));
+        }
+        digest
     };
     MEMO.lock().unwrap().get_or_insert_default().insert(source.to_owned(), (identity, digest));
     Ok(digest)

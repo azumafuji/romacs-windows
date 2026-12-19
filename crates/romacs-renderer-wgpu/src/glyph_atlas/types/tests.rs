@@ -19,7 +19,7 @@ fn pixel_size_accepts_valid() {
 
 #[test]
 fn page_id_requires_nonzero() {
-    let id = PageId::<AlphaMask>::new(NonZeroU32::new(1).unwrap());
+    let id = PageId::new(NonZeroU32::new(1).unwrap());
     assert_eq!(id.get(), 1);
 }
 
@@ -46,15 +46,13 @@ fn uv_rect_from_content_rect() {
         NonZeroU32::new(512).unwrap(),
     );
     let uv = UvRect::from_content_rect(content, 2048);
-    assert_eq!(uv.min(), [0.0, 0.0]);
-    let eps = 0.001;
-    assert!((uv.max()[0] - 0.25).abs() < eps);
-    assert!((uv.max()[1] - 0.25).abs() < eps);
+    assert_eq!(uv, UvRect::new([0.0, 0.0], [0.25, 0.25]));
 }
 
 #[test]
 fn rasterized_glyph_pixels_alpha_validation_ok() {
-    let pixels = RasterizedGlyphPixels::Alpha {
+    let pixels = RasterizedGlyphPixels {
+        material: GlyphMaterialKind::AlphaMask,
         size: PixelSize::new(2, 2).unwrap(),
         bytes: vec![0u8, 128, 200, 255],
     };
@@ -63,7 +61,8 @@ fn rasterized_glyph_pixels_alpha_validation_ok() {
 
 #[test]
 fn rasterized_glyph_pixels_alpha_validation_wrong_length() {
-    let pixels = RasterizedGlyphPixels::Alpha {
+    let pixels = RasterizedGlyphPixels {
+        material: GlyphMaterialKind::AlphaMask,
         size: PixelSize::new(2, 2).unwrap(),
         bytes: vec![0u8, 128],
     };
@@ -78,24 +77,26 @@ fn rasterized_glyph_pixels_alpha_validation_wrong_length() {
             assert_eq!(expected, 4);
             assert_eq!(actual, 2);
         }
-        other => panic!("expected PixelDataLength, got {:?}", other),
+        other => panic!("expected PixelDataLength, got {other:?}"),
     }
 }
 
 #[test]
 fn rasterized_glyph_pixels_subpixel_validation_ok() {
-    let pixels = RasterizedGlyphPixels::Subpixel {
+    let pixels = RasterizedGlyphPixels {
+        material: GlyphMaterialKind::SubpixelMask,
         size: PixelSize::new(2, 2).unwrap(),
-        rgba: vec![0u8; 16],
+        bytes: vec![0u8; 16],
     };
     assert!(pixels.validated().is_ok());
 }
 
 #[test]
 fn rasterized_glyph_pixels_color_validation_ok() {
-    let pixels = RasterizedGlyphPixels::Color {
+    let pixels = RasterizedGlyphPixels {
+        material: GlyphMaterialKind::ColorRgba,
         size: PixelSize::new(3, 3).unwrap(),
-        rgba_srgb: vec![0u8; 36],
+        bytes: vec![0u8; 36],
     };
     assert!(pixels.validated().is_ok());
 }
@@ -125,7 +126,7 @@ fn material_kind_bytes_per_pixel() {
 
 #[test]
 fn any_atlas_entry_material_kind_roundtrip() {
-    let page = PageId::<AlphaMask>::new(NonZeroU32::new(1).unwrap());
+    let page = PageId::new(NonZeroU32::new(1).unwrap());
     let rect = AtlasContentRect::new(
         0,
         0,
@@ -139,13 +140,16 @@ fn any_atlas_entry_material_kind_roundtrip() {
         advance_width: 8.0,
     };
     let entry = AtlasEntry::new(page, 0, rect, uv, metrics);
-    let any = AnyAtlasEntry::Alpha(entry);
-    assert_eq!(any.material_kind(), GlyphMaterialKind::AlphaMask);
+    for material in GlyphMaterialKind::ALL {
+        let any = AnyAtlasEntry::new(material, entry);
+        assert_eq!(any.material_kind(), material);
+        assert_eq!(any.entry(), entry);
+    }
 }
 
 #[test]
 fn atlas_entry_validates_page_generation() {
-    let page = PageId::<AlphaMask>::new(NonZeroU32::new(1).unwrap());
+    let page = PageId::new(NonZeroU32::new(1).unwrap());
     let rect = AtlasContentRect::new(
         0,
         0,

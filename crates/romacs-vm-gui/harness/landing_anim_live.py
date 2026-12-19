@@ -2,7 +2,7 @@
 """The *Romacs* landing's animation in a native --loadup session, forced on.
 
 The landing's logo is a text animation the render thread draws over the
-evaluator's frames (lisp/ui/romacs-animate.el, render_thread/text_animations.rs).
+evaluator's frames (romacs-animate.el, render_thread/text_animations.rs).
 A software rasterizer draws none, so every other harness sees a still frame;
 this one sets ROMACS_LAYER_ANIMATION=1 to run the path a GPU runs.
 
@@ -30,12 +30,9 @@ setting may reach the display late), so a host at load 20 judges as an
 idle one does.
 
 scroll: M-> then M-<, C-v then M-v, and C-u 0 C-l on the logo's fifth line
-then M-<, each with the logo turning.  The landing is the logo alone,
-sized to the window, so M-> scrolls it by the line or two its controls
-take below the window (GNU's end-of-buffer: point at the end, the window
-start moving only as far as point's line needs: Romacs's
-`scroll-conservatively' 101, not GNU's default 0, which recentres and
-scroll_invisible_live covers); whether a window
+then M-<, each with the logo turning.  The launcher fits the window.
+A landing hook adds a few lines below it so these commands actually scroll;
+whether a window
 scrolled is read from the rows the evaluator's scene shows in it.  Under ROMACS_DIAGNOSTICS=1 the
 render thread says how each window draws its animation (a scene and its
 placement, cells, or hidden) whenever that changes.  Back at the top the
@@ -117,11 +114,15 @@ def main():
 
     tool = lambda name: str(a.tools / name) if a.tools else name
 
+    swaybg = None
+
     def backdrop(s):
         # Behind a translucent frame, before it maps; the session stops it.
-        if shutil.which(tool('swaybg'), path=s.env['PATH']):
+        nonlocal swaybg
+        swaybg = shutil.which(tool('swaybg'), path=s.env['PATH'])
+        if swaybg:
             with (a.output / 'backdrop.log').open('w') as out:
-                s.processes.append(subprocess.Popen([tool('swaybg'), '-c', BACKDROP], env=s.env, stdout=out, stderr=out))
+                s.processes.append(subprocess.Popen([swaybg, '-c', BACKDROP], env=s.env, stdout=out, stderr=out))
 
     # The compositor's own renderer on a real GPU (gles2), when asked:
     # Romacs then draws with the host's GPU instead of a software one.
@@ -129,7 +130,13 @@ def main():
     stderr_path = a.output / 'binary.stderr'
     try:
         # *scratch*'s rows are read as text: no line-number column.
-        with live.session(a.binary, a.output, prefix='landing-anim-', init=live.NO_LINE_NUMBERS, size=f'{WIDTH}x{HEIGHT}',
+        init = live.NO_LINE_NUMBERS + r"""
+(add-hook 'romacs-landing-hook
+          (lambda ()
+            (let ((inhibit-read-only t))
+              (dotimes (i 6) (insert (format "\nRecent file %d" (1+ i)))))))
+"""
+        with live.session(a.binary, a.output, prefix='landing-anim-', init=init, size=f'{WIDTH}x{HEIGHT}',
                           env={'ROMACS_LAYER_ANIMATION': '1'}, tools=a.tools and str(a.tools), compositor_env=wlr,
                           before_launch=backdrop) as session:
             env, proc = session.env, session.process
@@ -475,10 +482,11 @@ def main():
                 return shot(f'alpha-{percent}')
 
             opaque = frame_alpha(100)
-            # The lit mark and its glow inside the frame's border, short of
-            # the message corner; then the wordmark below them.
-            _, _, _, lit_y1 = bounds(opaque, f'{WIDTH - 200}x{HEIGHT - 140}+20+20', 'r > 0.35 && r > g + 0.16')
-            wx0, _, wx1, wy1 = bounds(opaque, f'{WIDTH - 40}x{HEIGHT - 120 - lit_y1}+20+{lit_y1}',
+            # Amber launcher labels also pass the red test. Search only
+            # the scene the renderer placed, then measure the word below the R.
+            bottom = max((rect[1] + rect[3] for _, rect in drawn().values() if rect), default=HEIGHT - 120)
+            _, _, _, lit_y1 = bounds(opaque, f'{WIDTH - 200}x{bottom - 20}+20+20', 'r > 0.35 && r > g + 0.16')
+            wx0, _, wx1, wy1 = bounds(opaque, f'{WIDTH - 40}x{max(1, bottom - lit_y1)}+20+{lit_y1}',
                                       'r > 0.75 && g > 0.75 && b > 0.75')
             # The placement ends a little below the wordmark, past the glow:
             # a row there crosses its left and right edges and a column its
@@ -503,9 +511,9 @@ def main():
                     lit = red(path, whole)
                     check(f'alpha-background {percent}: the mark is lit', lit > 0.04, lit)
                 pages[percent] = pixels(path, f'1x1+20+{HEIGHT // 2}')[0]
-            if backdrop is None or opaque_alpha:
+            if swaybg is None or opaque_alpha:
                 report['skipped'] = report.get('skipped', []) + [
-                    'backdrop: ' + ('no swaybg' if backdrop is None else 'the surface composites opaque')]
+                    'backdrop: ' + ('no swaybg' if swaybg is None else 'the surface composites opaque')]
             else:
                 check('below 100 the backdrop shows through the page', pages[70] != pages[100], pages)
             frame_alpha(100)

@@ -7,16 +7,17 @@
 
 use romacs_display_protocol::font::FontSlantKind;
 use crate::fc::{self, CharSet, FontSet, LangSet, ObjectSet, Pattern, PatternRef};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One Fontconfig pattern, projected to what scoring and replay need.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ListedFace {
     pub family: String,
     pub file: String,
-    /// Fontconfig `FC_INDEX`: collection face in bits 0-15, FreeType named
+    /// Fontconfig `FC_INDEX`: collection face in bits 0-15, `FreeType` named
     /// instance in bits 16-30.
     pub selector: u32,
     pub postscript_name: Option<String>,
@@ -24,8 +25,8 @@ pub(crate) struct ListedFace {
     pub slant: FontSlantKind,
     pub width: u16,
     pub spacing: Option<i32>,
-    /// Fontconfig's `FC_FOUNDRY', and its raw `FC_WEIGHT', `FC_SLANT' and
-    /// `FC_WIDTH', as GNU's ftfont.c reads them for a font-entity.
+    /// Fontconfig's `FC_FOUNDRY`, and its raw `FC_WEIGHT`, `FC_SLANT` and
+    /// `FC_WIDTH`, as GNU's ftfont.c reads them for a font-entity.
     pub foundry: Option<String>,
     pub fc_style: (i32, i32, i32),
 }
@@ -44,7 +45,7 @@ pub(crate) fn serialize() -> std::sync::MutexGuard<'static, State> {
     static LOCK: std::sync::Mutex<State> = std::sync::Mutex::new(State {
         files: Vec::new(), config: None, generation: 0, sorts: (0, BTreeMap::new()),
     });
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What the catalog answers from.
@@ -77,6 +78,7 @@ impl State {
         if config.as_ref() != Some(&current) {
             *config = Some(current);
             *generation += 1;
+            crate::subpixel::invalidate_cache();
             for (_, added) in files.iter_mut() {
                 *added = false;
             }
@@ -129,10 +131,18 @@ pub(crate) fn register_font_file(path: &std::path::Path) -> bool {
         return false;
     };
     let mut state = serialize();
-    let added = state.prepare().is_some_and(|config| fc::add_app_font_file(config, &file));
+    if state.prepare().is_none() {
+        return false;
+    }
+    // A file the configuration holds already lists nothing new.
+    if state.files.iter().any(|(held, added)| *added && *held == file) {
+        return true;
+    }
+    let added = state.config.as_ref().is_some_and(|config| fc::add_app_font_file(config, &file));
     if added {
         state.files.push((file, true));
         state.generation += 1;
+        crate::subpixel::invalidate_cache();
     }
     added
 }
@@ -234,7 +244,7 @@ fn list_faces_inner(config: &fc::Config, family: Option<&str>, required: Option<
 
 /// LISTED with the faces of fonts Romacs registered first, each group in
 /// Fontconfig's order, so a font Romacs ships wins a tie with a system
-/// face of the same family and style (`best_face' keeps the first best):
+/// face of the same family and style (`best_face` keeps the first best):
 /// the bundled Iosevka, not a system copy of another version.
 fn registered_first<T>(config: &fc::Config, listed: &mut [T], file: impl Fn(&T) -> &str) {
     let registered: std::collections::HashSet<String> = fc::application_files(config).into_iter().collect();
@@ -243,7 +253,7 @@ fn registered_first<T>(config: &fc::Config, listed: &mut [T], file: impl Fn(&T) 
     }
 }
 
-/// What ftfont_spec_pattern asks of a listing for a font-spec.
+/// What `ftfont_spec_pattern` asks of a listing for a font-spec.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct ListSpec {
     pub family: Option<String>,
@@ -253,22 +263,115 @@ pub(crate) struct ListSpec {
     pub langs: Vec<String>,
 }
 
-/// `FcFontList' for a [`ListSpec`], with each face's charset, so one listing
-/// answers for any character, as GNU caches font_list_entities and tests
-/// has_char.
+/// Key for a cached style-ranked face permutation inside [`FaceList`].
+type StyleOrderKey = (u16, FontSlantKind, u16, [u8; 4]);
+
+/// `FcFontList` for a [`ListSpec`], with each face's charset, so one listing
+/// answers for any character, as GNU caches `font_list_entities` and tests
+/// `has_char`.
 pub(crate) struct FaceList {
     set: FontSet,
     faces: Vec<(usize, ListedFace)>,
+    /// Compact charset-group id per face (variable-font named instances sharing
+    /// `(file, selector & 0xffff)` share the same `OpenType` `cmap` / charset).
+    charset_group: Box<[u32]>,
+    group_count: usize,
+    /// Style-ranked index orders cached per `(weight, slant, width, shifts)`.
+    orders: Mutex<FxHashMap<StyleOrderKey, Arc<[usize]>>>,
+    /// Characters already proven to have no covering face in this list.
+    empty_chars: Mutex<FxHashSet<char>>,
 }
 
 impl FaceList {
+    fn new(set: FontSet, faces: Vec<(usize, ListedFace)>) -> Self {
+        let mut groups: FxHashMap<(&str, u32), u32> = FxHashMap::default();
+        let mut charset_group = Vec::with_capacity(faces.len());
+        for (_, face) in &faces {
+            let next = u32::try_from(groups.len()).unwrap_or(u32::MAX);
+            let id = *groups.entry((face.file.as_str(), face.selector & 0xffff)).or_insert(next);
+            charset_group.push(id);
+        }
+        let group_count = groups.len();
+        Self {
+            set,
+            faces,
+            charset_group: charset_group.into_boxed_slice(),
+            group_count,
+            orders: Mutex::new(FxHashMap::default()),
+            empty_chars: Mutex::new(FxHashSet::default()),
+        }
+    }
+
+    /// Face indices sorted in GNU style-score order for `(weight, slant, width)`
+    /// under `selection_order`, cached once per distinct style key.
+    pub fn style_order(
+        &self,
+        weight: u16,
+        slant: FontSlantKind,
+        width: u16,
+        selection_order: romacs_layout_input::FontSelectionState,
+    ) -> Arc<[usize]> {
+        let key = (weight, slant, width, selection_order.shifts());
+        let mut orders = self.orders.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(order) = orders.get(&key) {
+            return Arc::clone(order);
+        }
+        let mut ranked: Vec<((u32, u32), usize)> = self
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(index, (_, face))| {
+                let score = crate::style::style_score(
+                    0, weight, slant, width, face.weight, face.slant, face.width,
+                ).ordered(selection_order);
+                (score, index)
+            })
+            .collect();
+        ranked.sort_unstable();
+        let order: Arc<[usize]> = ranked.into_iter().map(|(_, index)| index).collect();
+        orders.insert(key, Arc::clone(&order));
+        order
+    }
+
+    /// The first position `>= start` in `order` whose face covers `ch`,
+    /// borrowing the [`ListedFace`] without cloning and skipping sibling
+    /// variable-font instances whose shared charset already missed `ch`.
+    pub fn next_covering(&self, order: &[usize], start: usize, ch: char) -> Option<(usize, &ListedFace)> {
+        if start >= order.len() {
+            return None;
+        }
+        if start == 0 && self.empty_chars.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&ch) {
+            return None;
+        }
+        let mut missed = vec![0u64; self.group_count.div_ceil(64)];
+        let serial = serialize();
+        for (pos, &face_idx) in order.iter().enumerate().skip(start) {
+            let group = self.charset_group[face_idx] as usize;
+            let (word, bit) = (group / 64, 1u64 << (group % 64));
+            if missed[word] & bit != 0 {
+                continue;
+            }
+            let (set_idx, face) = &self.faces[face_idx];
+            if self.set.get(*set_idx).is_some_and(|pattern| pattern.has_char(ch)) {
+                return Some((pos, face));
+            }
+            missed[word] |= bit;
+        }
+        drop(serial);
+        if start == 0 {
+            self.empty_chars.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(ch);
+        }
+        None
+    }
+
     /// The listed faces having CH.
-    pub fn covering(&self, ch: char) -> Vec<ListedFace> {
+    #[cfg(test)]
+    fn covering(&self, ch: char) -> Vec<&ListedFace> {
         let _serial = serialize();
         self.faces
             .iter()
             .filter(|(index, _)| self.set.get(*index).is_some_and(|face| face.has_char(ch)))
-            .map(|(_, face)| face.clone())
+            .map(|(_, face)| face)
             .collect()
     }
 }
@@ -302,11 +405,11 @@ pub(crate) fn list_constrained(spec: &ListSpec) -> Option<FaceList> {
         .filter_map(|(index, face)| Some((index, listed_face(face, spec.family.as_deref())?)))
         .collect();
     registered_first(config, &mut faces, |(_, face)| &face.file);
-    Some(FaceList { set, faces })
+    Some(FaceList::new(set, faces))
 }
 
-/// Every family Fontconfig lists, as GNU's ftfont_list_family asks: one
-/// `FcFontList' pattern per distinct family set, its first name each,
+/// Every family Fontconfig lists, as GNU's `ftfont_list_family` asks: one
+/// `FcFontList` pattern per distinct family set, its first name each,
 /// scalable or not.
 pub(crate) fn list_families() -> Vec<String> {
     if handle().is_none() {
@@ -408,3 +511,33 @@ fn listed_face(pattern: PatternRef<'_>, requested_family: Option<&str>) -> Optio
 #[cfg(test)]
 #[path = "fontconfig_catalog/tests/sort_test.rs"]
 mod sort_tests;
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+    use romacs_layout_input::FontSelectionState;
+
+    #[test]
+    fn next_covering_matches_full_covering_and_sort_on_system_catalog() {
+        let list = list_constrained(&ListSpec::default()).expect("Fontconfig listing");
+        let selection = FontSelectionState::default();
+        for (weight, slant, width) in [(400, FontSlantKind::Normal, 100), (700, FontSlantKind::Italic, 100)] {
+            let order = list.style_order(weight, slant, width, selection);
+            for ch in ['A', 'λ', '∑', '─', '😀', '田', '\u{E000}', '\u{10FFFD}'] {
+                let mut expected = list.covering(ch);
+                expected.sort_by_key(|face| {
+                    crate::style::style_score(
+                        0, weight, slant, width, face.weight, face.slant, face.width,
+                    ).ordered(selection)
+                });
+                let mut got = Vec::new();
+                let mut start = 0;
+                while let Some((pos, face)) = list.next_covering(&order, start, ch) {
+                    got.push(face);
+                    start = pos + 1;
+                }
+                assert_eq!(got, expected, "mismatch for U+{:04X} ({weight}/{slant:?}/{width})", u32::from(ch));
+            }
+        }
+    }
+}

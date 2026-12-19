@@ -5,11 +5,15 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Modification {
+    /// Last visiting write of this text, shared by indirect buffers. The
+    /// stamp travels with the text if Lisp swaps it during a save.
+    #[snapshot(fresh)]
+    pub(crate) visit: i64,
     pub modiff: u64,
     pub chars_modiff: u64,
     pub save_modiff: u64,
     pub autosave_modiff: u64,
-    /// GNU `auto_save_failure_time': when an auto-save last took over a
+    /// GNU `auto_save_failure_time`: when an auto-save last took over a
     /// minute (seconds since the epoch), else 0.
     pub auto_save_failure: i64,
     /// GNU `BUF_COMPACT`: MODIFF when a collection last truncated the undo
@@ -20,6 +24,7 @@ pub(crate) struct Modification {
 impl Default for Modification {
     fn default() -> Self {
         Self {
+            visit: 0,
             modiff: 1,
             chars_modiff: 1,
             save_modiff: 1,
@@ -31,9 +36,18 @@ impl Default for Modification {
 }
 
 impl Modification {
+    /// A tick by itself does not identify a text. Two buffers can have
+    /// the same tick, and a newer save can finish inside an older unlock.
+    pub(crate) fn begin_visit(&mut self) -> (i64, u64) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT: AtomicI64 = AtomicI64::new(1);
+        self.visit = NEXT.fetch_add(1, Ordering::Relaxed);
+        (self.visit, self.modiff)
+    }
+
     /// GNU `modiff_incr` (lisp.h): one plus floor(log2(len)), or one
     /// for zero. Storage callers supply the removed plus inserted character count.
-    /// A character edit sets CHARS_MODIFF to the resulting MODIFF, rather
+    /// A character edit sets `CHARS_MODIFF` to the resulting MODIFF, rather
     /// than independently incrementing it; property-only edits leave it alone.
     pub fn changed(&mut self, len: usize, chars: bool) {
         let increment = if len == 0 {
@@ -57,7 +71,7 @@ impl Modification {
     }
 
     /// GNU `Frestore_buffer_modified_p` (buffer.c): marking a clean buffer
-    /// dirty saves the old MODIFF and increments only MODIFF, not CHARS_MODIFF.
+    /// dirty saves the old MODIFF and increments only MODIFF, not `CHARS_MODIFF`.
     pub fn set_modified(&mut self, flag: bool) {
         if !flag {
             self.save_modiff = self.modiff;

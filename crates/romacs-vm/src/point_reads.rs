@@ -1,7 +1,7 @@
 //! The point primitives' common case, read or moved in place in the current
 //! multibyte buffer: each primitive's leaf tries it first, and the threaded
 //! engine runs it at a direct call site as GNU's byte code runs an opcode
-//! (threaded.rs `kernel`). None leaves the call to the leaf's general path:
+//! (`point_op` in threaded/kernels.rs). None leaves the call to the leaf's general path:
 //! no buffer yet, a unibyte buffer, a marker or bignum argument, a motion
 //! that reaches the accessible region's edge.
 //!
@@ -16,61 +16,48 @@ use crate::{Value, Vm};
 pub(crate) type InPlace = fn(&mut Vm, Value) -> Option<Value>;
 
 /// The current buffer, when it is a multibyte one.
-#[inline(always)]
+#[inline]
 fn current(vm: &Vm) -> Option<&AnnotatedBuffer> {
-    let v = vm.buffer_cell();
-    if v == Value::NIL || !v.tag_is(0) {
-        return None;
-    }
-    match vm.objects.get(v.payload() as usize - 1)? {
+    match vm.objects.private_slot(vm.buffer_cell())? {
         Object::Buffer(t) => Some(t),
         _ => None,
     }
 }
 
-/// The current multibyte buffer, to move its point. A shared look first:
-/// another kind of buffer falls back with its entry unmarked.
-#[inline(always)]
-fn current_mut(vm: &mut Vm) -> Option<&mut AnnotatedBuffer> {
-    current(vm)?;
-    let index = vm.buffer_cell().payload() as usize - 1;
+/// After `current` verified the buffer without marking its entry, a move
+/// in another turn's buffer must fall back to the path that can park.
+#[inline]
+fn current_mut(vm: &mut Vm, moving: bool) -> Option<&mut AnnotatedBuffer> {
+    let index = vm.buffer_cell().payload() - 1;
+    if moving && !vm.claim_free(index) { return None; }
     match vm.objects.get_entry_mut(index)? {
         Object::Buffer(t) => Some(t),
         _ => None,
     }
 }
 
-fn number(n: usize) -> Value {
-    Value::fixnum(n as i64).expect("a buffer position is a fixnum")
-}
-
 /// A character, or nil for none.
 fn character(c: Option<i64>) -> Value {
-    c.map_or(Value::NIL, |c| Value::fixnum(c).expect("a character is a fixnum"))
-}
-
-/// A fixnum argument's value.
-fn fixnum(x: Value) -> Option<i64> {
-    x.tag_is(1).then_some(x.0 as i64 >> 2)
+    c.map_or(Value::NIL, Value::expect_fixnum)
 }
 
 /// Whether every character of T is one byte, so a byte offset is its
 /// character offset.
-#[inline(always)]
+#[inline]
 fn ascii(t: &AnnotatedBuffer) -> bool {
     t.len_bytes() == t.len_chars()
 }
 
 /// The position of byte AT.
-#[inline(always)]
+#[inline]
 fn position(t: &AnnotatedBuffer, at: ByteOffset) -> Option<Value> {
     let c = if ascii(t) { at.0 } else { t.char_of_byte(at).ok()?.0 };
-    Some(number(c + 1))
+    Some(Value::expect_fixnum(c + 1))
 }
 
 /// The byte of character position C, None past the text.
 fn byte_of_position(t: &AnnotatedBuffer, c: i64) -> Option<ByteOffset> {
-    let c = usize::try_from(c.checked_sub(1)?).ok()?;
+    let c = CharOffset::from_position(c)?.0;
     if c > t.len_chars() {
         return None;
     }
@@ -109,32 +96,31 @@ pub(crate) fn buffer_size(vm: &mut Vm, buffer: Value) -> Option<Value> {
     if buffer != Value::NIL {
         return None;
     }
-    Some(number(current(vm)?.len_chars()))
+    Some(Value::expect_fixnum(current(vm)?.len_chars()))
 }
 
-/// GNU Fgoto_char of a fixnum: point there, within the accessible region.
+/// GNU `Fgoto_char` of a fixnum: point there, within the accessible region.
 #[inline(never)]
 pub(crate) fn goto_char(vm: &mut Vm, x: Value) -> Option<Value> {
-    let c = fixnum(x)?;
+    let c = x.integer_value()?;
     let t = current(vm)?;
     let accessible = t.accessible();
-    let c = (c.saturating_sub(1).max(0) as usize).min(t.len_chars());
+    let c = CharOffset::from_position(c.max(1))?.0.min(t.len_chars());
     let at = if ascii(t) { ByteOffset(c) } else { t.byte_of_char(CharOffset(c)).ok()? };
     let at = at.clamp(accessible.start, accessible.end);
-    // A move in another turn's buffer: the general case parks on it.
-    if at != t.point && !vm.claim_free(vm.buffer_cell().payload() as usize - 1) { return None; }
-    current_mut(vm)?.point = at;
+    let moving = at != t.point;
+    current_mut(vm, moving)?.point = at;
     Some(x)
 }
 
-/// GNU Fchar_after of nil or a fixnum.
+/// GNU `Fchar_after` of nil or a fixnum.
 #[inline(never)]
 pub(crate) fn char_after(vm: &mut Vm, x: Value) -> Option<Value> {
     let t = current(vm)?;
     let at = if x == Value::NIL {
         t.point
     } else {
-        match byte_of_position(t, fixnum(x)?) {
+        match byte_of_position(t, x.integer_value()?) {
             Some(at) => at,
             None => return Some(Value::NIL),
         }
@@ -148,7 +134,7 @@ pub(crate) fn char_after(vm: &mut Vm, x: Value) -> Option<Value> {
     Some(character(t.character_at(at).ok()?))
 }
 
-/// GNU Fchar_before of nil or a fixnum.
+/// GNU `Fchar_before` of nil or a fixnum.
 #[inline(never)]
 pub(crate) fn char_before(vm: &mut Vm, x: Value) -> Option<Value> {
     let t = current(vm)?;
@@ -156,7 +142,7 @@ pub(crate) fn char_before(vm: &mut Vm, x: Value) -> Option<Value> {
     let at = if x == Value::NIL {
         t.point
     } else {
-        match byte_of_position(t, fixnum(x)?) {
+        match byte_of_position(t, x.integer_value()?) {
             Some(at) => at,
             None => return Some(Value::NIL),
         }
@@ -170,18 +156,18 @@ pub(crate) fn char_before(vm: &mut Vm, x: Value) -> Option<Value> {
     Some(character(t.character_at(ByteOffset(t.char_start_before(at.0))).ok()?))
 }
 
-/// GNU Ffollowing_char: the character after point, 0 at the end.
+/// GNU `Ffollowing_char`: the character after point, 0 at the end.
 #[inline(never)]
 pub(crate) fn following_char(vm: &mut Vm, _: Value) -> Option<Value> {
     let c = char_after(vm, Value::NIL)?;
-    Some(if c == Value::NIL { number(0) } else { c })
+    Some(if c == Value::NIL { Value::expect_fixnum(0) } else { c })
 }
 
-/// GNU Fpreceding_char: the character before point, 0 at the beginning.
+/// GNU `Fpreceding_char`: the character before point, 0 at the beginning.
 #[inline(never)]
 pub(crate) fn preceding_char(vm: &mut Vm, _: Value) -> Option<Value> {
     let c = char_before(vm, Value::NIL)?;
-    Some(if c == Value::NIL { number(0) } else { c })
+    Some(if c == Value::NIL { Value::expect_fixnum(0) } else { c })
 }
 
 /// Whether point is at an edge of the accessible region or its line: a
@@ -196,7 +182,7 @@ fn at_edge(vm: &Vm, line: bool, end: bool) -> Option<Value> {
         (true, false) => point == accessible.start || t.byte_at(point.0 - 1) == Some(b'\n'),
         (true, true) => point == accessible.end || t.byte_at(point.0) == Some(b'\n'),
     };
-    Some(if at { Value::TRUE } else { Value::NIL })
+    Some(Value::from_bool(at))
 }
 
 #[inline(never)]
@@ -223,52 +209,65 @@ pub(crate) fn eolp(vm: &mut Vm, _: Value) -> Option<Value> {
 /// accessible region; the edge's signal is the leaf's.
 fn move_chars(vm: &mut Vm, n: i64) -> Option<Value> {
     current(vm)?;
-    // A move in another turn's buffer: the general case parks on it.
-    if n != 0 && !vm.claim_free(vm.buffer_cell().payload() as usize - 1) { return None; }
-    let t = current_mut(vm)?;
+    let t = current_mut(vm, n != 0)?;
+    let at = if ascii(t) {
+        ByteOffset(t.point.0.checked_add_signed(isize::try_from(n).ok()?)?)
+    } else {
+        move_multibyte(t, n)?
+    };
     let accessible = t.accessible();
-    if ascii(t) {
-        let target = (t.point.0 as i64).checked_add(n)?;
-        if target < accessible.start.0 as i64 || target > accessible.end.0 as i64 {
-            return None;
-        }
-        t.point = ByteOffset(target as usize);
-        return Some(Value::NIL);
-    }
-    move_multibyte(t, n)
-}
-
-/// `move_chars` in a text not all ASCII, out of line so the ASCII case
-/// stays as short as it was.
-#[inline(never)]
-fn move_multibyte(t: &mut AnnotatedBuffer, n: i64) -> Option<Value> {
-    let accessible = t.accessible();
-    // A short move steps from point's byte, as GNU's does, converting nothing.
-    let point = t.point;
-    if let Some(at) = t.step_chars_mut(point, n) {
-        if at < accessible.start || at > accessible.end {
-            return None;
-        }
-        t.point = at;
-        return Some(Value::NIL);
-    }
-    let point = t.char_of_byte(t.point).ok()?.0 as i64;
-    let target = point.checked_add(n)?;
-    let low = t.char_of_byte(accessible.start).ok()?.0 as i64;
-    let high = t.char_of_byte(accessible.end).ok()?.0 as i64;
-    if target < low || target > high {
+    if at < accessible.start || at > accessible.end {
         return None;
     }
-    t.point = t.byte_of_char(CharOffset(target as usize)).ok()?;
+    t.point = at;
     Some(Value::NIL)
+}
+
+/// A short move steps directly from point. For a long move convert only
+/// the two endpoints, leaving the restriction in bytes.
+#[inline(never)]
+fn move_multibyte(t: &mut AnnotatedBuffer, n: i64) -> Option<ByteOffset> {
+    let point = t.point;
+    if let Some(at) = t.step_chars_mut(point, n) {
+        return Some(at);
+    }
+    let point = t.char_of_byte(point).ok()?;
+    let target = point.0.checked_add_signed(isize::try_from(n).ok()?)?;
+    if target > t.len_chars() { return None; }
+    t.byte_of_char(CharOffset(target)).ok()
 }
 
 #[inline(never)]
 pub(crate) fn forward_char(vm: &mut Vm, n: Value) -> Option<Value> {
-    move_chars(vm, if n == Value::NIL { 1 } else { fixnum(n)? })
+    move_chars(vm, if n == Value::NIL { 1 } else { n.integer_value()? })
 }
 
 #[inline(never)]
 pub(crate) fn backward_char(vm: &mut Vm, n: Value) -> Option<Value> {
-    move_chars(vm, if n == Value::NIL { -1 } else { fixnum(n)?.checked_neg()? })
+    move_chars(vm, if n == Value::NIL { -1 } else { n.integer_value()?.checked_neg()? })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_moves_respect_both_edges_of_a_narrowed_buffer() {
+        for text in ["a", "é"] {
+            let mut vm = Vm::new();
+            vm.eval_source_raw(&format!(r#"(insert "{}") (narrow-to-region 2 23) (goto-char 3)"#, text.repeat(25))).unwrap();
+            assert_eq!(forward_char(&mut vm, Value::expect_fixnum(20)), Some(Value::NIL));
+            assert_eq!(forward_char(&mut vm, Value::NIL), None);
+            assert_eq!(vm.point_char().ok(), Some(23));
+            assert_eq!(backward_char(&mut vm, Value::expect_fixnum(21)), Some(Value::NIL));
+            assert_eq!(backward_char(&mut vm, Value::NIL), None);
+            assert_eq!(vm.point_char().ok(), Some(2));
+            for (position, expected) in [(Value::MAX_FIXNUM, 23), (Value::MIN_FIXNUM, 2)] {
+                let arg = Value::expect_fixnum(position);
+                assert_eq!(goto_char(&mut vm, arg), Some(arg));
+                assert_eq!(forward_char(&mut vm, arg), None);
+                assert_eq!(vm.point_char().ok(), Some(expected));
+            }
+        }
+    }
 }

@@ -9,7 +9,8 @@ use std::path::Path;
 
 /// Write, into Cargo's `OUT_DIR`, each of OUTPUTS: the module declarations
 /// of the files of TESTS that PLACE (given a file's source) puts in it.
-/// Cargo runs the script again on any edit under TESTS.
+/// Cargo runs the script again on any edit under TESTS, and in another
+/// checkout.
 ///
 /// TESTS is relative to the package, the directory Cargo runs the script
 /// in: a path baked in by `env!` would be the checkout that compiled the
@@ -18,6 +19,10 @@ use std::path::Path;
 pub fn write(tests: &Path, outputs: &[&str], place: impl Fn(&str) -> &'static str) {
     // The directory, which Cargo scans whole: any edit under it lists again.
     println!("cargo::rerun-if-changed={}", tests.display());
+    // Checkouts sharing a target share this script's run and `OUT_DIR`, and
+    // the directory's time alone tells no checkout from another: one whose
+    // `tests/` is older than another's last run would build that one's list.
+    println!("cargo::rerun-if-env-changed=CARGO_WORKSPACE_DIR");
     let mut files: Vec<String> = std::fs::read_dir(tests)
         .unwrap_or_else(|e| panic!("{}: {e}", tests.display()))
         .map(|entry| entry.expect("tests/ entry").path())

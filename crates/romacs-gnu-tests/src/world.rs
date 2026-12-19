@@ -64,7 +64,7 @@ pub fn trace(out: &Path) -> ! {
         // HOST(escape): ends the process: its parent sees the status
         Ok(status) => std::process::exit(status.code().unwrap_or(70)),
         Err(e) => {
-            crate::emit(json!({"event": "setup", "ok": false, "phase": "world-trace", "error": e.to_string()}));
+            crate::emit(&json!({"event": "setup", "ok": false, "phase": "world-trace", "error": e.to_string()}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(3)
         }
@@ -84,10 +84,10 @@ pub fn finish(vm: &mut Vm, out: &Path) -> ! {
     let count = |list: &str| trace[list].as_array().map_or(0, Vec::len);
     let (records, uncaptured) = (count("records"), count("uncaptured"));
     let written = serde_json::to_vec_pretty(&trace).map_err(std::io::Error::other).and_then(|bytes| host::write(out, bytes));
-    crate::emit(json!({"event": "world-trace", "out": out, "records": records, "uncaptured": uncaptured,
+    crate::emit(&json!({"event": "world-trace", "out": out, "records": records, "uncaptured": uncaptured,
                        "error": written.as_ref().err().map(ToString::to_string)}));
     // HOST(escape): ends the process: its parent sees the status
-    std::process::exit(if written.is_err() { 3 } else if uncaptured > 0 { 1 } else { 0 })
+    std::process::exit(if written.is_err() { 3 } else { i32::from(uncaptured > 0) })
 }
 
 /// How many leading preloads a world holds: the loadup bootstrap and every
@@ -98,12 +98,14 @@ pub fn world_preloads(preload: &[PathBuf]) -> usize {
     preload.iter().take_while(|p| p.starts_with(root)).count()
 }
 
-/// The tree the world's preloads are in: the runtime root of the bootstrap
-/// preload, `<root>/lisp/session/romacs-loadup-bootstrap.el`.
+/// The tree the world's preloads are in: the runtime root holding `lisp/`
+/// above the bootstrap preload (`<root>/lisp/.../romacs-loadup-bootstrap.el`).
 fn world_root(preload: &[PathBuf]) -> Option<&Path> {
-    preload.first()
-        .filter(|p| p.file_name().is_some_and(|n| n == "romacs-loadup-bootstrap.el"))
-        .and_then(|p| p.parent()?.parent()?.parent())
+    let bootstrap = preload.first()
+        .filter(|p| p.file_name().is_some_and(|n| n == "romacs-loadup-bootstrap.el"))?;
+    bootstrap.ancestors().skip(1)
+        .find(|dir| dir.file_name().is_some_and(|n| n == "lisp"))
+        .and_then(Path::parent)
 }
 
 /// The load path the world is built with and keyed on: the run's entries in
@@ -125,9 +127,9 @@ fn world_load_path(path: &[PathBuf], preload: &[PathBuf]) -> Vec<PathBuf> {
     own.to_vec()
 }
 
-/// A restored world's `load-path' made the run's: its own entries, those
+/// A restored world's `load-path` made the run's: its own entries, those
 /// the world was not built on, appended, as a fresh VM has them after the
-/// world's (whose preloads leave `load-path' as given, `load_path_kept').
+/// world's (whose preloads leave `load-path` as given, `load_path_kept`).
 fn run_load_path(vm: &mut Vm, args: &crate::Args) -> Result<(), String> {
     let own = world_load_path(&args.load_path, &args.preload);
     let extra = &args.load_path[own.len()..];
@@ -143,7 +145,7 @@ fn lisp_string(path: &Path) -> String {
     serde_json::to_string(&path.to_string_lossy()).unwrap_or_default()
 }
 
-/// Whether the world's preloads left `load-path' as OWN, as given: a world
+/// Whether the world's preloads left `load-path` as OWN, as given: a world
 /// whose preloads changed it is not published, since where a run's own
 /// entries would go among the changes is unclear, and runs boot from source.
 fn load_path_kept(vm: &mut Vm, own: &[PathBuf]) -> bool {
@@ -170,7 +172,7 @@ pub fn boot(args: &crate::Args) -> (Vm, Vec<serde_json::Value>, usize) {
     let world = match &args.world_store {
         Some(store) if count > 0 => World::new(store.clone(), recipe(args)),
         Some(_) => {
-            crate::emit(json!({"event": "world", "mode": "source", "reason": "no loadup bootstrap preload"}));
+            crate::emit(&json!({"event": "world", "mode": "source", "reason": "no loadup bootstrap preload"}));
             return (crate::fresh_vm(args), vec![], 0);
         }
         None => return (crate::fresh_vm(args), vec![], 0),
@@ -178,7 +180,7 @@ pub fn boot(args: &crate::Args) -> (Vm, Vec<serde_json::Value>, usize) {
     let world = match world {
         Ok(world) => world,
         Err(e) => {
-            crate::emit(json!({"event": "world", "mode": "source", "reason": e.to_string()}));
+            crate::emit(&json!({"event": "world", "mode": "source", "reason": e.to_string()}));
             return (crate::fresh_vm(args), vec![], 0);
         }
     };
@@ -192,23 +194,23 @@ pub fn boot(args: &crate::Args) -> (Vm, Vec<serde_json::Value>, usize) {
             let mut vm = *vm;
             vm.world_reinit();
             if let Err(e) = crate::eval(&mut vm, "(romacs-world-restart)") {
-                crate::emit(json!({"event": "setup", "ok": false, "phase": "world-restart", "error": e.1}));
+                crate::emit(&json!({"event": "setup", "ok": false, "phase": "world-restart", "error": e.1}));
                 // HOST(escape): ends the process: its parent sees the status
                 std::process::exit(3);
             }
             if let Err(error) = run_load_path(&mut vm, args) {
-                crate::emit(json!({"event": "setup", "ok": false, "phase": "load-path", "error": error}));
+                crate::emit(&json!({"event": "setup", "ok": false, "phase": "load-path", "error": error}));
                 // HOST(escape): ends the process: its parent sees the status
                 std::process::exit(3);
             }
             let chain = manifest["events"]["chain"].as_array().cloned().unwrap_or_default();
-            crate::emit(json!({"event": "world", "mode": "restored", "key": manifest["key"],
+            crate::emit(&json!({"event": "world", "mode": "restored", "key": manifest["key"],
                                "restart_ms": started.elapsed().as_secs_f64() * 1e3}));
             (vm, chain, count)
         }
         Launch::Build => build(&world, args, count),
         Launch::Chain { reason } => {
-            crate::emit(json!({"event": "world", "mode": "source", "reason": reason}));
+            crate::emit(&json!({"event": "world", "mode": "source", "reason": reason}));
             (crate::fresh_vm(args), vec![], 0)
         }
     }
@@ -218,9 +220,15 @@ pub fn boot(args: &crate::Args) -> (Vm, Vec<serde_json::Value>, usize) {
 /// world and exit, 0 when it was published.
 fn build(world: &World, args: &crate::Args, count: usize) -> ! {
     if let Err(e) = world.begin_build() {
-        crate::emit(json!({"event": "world-build", "ok": false, "error": e.to_string()}));
+        crate::emit(&json!({"event": "world-build", "ok": false, "error": e.to_string()}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
+    }
+    // At the end of loadup each restored process runs its own startup.
+    // Later preloads in the image, if any, must see startup already run,
+    // just as when the whole chain is loaded from source.
+    if count == 1 {
+        host::end_at_dump_point();
     }
     let built = world.build(|| {
         let mut vm = crate::fresh_vm(&crate::Args { load_path: world_load_path(&args.load_path, &args.preload), ..args.clone() });
@@ -235,12 +243,12 @@ fn build(world: &World, args: &crate::Args, count: usize) -> ! {
     });
     match built {
         Ok(len) => {
-            crate::emit(json!({"event": "world-build", "ok": true, "image_bytes": len}));
+            crate::emit(&json!({"event": "world-build", "ok": true, "image_bytes": len}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(0)
         }
         Err(error) => {
-            crate::emit(json!({"event": "world-build", "ok": false, "error": error}));
+            crate::emit(&json!({"event": "world-build", "ok": false, "error": error}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(1)
         }
@@ -254,10 +262,14 @@ mod tests {
     #[test]
     fn the_world_holds_the_bootstrap_and_its_tree() {
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let tree = paths(&["/r/lisp/session/romacs-loadup-bootstrap.el", "/r/lisp/help-fns.el", "/r/lisp/emacs-lisp/romacs-cl-print.el", "/case/setup.el", "/r/lisp/session/x.el"]);
+        let tree = paths(&["/r/lisp/session/romacs-loadup-bootstrap.el", "/r/lisp/help/help-fns.el", "/r/lisp/elisp/romacs-cl-print.el", "/case/setup.el", "/r/lisp/session/x.el"]);
         assert_eq!(world_preloads(&tree), 3);
         assert_eq!(world_preloads(&paths(&["/r/lisp/session/x.el"])), 0);
         assert_eq!(world_preloads(&[]), 0);
+        // Any depth under lisp/ resolves to the tree root above lisp/.
+        let deep = paths(&["/r/lisp/session/nested/romacs-loadup-bootstrap.el", "/r/lisp/editing/simple.el"]);
+        assert_eq!(world_preloads(&deep), 2);
+        assert_eq!(world_root(&paths(&["/r/no-lisp-ancestor/romacs-loadup-bootstrap.el"])), None);
     }
 
     #[test]

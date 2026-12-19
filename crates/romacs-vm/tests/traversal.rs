@@ -108,7 +108,7 @@ fn nth_cycle_period_reduction_handles_prefixes_and_boundaries() {
                 .map(|i| i.to_string())
                 .collect::<Vec<_>>()
                 .join(" ");
-            for index in [0, prefix, len - 1, len, 100000000003i64] {
+            for index in [0, prefix, len - 1, len, 100_000_000_003_i64] {
                 let expected = if index < prefix {
                     index
                 } else {
@@ -212,7 +212,7 @@ fn traversal_tail_dispatch_has_bounded_native_stack() {
     std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
         let mut vm = Vm::new();
         let value = vm.eval_source("(let ((x (list 1 2 3)) (i 0)) (while (< i 200000) (car x) (cdr x) (assq 1 nil) (plist-get nil 1) (nth 1 x) (setcar x 1) (setq i (1+ i))) i)").unwrap();
-        assert_eq!(value.as_integer().unwrap(), 200000);
+        assert_eq!(value.as_integer().unwrap(), 200_000);
     }).unwrap().join().unwrap();
 }
 
@@ -221,7 +221,7 @@ fn arithmetic_tail_dispatch_has_bounded_native_stack() {
     std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
         let mut vm = Vm::new();
         let value = vm.eval_source("(let ((n 0) (v [3 4]) (i 0)) (while (< i 200000) (setq n (% (* n 31) (aref v 1))) (length v) (setq i (1+ i))) i)").unwrap();
-        assert_eq!(value.as_integer().unwrap(), 200000);
+        assert_eq!(value.as_integer().unwrap(), 200_000);
     }).unwrap().join().unwrap();
 }
 
@@ -231,7 +231,7 @@ fn predicate_kernels_tail_dispatch_has_bounded_native_stack() {
         let mut vm = Vm::new();
         // Flat forms: the dev-fast compiler itself needs most of this stack.
         let value = vm.eval_source("(let ((l (make-list 200000 1)) (n 0) (s \"x\")) (while (consp l) (setq n (1+ n)) (listp l) (car-safe l) (cdr-safe n) (integerp n) (numberp n) (stringp l) (stringp s) (symbolp n) (setq l (cdr l))) n)").unwrap();
-        assert_eq!(value.as_integer().unwrap(), 200000);
+        assert_eq!(value.as_integer().unwrap(), 200_000);
     }).unwrap().join().unwrap();
 }
 

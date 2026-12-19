@@ -8,7 +8,7 @@
 //! * [`spec`] the declaration;
 //! * [`capture`] the pixels;
 //! * [`bank`] recorded historical `FreeType` reference template banks;
-//! * [`glyphs`] FreeType templates, independent of every renderer under test;
+//! * [`glyphs`] `FreeType` templates, independent of every renderer under test;
 //! * [`extract`] reads a capture back into cells: text, style, colours,
 //!   offsets, underline;
 //! * [`check`] spec mode: compares a read-back with the declaration;

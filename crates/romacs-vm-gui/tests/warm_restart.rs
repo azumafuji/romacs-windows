@@ -1,4 +1,4 @@
-//! Session images (lisp/session/warm-restart.el) across processes: one batch
+//! Session images (lisp/session/restart/warm-restart.el) across processes: one batch
 //! session builds a session (tests/fixtures/warm-restart-session.el) and
 //! writes its image; a fresh process restores it and must observe the same
 //! buffers (text, point, mark, mark ring, narrowing, modified flag, mode,
@@ -7,7 +7,7 @@
 //! What is not carried is named in the image; a blocked buffer refuses
 //! the image; a damaged image or a buffer that cannot come back keeps the
 //! image and never loses its text. A session's idle checkpoint of its
-//! unsaved buffers (lisp/session/romacs-checkpoint.el) comes back in the
+//! unsaved buffers (lisp/session/restart/romacs-checkpoint.el) comes back in the
 //! next session after a SIGKILL, never while that session lives, beside a
 //! file changed on disk since, and is gone after a clean exit.
 #[path = "support/installed.rs"]
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/warm-restart-session.el");
-const ROMACS_LISP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lisp/session");
+const ROMACS_LISP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lisp/session/restart");
 
 fn dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("romacs-warm-restart-{name}-{}", std::process::id()));
@@ -82,8 +82,8 @@ fn a_session_round_trips_through_an_image_into_a_new_process() {
     assert_eq!(tagged(&written, "UNDO"), r#"(("alpha one\nalpha two\nalpha three\nadded λ" nil) ("a\nb" (2)))"#,
                "undo removes the last insertion, and brings a deleted hard newline back hard");
     assert_eq!(tagged(&restored, "UNDO"), tagged(&written, "UNDO"), "undo in a restored buffer undoes as it did");
-    assert_eq!(tagged(&restored, "LOST"), "(\"*proc*\" \"*regen*\" \"wrt-sleep\" 119)",
-               "the process buffer, the regenerable view, the process and the window-configuration register are named");
+    assert_eq!(tagged(&restored, "LOST"), "(\"*Messages*\" \"*proc*\" \"*regen*\" \"wrt-sleep\" 119)",
+               "the regenerable log and view, the process buffer, the process and the window-configuration register are named");
     assert_eq!(tagged(&restored, "ATTACHED"), "(\"*wrt-view*\")", "the handler-owned buffer attached at activation");
     assert_eq!(tagged(&restored, "KEPT"), "(nil t)", "a complete restore keeps the image as restored.image");
 }
@@ -385,7 +385,7 @@ fn a_confirmed_exit_leaves_no_checkpoint() {
 }
 
 /// An exit nobody confirmed (the GUI ends a SIGTERM or a logout with
-/// `kill-emacs') writes the latest text into the checkpoint and keeps it,
+/// `kill-emacs`) writes the latest text into the checkpoint and keeps it,
 /// for the next session to recover.
 #[test]
 fn an_unconfirmed_exit_keeps_the_latest_text() {

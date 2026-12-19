@@ -1,4 +1,21 @@
 use romacs_vm::Vm;
+
+#[test]
+fn same_start_overlay_strings_keep_link_targets_hidden() {
+    let mut vm = Vm::new();
+    vm.eval_source(r#"
+        (insert (propertize "[[url][" 'invisible t) "link" (propertize "]]" 'invisible t) "\nbody")
+        (setq first (make-overlay 15 19) second (make-overlay 15 19))
+        (overlay-put first 'before-string "A")
+        (overlay-put second 'before-string "B")
+    "#).unwrap();
+    assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "link\nABbody");
+    vm.eval_source("(move-overlay first 16 19) (move-overlay first 15 19)").unwrap();
+    assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "link\nBAbody");
+    vm.eval_source("(overlay-put second 'priority 1)").unwrap();
+    assert_eq!(vm.display_snapshot(640, 480).unwrap().text.utf8, "link\nABbody");
+}
+
 #[test]
 fn native_face_names_use_the_shared_color_resolver() {
     let mut vm = Vm::new();
@@ -76,7 +93,7 @@ fn source_scene_snapshot_and_external_mutation() {
     let mut vm = Vm::new();
     let empty = vm.display_snapshot(640, 480).expect("snapshot API");
     assert_eq!(empty.faces[0].family, "Liberation Mono");
-    assert_eq!(empty.faces[0].pixel_size, 20.0);
+    assert_eq!(empty.faces[0].pixel_size.to_bits(), 20.0_f32.to_bits());
     vm.eval_source(SCENE).expect("source scene");
     let s = vm.display_snapshot(640, 480).unwrap();
     assert_eq!(s.text.utf8, "Ωμέγα Hello\n");
@@ -113,7 +130,7 @@ fn one_window_frame_owns_buffer_independent_of_current_buffer() {
     );
 }
 
-/// xfaces.c face_at_buffer_position sorts the overlays covering each
+/// xfaces.c `face_at_buffer_position` sorts the overlays covering each
 /// position: A [1,8) with secondary priority 1 wins over C [3,9) at 7,
 /// though B [2,6), which A loses to, covers neither 7 nor C's end.
 #[test]

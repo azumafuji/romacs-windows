@@ -5,10 +5,8 @@
 //! beside it cannot be interpreted correctly by whoever receives it.
 //!
 //! `InputEvent::PositionedPointer` gets this right: its `PointerTarget` names
-//! the presentation beside the pair. `InputEvent::FileDrop` did not — it carried the
-//! window's raw `mouse_pos`, which nothing read, which is the only reason it
-//! was not already wrong. This test is what stops the next variant from
-//! quietly acquiring a bare pair.
+//! the presentation beside the pair. This test is what stops the next
+//! variant from quietly acquiring a bare pair.
 
 /// Every `InputEvent` variant with a raw coordinate pair and no presentation,
 /// as `variant` -> why the pair is interpretable without one.

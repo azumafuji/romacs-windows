@@ -91,9 +91,13 @@ pub mod server;
 #[cfg(unix)]
 pub mod spawn;
 #[cfg(unix)]
+mod sys;
+#[cfg(unix)]
 pub mod table;
 
 #[cfg(unix)]
 pub use client::{Client, Event};
 #[cfg(unix)]
 pub use server::Build;
+#[cfg(target_os = "macos")]
+pub use sys::peer_uid;

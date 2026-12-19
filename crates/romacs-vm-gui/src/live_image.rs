@@ -1,5 +1,5 @@
 //! Live images in the GUI's command loop (`romacs_vm::world::save`): once
-//! one is due (`Vm::live_image_due`, native), read_char's wait waits for a
+//! one is due (`Vm::live_image_due`, native), `read_char`'s wait waits for a
 //! quiet moment, `QUIET` with nothing to read; then Lisp says where the
 //! image goes (lisp/vm/live-image.el `romacs--live-image-ask`) and its pass
 //! begins at once, and the wait steps it, each step at most `STEP` long.
@@ -7,7 +7,7 @@
 //! loop at once, which runs Lisp: the pass is abandoned, and is due again
 //! at the next idle. Nothing stays asked between two waits.
 use crate::host_wait::{self, Wake};
-use crossbeam_channel::{Receiver, TryRecvError};
+use crossbeam_channel::Receiver;
 use romacs_display_runtime::thread_comm::InputEvent;
 use romacs_vm::Vm;
 use romacs_vm::world::save::Stepped;
@@ -22,7 +22,7 @@ const STEP: Duration = Duration::from_micros(600);
 /// How long nothing must wake the loop before a pass begins.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// read_char's wait for at most TIMEOUT, as `host_wait::wait`, with the
+/// `read_char`'s wait for at most TIMEOUT, as `host_wait::wait`, with the
 /// live image's pass begun at a quiet moment and stepped until it is
 /// copied or something wakes the loop.
 pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, native: &Receiver<()>,
@@ -45,10 +45,13 @@ pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, native: &Receiver<()>,
     };
     let start = Instant::now();
     loop {
-        if let Some(wake) = ready(input, native, processes, timeout.is_some_and(|timeout| start.elapsed() >= timeout)) {
+        let wake = host_wait::ready(input, native, processes)
+            .or_else(|| timeout.filter(|limit| start.elapsed() >= *limit).map(|_| Wake::Timeout));
+        if let Some(wake) = wake {
             vm.live_image_abandon(woke(&wake));
             return wake;
         }
+        let _phase = romacs_vm::stall_sample::Phase::LiveImage.enter();
         if vm.live_image_step(STEP) != Stepped::Copying {
             break;
         }
@@ -74,25 +77,6 @@ fn begin(vm: &mut Vm) -> bool {
             false
         }
     }
-}
-
-/// What wakes the loop now, without waiting: input first, then a native
-/// wake, a process, or the wait's time when DUE.
-fn ready(input: &Receiver<InputEvent>, native: &Receiver<()>, processes: &[(WaitSource, i16)], due: bool) -> Option<Wake> {
-    match input.try_recv() {
-        Ok(event) => return Some(Wake::Input(event)),
-        Err(TryRecvError::Disconnected) => return Some(Wake::Closed),
-        Err(TryRecvError::Empty) => {}
-    }
-    match native.try_recv() {
-        Ok(()) => return Some(Wake::Native),
-        Err(TryRecvError::Disconnected) => return Some(Wake::Closed),
-        Err(TryRecvError::Empty) => {}
-    }
-    if romacs_vm::ready_now(processes) {
-        return Some(Wake::Process);
-    }
-    due.then_some(Wake::Timeout)
 }
 
 /// Why WAKE abandons a pass, as the live images' state says it.

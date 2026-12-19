@@ -2,9 +2,10 @@
 """Executable GNU-derived acceptance backlog; exits nonzero while any gap remains.
 This is intentionally NOT a passing-support claim or a replacement for check_lang.
 """
+import argparse
 import json
 import subprocess
-from bench import GNU, ROOT
+from bench import DEBUG_BINARY, gnu, gnu_version, read_form
 
 CASES = {
     "&optional": "(funcall (lambda (a &optional b) (if b (+ a b) a)) 4)",
@@ -25,25 +26,18 @@ CASES = {
 
 
 def main():
-    version = subprocess.check_output([GNU, "-Q", "--batch", "--eval", "(princ emacs-version)"], text=True)
-    assert version == "32.0.50", version
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--binary", default=DEBUG_BINARY)
+    args = parser.parse_args()
+    gnu_version()
     rows = []
     for category, source in CASES.items():
-        # Reader only. Tagged data records the transport extension required by literals.
-        reader = """(progn (require 'json)
-          (defun vm2-json (x)
-            (cond ((integerp x) x) ((symbolp x) (symbol-name x))
-                  ((stringp x) (list :string x))
-                  ((vectorp x) (list :vector (vconcat (mapcar #'vm2-json x))))
-                  ((consp x) (vconcat (mapcar #'vm2-json x)))
-                  (t (error "Unsupported read datum"))))
-          (princ (json-serialize (vm2-json (read %s)))))""" % json.dumps(source)
-        data = subprocess.check_output([GNU, "-Q", "--batch", "--eval", reader], text=True)
-        expected = subprocess.check_output([GNU, "-Q", "--batch", "--eval", "(require 'cl-lib)",
+        data = read_form(source).decode()
+        expected = subprocess.check_output([gnu(), "-Q", "--batch", "--eval", "(require 'cl-lib)",
             "--eval", "(setq lexical-binding t)",
             "--eval", f"(prin1 (eval (read {json.dumps(source)}) t))"], text=True).strip()
-        result = subprocess.run([str(ROOT / "target/debug/romacs-vm")], input=data, text=True, capture_output=True)
-        ir = subprocess.run([str(ROOT / "target/debug/romacs-vm"), "--dump-ir"], input=data, text=True, capture_output=True)
+        result = subprocess.run([args.binary], input=data, text=True, capture_output=True)
+        ir = subprocess.run([args.binary, "--dump-ir"], input=data, text=True, capture_output=True)
         rows.append(dict(category=category, source=source, transport=json.loads(data), expected=expected,
             actual=result.stdout.strip(), error=result.stderr.strip(), ir=ir.stdout, ir_ok=ir.returncode == 0,
             passed=result.returncode == 0 and result.stdout.strip() == expected and ir.returncode == 0))

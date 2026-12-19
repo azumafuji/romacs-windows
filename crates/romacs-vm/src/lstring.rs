@@ -3,22 +3,27 @@ pub(crate) const MAX_CHAR: u32 = 0x3f_ffff;
 pub(crate) const MAX_5_BYTE_CHAR: u32 = 0x3f_ff7f;
 pub(crate) const BYTE8_OFFSET: u32 = 0x3f_ff00;
 
+/// The low octet stored by unibyte operations and byte8 characters.
+pub(crate) const fn low_byte(code: u32) -> u8 {
+    code.to_le_bytes()[0]
+}
+
 pub(crate) fn char_string(code: u32, out: &mut [u8]) -> usize {
     assert!(code <= MAX_CHAR, "character out of range");
     let (value, width, lead) = match code {
         0..=0x7f => {
-            out[0] = code as u8;
+            out[0] = low_byte(code);
             return 1;
         }
         0x80..=0x7ff => (code, 2, 0xc0),
         0x800..=0xffff => (code, 3, 0xe0),
-        0x10000..=0x1fffff => (code, 4, 0xf0),
-        0x200000..=MAX_5_BYTE_CHAR => (code, 5, 0xf8),
+        0x10000..=0x1f_ff_ff => (code, 4, 0xf0),
+        0x20_00_00..=MAX_5_BYTE_CHAR => (code, 5, 0xf8),
         _ => (code - 0x3f_ff80, 2, 0xc0),
     };
-    out[0] = lead | (value >> (6 * (width - 1))) as u8;
+    out[0] = lead | low_byte(value >> (6 * (width - 1)));
     for (i, byte) in out.iter_mut().enumerate().take(width).skip(1) {
-        *byte = 0x80 | ((value >> (6 * (width - i - 1))) & 0x3f) as u8;
+        *byte = 0x80 | (low_byte(value >> (6 * (width - i - 1))) & 0x3f);
     }
     width
 }
@@ -28,10 +33,10 @@ pub(crate) fn char_string(code: u32, out: &mut [u8]) -> usize {
 pub(crate) fn decode_char(bytes: &[u8]) -> Option<(u32, usize)> {
     let &lead = bytes.first()?;
     let (width, mut code) = match lead {
-        0..=0x7f => return Some((lead as u32, 1)),
-        0xc0..=0xdf => (2, (lead & 0x1f) as u32),
-        0xe0..=0xef => (3, (lead & 0x0f) as u32),
-        0xf0..=0xf7 => (4, (lead & 7) as u32),
+        0..=0x7f => return Some((u32::from(lead), 1)),
+        0xc0..=0xdf => (2, u32::from(lead & 0x1f)),
+        0xe0..=0xef => (3, u32::from(lead & 0x0f)),
+        0xf0..=0xf7 => (4, u32::from(lead & 7)),
         0xf8 => (5, 0),
         _ => return None,
     };
@@ -39,7 +44,7 @@ pub(crate) fn decode_char(bytes: &[u8]) -> Option<(u32, usize)> {
         if byte & 0xc0 != 0x80 {
             return None;
         }
-        code = (code << 6) | (byte & 0x3f) as u32;
+        code = (code << 6) | u32::from(byte & 0x3f);
     }
     if lead <= 0xc1 {
         code += 0x3f_ff80;
@@ -56,17 +61,17 @@ pub(crate) fn decode_char(bytes: &[u8]) -> Option<(u32, usize)> {
 pub(crate) fn string_char(bytes: &[u8]) -> (u32, usize) {
     let lead = bytes[0];
     if lead < 0x80 {
-        return (lead as u32, 1);
+        return (u32::from(lead), 1);
     }
     let (width, mut code) = match lead {
-        0xc0..=0xdf => (2, (lead & 0x1f) as u32),
-        0xe0..=0xef => (3, (lead & 0x0f) as u32),
-        0xf0..=0xf7 => (4, (lead & 7) as u32),
+        0xc0..=0xdf => (2, u32::from(lead & 0x1f)),
+        0xe0..=0xef => (3, u32::from(lead & 0x0f)),
+        0xf0..=0xf7 => (4, u32::from(lead & 7)),
         0xf8 => (5, 0),
         _ => panic!("invalid internal string lead"),
     };
     for &byte in &bytes[1..width] {
-        code = (code << 6) | (byte & 0x3f) as u32;
+        code = (code << 6) | u32::from(byte & 0x3f);
     }
     if lead <= 0xc1 {
         code += 0x3f_ff80;
@@ -96,6 +101,19 @@ impl<'a> StrView<'a> {
         }
         std::str::from_utf8(self.bytes).ok()
     }
+    /// Host octets for UTF-8 file names and batch messages. Only byte8
+    /// characters need converting. Unibyte strings already hold octets.
+    pub(crate) fn external_bytes(self) -> std::borrow::Cow<'a, [u8]> {
+        if !self.multibyte || self.chars == self.bytes.len()
+            || memchr::memchr2(0xc0, 0xc1, self.bytes).is_none()
+        {
+            return std::borrow::Cow::Borrowed(self.bytes);
+        }
+        let mut bytes = Vec::with_capacity(self.bytes.len());
+        append_unibyte_octets(&mut bytes, self.bytes, false);
+        std::borrow::Cow::Owned(bytes)
+    }
+
     pub(crate) fn chars(&self) -> impl Iterator<Item = u32> + 'a + use<'a> {
         chars_of(self.bytes, self.multibyte)
     }
@@ -104,14 +122,6 @@ impl<'a> StrView<'a> {
     pub(crate) fn char_parts(&self, size: usize) -> impl Iterator<Item = impl Iterator<Item = u32> + 'a + use<'a>> + 'a + use<'a> {
         let multibyte = self.multibyte;
         byte_parts(self.bytes, multibyte, size).map(move |part| chars_of(part, multibyte))
-    }
-
-    pub(crate) fn to_owned(&self) -> OwnedStr {
-        OwnedStr {
-            bytes: self.bytes.to_vec(),
-            chars: self.chars,
-            multibyte: self.multibyte,
-        }
     }
 }
 
@@ -163,7 +173,7 @@ fn append_unibyte_octets(out: &mut Vec<u8>, mut bytes: &[u8], ascii: bool) {
 /// The characters of BYTES, a multibyte string's internal text or a unibyte
 /// string's bytes.
 #[inline]
-fn chars_of(mut bytes: &[u8], multibyte: bool) -> impl Iterator<Item = u32> + '_ {
+pub(crate) fn chars_of(mut bytes: &[u8], multibyte: bool) -> impl Iterator<Item = u32> + '_ {
     std::iter::from_fn(move || {
         if bytes.is_empty() {
             return None;
@@ -171,7 +181,7 @@ fn chars_of(mut bytes: &[u8], multibyte: bool) -> impl Iterator<Item = u32> + '_
         let (code, width) = if multibyte {
             string_char(bytes)
         } else {
-            (bytes[0] as u32, 1)
+            (u32::from(bytes[0]), 1)
         };
         bytes = &bytes[width..];
         Some(code)
@@ -185,6 +195,13 @@ pub(crate) struct OwnedStr {
     pub(crate) multibyte: bool,
 }
 impl OwnedStr {
+    pub(crate) fn copy(view: StrView<'_>) -> Self {
+        Self {
+            bytes: view.bytes.to_vec(),
+            chars: view.chars,
+            multibyte: view.multibyte,
+        }
+    }
     pub(crate) fn view(&self) -> StrView<'_> {
         StrView {
             bytes: &self.bytes,

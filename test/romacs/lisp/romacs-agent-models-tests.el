@@ -137,18 +137,27 @@ executable there running the shell SCRIPT; BINDINGS, of `let*', see them."
 (ert-deftest romacs-agent-models-asked-once-unless-kept ()
   (romacs-agent-models-tests--with "exit 0\n" ((romacs-agent-providers `(("codex" :program ,program))))
     (let* ((instance (romacs-agent--configured "codex")) (instances (list instance))
-           (asked (make-hash-table :test #'equal)))
+           (asked (make-hash-table :test #'equal))
+           (romacs-agent-models-refresh-interval 1800))
       ;; Nothing kept, not asked in this run: due.
-      (should (equal (romacs-agent--models-due instances asked) instances))
-      ;; Asked in this run, answered or not: not again.
+      (should (equal (romacs-agent--models-due instances asked 1500) instances))
+      ;; Asked recently: not again until the interval elapses.
       (puthash "codex" 1000 asked)
-      (should-not (romacs-agent--models-due instances asked))
-      ;; Kept for its program: not asked, in a new run either.
+      (should-not (romacs-agent--models-due instances asked 1500))
+      (should (equal (romacs-agent--models-due instances asked 3000) instances))
+      ;; Kept for its program: fresh cache is not due; stale cache stays readable and becomes due.
       (clrhash asked)
       (romacs-agent--keep-models instance '(("a" :label "A")))
       (clrhash asked)
-      (should-not (romacs-agent--models-due instances asked))
-      ;; Its program updated: asked again.
+      (let ((fetched (plist-get (romacs-agent--models-record instance) :fetched-at)))
+        (should (numberp fetched))
+        (should-not (romacs-agent--models-due instances asked (+ fetched 60)))
+        (should (equal (romacs-agent--models-due instances asked (+ fetched 2000)) instances))
+        (should (equal (mapcar #'car (romacs-agent--models instance)) '("a")))
+        ;; With TTL disabled, cached models never expire by age.
+        (let ((romacs-agent-models-refresh-interval nil))
+          (should-not (romacs-agent--models-due instances asked (+ fetched 100000)))))
+      ;; Its program updated: asked again even while fresh.
       (let ((updated (plist-put (copy-sequence instance) :program (expand-file-name "other-codex" root))))
         (copy-file program (plist-get updated :program))
         (should (equal (romacs-agent--models-due (list updated) asked) (list updated)))))))
@@ -273,6 +282,107 @@ executable there running the shell SCRIPT; BINDINGS, of `let*', see them."
     (should (member "codex" wanted))
     (should (member "Codex · GPT-6.2-Sol" offered))
     (should (member "Codex · GPT-6.2-Astra" offered))))
+
+(ert-deftest romacs-agent-models-codex-prefers-managed-daemon-binary ()
+  (romacs-agent-models-tests--with "exit 0\n"
+      ((home (expand-file-name "codex-home" root))
+       (r1 (expand-file-name "packages/app-server-daemon/releases/0.177.3" home))
+       (r2 (expand-file-name "packages/app-server-daemon/releases/0.178.0" home))
+       (current (expand-file-name "packages/app-server-daemon/current" home))
+       (managed (expand-file-name "bin/codex" current)))
+    (dolist (dir (list (expand-file-name "bin" r1) (expand-file-name "bin" r2)))
+      (make-directory dir t)
+      (let ((bin (expand-file-name "codex" dir)))
+        (with-temp-file bin (insert "#!/bin/sh\nexit 0\n"))
+        (set-file-modes bin #o755)))
+    (make-symbolic-link r1 current)
+    (let* ((romacs-agent-providers `(("codex" :config-dir ,home :program "codex")
+                                     ("codex-custom" :harness codex :config-dir ,home :program ,program)))
+           (bare (romacs-agent--configured "codex"))
+           (custom (romacs-agent--configured "codex-custom")))
+      (should (equal (romacs-agent--instance-program bare) managed))
+      (should (equal (car (plist-get (romacs-agent--codex-models-probe bare) :argv)) managed))
+      (should (equal (romacs-agent--models-stamp bare) (file-truename (expand-file-name "bin/codex" r1))))
+      ;; Explicit program paths are never overridden by the managed daemon binary.
+      (should (equal (romacs-agent--instance-program custom) program))
+      ;; Updating the managed daemon symlink invalidates the cache stamp.
+      (romacs-agent--keep-models bare '(("gpt-6.2-sol" :label "GPT-6.2-Sol")))
+      (should (equal (mapcar #'car (romacs-agent--models bare)) '("gpt-6.2-sol")))
+      (delete-file current)
+      (make-symbolic-link r2 current)
+      (should (equal (romacs-agent--models-due (list bare) (make-hash-table :test #'equal)) (list bare))))))
+
+(ert-deftest romacs-agent-models-legacy-cache-stays-readable-but-due ()
+  (romacs-agent-models-tests--with "exit 0\n"
+      ((romacs-agent-providers `(("codex" :program ,program))))
+    (let* ((instance (romacs-agent--configured "codex"))
+           (file (romacs-agent--models-file "codex")))
+      (make-directory (file-name-directory file) t)
+      (romacs-agent--write-json
+       file (romacs-mcp--object "stamp" (romacs-agent--models-stamp instance)
+                                "models" (vector (romacs-mcp--object "id" "legacy" "label" "Legacy"
+                                                                     "efforts" [] "defaultModel" :false
+                                                                     "defaultEffort" :null))))
+      (should (equal (mapcar #'car (romacs-agent--models instance)) '("legacy")))
+      (let ((romacs-agent-models-refresh-interval 1800))
+        (should (equal (romacs-agent--models-due (list instance) (make-hash-table :test #'equal)) (list instance))))
+      (let ((romacs-agent-models-refresh-interval nil))
+        (should-not (romacs-agent--models-due (list instance) (make-hash-table :test #'equal)))))))
+
+(ert-deftest romacs-agent-models-refresh-completion-follows-provider-configuration ()
+  (with-temp-buffer
+    (let* ((providers '(("codex" . "~/.codex")))
+           (romacs-agent-machines nil)
+           (romacs-agent-providers providers)
+           (offered (lambda () (command-completion-default-include-p
+                                'romacs-agent-refresh-models (current-buffer)))))
+      (should (funcall offered))
+      (let ((romacs-agent-machines (list (list (system-name) :providers nil))))
+        (should-not (funcall offered)))
+      (let ((romacs-agent-providers nil))
+        (should-not (funcall offered))
+        (let ((romacs-agent-machines (list (list (system-name) :providers providers))))
+          (should (funcall offered)))))))
+
+(ert-deftest romacs-agent-models-refresh-models-command-bypasses-ttl ()
+  (romacs-agent-models-tests--with
+      (format "read a; read b; read c\necho '{\"id\":\"initialize:1\",\"result\":{}}'\necho '%s'\nexec sleep 60\n"
+              romacs-agent-models-tests--listed)
+      ((romacs-agent-providers `(("codex" :program ,program)))
+       (results nil) (said nil))
+    (let ((instance (romacs-agent--configured "codex")))
+      (romacs-agent--keep-models instance '(("stale" :label "Stale")))
+      (cl-letf (((symbol-function 'message) (lambda (&rest args) (push (apply #'format-message args) said))))
+        (romacs-agent-refresh-models (lambda (r) (setq results r)))
+        (with-timeout (10 (error "No answer"))
+          (while (not results) (accept-process-output nil 0.05)))
+        (romacs-agent--refresh-models-say results))
+      (should (eq (car (cdr (assoc "codex" results))) :models))
+      (should (equal (mapcar #'car (romacs-agent--models instance)) '("gpt-6.2-sol" "gpt-6.2-astra")))
+      (should (string-match-p "codex: 2 models" (car said))))))
+
+(ert-deftest romacs-agent-models-watch-arms-and-resets-timer ()
+  (let ((romacs-agent--models-timer nil)
+        (romacs-agent-models-refresh-interval 900))
+    (unwind-protect
+        (progn
+          ;; Batch sessions never arm a background timer.
+          (let ((noninteractive t))
+            (romacs-agent--models-watch)
+            (should-not romacs-agent--models-timer))
+          ;; Interactive sessions arm once and cancel when disabled.
+          (let ((noninteractive nil))
+            (romacs-agent--models-watch)
+            (should (timerp romacs-agent--models-timer))
+            (should (eq (timer--function romacs-agent--models-timer) #'romacs-agent--want-models))
+            (let ((first romacs-agent--models-timer))
+              (romacs-agent--models-watch)
+              (should (eq romacs-agent--models-timer first)))
+            (setq romacs-agent-models-refresh-interval nil)
+            (romacs-agent--models-watch-reset)
+            (should-not romacs-agent--models-timer)))
+      (when (timerp romacs-agent--models-timer)
+        (cancel-timer romacs-agent--models-timer)))))
 
 (provide 'romacs-agent-models-tests)
 ;;; romacs-agent-models-tests.el ends here

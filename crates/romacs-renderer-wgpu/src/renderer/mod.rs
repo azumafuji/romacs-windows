@@ -1,19 +1,18 @@
 //! wgpu GPU-accelerated scene renderer.
 
-use self::deferred_resource::DeferredResource;
 use std::sync::Arc;
 mod deferred_resource;
-use romacs_display_protocol::face::BoxVerticalEdges;
-use romacs_display_protocol::frame_glyphs::{FringeBitmapData, StipplePattern};
-use romacs_display_protocol::types::Color;
-
 use super::image_cache::ImageCache;
-use super::vertex::{CoverageGlyphVertex, GlyphVertex, RectVertex, RoundedRectVertex};
+mod geometry;
+
+/// The media budget unless `ROMACS_MEDIA_BUDGET_MB` sets one: 256 MiB.
+const DEFAULT_MEDIA_LIMIT: usize = 256 * 1024 * 1024;
 
 mod box_tessellation;
 mod child_frames;
 pub use child_frames::{ChildPreparationError, PreparedChildFrame};
-mod content;
+mod glyph_pass;
+mod text_geometry;
 mod cursor_look;
 pub use cursor_look::cursor_light_outset;
 mod cursor_presentation;
@@ -26,10 +25,7 @@ mod paint;
 mod panes;
 mod target;
 pub use target::{NativeContentPlacement, RenderTarget};
-mod frame_effects;
 mod frame_pass;
-mod full_frame_texture;
-pub use full_frame_texture::FullFrameTexture;
 mod glyphs;
 mod gpu_budget;
 pub(crate) use gpu_budget::GpuBudget;
@@ -44,9 +40,10 @@ mod media;
 mod models;
 mod clip;
 mod overhang;
+mod pipelines;
 mod resources;
-mod root_picture;
-pub use root_picture::{Painted, PaintTarget, RootPicture};
+mod rows;
+pub use rows::RowCache;
 mod scene_placements;
 mod scissor;
 mod snapshot_pool;
@@ -58,41 +55,16 @@ mod stats;
 mod svg_mask;
 mod tree_connector;
 mod ui_overlays;
-pub use frame_effects::RendererFrameEffects;
 pub(crate) use resources::*;
 pub use stats::*;
-
-/// Background fills replace alpha rather than accumulating it over the clear
-/// and over one another. Constant alpha supplies the frame opacity; source
-/// alpha still carries geometry coverage (including rounded corners).
-fn background_blend(premultiplied: bool) -> wgpu::BlendState {
-    wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: if premultiplied {
-                wgpu::BlendFactor::One
-            } else {
-                wgpu::BlendFactor::SrcAlpha
-            },
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        },
-        alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Constant,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        },
-    }
-}
 
 /// GPU-accelerated renderer using wgpu.
 pub struct WgpuRenderer {
     pub(crate) device: Arc<wgpu::Device>,
     pub(crate) queue: Arc<wgpu::Queue>,
     pub(super) surface_format: wgpu::TextureFormat,
-    /// Render pipelines (base + stencil-clipped variants)
-    pub(super) pipelines: Pipelines,
-    /// Stencil texture/view for child frame rounded-corner clipping
-    pub(super) stencil: StencilTargets,
+    /// Render pipelines
+    pub(super) pipelines: Arc<Pipelines>,
     draw_parameters: draw::DrawParameterCache,
     submissions: frame_submission::FrameSubmissions,
     /// Texture/media caches
@@ -101,7 +73,7 @@ pub struct WgpuRenderer {
     pub(super) models: models::ModelCache,
     /// Document surfaces and their page pictures (document/mod.rs).
     pub(super) documents: documents::DocumentCache,
-    /// Scene placements drawn into surfaces (scene_placements.rs).
+    /// Scene placements drawn into surfaces (`scene_placements.rs`).
     pub(super) scene_placements: scene_placements::ScenePlacements,
     /// Bounded asynchronous timestamp queries for frame-content passes.
     pub(super) root_gpu_timer: crate::root_gpu_timing::RootGpuTimer,
@@ -113,27 +85,19 @@ pub struct WgpuRenderer {
     pub(super) height: u32,
     /// Display scale factor (physical pixels / logical pixels)
     pub(super) scale_factor: f32,
-    /// User full-frame post shader (docs/display-engine/SHADER_SURFACES.md).
-    pub(super) frame_post: Option<crate::frame_post::FramePost>,
-    /// Unified media memory accounting + surface eviction (media_budget.rs).
-    pub(super) media_budget: crate::media_budget::MediaBudget,
+    /// The bytes images and charged shader surfaces may hold before an
+    /// over-budget surface charge evicts (`register_surface_bytes`).
+    pub(super) media_limit: usize,
     /// The single owner of every pooled full-frame texture, and the one
     /// ceiling every full-frame texture the render thread owns is measured
-    /// against (snapshot_pool.rs, gpu_budget.rs).
+    /// against (`snapshot_pool.rs`, `gpu_budget.rs`).
     pub(super) snapshots: SnapshotPool,
-    /// Which shader surfaces the eviction driver may free (declarative specs
-    /// re-resolve on the next redisplay walk; imperative handles cannot).
-    pub(super) surface_recreatable: std::collections::HashMap<u32, bool>,
 
-    /// How cursors are drawn (`romacs-cursor-look-*').
+    /// How cursors are drawn (`romacs-cursor-look-*`).
     pub cursor_look: romacs_display_protocol::CursorLookConfig,
     /// Whether the frame has the focus, which lights its cursor; the
     /// compositor sets it before each frame.
     pub cursor_focused: bool,
-    /// What the frame being drawn left animating (`with_frame_effects`).
-    pub(super) frame_effects: RendererFrameEffects,
-    /// The renderer's epoch, which the shaders' time counts from.
-    pub(super) render_start_time: romacs_display_protocol::frame_time::EventTime,
     pub glyph_stats: GlyphRenderStats,
     /// Absolute time this frame's animation samples target (the frame tick's
     /// target presentation time). Set by the runtime before each render so
@@ -146,9 +110,16 @@ pub struct WgpuRenderer {
     pub(super) frame_sample: romacs_display_protocol::frame_time::FrameSample,
 }
 
+/// Only fully opaque frames can use the coverage pipelines that bake in
+/// the background. Every translucent value requires compositing.
+fn is_opaque(alpha: f32) -> bool {
+    alpha.eq(&1.0)
+}
+
 impl WgpuRenderer {
     /// An offscreen renderer WIDTH by HEIGHT on DEVICE and QUEUE: no surface,
     /// scale 1. Tests take theirs from `gpu_policy::test_gpu::renderer`.
+    #[must_use]
     pub fn offscreen(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, width: u32, height: u32) -> Self {
         Self::create_renderer_internal(
             device,
@@ -160,13 +131,14 @@ impl WgpuRenderer {
         )
     }
 
-    /// Create a new WgpuRenderer using an existing device and queue.
+    /// Create a new `WgpuRenderer` using an existing device and queue.
     ///
     /// This is useful when you need to share the wgpu device with other components,
     /// such as when surfaces are created with a specific device.
     ///
     /// The `surface_format` parameter specifies the texture format for render pipelines.
     /// This must match the format of the surface being rendered to.
+    #[must_use]
     pub fn with_device(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -191,7 +163,7 @@ impl WgpuRenderer {
     /// and `with_device`.
     ///
     /// The `surface_format` parameter specifies the texture format for render pipelines.
-    /// If None, defaults to Bgra8UnormSrgb.
+    /// If None, defaults to `Bgra8UnormSrgb`.
     fn create_renderer_internal(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
@@ -215,691 +187,50 @@ impl WgpuRenderer {
             }],
         });
 
-        // Load rect shader
-        let rect_shader_source = include_str!("../shaders/rect.wgsl");
-        let rect_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Rect Shader"),
-            source: wgpu::ShaderSource::Wgsl(rect_shader_source.into()),
-        });
-
-        // Create pipeline layout
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Rect Pipeline Layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-
-        // Determine the target format
         let target_format = surface_format.unwrap_or(wgpu::TextureFormat::Bgra8UnormSrgb);
-
-        // Create rect pipeline
-        let make_rect_pipeline = |label: &'static str, blend, depth_stencil| {
-            let device = device.clone();
-            let pipeline_layout = pipeline_layout.clone();
-            let rect_shader = rect_shader.clone();
-            DeferredResource::new(move || {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &rect_shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[Some(RectVertex::desc())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &rect_shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: target_format,
-                            blend: Some(blend),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: None,
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        unclipped_depth: false,
-                        conservative: false,
-                    },
-                    depth_stencil,
-                    multisample: wgpu::MultisampleState {
-                        count: 1,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    cache: None,
-                    multiview_mask: None,
-                })
-            })
-        };
-        let rect_pipeline = make_rect_pipeline("rect", wgpu::BlendState::ALPHA_BLENDING, None);
-        let background_rect_pipeline =
-            make_rect_pipeline("background_rect", background_blend(false), None);
-
-        // Load rounded rect shader (SDF-based rounded borders)
-        let rounded_rect_shader_source = include_str!("../shaders/rounded_rect.wgsl");
-        let rounded_rect_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Rounded Rect Shader"),
-            source: wgpu::ShaderSource::Wgsl(rounded_rect_shader_source.into()),
-        });
-
-        let make_rounded_pipeline = |label: &'static str, blend, depth_stencil| {
-            let device = device.clone();
-            let pipeline_layout = pipeline_layout.clone();
-            let rounded_rect_shader = rounded_rect_shader.clone();
-            DeferredResource::new(move || {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &rounded_rect_shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[Some(RoundedRectVertex::desc())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &rounded_rect_shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: target_format,
-                            blend: Some(blend),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: None,
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        unclipped_depth: false,
-                        conservative: false,
-                    },
-                    depth_stencil,
-                    multisample: wgpu::MultisampleState {
-                        count: 1,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    cache: None,
-                    multiview_mask: None,
-                })
-            })
-        };
-        let rounded_rect_pipeline = make_rounded_pipeline("rounded_rect", wgpu::BlendState::ALPHA_BLENDING, None);
-        // SDF fills emit premultiplied RGB; leave border blending unchanged.
-        let rounded_fill_pipeline = make_rounded_pipeline("rounded_fill", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, None);
-        let background_rounded_rect_pipeline =
-            make_rounded_pipeline("background_rounded_rect", background_blend(true), None);
-
-        // Corner mask pipeline: uses the same SDF rounded rect shader but with
-        // a blend mode that multiplies the destination by the source alpha.
-        // This clips window corners to a rounded shape.
-        let corner_mask_pipeline = {
-            let device = device.clone();
-            let pipeline_layout = pipeline_layout.clone();
-            let rounded_rect_shader = rounded_rect_shader.clone();
-            DeferredResource::new(move || {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("Corner Mask Pipeline"),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &rounded_rect_shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[Some(RoundedRectVertex::desc())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &rounded_rect_shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: target_format,
-                            blend: Some(wgpu::BlendState {
-                                // dst = dst * src_alpha (mask mode)
-                                color: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::Zero,
-                                    dst_factor: wgpu::BlendFactor::SrcAlpha,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                                alpha: wgpu::BlendComponent {
-                                    src_factor: wgpu::BlendFactor::Zero,
-                                    dst_factor: wgpu::BlendFactor::SrcAlpha,
-                                    operation: wgpu::BlendOperation::Add,
-                                },
-                            }),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: None,
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        unclipped_depth: false,
-                        conservative: false,
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState {
-                        count: 1,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    cache: None,
-                    multiview_mask: None,
-                })
-            })
-        };
-
-        // Load glyph shader
-        let glyph_shader_source = include_str!("../shaders/glyph.wgsl");
-        let glyph_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Glyph Shader"),
-            source: wgpu::ShaderSource::Wgsl(glyph_shader_source.into()),
-        });
-        let coverage_glyph_shader_source = include_str!("../shaders/glyph_coverage.wgsl");
-        let coverage_glyph_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Coverage Glyph Shader"),
-            source: wgpu::ShaderSource::Wgsl(coverage_glyph_shader_source.into()),
-        });
-
-        // Glyph bind group layout (for per-glyph texture)
-        let glyph_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Glyph Bind Group Layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-
-        // Glyph pipeline layout (uniform + glyph texture)
-        let glyph_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Glyph Pipeline Layout"),
-                bind_group_layouts: &[Some(&bind_group_layout), Some(&glyph_bind_group_layout)],
-                immediate_size: 0,
-            });
-
-        // Create glyph pipeline
-        let glyph_pipeline = {
-            let device = device.clone();
-            let glyph_pipeline_layout = glyph_pipeline_layout.clone();
-            let glyph_shader = glyph_shader.clone();
-            DeferredResource::new(move || {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("Glyph Pipeline"),
-                    layout: Some(&glyph_pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &glyph_shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[Some(GlyphVertex::desc())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &glyph_shader,
-                        entry_point: Some("fs_main"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: target_format,
-                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: None,
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        unclipped_depth: false,
-                        conservative: false,
-                    },
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState {
-                        count: 1,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    cache: None,
-                    multiview_mask: None,
-                })
-            })
-        };
-
-        let coverage_pipeline = |mask: GlyphCoverageMask,
-                                 stencil: Option<wgpu::DepthStencilState>,
-                                 transparent: bool| {
-            {
-                let device = device.clone();
-                let coverage_glyph_shader = coverage_glyph_shader.clone();
-                let glyph_pipeline_layout = glyph_pipeline_layout.clone();
-                DeferredResource::new(move || {
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("Coverage Glyph Pipeline"),
-                        layout: Some(&glyph_pipeline_layout),
-                        vertex: wgpu::VertexState {
-                            module: &coverage_glyph_shader,
-                            entry_point: Some("vs_main"),
-                            buffers: &[Some(CoverageGlyphVertex::desc())],
-                            compilation_options: Default::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &coverage_glyph_shader,
-                            entry_point: Some(if transparent {
-                                "fs_transparent"
-                            } else {
-                                mask.fragment_entry_point()
-                            }),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: target_format,
-                                blend: transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                            compilation_options: Default::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState {
-                            topology: wgpu::PrimitiveTopology::TriangleList,
-                            strip_index_format: None,
-                            front_face: wgpu::FrontFace::Ccw,
-                            cull_mode: None,
-                            polygon_mode: wgpu::PolygonMode::Fill,
-                            unclipped_depth: false,
-                            conservative: false,
-                        },
-                        depth_stencil: stencil,
-                        multisample: wgpu::MultisampleState {
-                            count: 1,
-                            mask: !0,
-                            alpha_to_coverage_enabled: false,
-                        },
-                        cache: None,
-                        multiview_mask: None,
-                    })
-                })
-            }
-        };
-        let grayscale_glyph_pipeline = coverage_pipeline(GlyphCoverageMask::Grayscale, None, false);
-        let transparent_glyph_pipeline =
-            coverage_pipeline(GlyphCoverageMask::Grayscale, None, true);
-        let subpixel_glyph_pipeline = coverage_pipeline(GlyphCoverageMask::Subpixel, None, false);
-
-        // Create image cache (also creates its bind group layout)
         let image_cache = ImageCache::new(&device);
-
-        // Create shader-surface cache
         let shader_surface_cache = crate::shader_surface_cache::ShaderSurfaceCache::new(&device);
-
-        // Load image shader
-        let image_shader_source = include_str!("../shaders/image.wgsl");
-        let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Image Shader"),
-            source: wgpu::ShaderSource::Wgsl(image_shader_source.into()),
-        });
-
-        // Image pipeline layout (uniform + image texture)
-        let image_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Image Pipeline Layout"),
-                bind_group_layouts: &[
-                    Some(&bind_group_layout),
-                    Some(image_cache.bind_group_layout()),
-                ],
-                immediate_size: 0,
-            });
-
-        // Create image pipeline (similar to glyph but for RGBA textures)
-        let make_image_pipeline_with = |blend, entry_point: &'static str, depth_stencil| {
-            {
-                let device = device.clone();
-                let image_pipeline_layout = image_pipeline_layout.clone();
-                let image_shader = image_shader.clone();
-                DeferredResource::new(move || {
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("Image Pipeline"),
-                        layout: Some(&image_pipeline_layout),
-                        vertex: wgpu::VertexState {
-                            module: &image_shader,
-                            entry_point: Some("vs_main"),
-                            buffers: &[Some(GlyphVertex::desc())], // Reuse glyph vertex format
-                            compilation_options: Default::default(),
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &image_shader,
-                            entry_point: Some(entry_point),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: target_format,
-                                blend,
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                            compilation_options: Default::default(),
-                        }),
-                        primitive: wgpu::PrimitiveState {
-                            topology: wgpu::PrimitiveTopology::TriangleList,
-                            strip_index_format: None,
-                            front_face: wgpu::FrontFace::Ccw,
-                            cull_mode: None,
-                            polygon_mode: wgpu::PolygonMode::Fill,
-                            unclipped_depth: false,
-                            conservative: false,
-                        },
-                        depth_stencil,
-                        multisample: wgpu::MultisampleState {
-                            count: 1,
-                            mask: !0,
-                            alpha_to_coverage_enabled: false,
-                        },
-                        cache: None,
-                        multiview_mask: None,
-                    })
-                })
-            }
-        };
-        let make_image_pipeline =
-            |blend, entry_point| make_image_pipeline_with(blend, entry_point, None);
-
-        let image_pipeline = make_image_pipeline(Some(wgpu::BlendState::ALPHA_BLENDING), "fs_main");
-        let surface_copy_pipeline = make_image_pipeline(None, "fs_copy");
-        let native_copy_pipeline = make_image_pipeline(
-            None,
-            if target_format.is_srgb() {
-                "fs_native"
-            } else {
-                "fs_copy"
-            },
-        );
-
-        let composition_pipeline = make_image_pipeline(
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            "fs_copy",
-        );
-
-
-        // Opaque image pipeline — for XRGB/BGRX DMA-BUF textures where alpha=0x00.
-        // Uses fs_main_opaque which ignores texture alpha and uses vertex alpha instead.
-        let opaque_image_pipeline =
-            make_image_pipeline(Some(wgpu::BlendState::ALPHA_BLENDING), "fs_main_opaque");
-
-        // Stencil state for content pipelines: pass only where stencil==reference
-        let stencil_read_state = wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Stencil8,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            stencil: wgpu::StencilState {
-                front: wgpu::StencilFaceState {
-                    compare: wgpu::CompareFunction::Equal,
-                    fail_op: wgpu::StencilOperation::Keep,
-                    depth_fail_op: wgpu::StencilOperation::Keep,
-                    pass_op: wgpu::StencilOperation::Keep,
-                },
-                back: wgpu::StencilFaceState {
-                    compare: wgpu::CompareFunction::Equal,
-                    fail_op: wgpu::StencilOperation::Keep,
-                    depth_fail_op: wgpu::StencilOperation::Keep,
-                    pass_op: wgpu::StencilOperation::Keep,
-                },
-                read_mask: 0xFF,
-                write_mask: 0x00,
-            },
-            bias: wgpu::DepthBiasState::default(),
-        };
-
-        let stencil_background_rect_pipeline = make_rect_pipeline(
-            "Stencil background_rect",
-            background_blend(false),
-            Some(stencil_read_state.clone()),
-        );
-        let stencil_background_rounded_rect_pipeline = make_rounded_pipeline(
-            "Stencil background_rounded_rect",
-            background_blend(true),
-            Some(stencil_read_state.clone()),
-        );
-        let stencil_transparent_glyph_pipeline = coverage_pipeline(
-            GlyphCoverageMask::Grayscale,
-            Some(stencil_read_state.clone()),
-            true,
-        );
-        // Stencil-read rect pipeline
-        let stencil_rect_pipeline = make_rect_pipeline(
-            "Stencil rect",
-            wgpu::BlendState::ALPHA_BLENDING,
-            Some(stencil_read_state.clone()),
-        );
-
-        // Stencil-read rounded rect pipelines: a border's straight alpha, a fill's premultiplied.
-        let stencil_rounded_rect_pipeline = make_rounded_pipeline("Stencil rounded_rect", wgpu::BlendState::ALPHA_BLENDING, Some(stencil_read_state.clone()));
-        let stencil_rounded_fill_pipeline =
-            make_rounded_pipeline("Stencil rounded_fill", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, Some(stencil_read_state.clone()));
-
-        // Stencil-read glyph pipeline
-        let stencil_grayscale_glyph_pipeline = coverage_pipeline(
-            GlyphCoverageMask::Grayscale,
-            Some(stencil_read_state.clone()),
-            false,
-        );
-        let stencil_subpixel_glyph_pipeline = coverage_pipeline(
-            GlyphCoverageMask::Subpixel,
-            Some(stencil_read_state.clone()),
-            false,
-        );
-
-        let stencil_image_pipeline = make_image_pipeline_with(
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-            "fs_main",
-            Some(stencil_read_state.clone()),
-        );
-        let stencil_composition_pipeline = make_image_pipeline_with(
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            "fs_copy",
-            Some(stencil_read_state.clone()),
-        );
-
-
-        // Stencil-read opaque image pipeline
-        let stencil_opaque_image_pipeline = make_image_pipeline_with(
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-            "fs_main_opaque",
-            Some(stencil_read_state),
-        );
-
-        // Stencil-write pipeline: writes shape to stencil, no color output
-        let stencil_write_pipeline = {
-            let device = device.clone();
-            let pipeline_layout = pipeline_layout.clone();
-            let rounded_rect_shader = rounded_rect_shader.clone();
-            DeferredResource::new(move || {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("Stencil Write Pipeline"),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &rounded_rect_shader,
-                        entry_point: Some("vs_main"),
-                        buffers: &[Some(RoundedRectVertex::desc())],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &rounded_rect_shader,
-                        entry_point: Some("fs_stencil"),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: target_format,
-                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::empty(),
-                        })],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        strip_index_format: None,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode: None,
-                        polygon_mode: wgpu::PolygonMode::Fill,
-                        unclipped_depth: false,
-                        conservative: false,
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Stencil8,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(wgpu::CompareFunction::Always),
-                        stencil: wgpu::StencilState {
-                            front: wgpu::StencilFaceState {
-                                compare: wgpu::CompareFunction::Always,
-                                fail_op: wgpu::StencilOperation::Keep,
-                                depth_fail_op: wgpu::StencilOperation::Keep,
-                                pass_op: wgpu::StencilOperation::Replace,
-                            },
-                            back: wgpu::StencilFaceState {
-                                compare: wgpu::CompareFunction::Always,
-                                fail_op: wgpu::StencilOperation::Keep,
-                                depth_fail_op: wgpu::StencilOperation::Keep,
-                                pass_op: wgpu::StencilOperation::Replace,
-                            },
-                            read_mask: 0xFF,
-                            write_mask: 0xFF,
-                        },
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                    multisample: wgpu::MultisampleState {
-                        count: 1,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    cache: None,
-                    multiview_mask: None,
-                })
-            })
-        };
+        let kit = pipelines::PipelineKit::new(&device, target_format, &bind_group_layout, image_cache.bind_group_layout());
 
         // Adapter read: the render epoch, minted once at construction.
         let render_start_time = romacs_display_protocol::frame_time::observe_platform_now();
-        let (root_gpu_timer, stencil) = (crate::root_gpu_timing::RootGpuTimer::new(&device), StencilTargets::placeholder(&device));
-        let mut renderer = Self {
+        let root_gpu_timer = crate::root_gpu_timing::RootGpuTimer::new(&device);
+        Self {
             device,
             queue,
             surface_format: target_format,
-            pipelines: Pipelines {
-                rect: rect_pipeline,
-                background_rect: background_rect_pipeline,
-                background_rounded_rect: background_rounded_rect_pipeline,
-                rounded_rect: rounded_rect_pipeline,
-                rounded_fill: rounded_fill_pipeline,
-                corner_mask: corner_mask_pipeline,
-                glyph: glyph_pipeline,
-                grayscale_glyph: grayscale_glyph_pipeline,
-                transparent_glyph: transparent_glyph_pipeline,
-                subpixel_glyph: subpixel_glyph_pipeline,
-                image: image_pipeline,
-                surface_copy: surface_copy_pipeline,
-                native_copy: native_copy_pipeline,
-                composition: composition_pipeline,
-                opaque_image: opaque_image_pipeline,
-                stencil_background_rect: stencil_background_rect_pipeline,
-                stencil_background_rounded_rect: stencil_background_rounded_rect_pipeline,
-                stencil_transparent_glyph: stencil_transparent_glyph_pipeline,
-                stencil_rect: stencil_rect_pipeline,
-                stencil_rounded_rect: stencil_rounded_rect_pipeline,
-                stencil_rounded_fill: stencil_rounded_fill_pipeline,
-                stencil_subpixel_glyph: stencil_subpixel_glyph_pipeline,
-                stencil_grayscale_glyph: stencil_grayscale_glyph_pipeline,
-                stencil_image: stencil_image_pipeline,
-                stencil_composition: stencil_composition_pipeline,
-                stencil_opaque_image: stencil_opaque_image_pipeline,
-                stencil_write: stencil_write_pipeline,
-            },
-            stencil,
+            pipelines: Arc::new(kit.pipelines()),
             draw_parameters: draw::DrawParameterCache::new(bind_group_layout),
-            submissions: Default::default(),
-            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, mark_masks: Default::default() },
+            submissions: frame_submission::FrameSubmissions::default(),
+            caches: RenderCaches { image: image_cache, surface: shader_surface_cache, mark_masks: std::collections::VecDeque::default() },
             root_gpu_timer,
             pane_quads: 0,
             arenas: VertexArenas::new(),
             models: models::ModelCache::new(),
             documents: documents::DocumentCache::default(),
-            scene_placements: Default::default(),
-            frame_post: None,
-            media_budget: crate::media_budget::MediaBudget::new(),
+            scene_placements: scene_placements::ScenePlacements::default(),
+            media_limit: DEFAULT_MEDIA_LIMIT,
             snapshots: SnapshotPool::new(GpuBudget::new()),
-            surface_recreatable: std::collections::HashMap::new(),
             width,
             height,
             scale_factor,
             cursor_look: romacs_display_protocol::CursorLookConfig::default(),
             cursor_focused: true,
-            frame_effects: RendererFrameEffects::default(),
-            render_start_time,
             glyph_stats: GlyphRenderStats::new(),
             frame_sample: romacs_display_protocol::frame_time::FrameSample::new(
                 render_start_time,
                 std::time::Duration::from_millis(16),
             ),
-        };
-        renderer.install_stencil_targets(width, height);
-        renderer
+        }
     }
 
-    /// Allocate the stencil clip target at `width`x`height` and charge it.
-    ///
-    /// The one place a stencil target is allocated, and it charges the budget
-    /// in the same statement — so the census cannot describe a texture other
-    /// than the one that exists, and no future resize path can add a second
-    /// allocation site that forgets to pay for it.
-    ///
-    /// Charged to [`GpuBudgetOwner::Renderer`] rather than to a frame window
-    /// because there is exactly one of these for the whole renderer, resized
-    /// to whichever window is being drawn. Charging it to the window that last
-    /// sized it would uncharge it when that window closed, leaving the budget
-    /// certain it had megabytes of headroom that are still allocated.
-    ///
-    /// Set semantics make repetition exact: a window resized back to a size it
-    /// held before re-states the same figure rather than adding to it.
-    fn install_stencil_targets(&mut self, width: u32, height: u32) {
-        let targets = StencilTargets::new(&self.device, width, height);
-        self.snapshots
-            .budget_mut()
-            .record_full_frame_texture(GpuBudgetOwner::Renderer, &targets.texture);
-        self.stencil = targets;
-    }
-
-    /// Resize the render target, reapplying only what the new geometry
-    /// actually invalidates.
-    ///
-    /// One renderer is shared across every frame window, so each window render
-    /// brackets itself with `resize(that window)` ... `resize(previous)` —
-    /// meaning this runs twice per present, and on the common single-window
-    /// path both calls pass the dimensions already in effect, so the stencil
-    /// texture is reallocated only when the geometry actually changes.
+    /// Resize the render target.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
         }
-
-        let geometry_changed = self.width != width || self.height != height;
         self.width = width;
         self.height = height;
-
-        if geometry_changed {
-            self.install_stencil_targets(width, height);
-        }
     }
 
     /// Update the display scale factor (for multi-monitor DPI changes)
@@ -913,7 +244,7 @@ impl WgpuRenderer {
         }
         // A monitor/DPI change: existing shader surfaces froze their physical
         // size at create, so resample them to the new scale to stay crisp,
-        // then re-account MediaBudget for each surface whose byte cost changed
+        // then re-charge each surface whose byte cost changed
         // (image cache owns the composite layout/sampler these surfaces use).
         let rescaled = self.caches.surface.rescale(
             &self.device,
@@ -923,7 +254,7 @@ impl WgpuRenderer {
             scale_factor,
         );
         for (id, width_px, height_px) in rescaled {
-            let recreatable = self.surface_recreatable.get(&id).copied().unwrap_or(false);
+            let recreatable = self.caches.surface.charges.is_recreatable(id);
             self.register_surface_bytes(id, width_px, height_px, recreatable);
         }
     }
@@ -938,387 +269,6 @@ impl WgpuRenderer {
 
     pub fn set_frame_sample(&mut self, sample: romacs_display_protocol::frame_time::FrameSample) {
         self.frame_sample = sample;
-    }
-
-    /// Add a rectangle to the vertex list (6 vertices = 2 triangles).
-    fn add_rect(
-        &self,
-        vertices: &mut Vec<RectVertex>,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        color: &Color,
-    ) {
-        let color_arr = [color.r, color.g, color.b, color.a];
-
-        let x0 = x;
-        let y0 = y;
-        let x1 = x + width;
-        let y1 = y + height;
-
-        // First triangle (top-left, top-right, bottom-left)
-        vertices.push(RectVertex {
-            position: [x0, y0],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [x1, y0],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [x0, y1],
-            color: color_arr,
-        });
-
-        // Second triangle (top-right, bottom-right, bottom-left)
-        vertices.push(RectVertex {
-            position: [x1, y0],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [x1, y1],
-            color: color_arr,
-        });
-        vertices.push(RectVertex {
-            position: [x0, y1],
-            color: color_arr,
-        });
-    }
-
-    /// Render a stipple pattern (XBM bitmap) tiled over a rectangular area.
-    /// Uses run-length encoding: consecutive set bits in each row are merged
-    /// into a single wider rect to reduce vertex count.
-    fn render_stipple_pattern(
-        &self,
-        vertices: &mut Vec<RectVertex>,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        fg: &Color,
-        pattern: &StipplePattern,
-    ) {
-        if pattern.width == 0 || pattern.height == 0 {
-            return;
-        }
-        let bytes_per_row = pattern.width.div_ceil(8) as usize;
-        // Round the fractional cell size UP so the tiled fill covers the whole
-        // domain: with a proportional font the per-glyph cell width is
-        // fractional (e.g. 16.25px), and truncating left a ~1px unfilled column
-        // at every glyph boundary. Any overdraw past the domain is clipped by
-        // the paint clip and overpainted by the next glyph's own fill.
-        let w_pixels = width.ceil() as u32;
-        let h_pixels = height.ceil() as u32;
-
-        // Tile the pattern over the area, merging horizontal runs
-        for py in 0..h_pixels {
-            let pat_y = py % pattern.height;
-            let mut px = 0u32;
-            while px < w_pixels {
-                let pat_x = px % pattern.width;
-                let byte_idx = pat_y as usize * bytes_per_row + (pat_x / 8) as usize;
-                let bit_idx = pat_x % 8;
-                let bit_set =
-                    byte_idx < pattern.bits.len() && (pattern.bits[byte_idx] >> bit_idx) & 1 != 0;
-                if !bit_set {
-                    px += 1;
-                    continue;
-                }
-                // Start of a run — find how far it extends
-                let run_start = px;
-                px += 1;
-                while px < w_pixels {
-                    let pat_x2 = px % pattern.width;
-                    let bi2 = pat_y as usize * bytes_per_row + (pat_x2 / 8) as usize;
-                    let bit2 = pat_x2 % 8;
-                    let set2 = bi2 < pattern.bits.len() && (pattern.bits[bi2] >> bit2) & 1 != 0;
-                    if !set2 {
-                        break;
-                    }
-                    px += 1;
-                }
-                let run_len = px - run_start;
-                self.add_rect(
-                    vertices,
-                    x + run_start as f32,
-                    y + py as f32,
-                    run_len as f32,
-                    1.0,
-                    fg,
-                );
-            }
-        }
-    }
-
-    /// Render a monochrome fringe bitmap into a window's fringe column.
-    ///
-    /// Reuses the stipple bits-to-quads technique (no texture/atlas): each set
-    /// bit becomes a `scale`-sized foreground quad, with horizontal runs merged.
-    /// `scale` is one logical pixel (`1.0`); the logical→physical projection in
-    /// the rect pipeline then scales it by the device pixel ratio, so arrows are
-    /// full-size on hidpi without any per-bit `* scale_factor`.
-    ///
-    /// Bits are MSB-aligned `u16` (column `b` of row `r` is set when
-    /// `(bits[r] >> (15 - b)) & 1 == 1`). `column_x`/`row_y` are the fringe
-    /// column's top-left in logical (offset-applied) frame coordinates; the
-    /// bitmap is centered horizontally and aligned vertically per `align`
-    /// (0 = center, 1 = top, 2 = bottom).
-    #[allow(clippy::too_many_arguments)]
-    fn render_fringe_bitmap(
-        &self,
-        vertices: &mut Vec<RectVertex>,
-        column_x: f32,
-        row_y: f32,
-        column_width: f32,
-        row_height: f32,
-        fg: &Color,
-        bitmap: &FringeBitmapData,
-    ) {
-        if bitmap.width == 0 || bitmap.height == 0 || bitmap.bits.is_empty() {
-            return;
-        }
-        let scale = 1.0_f32;
-        let bmp_w = bitmap.width as f32 * scale;
-        let period = bitmap.period as usize;
-        // A periodic bitmap (e.g. `empty-line`, period 3) tiles its `period`-row
-        // motif down the FULL row height — GNU `draw_fringe_bitmap_1` keys the
-        // start row off the row's frame y (`p.dh = p.y % period`) so the dashed
-        // pattern stays on a single global grid across every empty row, then
-        // draws `height - dh` rows clipped to the row.  A non-periodic bitmap is
-        // a fixed-height glyph aligned within the row.
-        let bmp_h = if period > 0 {
-            row_height
-        } else {
-            bitmap.height as f32 * scale
-        };
-
-        // Horizontal: center the bitmap in the fringe column (GNU left-justifies
-        // standard bitmaps, but centering reads well for magit's narrow arrows
-        // and never clips when width <= column_width).
-        let x_off = ((column_width - bmp_w) * 0.5).max(0.0);
-        // Vertical alignment within the row. Periodic bitmaps always tile from
-        // the row top (GNU stores them ALIGN_BITMAP_TOP); the phase below keeps
-        // them aligned to the global grid.
-        let y_off = if period > 0 {
-            0.0
-        } else {
-            match bitmap.align {
-                1 => 0.0,                                   // TOP
-                2 => (row_height - bmp_h).max(0.0),         // BOTTOM
-                _ => ((row_height - bmp_h) * 0.5).max(0.0), // CENTER
-            }
-        };
-        let origin_x = column_x + x_off;
-        let origin_y = row_y + y_off;
-
-        // GNU's per-row phase: `dh = y % period`. We key off the row's logical
-        // frame y so consecutive empty rows continue the same dotted grid.
-        let phase = if period > 0 {
-            (row_y.max(0.0).round() as i64).rem_euclid(period as i64) as usize
-        } else {
-            0
-        };
-
-        let width_bits = bitmap.width.min(16) as u32;
-        let bitmap_rows = bitmap.bits.len();
-        // Number of device rows to draw: clipped to the row height, and never
-        // past the stored bitmap (a non-periodic bitmap draws its own height).
-        let device_rows = if period > 0 {
-            bmp_h.max(0.0).round() as usize
-        } else {
-            bitmap_rows
-        };
-        for dr in 0..device_rows {
-            let py = origin_y + dr as f32 * scale;
-            if py >= row_y + row_height {
-                break;
-            }
-            // Which stored bitmap row to sample. Periodic bitmaps wrap modulo
-            // `period`, phase-shifted so the grid is continuous across rows; a
-            // non-periodic bitmap maps device row -> bitmap row 1:1.
-            let bitmap_row = if period > 0 {
-                (phase + dr) % period
-            } else {
-                dr
-            };
-            let Some(&row_bits) = bitmap.bits.get(bitmap_row) else {
-                continue;
-            };
-            let mut b = 0u32;
-            while b < width_bits {
-                let set = (row_bits >> (15 - b)) & 1 != 0;
-                if !set {
-                    b += 1;
-                    continue;
-                }
-                let run_start = b;
-                b += 1;
-                while b < width_bits && (row_bits >> (15 - b)) & 1 != 0 {
-                    b += 1;
-                }
-                let run_len = (b - run_start) as f32;
-                self.add_rect(
-                    vertices,
-                    origin_x + run_start as f32 * scale,
-                    py,
-                    run_len * scale,
-                    scale,
-                    fg,
-                );
-            }
-        }
-    }
-
-    /// Emit a solid rounded rectangle as one oversized quad.
-    fn add_rounded_rect(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        border_width: f32,
-        corner_radius: f32,
-        color: &Color,
-    ) {
-        self.add_rounded_rect_with_box_vertical_edges(
-            vertices,
-            x,
-            y,
-            width,
-            height,
-            border_width,
-            corner_radius,
-            color,
-            BoxVerticalEdges::Both,
-        );
-    }
-
-    /// Emit a solid rounded box while honoring GNU's independently owned
-    /// left/right box-run sides.
-    #[allow(clippy::too_many_arguments)]
-    fn add_rounded_rect_with_box_vertical_edges(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        border_width: f32,
-        corner_radius: f32,
-        color: &Color,
-        box_vertical_edges: BoxVerticalEdges,
-    ) {
-        self.add_rounded_rect_styled_with_box_vertical_edges(
-            vertices,
-            x,
-            y,
-            width,
-            height,
-            border_width,
-            corner_radius,
-            color,
-            0,
-            1.0,
-            &Color::TRANSPARENT,
-            box_vertical_edges,
-        );
-    }
-
-    /// Emit a styled rounded box with explicit vertical terminal ownership.
-    ///
-    /// An unowned side is represented by extending the SDF's logical box past
-    /// that side while clipping the emitted quad at the layout boundary.  The
-    /// result retains square-ended top/bottom rails and the background fill,
-    /// but neither a vertical cap nor a rounded corner is rasterized there.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn add_rounded_rect_styled(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        (x, y, width, height): (f32, f32, f32, f32),
-        corner_radius: f32,
-        color: &Color,
-        style_id: u32,
-        speed: f32,
-    ) {
-        self.add_rounded_rect_styled_with_box_vertical_edges(
-            vertices, x, y, width, height, 0.0, corner_radius, color, style_id, speed,
-            &Color::TRANSPARENT, BoxVerticalEdges::Both,
-        );
-    }
-
-    fn add_rounded_rect_styled_with_box_vertical_edges(
-        &self,
-        vertices: &mut Vec<RoundedRectVertex>,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        border_width: f32,
-        corner_radius: f32,
-        color: &Color,
-        style_id: u32,
-        speed: f32,
-        color2: &Color,
-        box_vertical_edges: BoxVerticalEdges,
-    ) {
-        // Extra padding: glow/neon effects need more room for falloff
-        let padding = match style_id {
-            4 | 5 => 12.0,
-            11 => speed * 3.0 + 1.0, // shadow: three sigma
-            12 => speed + 1.0,       // glow: its reach
-            10 => border_width + 2.0, // heartbeat expands border
-            _ => 1.0,
-        };
-        let open_extension = corner_radius + padding + 2.0;
-        let rect_x = if box_vertical_edges.owns_left() {
-            x
-        } else {
-            x - open_extension
-        };
-        let rect_right = if box_vertical_edges.owns_right() {
-            x + width
-        } else {
-            x + width + open_extension
-        };
-        let x0 = if box_vertical_edges.owns_left() {
-            x - padding
-        } else {
-            x
-        };
-        let y0 = y - padding;
-        let x1 = if box_vertical_edges.owns_right() {
-            x + width + padding
-        } else {
-            x + width
-        };
-        let y1 = y + height + padding;
-
-        let rect_min = [rect_x, y];
-        let rect_max = [rect_right, y + height];
-        let params = [border_width, corner_radius];
-        let color_arr = [color.r, color.g, color.b, color.a];
-        let style_params = [style_id as f32, speed, 0.0, 0.0];
-        let color2_arr = [color2.r, color2.g, color2.b, color2.a];
-
-        let v = |px: f32, py: f32| RoundedRectVertex {
-            position: [px, py],
-            color: color_arr,
-            rect_min,
-            rect_max,
-            params,
-            style_params,
-            color2: color2_arr,
-        };
-
-        // Two triangles forming the quad
-        vertices.push(v(x0, y0));
-        vertices.push(v(x1, y0));
-        vertices.push(v(x0, y1));
-        vertices.push(v(x1, y0));
-        vertices.push(v(x1, y1));
-        vertices.push(v(x0, y1));
     }
 
     /// Get the wgpu device.
@@ -1356,15 +306,8 @@ impl WgpuRenderer {
         self.surface_format
     }
 
-    /// The image cache, for a caller that needs a texture's own state rather
-    /// than the draw path's view of it — how much of it holds pixels, say, or
-    /// the texture itself.
-    pub fn image_cache(&self) -> &ImageCache {
-        &self.caches.image
-    }
-
-    fn parameters(&self, size: [f32; 2], time: f32) -> draw::DrawParameters {
-        self.parameters_with_alpha(size, time, 1.0)
+    fn parameters(&self, size: [f32; 2]) -> draw::DrawParameters {
+        self.parameters_with_alpha(size, 1.0)
     }
 
     /// Draw parameters carrying a global content-alpha multiplier.
@@ -1373,8 +316,8 @@ impl WgpuRenderer {
     /// border, shadow and glyphs alike -- by one value, and carrying that in
     /// the shared uniform snapshot is what keeps the multiply out of every
     /// vertex builder.
-    fn parameters_with_alpha(&self, size: [f32; 2], time: f32, alpha: f32) -> draw::DrawParameters {
-        self.draw_parameters.get(&self.device, size, time, alpha)
+    fn parameters_with_alpha(&self, size: [f32; 2], alpha: f32) -> draw::DrawParameters {
+        self.draw_parameters.get(&self.device, crate::vertex::Uniforms::new(size, alpha))
     }
 
     /// Lease a full-frame texture from the snapshot pool.
@@ -1382,6 +325,9 @@ impl WgpuRenderer {
     /// This is the only way to allocate one. A raw `create_texture` helper
     /// beside it would be a hole in the accounting, which is what
     /// `create_offscreen_texture` used to be.
+    ///
+    /// # Errors
+    /// Returns the budget refusal if the pool cannot reserve the texture.
     pub fn acquire_snapshot(
         &mut self,
         size: SnapshotSize,
@@ -1401,32 +347,10 @@ impl WgpuRenderer {
         self.snapshots.budget()
     }
 
-    /// Report what one full-frame texture the pool does not hand out costs
-    /// its owner right now. Re-reporting replaces the previous figure, so
-    /// this is meant to be called from live state once per frame.
-    ///
-    /// Takes the texture rather than a category and a byte count: both come
-    /// from the allocation itself, so a reporter cannot charge the wrong
-    /// number to a category or keep charging a size the texture no longer has.
-    pub fn record_full_frame_texture(&mut self, owner: GpuBudgetOwner, texture: &FullFrameTexture) {
-        self.snapshots
-            .budget_mut()
-            .record_full_frame_texture(owner, texture);
-    }
-
-    /// Retire `owner`'s census entry for a full-frame texture it no longer
-    /// holds, so a released allocation stops counting against the ceiling.
-    pub fn retire_full_frame_texture(&mut self, owner: GpuBudgetOwner, kind: UnpooledTexture) {
-        self.snapshots
-            .budget_mut()
-            .retire_full_frame_texture(owner, kind);
-    }
-
     /// Report what every resident glyph-atlas page of one frame window costs.
     ///
-    /// The atlas is bytes rather than a [`FullFrameTexture`] because it is a
-    /// page count, not one allocation — see
-    /// [`UnpooledTexture::GlyphAtlas`].
+    /// The atlas reports bytes because it is a page count, not one
+    /// allocation — see [`UnpooledTexture::GlyphAtlas`].
     pub fn record_glyph_atlas_bytes(&mut self, owner: GpuBudgetOwner, bytes: u64) {
         self.snapshots
             .budget_mut()
@@ -1440,7 +364,7 @@ impl WgpuRenderer {
             .forget_frame_window(frame_window);
     }
 
-    /// Create a bind group for a texture view (usable with image_pipeline)
+    /// Create a bind group for a texture view (usable with `image_pipeline`)
     pub fn create_texture_bind_group(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Offscreen Bind Group"),
@@ -1459,19 +383,4 @@ impl WgpuRenderer {
     }
 
     // ── Scroll Effect Implementations ─────────────────────────────────────
-}
-
-#[derive(Clone, Copy)]
-enum GlyphCoverageMask {
-    Grayscale,
-    Subpixel,
-}
-
-impl GlyphCoverageMask {
-    fn fragment_entry_point(self) -> &'static str {
-        match self {
-            Self::Grayscale => "fs_grayscale",
-            Self::Subpixel => "fs_subpixel",
-        }
-    }
 }

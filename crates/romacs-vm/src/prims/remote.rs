@@ -1,6 +1,5 @@
 //! Native remote machine primitives (`romacs--remote-*`), backed by
 //! `crates/romacs-remote` (multiplexed binary RPC + push-invalidated cache).
-#![expect(clippy::unnecessary_wraps, reason = "leaf primitive bodies return Out")]
 use super::{Integer, Value};
 
 // Return non-nil if FILENAME uses remote syntax (such as /ssh:host:/path or /tailscale:host:/path).
@@ -138,12 +137,14 @@ fn remote_exec_path(cx, filename: Value; optional extra: Value) {
 
 // Run PROGRAM with ARGS synchronously in remote DIR with optional ENV and STDIN; return (STATUS STDOUT STDERR).
 defsubr! { name = "romacs--remote-exec", gnu = "romacs:remote", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn remote_exec(cx, dir: Value, program: Value, args: Value; optional env: Value, stdin: Value, capture_stdout: Value, capture_stderr: Value) {
     cx.remote_exec(dir, program, args, env, stdin, capture_stdout != Value::NIL, capture_stderr != Value::NIL)
 }}
 
 // Spawn a multiplexed remote process in DIR running ARGV and attach its bridged descriptors to Emacs process PROC.
 defsubr! { name = "romacs--remote-proc-spawn", gnu = "romacs:remote", effect = Global,
+#[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn remote_proc_spawn(cx, proc: Value, dir: Value, argv: Value; optional env: Value, pty_cols: Value, pty_rows: Value, stderrproc: Value) {
     cx.remote_proc_spawn(proc, dir, argv, env, pty_cols, pty_rows, stderrproc)
 }}
@@ -163,12 +164,6 @@ fn remote_watch_rm(cx, conn_key: Value, watch_id: Integer) {
 // Drain queued remote file-watch events as a list of (CONN-KEY WATCH-ID PATH KIND RENAMED-TO).
 defsubr! { name = "romacs--remote-drain-watches", gnu = "romacs:remote", effect = Global,
 fn remote_drain_watches(cx) { cx.remote_drain_watches() }}
-
-// Recursively list project files under remote DIR on the remote host, skipping IGNORES up to MAX-ENTRIES.
-defsubr! { name = "romacs--remote-project-files", gnu = "romacs:remote", effect = Global,
-fn remote_project_files(cx, dir: Value; optional ignores: Value, max_entries: Value) {
-    cx.remote_project_files(dir, ignores, max_entries)
-}}
 
 // Search for PATTERN under remote DIR on the remote host; return list of (REL-PATH LINE COL TEXT).
 defsubr! { name = "romacs--remote-grep", gnu = "romacs:remote", effect = Global,
@@ -193,7 +188,7 @@ fn remote_disconnect(cx, key: Value) {
 
 // Close all open remote connections and return the number closed.
 defsubr! { name = "romacs--remote-disconnect-all", gnu = "romacs:remote", effect = Global,
-fn remote_disconnect_all(cx) { Ok(cx.vm_remote_disconnect_all()) }}
+fn remote_disconnect_all(cx) -> Value { cx.vm_remote_disconnect_all() }}
 
 // Measure round-trip latency to the remote host of FILENAME in microseconds.
 defsubr! { name = "romacs--remote-ping", gnu = "romacs:remote", effect = Global,

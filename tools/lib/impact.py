@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a change can reach: the Rust tests, live harnesses and Lisp it calls for.
+"""What a change can reach: Rust and Python tests, live harnesses and Lisp.
 
   python3 -B tools/lib/impact.py select [--root ROOT] [--base REV] [--landing] [PATH...]
   python3 -B tools/lib/impact.py plan   [--root ROOT] [--base REV] [--landing] [PATH...]
@@ -13,6 +13,9 @@ checkout changes since its merge-base with REV (default beta), uncommitted
 ones too.
 
 The rule, by path:
+  standalone tools in PYTHON_ONLY
+      their Python suites (the python field of select). The plan command
+      reports Rust runs only.
   crates/P/src/**, crates/P/build.rs, crates/P/Cargo.toml
       every test of P and of each workspace package that depends on P,
       directly or not, dev-dependencies too (`cargo metadata`). Within a
@@ -52,6 +55,8 @@ covers dependent packages and the standard harnesses. Unmapped paths still
 return everything for the caller to handle.
 """
 import argparse
+import fnmatch
+import functools
 import json
 import pathlib
 import re
@@ -59,6 +64,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from git_changes import changed  # noqa: E402
 import test_modules  # noqa: E402
 
 # The rules a change can break anywhere, which no path would select: what may
@@ -69,7 +75,7 @@ STRUCTURAL = ('romacs-vm::reentry_sites', 'romacs-vm::compile_boundaries', 'roma
               'romacs-vm::no_remote_references', 'romacs-vm::heap_boundary', 'romacs-vm::oclosure_boundary',
               'romacs-vm::gc_threads_forbidden', 'romacs-vm::primitive_registry', 'romacs-vm::production_registry',
               'romacs-vm::host_boundary_lint', 'romacs-vm::fault_lazy_lint', 'romacs-vm::primitive_gc_boundary',
-              'romacs-vm::quit_polls', 'romacs-gui-tests::harness_contract')
+              'romacs-vm::quit_polls')
 
 # The structural rules whose compile-fail fixtures run the compiler: minutes
 # when their inputs changed, where the rest take seconds once the test target
@@ -110,7 +116,9 @@ def selected_nonincremental(entries, answer):
 # A rule that scans one crate's sources, kept as a unit test of that crate:
 # its package, and the nextest filter of the rule. It runs when the crate
 # changes, so a small gate does not build every such crate's tests.
-CRATE_RULES = {'romacs-display-runtime': 'package(romacs-display-runtime) & test(/(^|::)time_discipline_test::/)'}
+CRATE_TEST_MODULES = {'romacs-display-runtime': 'time_discipline_test'}
+CRATE_RULES = {crate: f'package({crate}) & test(/(^|::){module}::/)'
+               for crate, module in CRATE_TEST_MODULES.items()}
 
 # Tests too costly for every change that reaches their package, each with
 # the paths that call for it beside its own file and fixtures: it runs for
@@ -132,13 +140,16 @@ CRATE_RULES = {'romacs-display-runtime': 'package(romacs-display-runtime) & test
 # world's identity: compiled_lisp/, the world store and batch.rs, which
 # configures both, and main.rs, which dispatches --compile-lisp-tree and its
 # --compile-lisp children; the rest of world/ is left to the full gate.
+# A library under lisp/, by its name: libraries are unique on the load-path, so a rule
+# naming one holds wherever the tree keeps it.
+LIBRARY = r'lisp/(?:[\w.+-]+/)*'
 PATH_GATED = {
     'romacs-vm-gui::lisp_tree_compiles': re.compile(
         r'^(?:crates/romacs-vm/src/compiled_lisp/'
         r'|crates/romacs-vm/src/(?:request_code|expand|variable_definitions|capture|sealed|closure_key)\.rs$'
-        r'|lisp/emacs-lisp/(?:romacs-compile|macroexp|byte-run|bytecomp|cconv)\.el$)'),
+        rf'|{LIBRARY}(?:romacs-compile|macroexp|byte-run|bytecomp|cconv)\.el$)'),
     'romacs-vm-gui::compiled_lisp_install': re.compile(
-        r'^(?:crates/romacs-vm/src/compiled_lisp/|crates/romacs-vm/src/world/store\.rs$'
+        r'^(?:crates/romacs-vm/src/(?:compiled_lisp/|world/store(?:\.rs$|/))'
         r'|crates/romacs-vm-gui/src/(?:batch|main)\.rs$)'),
 }
 
@@ -152,7 +163,7 @@ HARNESSES = ('world', 'autoloads', 'completion', 'fontify', 'timers', 'popup', '
 HARNESS_RULES = (
     # The agent client end to end (sessions, selections and restarts, relays, tools),
     # its board a list (romacs-list.el), and its private compositor core (tools/lib/headless.py).
-    (re.compile(r'^(?:lisp/agents/romacs-(?:agent|mcp)[^/]*\.el|lisp/ui/romacs-list\.el|crates/romacs-mcp/'
+    (re.compile(rf'^(?:lisp/agents/.*\.el$|{LIBRARY}romacs-list\.el$|crates/romacs-mcp/'
                 r'|crates/romacs-vm-gui/harness/(?:agent_live|fake_[a-z]+)\.py|tools/lib/headless\.py$)'), 'agent'),
     # A startup that fails holds its screen until the window is closed: the evaluator's end
     # (main.rs, exit.rs), the screen (loading.rs) and the Lisp errors it shows (startup.rs).
@@ -161,15 +172,15 @@ HARNESS_RULES = (
     # the display's key events, the GUI keys' fallbacks and terminal bytes.
     (re.compile(r'^(?:crates/romacs-vm-gui/src/native\.rs'
                 r'|crates/romacs-display-runtime/src/render_thread/(?:input|window_events)\.rs'
-                r'|crates/romacs-vm/src/terminal/keys\.rs|lisp/romacs-editing\.el'
+                rf'|crates/romacs-vm/src/terminal/keys\.rs|{LIBRARY}romacs-editing\.el$'
                 r'|crates/romacs-vm-gui/harness/gui_keys_live\.py)'), 'gui_keys'),
     # The working thread: drawn by the render thread while the main VM is busy.
-    (re.compile(r'^(?:lisp/ui/romacs-(?:working|animate)\.el|crates/romacs-logo/src/working\.rs'
+    (re.compile(rf'^(?:{LIBRARY}romacs-(?:working|animate)\.el$|crates/romacs-logo/src/working\.rs'
                 r'|crates/romacs-display-protocol/src/text_animation\.rs'
                 r'|crates/romacs-display-runtime/src/render_thread/text_animations(?:\.rs|/)'
                 r'|crates/romacs-vm-gui/harness/working_live\.py)'), 'working'),
     # Lisp changed in a worktree loaded into a running session (romacs-live-update).
-    (re.compile(r'^(?:lisp/session/romacs-live[^/]*\.el|crates/romacs-vm-gui/harness/live_update_live\.py)'),
+    (re.compile(r'^(?:lisp/session/live/romacs-live[^/]*\.el|crates/romacs-vm-gui/harness/live_update_live\.py)'),
      'live_update'),
 )
 EDITOR = 'romacs-vm-gui'
@@ -187,6 +198,134 @@ QUIET = re.compile(
     r'^(?:doc/|tools/tests/|tools/cef/|crates/romacs-vm-gui/harness/(?:perfbench|bench|keypath|compat)/'
     r'|tools/compat$|tools/lib/compat_[a-z_]+\.py$|tools/romacs-headless$|tools/lib/headless_mcp\.py$)'
     r'|\.md$|^(?!ledger/).*\.org$')
+
+
+# Standalone commands with a Python test as their consumer. The old
+# checkout entry may appear as a deletion. The packaged entry under
+# crates/ is also read by Rust, and deliberately stays on the Rust path.
+DESKTOP_TEST = 'tools/tests/test_install_desktop.py'
+AGENTBENCH_TEST = 'crates/romacs-vm-gui/harness/agentbench/test_agentbench.py'
+PYTHON_ONLY = {
+    AGENTBENCH_TEST: (AGENTBENCH_TEST,),
+    'tools/install-desktop': (DESKTOP_TEST,),
+    'assets/romacs.desktop': (DESKTOP_TEST,),
+    'tools/install.sh': ('tools/tests/test_install.py', 'tools/tests/test_cef_packaging.py'),
+    'tools/dev-loop': ('tools/tests/dev_loop_test.py',),
+    'tools/git-setup': ('tools/tests/test_git_setup.py',),
+    'tools/worktree-prune': ('tools/tests/test_worktree_prune.py',),
+}
+# The fast loop can test the gate itself without recursively running a gate.
+# These paths still reach everything for acceptance.
+QUICK_TOOLS = {
+    'Makefile': ('test_module_ert', 'test_gate_changed'),
+    'tools/test-ert': ('test_module_ert', 'test_impact'),
+    'tools/romacs-lint': ('test_romacs_lint',),
+    'tools/dev-check': ('test_dev_check', 'test_dev_receipt'),
+    'tools/lib/gate_evidence.py': ('test_gate_evidence', 'test_dev_receipt'),
+    'tools/gate': ('gate_test', 'gate_vm_test', 'test_gate_changed', 'test_gate_features'),
+    'tools/lib/agents_md.py': ('test_agents_md',),
+    'tools/lib/ert_index.py': ('test_impact', 'test_module_ert'),
+    'tools/lib/git_changes.py': ('test_gate_changed', 'test_dev_check', 'test_agents_md', 'test_impact'),
+    'tools/lib/impact.py': ('test_impact', 'test_gate_changed', 'test_dev_check', 'test_gate_evidence'),
+    'tools/lib/python_tests.py': ('test_python_tests',),
+    'tools/lib/test_modules.py': ('test_test_modules', 'test_impact'),
+}
+
+
+ERT_ROOTS = ('test/packages/', 'test/romacs/lisp/')
+
+
+def quick_ert(paths):
+    return {p for p in paths if p.endswith('.el') and p.startswith(('lisp/', *ERT_ROOTS))}
+
+
+def ert_patterns(module: str) -> list[str]:
+    """Suite names used by both module and source selection."""
+    patterns = [module + '-tests.el', module + '-*-tests.el']
+    package, _, rest = module.partition('-')
+    if rest:
+        patterns += [f'{package}-test-{rest}.el', f'{package}-test-{rest}-*.el']
+    return patterns
+
+
+def ert_names(module, filenames):
+    """Match the basename inventory once per pattern, preserving duplicate suite paths."""
+    for pattern in ert_patterns(module):
+        yield from fnmatch.filter(filenames, pattern)
+
+
+def ert_suites(paths, lisp, tests, suites=None, *, transitive=False):
+    """Follow test fixtures and literal dependencies, optionally through other libraries."""
+    import ert_index
+    paths = set(paths)
+    if not paths:
+        return {}
+    indexed = {p: info for root in tests
+               for p, info in ert_index.index_root(root, include_symbols=True).items()}
+    if suites is None:
+        suites = {p for p, info in indexed.items() if info.is_suite}
+    helpers = indexed.keys() - suites
+    sources = ert_index.index_root(lisp, include_symbols=False) if transitive else {}
+    for p in paths - indexed.keys() - sources.keys():
+        sources[p] = ert_index.scan_file(p, include_symbols=False)
+    info = {**sources, **indexed}
+    readers, refs = {}, {}
+    # In direct mode a second edited library is a query, never a bridge.
+    consumers = info if transitive else indexed
+    for p, entry in consumers.items():
+        for feature in entry.requires:
+            readers.setdefault(feature, set()).add(p)
+    wanted = {name for p in paths | helpers for name in info[p].definitions}
+    for p, entry in indexed.items():
+        for name in wanted & entry.symbols:
+            refs.setdefault(name, set()).add(p)
+    by_name = {}
+    for suite in suites:
+        by_name.setdefault(suite.name, []).append(suite)
+    result = {}
+    for path in paths:
+        named = [p for name in ert_names(path.stem, by_name) for p in by_name[name]]
+        result[path] = related_suites(path, named, helpers, info, readers, refs) & suites
+    return result
+
+
+def related_suites(path, named, helpers, info, readers, refs):
+    seen = set()
+    todo = [path, *named]
+    while todo:
+        current = todo.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        entry = info[current]
+        for feature in entry.provides | {current.stem}:
+            todo.extend(readers.get(feature, ()))
+        if current == path or current in helpers:
+            for name in entry.definitions:
+                todo.extend(refs.get(name, ()))
+    return seen
+
+
+def quick_paths(paths):
+    """Run host-dependent Python suites through the tests which supply their binaries."""
+    import python_tests
+    return {python_tests.ELSEWHERE.get(path, path) for path in paths}
+
+
+def python_files(paths, quick=False):
+    """The suites to run directly with python_tests.py, once each."""
+    files = {test for path in paths for test in PYTHON_ONLY.get(path, ())}
+    files.update(test for group in PYTHON_ONLY.values() for test in group if test in paths)
+    if quick:
+        for path in paths:
+            files.update(f'tools/tests/{test}.py' for test in QUICK_TOOLS.get(path, ()))
+            if re.fullmatch(r'tools/tests/(test[_-].+|.+_test)\.py', path):
+                files.add(path)
+    return sorted(files)
+
+
+def rust_needed(paths):
+    return any(path not in PYTHON_ONLY and not QUIET.search(path) for path in paths)
 
 
 def workspace(metadata):
@@ -265,13 +404,14 @@ def harness_users(changed, root):
     return users.union(STAGE_HARNESSES) if users.intersection(STAGE_HARNESSES) else users
 
 
-def select(paths, root, metadata, landing=False):
+def select(paths, root, metadata, landing=False, *, direct=False):
     """What a change to PATHS (relative to ROOT) can reach. A dict:
     everything (bool) and reasons; packages and files ({name: why}: every
     test of a package, the tests of a file `PACKAGE::FILE`); harnesses
     ({name: why}); lisp (the runtime Lisp paths, the Lisp tier's); filter, a
     nextest expression, '' when no Rust test is reached, None when everything
-    runs; packages_to_build."""
+    runs; packages_to_build. DIRECT limits source changes to the owning
+    package for the edit loop."""
     root = pathlib.Path(root)
     dirs, reach = workspace(metadata)
     by_dir = sorted(dirs.items(), key=lambda kv: -len(kv[1]))
@@ -279,12 +419,13 @@ def select(paths, root, metadata, landing=False):
     packages, files, harnesses, reasons, lisp = {}, {}, {}, [], []
 
     def whole(package, why):
-        for name in (package,) if landing else sorted(reach[package]):
+        for name in (package,) if landing or direct else sorted(reach[package]):
             packages.setdefault(name, why if name == package else f'depends on {package} ({why})')
 
     def owner(path):
         return next(((name, d) for name, d in by_dir if path.startswith(d + '/')), (None, None))
 
+    @functools.cache
     def readers(tree):
         nonlocal sources
         sources = sources or rust_sources(root, dirs)
@@ -293,7 +434,7 @@ def select(paths, root, metadata, landing=False):
 
     paths = sorted(set(paths))
     for path in paths:
-        if QUIET.search(path):
+        if path in PYTHON_ONLY or QUIET.search(path):
             continue
         matched_rule = False
         for rx, name in HARNESS_RULES:
@@ -345,8 +486,10 @@ def select(paths, root, metadata, landing=False):
             continue
         else:
             reasons.append(path)
+    python = python_files(paths)
+    extra = {'python': python} if python else {}
     if reasons:
-        return {'everything': True, 'reasons': reasons, 'packages': {}, 'files': {}, 'lisp': lisp, 'filter': None,
+        return {**extra, 'everything': True, 'reasons': reasons, 'packages': {}, 'files': {}, 'lisp': lisp, 'filter': None,
                 'harnesses': {name: 'everything runs' for name in HARNESSES} | harnesses,
                 'packages_to_build': sorted(dirs), 'leave': []}
     leave = []
@@ -371,7 +514,7 @@ def select(paths, root, metadata, landing=False):
     build = ({name for name in packages} | {f.split('::')[0] for f in files} |
              ({b.split('::')[0] for b in STRUCTURAL} if has_rust else set()))
     joined = ' | '.join(terms)
-    return {'everything': False, 'reasons': [], 'packages': packages, 'files': files, 'harnesses': harnesses,
+    return {**extra, 'everything': False, 'reasons': [], 'packages': packages, 'files': files, 'harnesses': harnesses,
             'lisp': lisp, 'filter': f'({joined}) & not ({left})' if leave else joined,
             'packages_to_build': sorted(build), 'leave': leave}
 
@@ -413,17 +556,40 @@ def runs(answer, root, leave=(), structural=None):
     return [(package, flags(package), ' | '.join(found)) for package, found in sorted(terms.items())]
 
 
-def changed(root, base='beta'):
-    """The paths ROOT changes since its merge-base with BASE (or origin/BASE),
-    uncommitted ones too."""
-    def git(*args, check=True):
-        return subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, check=check)
-    if git('rev-parse', '--verify', '--quiet', base, check=False).returncode and \
-            not git('rev-parse', '--verify', '--quiet', f'origin/{base}', check=False).returncode:
-        base = f'origin/{base}'
-    since = git('merge-base', 'HEAD', base).stdout.strip()
-    names = set(git('diff', '--name-only', since).stdout.split())
-    return sorted(names | set(git('ls-files', '-mo', '--exclude-standard').stdout.split()))
+def quick_runs(paths, root, metadata):
+    """Unit targets of directly changed crates and directly reached test files.
+    Keep folded identities. No automatic structural or downstream expansion."""
+    answer = select(paths, root, metadata, direct=True)
+    if answer['everything']:
+        return None
+    targets = {p['name']: p['targets'] for p in metadata['packages'] if p['id'] in metadata['workspace_members']}
+    files = {}
+    for key in answer['files']:
+        package, name = key.split('::')
+        files.setdefault(package, set()).add(name)
+    result = []
+    for package in sorted(answer['packages'].keys() | files.keys()):
+        flags = []
+        if package in answer['packages']:
+            kinds = {kind for t in targets[package] if t['test'] for kind in t['kind']}
+            if kinds & {'lib', 'proc-macro', 'rlib'}:
+                flags.append('--lib')
+            if 'bin' in kinds:
+                flags.append('--bins')
+        names = sorted(files.get(package, ()))
+        folded = test_modules.package(root, package)[0] if names and package in test_modules.PACKAGES else {}
+        terms = ['kind(lib) | kind(bin) | kind(proc-macro)'] if flags else []
+        for target in sorted({folded.get(name, name) for name in names}):
+            flags.extend(['--test', target])
+            modules = [name for name in names if folded.get(name) == target]
+            term = f'binary_id(={package}::{target})'
+            if modules:
+                term += f" & test(/^({'|'.join(modules)})::/)"
+            terms.append(term)
+        if not flags:
+            return None
+        result.append((package, flags, ' | '.join(terms) if names else 'all()'))
+    return result
 
 
 def metadata_of(root):

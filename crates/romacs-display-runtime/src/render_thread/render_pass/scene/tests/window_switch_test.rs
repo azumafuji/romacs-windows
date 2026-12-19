@@ -14,18 +14,17 @@ const CURSORS: [(i64, f32, f32); 2] = [(1, 12.0, 4.0), (2, 60.0, 52.0)];
 /// Presentation PRESENTATION of two side-by-side windows, each with a bar
 /// cursor, SELECTED's lit: the frame C-x o asks for.
 fn two_windows(presentation: u64, selected: i64) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W), px::of(H));
     frame.presentation_id = romacs_display_protocol::PresentationId::new(presentation);
-    frame.set_frame_identity(
+    crate::render_thread::place_frame(
+        &mut frame,
         DisplayFrameId::new(crate::paint_host::INITIAL_FRAME),
         DisplayFrameId::new(0),
         0.0,
         0.0,
         0,
-        false,
         0.0,
         Color::BLACK,
-        false,
         1.0,
     );
     (frame.char_width, frame.char_height) = (6.0, 8.0);
@@ -50,14 +49,11 @@ fn two_windows(presentation: u64, selected: i64) -> FrameGlyphBuffer {
 
 /// One loop wake's frame-state work, as `handle_about_to_wait` does it
 /// before it declares demands; whether it left a demand: dirty content
-/// (`DemandReason::Redisplay`) or a renderer effect still drawing
-/// (`DemandReason::AnimatedBorder`). The test window has no native
-/// surface, so this reads its render state, not the window's.
+/// (`DemandReason::Redisplay`). The test window has no native surface, so
+/// this reads its render state, not the window's.
 fn wake_demands(app: &mut RenderApp) -> bool {
     app.refresh_frame_state();
-    app.frame_windows.mark_active_top_level_visuals_dirty();
-    let render = &app.frame_windows.primary_window().unwrap().render;
-    render.has_presentable_dirty_content() || render.compositor.renderer_effects.needs_redraw()
+    app.frame_windows.primary_window().unwrap().render.has_presentable_dirty_content()
 }
 
 /// Present the current frame as `draw_window` does, sampled at the time

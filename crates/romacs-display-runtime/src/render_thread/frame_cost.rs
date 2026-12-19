@@ -99,15 +99,7 @@ pub(super) fn say(presentation: u64, work: &str, result: SubmissionResult) {
         *last_scenes = scenes;
         said
     });
-    write_line(&said);
-}
-
-/// VALUE on stderr as one line, in one write.
-fn write_line(value: &serde_json::Value) {
-    use std::io::Write;
-    let mut line = serde_json::to_vec(value).unwrap_or_default();
-    line.push(b'\n');
-    let _ = std::io::stderr().lock().write_all(&line);
+    super::frame_stats::write_line(&said);
 }
 
 #[cfg(test)]

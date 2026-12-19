@@ -523,3 +523,13 @@ mod tests {
         assert_eq!(group(Err(c"Users"), 64).err(), Some(libc::ENOSYS));
     }
 }
+
+/// No stall-sampling thread clock on Windows yet.
+pub(super) struct WatchedClock;
+
+impl WatchedClock {
+    pub(super) const fn new() -> Self { Self }
+    pub(super) fn keep(&self, _: Option<()>) {}
+    #[expect(dead_code, reason = "matches host/sys.rs WatchedClock API")]
+    pub(super) fn now(&self) -> Option<(i64, i64)> { None }
+}

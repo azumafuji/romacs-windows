@@ -6,12 +6,12 @@
 //! or login name, and no font, window geometry or collection floor. Those
 //! are each process's: a restored launch sets its frame's geometry and
 //! floor, attaches its hosts, sets its launch font (`LaunchFont`, as GNU's
-//! `--font' is), runs `romacs-world-restart`, which takes the startup steps,
+//! `--font` is), runs `romacs-world-restart`, which takes the startup steps,
 //! and continues with the interactive session (`startup::start_session`)
 //! and the workspace. One world serves every launch of this executable over
 //! this Lisp tree.
 //!
-//! A live `--loadup` launch uses a world unless ROMACS_WORLD=off: in
+//! A live `--loadup` launch uses a world unless `ROMACS_WORLD=off`: in
 //! `--world-store`, or else in `$XDG_CACHE_HOME/romacs/worlds`
 //! (`default_store`). A launch that finds its world missing or stale builds
 //! it first, which costs about what a boot from source does, and boots from
@@ -24,11 +24,10 @@
 //! delayed variables and the inputs of this process, which a world build
 //! does not capture, so a restored launch takes them itself. The user's
 //! init loads after it, its libraries from the compiled-Lisp store.
-use crate::startup;
+use crate::{cli, loading, startup};
 use romacs_vm::Vm;
 #[cfg(unix)]
 use romacs_vm::world::store::{Launch, World};
-#[cfg(unix)]
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -38,8 +37,98 @@ pub struct Carry {
     pub loadup: crate::loadup::Loadup,
 }
 
-/// The launch font, from ROMACS_GUI_FONT and ROMACS_GUI_FONT_SIZE: this
-/// process's, as GNU's `--font FAMILY-POINTS' is, so no world holds it and
+/// A launch opens its world while the display starts. The VM remains
+/// untouched until the evaluator has installed its error boundary.
+pub(super) struct Boot {
+    pub restored: Option<(Box<Vm>, Carry)>,
+    pub isolate_world: Option<(PathBuf, String)>,
+    pub store_problem: Option<String>,
+    /// Only a user store is writable. Prune it after the first frame.
+    pub writable: Option<World>,
+}
+
+pub(super) fn boot(store: cli::Store) -> Boot {
+    let cli::Store { path, try_installed } = store;
+    // The installation's world serves first, unless a store was named:
+    // its installer built it, and a launch only reads it (world::installed).
+    let (installed, installed_vm) = match path.as_ref().filter(|_| try_installed).and_then(|_| installed()) {
+        Some((world, vm, carry)) => (Some(world), Some((vm, carry))),
+        None => (None, None),
+    };
+    // A store that cannot be used boots from source, and says so once
+    // the session is up (`world::store_warning_form`).
+    let mut store_problem = None;
+    let world = path.filter(|_| installed.is_none()).and_then(|store| match open(store) {
+        Ok(world) => Some(world),
+        Err(reason) => {
+            romacs_vm::host::event_line("romacs-world", &json!({"mode": "source", "reason": reason}));
+            store_problem = Some(reason);
+            None
+        }
+    });
+    startup::mark_phase("world-open");
+    let restored = installed_vm.or_else(|| world.as_ref().and_then(|world| launch(world, |reason| {
+        // Said on stderr too, so a launcher sees it whether or not a
+        // window can, with why the world was not usable.
+        romacs_vm::host::event_line("romacs-world", &json!({"event": "preparing", "message": loading::FIRST_START, "reason": reason}));
+        loading::step("world-build", loading::FIRST_START);
+    })));
+    // The world this launch booted from, which its worker isolates adopt.
+    let isolate_world = isolate_world(installed.as_ref().or(world.as_ref()));
+    startup::mark_phase(if restored.is_some() { "world-restored" } else { "world-none" });
+    Boot { restored, isolate_world, store_problem, writable: world }
+}
+
+#[cfg(unix)]
+pub(super) fn prune(current: World) {
+    std::thread::spawn(move || {
+        if let Ok(deleted) = current.prune() && !deleted.is_empty() {
+            romacs_vm::host::event_line("romacs-world", &json!({"event": "pruned", "worlds": deleted}));
+        }
+    });
+}
+
+/// Windows: never called, as no world exists ([`World`]).
+#[cfg(windows)]
+pub(super) fn prune(current: World) {
+    match current {}
+}
+
+/// Reinitialize the image before touching any Lisp object in it.
+pub(super) fn initialize_vm(
+    restored: Option<(Box<Vm>, Carry)>,
+    isolate_world: Option<(PathBuf, String)>,
+    quit: Option<std::sync::Arc<romacs_vm::QuitSignal>>,
+    launch: startup::Launch,
+) -> Result<(Vm, Option<Carry>), String> {
+    let (mut vm, carry) = match restored {
+        Some((vm, carry)) => {
+            let mut vm = *vm;
+            vm.world_reinit();
+            // Its build's first Lisp error, first, whatever fails after it.
+            if let Err(error) = startup::first_noted_from_world(&mut vm) { eprintln!("romacs: world Lisp errors: {error}"); }
+            (vm, Some(carry))
+        }
+        None => (Vm::new(), None),
+    };
+    if let Some(quit) = quit { vm.share_quit_signal(quit); }
+    startup::mark_phase("vm");
+    // How this VM booted, which its worker isolates repeat (lisp/vm/isolate.el).
+    match (&carry, isolate_world, launch) {
+        (Some(_), Some((store, key)), _) => {
+            let compiled = romacs_vm::compiled_lisp::store_dir()
+                .map_or("nil".to_owned(), |dir| startup::lisp_string(&dir.display().to_string()));
+            vm.eval_source(&format!("(setq isolate-boot 'world isolate-world (cons {} {:?}) isolate-compiled-store {compiled})",
+                                    startup::lisp_string(&store.display().to_string()), key))?;
+        }
+        (_, _, startup::Launch::Loadup | startup::Launch::GnuOnly) => { vm.eval_source("(setq isolate-boot 'source)")?; }
+        _ => { vm.eval_source("(setq isolate-boot 'bare)")?; }
+    }
+    Ok((vm, carry))
+}
+
+/// The launch font, from `ROMACS_GUI_FONT` and `ROMACS_GUI_FONT_SIZE`: this
+/// process's, as GNU's `--font FAMILY-POINTS` is, so no world holds it and
 /// a world serves every launch font.
 pub struct LaunchFont {
     pub family: String,
@@ -93,15 +182,15 @@ impl LaunchFont {
         Ok(Some(LaunchFont { family, points }))
     }
 
-    /// The default face's spec, and the frame's `font-parameter' naming
+    /// The default face's spec, and the frame's `font-parameter` naming
     /// the font as given, each as Lisp.
     fn parts(&self) -> (String, String) {
-        let family = lisp_string(&self.family);
+        let family = startup::lisp_string(&self.family);
         (format!("((t (:family {family} :height {})))", self.points * 10),
-         format!("(modify-frame-parameters nil '((font-parameter . {})))", lisp_string(&format!("{}-{}", self.family, self.points))))
+         format!("(modify-frame-parameters nil '((font-parameter . {})))", startup::lisp_string(&format!("{}-{}", self.family, self.points))))
     }
 
-    /// The font declared before GNU's Lisp, whose own `defface' (custom.el)
+    /// The font declared before GNU's Lisp, whose own `defface` (custom.el)
     /// then leaves the default face's spec alone.
     pub fn declaration(&self) -> String {
         let (spec, frame) = self.parts();
@@ -113,12 +202,12 @@ impl LaunchFont {
     /// font's, as the declaration leaves it, and the face takes the font on
     /// every frame, whatever theme the world enabled.  It is no default for
     /// new frames, which every recomputation of all faces puts over the
-    /// user's own font (GNU's `--font' is a frame's, too).
+    /// user's own font (GNU's `--font` is a frame's, too).
     pub fn restored(&self) -> String {
         let (spec, frame) = self.parts();
         format!("(progn (put 'default 'face-defface-spec '{spec}) \
                  (dolist (frame (frame-list)) (set-face-attribute 'default frame :family {} :height {})) {frame})",
-                lisp_string(&self.family), self.points * 10)
+                startup::lisp_string(&self.family), self.points * 10)
     }
 }
 
@@ -213,7 +302,7 @@ pub fn launch(world: &World, _on_wait: impl FnOnce(&serde_json::Value)) -> Optio
 /// This launch with WORLD: the restored VM and its carry, or None to boot
 /// from source. A missing or stale world is built first, or the build
 /// another launch runs waited for, which costs about what a boot from
-/// source does, and the launch then boots from it; ON_WAIT runs, with why
+/// source does, and the launch then boots from it; `ON_WAIT` runs, with why
 /// the world was not usable, before it blocks for that. One whose build
 /// could not capture these very inputs, or failed lately
 /// (`romacs_vm::world::store`), boots from source. A builder process builds
@@ -267,21 +356,31 @@ pub fn installed() -> Option<(World, Box<Vm>, Carry)> {
 }
 
 /// In a worker isolate: the world of KEY in STORE, restored as its session
-/// restored it. From the installation's store ([`installed_store`]) read
-/// only, its records not asked again and nothing written there, as a launch
-/// reads it ([`installed`]), when this executable and Lisp tree key it as
-/// KEY; from any other store checked and used as `World::restore_only` does.
+/// restored it, when this executable and Lisp tree key it as KEY: a worker
+/// exec'd after its executable was replaced by another build's refuses it.
+/// From the installation's store ([`installed_store`]) read only, its
+/// records not asked again and nothing written there, as a launch reads it
+/// ([`installed`]); from any other store checked and used as
+/// `World::restore_only` does.
 #[cfg(unix)]
-pub fn adopt(store: PathBuf, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> {
+pub fn adopt(store: &Path, key: [u8; 32]) -> Result<(Box<Vm>, Carry), String> {
     let installed = installed_store().and_then(|installed| std::fs::canonicalize(installed).ok());
-    if installed.is_some() && std::fs::canonicalize(&store).ok() == installed {
-        let (world, vm, carry) = World::restore_read_only::<Carry>(&store, recipe()?).map_err(|reason| reason.to_string())?;
-        if world.key != key {
-            return Err(format!("the installation's world is {}, not {}", hex(&world.key), hex(&key)));
-        }
+    if installed.is_some() && std::fs::canonicalize(store).ok() == installed {
+        let (world, vm, carry) = World::restore_read_only::<Carry>(store, recipe()?).map_err(|reason| reason.to_string())?;
+        ours(&world, &key)?;
         return Ok((vm, carry));
     }
-    World { store, key, recipe: Vec::new() }.restore_only::<Carry>().map_err(|reason| reason.to_string())
+    // Keyed read only: a worker makes, changes, locks or writes nothing in a
+    // store to learn whether its world is this executable's.
+    let world = World::keyed(store, recipe()?).map_err(|e| e.to_string())?;
+    ours(&world, &key)?;
+    world.restore_only::<Carry>().map_err(|reason| reason.to_string())
+}
+
+/// Refused unless WORLD, as this executable and Lisp tree key it, is KEY.
+#[cfg(unix)]
+fn ours(world: &World, key: &[u8; 32]) -> Result<(), String> {
+    if world.key == *key { Ok(()) } else { Err(format!("{} is not the world of this executable and Lisp tree", hex(key))) }
 }
 
 /// In a worker isolate: map the live image FILE of its spawner's session
@@ -311,8 +410,8 @@ pub fn restore_live(world: &[u8; 32], generation: u32) -> Result<Box<Vm>, String
 
 /// KEY in hexadecimal, as a manifest names it.
 #[cfg(unix)]
-fn hex(key: &[u8; 32]) -> String {
-    key.iter().map(|b| format!("{b:02x}")).collect()
+pub(super) fn hex(key: &[u8; 32]) -> String {
+    data_encoding::HEXLOWER.encode(key)
 }
 
 /// The world a launch booted from, as its worker isolates adopt it: the
@@ -320,26 +419,9 @@ fn hex(key: &[u8; 32]) -> String {
 /// world ([`World`]).
 pub fn isolate_world(world: Option<&World>) -> Option<(PathBuf, String)> {
     std::cfg_select! {
-        unix => world.map(|w| (w.store.clone(), w.key.iter().map(|b| format!("{b:02x}")).collect::<String>())),
+        unix => world.map(|w| (w.store.clone(), hex(&w.key))),
         _ => world.map(|w| match *w {}),
     }
-}
-
-/// What bounds WORLD's store once the first frame is up, on a thread of its
-/// own.
-#[cfg(unix)]
-pub fn pruner(world: Option<World>) -> Option<impl FnOnce()> {
-    world.map(|current| move || { std::thread::spawn(move || {
-        if let Ok(deleted) = current.prune() && !deleted.is_empty() {
-            romacs_vm::host::event_line("romacs-world", &json!({"event": "pruned", "worlds": deleted}));
-        }
-    }); })
-}
-
-/// Windows: nothing, as no world exists ([`World`]).
-#[cfg(windows)]
-pub fn pruner(world: Option<World>) -> Option<fn()> {
-    world.map(|current| match current {})
 }
 
 /// Windows: never called, as no world exists ([`World`]).
@@ -360,25 +442,31 @@ pub fn build_here(world: &World) -> Result<(), String> {
 fn build_and_exit(world: &World) -> ! {
     let result = build(world);
     if let Err(error) = &result { eprintln!("romacs-world: build failed: {error}"); }
-    std::process::exit(if result.is_ok() { 0 } else { 1 })
+    std::process::exit(i32::from(result.is_err()))
 }
 
-/// The warning a session shows once when its world store cannot be used
-/// and it boots from source: REASON names the path and what is wrong. The
+/// What a session says once when its world store cannot be used and it
+/// boots from source (`store_note_form`), on this system.
+pub fn store_warning_form(reason: &str) -> String {
+    store_note_form(reason, romacs_vm::host::world_images_possible())
+}
+
+/// The form that says why a session booted from source. Where IMAGES are
+/// possible, a warning: REASON names the path and what is wrong. The
 /// store's checks keep a directory another local user owns, or could swap,
 /// from handing this session an image of theirs, which runs as code.
-pub fn store_warning_form(reason: &str) -> String {
+/// Without them booting from source is the only start, as with
+/// `ROMACS_WORLD=off`, and a line in *Messages* says so, unshown.
+fn store_note_form(reason: &str, images: bool) -> String {
+    if !images {
+        return "(let ((inhibit-message t)) (message \"Romacs started from source: this system has no world images yet\"))".to_owned();
+    }
     let message = format!(
         "Romacs started from source, without its saved world, because {reason}. \
          A world store holds images this session runs as code, so Romacs uses one only where no one else \
          can change it or the directories above it. To fix it, correct the ownership or permissions named \
          above, or give the store a directory of your own with --world-store DIR or XDG_CACHE_HOME.");
-    format!("(display-warning 'romacs-world {} :warning)", lisp_string(&message))
-}
-
-/// TEXT in Lisp's string read syntax.
-fn lisp_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    format!("(display-warning 'romacs-world {} :warning)", startup::lisp_string(&message))
 }
 
 /// Windows: refused, as no world exists ([`World`]).
@@ -506,11 +594,17 @@ mod tests {
 
     #[test]
     fn an_unusable_store_says_why_and_how_to_fix_it() {
-        let form = store_warning_form("/tmp/x is writable by others and not sticky");
+        let form = store_note_form("/tmp/x is writable by others and not sticky", true);
         assert!(form.starts_with("(display-warning 'romacs-world \"Romacs started from source"), "{form}");
         assert!(form.contains("because /tmp/x is writable by others and not sticky.") && form.contains("--world-store DIR"), "{form}");
         // A reason's quotes and backslashes stay inside the one string.
-        assert!(store_warning_form(r#"/a "b" \c"#).contains(r#"/a \"b\" \\c"#));
+        assert!(store_note_form(r#"/a "b" \c"#, true).contains(r#"/a \"b\" \\c"#));
+    }
+
+    #[test]
+    fn without_world_images_a_source_start_is_a_quiet_line_in_messages() {
+        let form = store_note_form("world images are not available on this system", false);
+        assert!(form.starts_with("(let ((inhibit-message t)) (message ") && !form.contains("display-warning"), "{form}");
     }
 
     #[test]
@@ -525,6 +619,8 @@ mod tests {
         assert_eq!(default_store(env(&[])), None);
     }
 
+    // A world key needs world images, which macOS lacks (`host::open_own_executable`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_builder_gets_the_recipe_and_an_absolute_store_whatever_the_launch_was_given() {
         let scratch = std::env::temp_dir().join(format!("romacs-gui-world-{}", std::process::id()));
@@ -545,6 +641,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    // A world key needs world images, which macOS lacks (`host::open_own_executable`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn deleting_or_restoring_a_lisp_subdir_changes_the_world_key() {
         let scratch = std::env::temp_dir().join(format!("romacs-world-subdirs-{}", std::process::id()));
@@ -553,6 +651,8 @@ mod tests {
         let lisp = scratch.join("lisp");
         std::fs::create_dir_all(lisp.join("a/sub")).unwrap();
         std::fs::create_dir_all(lisp.join("obsolete")).unwrap();
+        // A runtime tree whose layout puts a/sub on the load path.
+        std::fs::write(lisp.join("bundled.json"), r#"{"directories": ["a", "a/sub"], "packages": "packages", "off_path": []}"#).unwrap();
 
         let gui_all = World::new(store.clone(), recipe_for(&lisp)).unwrap().key;
         let batch_all = World::new(store.clone(), crate::batch::recipe(&lisp)).unwrap().key;
@@ -560,8 +660,8 @@ mod tests {
         std::fs::remove_dir_all(lisp.join("obsolete")).unwrap();
         let gui_no_obs = World::new(store.clone(), recipe_for(&lisp)).unwrap().key;
         let batch_no_obs = World::new(store.clone(), crate::batch::recipe(&lisp)).unwrap().key;
-        assert_ne!(gui_no_obs, gui_all, "deleting lisp/obsolete must invalidate GUI world key");
-        assert_ne!(batch_no_obs, batch_all, "deleting lisp/obsolete must invalidate batch world key");
+        assert_ne!(gui_no_obs, gui_all, "deleting DIR must invalidate GUI world key");
+        assert_ne!(batch_no_obs, batch_all, "deleting DIR must invalidate batch world key");
 
         std::fs::remove_dir_all(lisp.join("a/sub")).unwrap();
         let gui_no_nested = World::new(store.clone(), recipe_for(&lisp)).unwrap().key;

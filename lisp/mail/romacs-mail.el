@@ -2,23 +2,20 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; Core options, account configuration, theme-derived faces, formatting
-;; helpers, and the asynchronous JSON-RPC 2.0 client for the `romacs-mail'
-;; daemon (doc/mail-protocol.org).  Every daemon call is non-blocking;
-;; thread lists are paged directly from the daemon's SQLite index.
+;; Mail options, account configuration and the asynchronous JSON-RPC 2.0
+;; client for the `romacs-mail' daemon (doc/mail-protocol.org).  Thread
+;; lists page the daemon's SQLite index through a read-only connection.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-agent-rpc)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-key-hint)
 (require 'romacs-mail-look)
 
 (declare-function romacs-layer-notify "romacs-layer" (text &optional kind))
-(declare-function sqlite-open "sqlite.c")
-(declare-function sqlite-close "sqlite.c")
 
 (defgroup romacs-mail nil
   "Built-in mail client for Romacs."
@@ -77,175 +74,12 @@ Each element is a plist with :name, :query, :key, optional :icon and :face."
   :group 'romacs-mail)
 
 (defcustom romacs-mail-thread-view 'tree
-  "How opening a thread shows it.
+  "How opening a multi-message thread shows it; single messages open directly.
 `tree': a tree of its messages; press RET to open a message in a buffer.
 `flat': every message in one buffer, oldest first."
   :type '(choice (const :tag "Tree" tree)
                  (const :tag "All messages in one buffer" flat))
   :group 'romacs-mail)
-
-;;; Faces
-
-(defface romacs-mail-muted '((t :inherit font-lock-doc-face))
-  "Face for legible secondary metadata in mail views."
-  :group 'romacs-mail)
-
-(defface romacs-mail-subject '((t :inherit default))
-  "Face for a read thread's subject."
-  :group 'romacs-mail)
-
-(defface romacs-mail-subject-unread '((t :inherit bold))
-  "Face for an unread thread's subject."
-  :group 'romacs-mail)
-
-(defface romacs-mail-author '((t :inherit font-lock-variable-name-face))
-  "Face for an unread thread's authors."
-  :group 'romacs-mail)
-
-(defface romacs-mail-author-read '((t :inherit romacs-mail-muted))
-  "Face for a read thread's authors."
-  :group 'romacs-mail)
-
-(defface romacs-mail-date '((t :inherit romacs-mail-snippet))
-  "Face for dates in mail views."
-  :group 'romacs-mail)
-
-(defface romacs-mail-count '((t :inherit romacs-mail-muted))
-  "Face for message counts in mail views."
-  :group 'romacs-mail)
-
-(defface romacs-mail-section '((t :inherit bold))
-  "Face for section headings in mail views."
-  :group 'romacs-mail)
-
-(defface romacs-mail-header-label '((t :inherit romacs-mail-muted))
-  "Face for message header field names."
-  :group 'romacs-mail)
-
-(defface romacs-mail-header-value '((t :inherit default))
-  "Face for message header values."
-  :group 'romacs-mail)
-
-(defface romacs-mail-header-subject '((t :inherit (bold romacs-mail-subject) :height 1.1))
-  "Face for the thread subject banner: the text's foreground, never the
-grey of an unselected window's header line."
-  :group 'romacs-mail)
-
-(defface romacs-mail-header-strip '((t :inherit mode-line-inactive :box nil :extend t))
-  "Full-width surface strip for collapsed message headers in thread view."
-  :group 'romacs-mail)
-
-(defface romacs-mail-header-strip-open '((t :inherit hl-line :box nil :extend t))
-  "Full-width surface strip for expanded message headers in thread view."
-  :group 'romacs-mail)
-
-(defface romacs-mail-attachment '((t :inherit romacs-icons-blue :underline t))
-  "Face for clickable attachment lines."
-  :group 'romacs-mail)
-
-(defface romacs-mail-flag-mark '((t :inherit warning))
-  "Face for the flagged indicator icon."
-  :group 'romacs-mail)
-
-(defface romacs-mail-replied-mark '((t :inherit romacs-mail-muted))
-  "Face for the replied indicator icon."
-  :group 'romacs-mail)
-
-(defface romacs-mail-spam-mark '((t :inherit error))
-  "Face for the spam indicator icon."
-  :group 'romacs-mail)
-
-(defface romacs-mail-attach-mark '((t :inherit romacs-mail-muted))
-  "Face for the attachment indicator icon."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag
-  '((t :inherit romacs-layer-glass :box (:line-width (-1 . -1) :style flat-button)))
-  "Base face for mail tag chips."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-inbox '((t :inherit (romacs-icons-blue romacs-mail-tag)))
-  "Tag chip face for `inbox'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-unread '((t :inherit (romacs-icons-blue romacs-mail-tag) :weight bold))
-  "Tag chip face for `unread'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-flagged '((t :inherit (warning romacs-mail-tag)))
-  "Tag chip face for `flagged'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-spam '((t :inherit (error romacs-mail-tag)))
-  "Tag chip face for `spam'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-deleted '((t :inherit (error romacs-mail-tag) :strike-through t))
-  "Tag chip face for `deleted'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-sent '((t :inherit (success romacs-mail-tag)))
-  "Tag chip face for `sent'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-draft '((t :inherit (romacs-working-waiting romacs-mail-tag)))
-  "Tag chip face for `draft'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-replied '((t :inherit (romacs-mail-muted romacs-mail-tag)))
-  "Tag chip face for `replied'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-attachment '((t :inherit (font-lock-constant-face romacs-mail-tag)))
-  "Tag chip face for `attachment'."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-0 '((t :inherit (romacs-icons-blue romacs-mail-tag)))
-  "Theme-derived palette chip face 0."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-1 '((t :inherit (romacs-icons-cyan romacs-mail-tag)))
-  "Theme-derived palette chip face 1."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-2 '((t :inherit (romacs-icons-green romacs-mail-tag)))
-  "Theme-derived palette chip face 2."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-3 '((t :inherit (font-lock-constant-face romacs-mail-tag)))
-  "Theme-derived palette chip face 3."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-4 '((t :inherit (font-lock-type-face romacs-mail-tag)))
-  "Theme-derived palette chip face 4."
-  :group 'romacs-mail)
-
-(defface romacs-mail-tag-5 '((t :inherit (romacs-working-waiting romacs-mail-tag)))
-  "Theme-derived palette chip face 5."
-  :group 'romacs-mail)
-
-(defface romacs-mail-avatar
-  '((t :inherit romacs-layer-glass :weight bold :box (:line-width (-1 . -1) :style flat-button)))
-  "Base face for softened sender initial pills."
-  :group 'romacs-mail)
-
-(defconst romacs-mail--tag-faces
-  '(("inbox" . romacs-mail-tag-inbox)
-    ("unread" . romacs-mail-tag-unread)
-    ("flagged" . romacs-mail-tag-flagged)
-    ("spam" . romacs-mail-tag-spam)
-    ("deleted" . romacs-mail-tag-deleted)
-    ("sent" . romacs-mail-tag-sent)
-    ("draft" . romacs-mail-tag-draft)
-    ("replied" . romacs-mail-tag-replied)
-    ("attachment" . romacs-mail-tag-attachment))
-  "Built-in tag names mapped to semantic faces.")
-
-(defconst romacs-mail--palette-faces
-  [romacs-mail-tag-0 romacs-mail-tag-1 romacs-mail-tag-2
-   romacs-mail-tag-3 romacs-mail-tag-4 romacs-mail-tag-5]
-  "Theme-derived faces cycled for custom tags.")
-
 
 ;;; Account configuration (pure expansion)
 
@@ -303,32 +137,15 @@ grey of an unselected window's header line."
         abs-dir)))
    (t (directory-file-name maildir))))
 
-(defun romacs-mail--expand-smtp (spec address user pass tls)
-  "Expand SMTP endpoint SPEC into a JSON object or `:null'."
+(defun romacs-mail--expand-endpoint (spec default-port user pass tls)
+  "Expand SPEC with DEFAULT-PORT, USER, PASS and TLS, or return `:null'."
   (if (null spec)
       :null
-    (pcase-let* ((`(,host . ,port) (romacs-mail--parse-host-port spec 587))
-                 (tls-mode (or (and tls (romacs-mail--mode-string tls))
-                               (romacs-mail--default-tls port))))
+    (pcase-let ((`(,host . ,port) (romacs-mail--parse-host-port spec default-port)))
       (romacs-agent-rpc-object
-       "host" host "port" port "tls" tls-mode
-       "user" (or user address "")
-       "pass" (or pass :null)))))
-
-(defun romacs-mail--expand-imap (spec address user pass tls sync folders idle)
-  "Expand IMAP endpoint SPEC into a JSON object or `:null'."
-  (if (null spec)
-      :null
-    (pcase-let* ((`(,host . ,port) (romacs-mail--parse-host-port spec 993))
-                 (tls-mode (or (and tls (romacs-mail--mode-string tls))
-                               (romacs-mail--default-tls port))))
-      (romacs-agent-rpc-object
-       "host" host "port" port "tls" tls-mode
-       "user" (or user address "")
-       "pass" (or pass :null)
-       "sync" (romacs-mail--mode-string (or sync 'two-way))
-       "folders" (romacs-mail--expand-folders folders)
-       "idle" (or idle :null)))))
+       "host" host "port" port
+       "tls" (or (and tls (romacs-mail--mode-string tls)) (romacs-mail--default-tls port))
+       "user" user "pass" (or pass :null)))))
 
 (defun romacs-mail--expand-account (entry root)
   "Expand account ENTRY (NAME . PLIST) against ROOT into wire JSON."
@@ -339,24 +156,23 @@ grey of an unselected window's header line."
          (display (or (plist-get plist :name) ""))
          (maildir (romacs-mail--normalize-maildir name (plist-get plist :maildir) root))
          (pass (plist-get plist :pass))
-         (imap-spec (romacs-mail--plist-get-or plist :imap defs))
-         (smtp-spec (romacs-mail--plist-get-or plist :smtp defs))
-         (sent (romacs-mail--plist-get-or plist :sent defs "Sent"))
-         (idle (romacs-mail--plist-get-or plist :idle defs "INBOX")))
+         (smtp (romacs-mail--expand-endpoint
+                (romacs-mail--plist-get-or plist :smtp defs) 587
+                (or (plist-get plist :smtp-user) address)
+                (or (plist-get plist :smtp-pass) pass)
+                (plist-get plist :smtp-tls)))
+         (imap (romacs-mail--expand-endpoint
+                (romacs-mail--plist-get-or plist :imap defs) 993
+                (or (plist-get plist :imap-user) address)
+                (or (plist-get plist :imap-pass) pass)
+                (plist-get plist :imap-tls))))
+    (when (hash-table-p imap)
+      (puthash "sync" (romacs-mail--mode-string (or (plist-get plist :sync) 'two-way)) imap)
+      (puthash "folders" (romacs-mail--expand-folders (plist-get plist :folders)) imap)
+      (puthash "idle" (or (romacs-mail--plist-get-or plist :idle defs "INBOX") :null) imap))
     (romacs-agent-rpc-object
      "name" name "address" address "display" display "maildir" maildir
-     "smtp" (romacs-mail--expand-smtp smtp-spec address
-                                      (plist-get plist :smtp-user)
-                                      (or (plist-get plist :smtp-pass) pass)
-                                      (plist-get plist :smtp-tls))
-     "imap" (romacs-mail--expand-imap imap-spec address
-                                      (plist-get plist :imap-user)
-                                      (or (plist-get plist :imap-pass) pass)
-                                      (plist-get plist :imap-tls)
-                                      (plist-get plist :sync)
-                                      (plist-get plist :folders)
-                                      idle)
-     "sent" sent)))
+     "smtp" smtp "imap" imap "sent" (romacs-mail--plist-get-or plist :sent defs "Sent"))))
 
 (defun romacs-mail--configure-params ()
   "Build the `configure' RPC parameter table from current options."
@@ -401,160 +217,6 @@ PLIST accepts :address, :name (display name), :imap \"host[:port]\",
     (if (and display (not (string-empty-p display)))
         (format "%s <%s>" display address)
       (or address ""))))
-
-;;; Formatting helpers (pure)
-
-(defun romacs-mail-tag-face (tag)
-  "Return the theme-derived face symbol for TAG."
-  (or (cdr (assoc tag romacs-mail--tag-faces))
-      (aref romacs-mail--palette-faces
-            (mod (sxhash-equal tag) (length romacs-mail--palette-faces)))))
-
-(defconst romacs-mail-tag-chip-cols 18
-  "Widest a tag chip is: a longer tag's name ends in `…'.")
-
-(defun romacs-mail-format-tag (tag &optional cols)
-  "Format TAG as a coloured chip string, at most COLS wide (by default
-`romacs-mail-tag-chip-cols'; t for its whole name)."
-  (let* ((cols (or cols romacs-mail-tag-chip-cols))
-         (name (if (eq cols t) tag (romacs-mail-truncate-width tag (- cols 2)))))
-    (propertize (concat " " name " ") 'face (romacs-mail-tag-face tag)
-                'help-echo (and (not (equal name tag)) tag))))
-
-(defun romacs-mail-format-tags (tags)
-  "Format TAGS (a list or vector of strings) as space-separated chips."
-  (mapconcat #'romacs-mail-format-tag (append tags nil) " "))
-
-(defun romacs-mail-visible-tags (tags hidden)
-  "Return deduplicated sorted TAGS excluding any string in HIDDEN."
-  (let ((kept nil))
-    (dolist (tag (append tags nil))
-      (when (and (stringp tag) (not (string-empty-p tag))
-                 (not (member tag hidden)) (not (member tag kept)))
-        (push tag kept)))
-    (sort kept #'string<)))
-
-(defconst romacs-mail--chip-least 5
-  "Fewest columns a cut chip takes: a space, two letters, `…', a space.")
-
-(defun romacs-mail-format-tags-bounded (tags hidden max-cols)
-  "Format visible TAGS (excluding HIDDEN), sorted, within MAX-COLS columns.
-Chips keep their order at every width: whole ones while they fit, then
-the next takes the room left, cut with `…', and a `+N' chip counts any
-more.  A whole chip gives way when what follows it could not show."
-  (let* ((tags (romacs-mail-visible-tags tags hidden))
-         (chips (mapcar #'romacs-mail-format-tag tags))
-         (whole 0) (used 0) (line nil))
-    (while (and (< whole (length chips))
-                (<= (+ used (if (> whole 0) 1 0) (string-width (nth whole chips))) max-cols))
-      (setq used (+ used (if (> whole 0) 1 0) (string-width (nth whole chips)))
-            whole (1+ whole)))
-    (while (not (setq line (romacs-mail--chips-ending chips tags whole max-cols)))
-      (setq whole (1- whole)))
-    line))
-
-(defun romacs-mail--chips-ending (chips tags whole max-cols)
-  "The first WHOLE of CHIPS, then the next of TAGS cut to the room left and
-a `+N' for the rest, in MAX-COLS; nil when what follows the whole chips
-cannot show, unless there are none."
-  (let* ((more (lambda (n) (propertize (format " +%d " n) 'face 'romacs-mail-tag)))
-         (line (mapconcat #'identity (take whole chips) " "))
-         (rest (nthcdr whole tags))
-         (sep (if (> whole 0) 1 0))
-         (reserve (if (cdr rest) (1+ (string-width (funcall more (length (cdr rest))))) 0))
-         (room (- max-cols (string-width line) sep reserve)))
-    (when (and rest (>= room romacs-mail--chip-least))
-      (setq line (concat line (make-string sep ?\s)
-                         (romacs-mail-format-tag (car rest) (min room romacs-mail-tag-chip-cols)))
-            sep 1 rest (cdr rest)))
-    (if (null rest)
-        line
-      (let ((tail (funcall more (length rest))))
-        (cond ((<= (+ (string-width line) (if (string-empty-p line) 0 1) (string-width tail)) max-cols)
-               (concat line (if (string-empty-p line) "" " ") tail))
-              ((= whole 0) (if (string-empty-p line) "" line)))))))
-
-(defun romacs-mail-truncate-width (text max-cols)
-  "Truncate TEXT to at most MAX-COLS display columns using `…'.
-Trims trailing comma, hyphen, or whitespace before `…'."
-  (let ((s (or text "")))
-    (cond
-     ((<= (string-width s) max-cols) s)
-     ((< max-cols 1) "")
-     (t (let ((cut (string-trim-right (truncate-string-to-width s (1- max-cols)) "[,;: \t-]+")))
-          (concat (if (string-empty-p cut) (truncate-string-to-width s (1- max-cols)) cut) "…"))))))
-
-(defun romacs-mail-relative-ago (unix-seconds &optional now)
-  "Format elapsed time since UNIX-SECONDS relative to NOW as e.g. `2m' or `1h'."
-  (if (not (numberp unix-seconds))
-      "idle"
-    (let ((diff (max 0 (truncate (- (or now (float-time)) unix-seconds)))))
-      (cond ((< diff 60) "now")
-            ((< diff 3600) (format "%dm" (/ diff 60)))
-            ((< diff 86400) (format "%dh" (/ diff 3600)))
-            (t (format "%dd" (/ diff 86400)))))))
-
-(defvar romacs-mail--date-cache nil
-  "Cached date boundaries `(MINUTE . CTX)' for fast per-row formatting.")
-
-(defun romacs-mail-date-context (&optional now)
-  "Compute Unix-second day and year boundaries around NOW.
-Returns a plist (:today :tomorrow :yesterday :year-start :year-end)."
-  (let* ((now-sec (or now (float-time)))
-         (d (decode-time (seconds-to-time now-sec)))
-         (day (decoded-time-day d))
-         (mon (decoded-time-month d))
-         (yr (decoded-time-year d))
-         (today (float-time (encode-time 0 0 0 day mon yr)))
-         (tomorrow (float-time (encode-time 0 0 0 (1+ day) mon yr)))
-         (yesterday (float-time (encode-time 0 0 0 (1- day) mon yr)))
-         (year-start (float-time (encode-time 0 0 0 1 1 yr)))
-         (year-end (float-time (encode-time 0 0 0 1 1 (1+ yr)))))
-    (list :today today :tomorrow tomorrow :yesterday yesterday
-          :year-start year-start :year-end year-end)))
-
-(defun romacs-mail--current-date-context ()
-  "Return a minute-cached `romacs-mail-date-context' for the current time."
-  (let* ((now (float-time))
-         (minute (truncate (/ now 60))))
-    (if (and romacs-mail--date-cache (eql (car romacs-mail--date-cache) minute))
-        (cdr romacs-mail--date-cache)
-      (let ((ctx (romacs-mail-date-context now)))
-        (setq romacs-mail--date-cache (cons minute ctx))
-        ctx))))
-
-(defun romacs-mail-relative-date (unix-seconds &optional ctx-or-now)
-  "Format UNIX-SECONDS relative to CTX-OR-NOW.
-CTX-OR-NOW may be a plist from `romacs-mail-date-context', Unix seconds,
-or nil for a minute-cached current context."
-  (if (not (numberp unix-seconds))
-      ""
-    (let* ((ctx (cond ((consp ctx-or-now) ctx-or-now)
-                      ((numberp ctx-or-now) (romacs-mail-date-context ctx-or-now))
-                      (t (romacs-mail--current-date-context))))
-           (today (plist-get ctx :today))
-           (tomorrow (plist-get ctx :tomorrow))
-           (yesterday (plist-get ctx :yesterday)))
-      (cond
-       ((and (>= unix-seconds today) (< unix-seconds tomorrow))
-        (format-time-string "%H:%M" (seconds-to-time unix-seconds)))
-       ((and (>= unix-seconds yesterday) (< unix-seconds today))
-        "Yesterday")
-       ((and (>= unix-seconds (plist-get ctx :year-start))
-             (< unix-seconds (plist-get ctx :year-end)))
-        (format-time-string "%b %d" (seconds-to-time unix-seconds)))
-       (t (format-time-string "%Y-%m-%d" (seconds-to-time unix-seconds)))))))
-
-(defun romacs-mail-sender-chip (from &optional face)
-  "Return a single-initial badge for sender FROM, in their colour or FACE."
-  (let* ((clean (string-trim (replace-regexp-in-string "[\"'<>]" "" (or from ""))))
-         (letter (if (string-empty-p clean) "?" (upcase (substring clean 0 1)))))
-    (propertize (concat " " letter " ")
-                'face (list (or face (romacs-mail-author-face from)) 'romacs-mail-avatar))))
-
-(defun romacs-mail-icon (role &optional face)
-  "Return the icon string for ROLE in FACE, or empty string."
-  (or (romacs-icon role face) ""))
 
 (defun romacs-mail--notify (text &optional kind icon-role icon-face)
   "Log TEXT in *Messages* and show a toast of KIND when layers are loaded.
@@ -654,12 +316,16 @@ thread's snippets by message id, read after its `tree' reply.")
         (and beside (file-executable-p beside) beside))
       (executable-find "romacs-mail")))
 
+(defun romacs-mail--socket-live-p (conn)
+  "Return non-nil while CONN has a live socket, even before `hello'."
+  (when-let* ((rpc (romacs-mail--conn-rpc conn)))
+    (romacs-agent-rpc-live-p rpc)))
+
 (defun romacs-mail-connected-p ()
   "Return non-nil when connected to the daemon and `hello' was received."
   (and romacs-mail--conn
        (romacs-mail--conn-ready romacs-mail--conn)
-       (romacs-mail--conn-rpc romacs-mail--conn)
-       (romacs-agent-rpc-live-p (romacs-mail--conn-rpc romacs-mail--conn))))
+       (romacs-mail--socket-live-p romacs-mail--conn)))
 
 (defun romacs-mail-syncing-p ()
   "Return non-nil when any account is syncing or indexing is active."
@@ -669,7 +335,7 @@ thread's snippets by message id, read after its `tree' reply.")
       (or (and (hash-table-p index) (hash-table-p (gethash "indexing" index)))
           (and (vectorp accounts)
                (cl-some (lambda (acc) (equal (gethash "state" acc) "syncing"))
-                        (append accounts nil)))))))
+                        accounts))))))
 
 (defun romacs-mail-index-db ()
   "Return the read-only SQLite handle for the daemon's index, or nil."
@@ -691,12 +357,17 @@ thread's snippets by message id, read after its `tree' reply.")
     (when (functionp cb)
       (ignore-errors (funcall cb nil err)))))
 
-(defun romacs-mail--open-search-buffers-p ()
-  "Return non-nil when any live `romacs-mail-search-mode' buffer exists."
+(defun romacs-mail--take-queued (conn)
+  "Remove and return CONN's requests in the order they were queued."
+  (prog1 (nreverse (romacs-mail--conn-queued conn))
+    (setf (romacs-mail--conn-queued conn) nil)))
+
+(defun romacs-mail--index-in-use-p ()
+  "Return non-nil if a buffer's mode keeps the index open for paging."
   (cl-some (lambda (buf)
-             (and (buffer-live-p buf)
-                  (with-current-buffer buf
-                    (derived-mode-p 'romacs-mail-search-mode))))
+             (when (buffer-live-p buf)
+               (cl-some (lambda (mode) (get mode 'romacs-mail-keep-index-open))
+                        (derived-mode-all-parents (buffer-local-value 'major-mode buf)))))
            (buffer-list)))
 
 (defun romacs-mail--teardown (conn close-db)
@@ -706,11 +377,10 @@ thread's snippets by message id, read after its `tree' reply.")
     (setf (romacs-mail--conn-retry-timer conn) nil))
   (when-let* ((db (romacs-mail--conn-db conn)))
     (setf (romacs-mail--conn-db conn) nil)
-    (when (and close-db (not (romacs-mail--open-search-buffers-p)))
+    (when (and close-db (not (romacs-mail--index-in-use-p)))
       (ignore-errors (sqlite-close db))))
-  (let ((queued (mapcar #'caddr (nreverse (romacs-mail--conn-queued conn))))
+  (let ((queued (mapcar #'caddr (romacs-mail--take-queued conn)))
         (pending (hash-table-values (romacs-mail--conn-pending conn))))
-    (setf (romacs-mail--conn-queued conn) nil)
     (clrhash (romacs-mail--conn-pending conn))
     (when-let* ((rpc (romacs-mail--conn-rpc conn)))
       (romacs-agent-rpc-close rpc))
@@ -783,8 +453,7 @@ thread's snippets by message id, read after its `tree' reply.")
       (setf (romacs-mail--conn-retry-timer conn)
             (run-at-time romacs-mail--retry-interval nil #'romacs-mail--retry-connect)))
      (t
-      (let ((queued (mapcar #'caddr (nreverse (romacs-mail--conn-queued conn)))))
-        (setf (romacs-mail--conn-queued conn) nil)
+      (let ((queued (mapcar #'caddr (romacs-mail--take-queued conn))))
         (setq romacs-mail--conn nil)
         (romacs-mail--notify "Mail daemon did not answer" 'error)
         (romacs-mail--fail-callbacks
@@ -795,8 +464,7 @@ thread's snippets by message id, read after its `tree' reply.")
 (defun romacs-mail-connect ()
   "Ensure a non-blocking connection to the `romacs-mail' daemon is active."
   (if (and romacs-mail--conn
-           (or (and (romacs-mail--conn-rpc romacs-mail--conn)
-                    (romacs-agent-rpc-live-p (romacs-mail--conn-rpc romacs-mail--conn)))
+           (or (romacs-mail--socket-live-p romacs-mail--conn)
                (romacs-mail--conn-retry-timer romacs-mail--conn)))
       romacs-mail--conn
     (let ((conn (romacs-mail--conn-make)))
@@ -839,10 +507,8 @@ Connects and queues the request if the handshake has not finished yet."
     (setq romacs-mail--was-connected t
           romacs-mail--reconnect-delay 0.25)
     (romacs-mail--dispatch-request conn "configure" (romacs-mail--configure-params) nil)
-    (let ((queued (nreverse (romacs-mail--conn-queued conn))))
-      (setf (romacs-mail--conn-queued conn) nil)
-      (dolist (req queued)
-        (romacs-mail--dispatch-request conn (nth 0 req) (nth 1 req) (nth 2 req))))
+    (dolist (req (romacs-mail--take-queued conn))
+      (apply #'romacs-mail--dispatch-request conn req))
     (when reconnected
       (run-hooks 'romacs-mail-reconnect-functions))))
 
@@ -860,12 +526,12 @@ Connects and queues the request if the handshake has not finished yet."
     ("status"
      (setq romacs-mail--status params)
      (run-hook-with-args 'romacs-mail-status-functions params))
-    ("changed"
-     (run-hook-with-args 'romacs-mail-changed-functions params))
-    ("snippets"
-     (run-hook-with-args 'romacs-mail-snippets-functions params))
-    ("arrived"
-     (romacs-mail--notify-arrived params))))
+    ("changed" (run-hook-with-args 'romacs-mail-changed-functions params))
+    ("snippets" (run-hook-with-args 'romacs-mail-snippets-functions params))
+    ("arrived" (romacs-mail--notify-arrived params))
+    ("error" (romacs-mail--notify (format "Mail %s failed: %s" (gethash "op" params)
+                                          (gethash "message" params))
+                                  'error))))
 
 (defun romacs-mail--receive (conn msg)
   "Route parsed JSON hash table MSG received on CONN."
@@ -922,8 +588,6 @@ Connects and queues the request if the handshake has not finished yet."
 
 (add-hook 'emacs-startup-hook #'romacs-mail--schedule-autostart)
 ;;;###autoload (add-hook 'emacs-startup-hook (lambda () (when (and (bound-and-true-p romacs-mail-accounts) (or (not (boundp 'romacs-mail-autostart)) romacs-mail-autostart) (not noninteractive)) (romacs-mail--schedule-autostart))))
-
-(romacs-mail--derive-faces)             ; now the chip and quote faces exist
 
 (provide 'romacs-mail)
 ;;; romacs-mail.el ends here

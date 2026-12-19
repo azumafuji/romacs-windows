@@ -10,10 +10,9 @@
 ;; the system provides) hosts every page; it starts at the first page and
 ;; runs headless until pages are shown.
 ;;
-;; A call to a page waits for its answer with nothing else running, and
-;; C-g quits it.  A page's events reach Lisp between commands: the idle
-;; round calls `romacs--browser-dispatch' only when events are pending,
-;; which updates the state of the buffer that owns the page and runs
+;; A page call can park its caller while other turns run.  C-g quits it.
+;; The GUI delivers pending events in order, one batch per idle pass.
+;; Each batch updates the state of the buffer that owns the page and runs
 ;; `romacs-browser-page-functions'.
 ;;
 ;; What a page asks the user (a script's dialog, files, a permission,
@@ -206,21 +205,23 @@ an error with the browser's message when the call fails."
 
 (defvar romacs-browser--worlds (make-hash-table :test #'equal)
   "Pages' isolated worlds: (PAGE . NAME) to (CONTEXT . TOKEN), the
-world's execution context id and the token its functions answer to.")
+world's execution context id and the token its functions answer to.
+While installation is pending, the value is (nil . INSTALLER-COUNT).")
 
-(defun romacs-browser--world-eval (page context expression gesture deadline)
+(defun romacs-browser--world-eval (page context expression gesture deadline &optional remote)
   "Evaluate EXPRESSION in PAGE's CONTEXT by DEADLINE, a `float-time', and
 return its value, as the user's own act when GESTURE.  Signals an error
-with the page's message when it throws."
+with the page's message when it throws.  For REMOTE, return the
+object id instead, for the caller to release."
   (let* ((reply (romacs-browser-call page "Runtime.evaluate"
-                                     (append (list :expression expression :contextId context :returnByValue t)
+                                     (append (list :expression expression :contextId context :returnByValue (if remote :false t))
                                              (and gesture '(:userGesture t)))
                                      (max 0.01 (- deadline (float-time)))))
          (thrown (plist-get reply :exceptionDetails)))
     (when thrown
       (error "Page script failed: %s"
              (or (plist-get (plist-get thrown :exception) :description) (plist-get thrown :text))))
-    (plist-get (plist-get reply :result) :value)))
+    (plist-get (plist-get reply :result) (if remote :objectId :value))))
 
 (defun romacs-browser--world-make (page world deadline)
   "Make WORLD in PAGE's main frame by DEADLINE, and return its (CONTEXT . TOKEN)."
@@ -231,8 +232,28 @@ with the page's message when it throws."
                                                         (list :frameId frame :worldName name)
                                                         (max 0.01 (- deadline (float-time))))
                                    :executionContextId)))
-    (puthash (cons page name) (cons context (romacs-browser--world-eval page context script nil deadline))
-             romacs-browser--worlds)))
+    (cons context (romacs-browser--world-eval page context script nil deadline))))
+
+(defun romacs-browser--world-check (key cell)
+  "Reject a late result if KEY's page lost CELL while the call waited."
+  (unless (eq cell (gethash key romacs-browser--worlds))
+    (error "Browser page %s lost its isolated world" (car key))))
+
+(defun romacs-browser--world-install (key world deadline)
+  "Return KEY's WORLD by DEADLINE.  Overlapping installers share a cell.
+The first success fills it.  Forgetting the page invalidates all of them."
+  (let ((cell (or (gethash key romacs-browser--worlds)
+                  (puthash key (cons nil 0) romacs-browser--worlds))))
+    (unless (car cell)
+      (setcdr cell (1+ (cdr cell)))
+      (unwind-protect
+          (let ((made (romacs-browser--world-make (car key) world deadline)))
+            (romacs-browser--world-check key cell)
+            (unless (car cell) (setcar cell (car made)) (setcdr cell (cdr made))))
+        (when (and (not (car cell)) (zerop (setcdr cell (1- (cdr cell))))
+                   (eq cell (gethash key romacs-browser--worlds)))
+          (remhash key romacs-browser--worlds))))
+    cell))
 
 (defun romacs-browser--world-expression (global token function args)
   "The expression that calls GLOBAL's FUNCTION with ARGS, JSON values, in
@@ -244,7 +265,7 @@ the world whose token is TOKEN, and fails in any other."
   "Whether ERR, a world call's error, says the world is not the page's."
   (string-match-p "No world\\|Cannot find context\\|context was destroyed" (error-message-string err)))
 
-(defun romacs-browser-world-call (page world function args &optional timeout gesture keep)
+(defun romacs-browser-world-call (page world function args &optional timeout gesture keep remote)
   "Call FUNCTION with ARGS, JSON values, in PAGE's isolated WORLD, and
 return its value, in TIMEOUT seconds in all (10 when nil), as the user's
 own act when GESTURE.  WORLD is (NAME GLOBAL SCRIPT): SCRIPT installs
@@ -252,18 +273,23 @@ own act when GESTURE.  WORLD is (NAME GLOBAL SCRIPT): SCRIPT installs
 returns the token.  The page's scripts and CSP cannot see or stop it.
 A world gone with its document, or in a context that is no longer it
 (an id a new process reused), or not made yet, is made first, unless
-KEEP: then the call fails.  Any other failure is the call's error."
+KEEP: then the call fails.  Any other failure is the call's error.
+With REMOTE return a DevTools object id to release with Runtime.releaseObject."
   (let* ((deadline (+ (float-time) (or timeout 10)))
          (key (cons page (car world)))
+         (cached (gethash key romacs-browser--worlds))
          (call (lambda (made)
-                 (romacs-browser--world-eval page (car made)
-                                             (romacs-browser--world-expression (nth 1 world) (cdr made) function args)
-                                             gesture deadline))))
+                 (prog1 (romacs-browser--world-eval
+                         page (car made) (romacs-browser--world-expression (nth 1 world) (cdr made) function args)
+                         gesture deadline remote)
+                   (romacs-browser--world-check key made)))))
     (condition-case err
-        (funcall call (or (gethash key romacs-browser--worlds) (error "No world")))
+        (if (car cached) (funcall call cached) (error "No world"))
       (error (when (or keep (not (romacs-browser--world-gone-p err))) (signal (car err) (cdr err)))
-             (remhash key romacs-browser--worlds)
-             (funcall call (romacs-browser--world-make page world deadline))))))
+             (when (car cached)
+               (romacs-browser--world-check key cached)
+               (remhash key romacs-browser--worlds))
+             (funcall call (romacs-browser--world-install key world deadline))))))
 
 (defun romacs-browser-world-forget (page)
   "Forget PAGE's isolated worlds."
@@ -293,10 +319,20 @@ with no live buffer only runs `romacs-browser-page-functions'."
           (run-hook-with-args 'romacs-browser-page-functions page type plist))
       (run-hook-with-args 'romacs-browser-page-functions page type plist))))
 
+(defvar romacs-browser--dispatching nil
+  "Non-nil until the whole current batch has reached the page hooks.")
+
 (defun romacs--browser-dispatch ()
-  "Deliver the page events queued since the last call.
-The idle round calls it only when events are pending.  Returns non-nil
-when it delivered any."
+  "Deliver pending events in order and return non-nil if any ran.
+A hook can park.  Leave newer events queued until this batch ends."
+  (unless romacs-browser--dispatching
+    ;; A dynamic binding would be swapped out when the turn parks.
+    (setq romacs-browser--dispatching t)
+    (unwind-protect (romacs-browser--deliver-batch)
+      (setq romacs-browser--dispatching nil))))
+
+(defun romacs-browser--deliver-batch ()
+  "Deliver one batch of events from the browser helper."
   (let ((events (romacs-browser--take-events)))
     (dolist (event events)
       ;; One event's failure (a page closed meanwhile) is said, and the

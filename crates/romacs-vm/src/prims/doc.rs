@@ -2,7 +2,7 @@
 //! offsets (Snarf-documentation); Lisp formats them through
 //! substitute-command-keys. A primitive Romacs adds has no DOC record: its
 //! docstring is the comment above its defsubr!, which build.rs collects.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Then, Value};
 use crate::prim::leaf::Kind;
 
 include!(concat!(env!("OUT_DIR"), "/primitive_docs.rs"));
@@ -63,20 +63,20 @@ fn subr_records(bytes: &[u8]) -> std::collections::HashMap<Vec<u8>, usize> {
     records
 }
 
-/// get_doc_string for a fixnum position: the text up to the next ^_, with
-/// ^A^A, ^A0 and ^A_ unquoted; the data decide multibyteness.
+/// `get_doc_string` for a fixnum position: the text up to the next `^_`, with
+/// `^A^A`, `^A0` and `^A_` unquoted; the data decide multibyteness.
 fn doc_string(cx: &mut Leaf<'_>, position: i64) -> Out {
     let Some(path) = doc_file(cx)? else { return Ok(Value::NIL); };
     let Some(file) = cx.doc_file_read(&path) else {
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         return Ok(cx.string(&format!("Cannot open doc string file \"{name}\"\n")));
     };
-    let bytes = &file.bytes;
     // Reading at or past the end yields the empty text, as lseek+read does.
-    let start = (position.unsigned_abs() as usize).min(bytes.len());
-    let end = bytes[start..].iter().position(|&b| b == 0x1f).map_or(bytes.len(), |n| start + n);
-    let mut text = Vec::with_capacity(end - start);
-    let mut from = bytes[start..end].iter().copied();
+    let bytes = usize::try_from(position.unsigned_abs()).ok()
+        .and_then(|offset| file.bytes.get(offset..)).unwrap_or_default();
+    let end = bytes.iter().position(|&b| b == 0x1f).unwrap_or(bytes.len());
+    let mut text = Vec::with_capacity(end);
+    let mut from = bytes[..end].iter().copied();
     while let Some(b) = from.next() {
         if b != 1 { text.push(b); continue; }
         match from.next() {
@@ -123,7 +123,7 @@ fn doc_variable_records(cx, filename: Value) {
     let mut list = Value::NIL;
     for (name, position) in variable_records(&file.bytes).into_iter().rev() {
         let name = cx.make_string(name.to_vec(), crate::environment::multibyte(name));
-        let position = Value::integer(position as i64).map_err(Fault::Error)?;
+        let position = Value::integer(position).map_err(Fault::Error)?;
         let record = cx.cons(name, position);
         list = cx.cons(record, list);
     }
@@ -139,7 +139,7 @@ fn internal_subr_documentation(cx, function: Value) {
     let position = doc_file(cx)?.and_then(|path| cx.doc_file_read(&path))
         .and_then(|file| file.subr_position(name)).unwrap_or(0);
     if position == 0 && let Some(doc) = romacs_doc(name) { return Ok(cx.string(doc)); }
-    Ok(Value::integer(position as i64).map_err(Fault::Error)?)
+    Value::integer(position).map_err(Fault::Error)
 }}
 
 /// The DOC lookup and substitute-command-keys tail shared by both entries.
@@ -148,16 +148,20 @@ fn finish(cx: &mut Leaf<'_>, doc: Value, raw: Value, strings_only: bool) -> Next
     let doc = if let Some(position) = doc.integer_value() {
         doc_string(cx, position)?
     } else if cx.pair(doc).is_some_and(|(_, pos)| pos.integer_value().is_some()) {
-        return Err(super::fileio::refuse("documentation from a (FILE . POSITION) docstring"));
+        return Err(Fault::unsupported("documentation from a (FILE . POSITION) docstring"));
     } else { doc };
-    let string = matches!(cx.kind(doc), Kind::String | Kind::Bytes);
-    if raw != Value::NIL || (strings_only && !string) { return Ok(Step::Done(doc)); }
-    Ok(Step::Call { f: cx.intern("substitute-command-keys"), args: vec![doc], then: done, saved: vec![] })
+    Ok(substitute(cx, doc, raw, strings_only))
 }
-fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
+
+fn substitute(cx: &mut Leaf<'_>, doc: Value, raw: Value, strings_only: bool) -> Step {
+    if raw != Value::NIL || (strings_only && !matches!(cx.kind(doc), Kind::String | Kind::Bytes)) {
+        return Step::Done(doc);
+    }
+    Step::Call { f: cx.intern("substitute-command-keys"), args: vec![doc], then: super::RETURNED, saved: vec![] }
+}
 
 defsubr! { name = "documentation-property", gnu = "doc.c:402", effect = Global,
-fn documentation_property(cx, symbol: Value, prop: Value; optional raw: Value) -> Step {
+fn documentation_property(cx, symbol: Value, prop: Value; optional raw: Value) -> Next {
     let mut doc = cx.face_property(symbol, prop)?;
     if doc == Value::NIL && prop == cx.intern("variable-documentation") {
         // Findirect_variable: the end of SYMBOL's alias chain.
@@ -173,21 +177,18 @@ fn documentation_property(cx, symbol: Value, prop: Value; optional raw: Value) -
     let lookup = doc.integer_value().is_some() || cx.pair(doc).is_some_and(|(_, pos)| pos.integer_value().is_some());
     if !lookup && doc != Value::NIL && !matches!(cx.kind(doc), Kind::String | Kind::Bytes) {
         // A non-string property is a form to evaluate.
-        return Ok(Step::Call { f: cx.intern("eval"), args: vec![doc, Value::NIL], then: evaluated, saved: vec![raw] });
+        return Ok(Step::Call { f: cx.intern("eval"), args: vec![doc, Value::NIL], then: EVALUATED, saved: vec![raw] });
     }
     finish(cx, doc, raw, true)
 }}
 // An evaluated property is the documentation itself, never a DOC position.
-fn evaluated(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    if saved[0] != Value::NIL || !matches!(cx.kind(value), Kind::String | Kind::Bytes) { return Ok(Step::Done(value)); }
-    Ok(Step::Call { f: cx.intern("substitute-command-keys"), args: vec![value], then: done, saved: vec![] })
-}
+const EVALUATED: Then = |cx, value, saved| Ok(substitute(cx, value, saved[0], true));
 
 defsubr! { name = "documentation", gnu = "doc.c:333", effect = Global,
-fn documentation(cx, function: Value; optional raw: Value) -> Step {
+fn documentation(cx, function: Value; optional raw: Value) -> Next {
     let property = cx.intern("function-documentation");
     if cx.kind(function) == Kind::Symbol && cx.face_property(function, property)? != Value::NIL {
-        return Ok(Step::Call { f: cx.intern("documentation-property"), args: vec![function, property, raw], then: done, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("documentation-property"), args: vec![function, property, raw], then: super::RETURNED, saved: vec![] });
     }
     let mut fun = function;
     let mut seen = Vec::new();
@@ -197,7 +198,7 @@ fn documentation(cx, function: Value; optional raw: Value) -> Step {
         fun = cx.symbol_definition(fun)?;
     }
     if fun == Value::NIL { return Err(Fault::Signal(cx.intern("void-function"), cx.cons(function, Value::NIL))); }
-    if let Some((head, body)) = cx.pair(fun) { if head == cx.intern("macro") { fun = body; } }
+    if let Some((head, body)) = cx.pair(fun) && head == cx.intern("macro") { fun = body; }
     Ok(Step::Call { f: property, args: vec![fun], then: documented, saved: vec![raw] })
 }}
 fn documented(cx: &mut Leaf<'_>, doc: Value, saved: &[Value]) -> Next { finish(cx, doc, saved[0], false) }

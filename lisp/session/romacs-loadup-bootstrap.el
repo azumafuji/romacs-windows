@@ -1,4 +1,4 @@
-;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites
+;;; romacs-loadup-bootstrap.el --- GNU loadup as source, for package suites  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
@@ -18,9 +18,9 @@
 ;; Romacs, as GNU's C provides `emacs' (fns.c:6827): `(featurep 'romacs)'
 ;; and `(use-package romacs ...)' name the editor itself.
 (provide 'romacs)
-(load "emacs-lisp/debug-early.el" nil t t)
-(load "emacs-lisp/byte-run.el" nil t t)
-(load "emacs-lisp/backquote.el" nil t t)
+(load "debug-early.el" nil t t)
+(load "byte-run.el" nil t t)
+(load "backquote.el" nil t t)
 ;; Every load expands its templates, so the walk is native, and while
 ;; these two stay as they are here the compiler takes its answer without
 ;; calling the macro (ledger/divergences VM2-BACKQUOTE).
@@ -35,6 +35,20 @@
 (defconst romacs-standard-obarray obarray
   "The obarray `obarray' holds when no binding changes it, which `intern'
 and the reader use by default.")
+(defun romacs-loadup--lisp-directory (path)
+  "Return the first Lisp root on PATH as a directory name, or nil.
+Romacs has bundled.json at the root and GNU has loadup.el.
+Only primitives and subr.el: the chain names it before files.el loads."
+  (let ((root (catch 'root
+                (dolist (dir path)
+                  (and (stringp dir)
+                       (or (file-exists-p (expand-file-name "bundled.json" dir))
+                           (file-exists-p (expand-file-name "loadup.el" dir)))
+                       (throw 'root dir))))))
+    (and root (file-name-as-directory root))))
+;; startup.el's `command-line' (startup.el:1337) takes the directory
+;; holding simple.el; in a tree laid out by domain that is one domain's.
+(setq lisp-directory (romacs-loadup--lisp-directory load-path))
 ;; Romacs's definitions of some GNU files' functions follow each load of
 ;; those files (`romacs-follow-gnu-file').
 (load "romacs-follow.el" nil t t)
@@ -49,12 +63,12 @@ and the reader use by default.")
 ;; startup computes in each process (startup.el:1479).
 (defvar project-list-file nil)
 (push 'project-list-file custom-delayed-init-variables)
-(load "emacs-lisp/map-ynp.el" nil t t)
-(load "international/mule.el" nil t t)
+(load "map-ynp.el" nil t t)
+(load "mule.el" nil t t)
 ;; mule.el's translation tables, built over Lisp vectors
 ;; (ledger/divergences LISP-TRANSLATION-TABLE).
-(romacs-follow-gnu-file 'mule "international/romacs-mule")
-(load "international/mule-conf.el" nil t t)
+(romacs-follow-gnu-file 'mule "romacs-mule")
+(load "mule-conf.el" nil t t)
 ;; loadup.el:143.
 (setq load-source-file-function #'load-with-code-conversion)
 (load "env.el" nil t t)
@@ -65,65 +79,65 @@ and the reader use by default.")
 ;; advertised default (xdisp.c starts it as nil).
 (setq resize-mini-windows 'grow-only)
 (load "files.el" nil t t)
-(load "emacs-lisp/macroexp.el" nil t t)
+(load "macroexp.el" nil t t)
 (load "cus-face.el" nil t t)
 (load "faces.el" nil t t)
 (load "loaddefs.el" nil t t)
 (load "button.el" nil t t)
 ;; loadup.el: add-hook is interpreted here, so gv is required now.
 (require 'gv)
-(load "emacs-lisp/cl-preloaded.el" nil t t)
+(load "cl-preloaded.el" nil t t)
 ;; cl-preloaded.el's `eval-when-compile' requires cl-macs from source
 ;; before it defines `cl--define-derived-type', so cl-macs's `static-if'
 ;; left out its derived types (`character', `base-char', `extended-char',
 ;; `real').  GNU's cl-macs.elc took that branch when it was compiled, so
 ;; cl-macs loads again now that the function exists.
-(load "emacs-lisp/cl-macs.el" nil t t)
-(load "emacs-lisp/oclosure.el" nil t t)
+(load "cl-macs.el" nil t t)
+(load "oclosure.el" nil t t)
 (load "obarray.el" nil t t)
 (load "abbrev.el" nil t t)
 (load "help.el" nil t t)
 (load "jka-cmpr-hook.el" nil t t)
 (load "epa-hook.el" nil t t)
-(load "international/mule-cmds.el" nil t t)
+(load "mule-cmds.el" nil t t)
 (load "case-table.el" nil t t)
-(load "international/charprop.el" t t t)
-(load "international/characters.el" nil t t)
+(load "charprop.el" t t t)
+(load "characters.el" nil t t)
 (load "composite.el" nil t t)
-(load "language/chinese.el" nil t t)
-(load "language/cyrillic.el" nil t t)
-(load "language/indian.el" nil t t)
-(load "language/sinhala.el" nil t t)
-(load "language/english.el" nil t t)
-(load "language/ethiopic.el" nil t t)
-(load "language/european.el" nil t t)
-(load "language/czech.el" nil t t)
-(load "language/slovak.el" nil t t)
-(load "language/romanian.el" nil t t)
-(load "language/greek.el" nil t t)
-(load "language/hebrew.el" nil t t)
-(load "international/cp51932.el" nil t t)
-(load "international/eucjp-ms.el" nil t t)
-(load "language/japanese.el" nil t t)
-(load "language/korean.el" nil t t)
-(load "language/lao.el" nil t t)
-(load "language/tai-viet.el" nil t t)
-(load "language/thai.el" nil t t)
-(load "language/tibetan.el" nil t t)
-(load "language/vietnamese.el" nil t t)
-(load "language/misc-lang.el" nil t t)
-(load "language/utf-8-lang.el" nil t t)
-(load "language/georgian.el" nil t t)
-(load "language/khmer.el" nil t t)
-(load "language/burmese.el" nil t t)
-(load "language/cham.el" nil t t)
-(load "language/philippine.el" nil t t)
-(load "language/indonesian.el" nil t t)
+(load "chinese.el" nil t t)
+(load "cyrillic.el" nil t t)
+(load "indian.el" nil t t)
+(load "sinhala.el" nil t t)
+(load "english.el" nil t t)
+(load "ethiopic.el" nil t t)
+(load "european.el" nil t t)
+(load "czech.el" nil t t)
+(load "slovak.el" nil t t)
+(load "romanian.el" nil t t)
+(load "greek.el" nil t t)
+(load "hebrew.el" nil t t)
+(load "cp51932.el" nil t t)
+(load "eucjp-ms.el" nil t t)
+(load "japanese.el" nil t t)
+(load "korean.el" nil t t)
+(load "lao.el" nil t t)
+(load "tai-viet.el" nil t t)
+(load "thai.el" nil t t)
+(load "tibetan.el" nil t t)
+(load "vietnamese.el" nil t t)
+(load "misc-lang.el" nil t t)
+(load "utf-8-lang.el" nil t t)
+(load "georgian.el" nil t t)
+(load "khmer.el" nil t t)
+(load "burmese.el" nil t t)
+(load "cham.el" nil t t)
+(load "philippine.el" nil t t)
+(load "indonesian.el" nil t t)
 (load "indent.el" nil t t)
 ;; GNU cl-generic, loaded through Romacs's type-query bridge.
 (require 'romacs-cl-generic)
-;; cl-print's closure method walks body slots VM2 closures do not expose
-;; (VM2-CLOSEQ1).
+;; Print closures in *Backtrace* and ERT without exposing their slots
+;; (VM2-CLOSEQ1, VM2-ERT-BATCH1).
 (with-eval-after-load 'cl-print (require 'romacs-cl-print))
 ;; One walk for every frame's locals (ledger/divergences DBG-GET-FRAMES).
 (with-eval-after-load 'backtrace (require 'romacs-backtrace))
@@ -142,21 +156,11 @@ and the reader use by default.")
 ;; The region is drawn natively (`snapshot_region'): no overlay for it.
 (setq redisplay-highlight-region-function #'romacs--native-region)
 (require 'romacs-function-documentation)
-(load "emacs-lisp/seq.el" nil t t)
-(load "emacs-lisp/nadvice.el" nil t t)
-;; VM2 code is compiled when defined: `byte-compile' of a function value
-;; returns it (VM2-BYTECOMP1).
+(load "seq.el" nil t t)
+(load "nadvice.el" nil t t)
+;; Romacs compiles functions when defined, so `byte-compile' returns an
+;; existing function value unchanged (VM2-BYTECOMP1).
 (require 'romacs-bytecomp)
-;; GNU cl-print reads an interpreted function's slots, which Romacs's
-;; closures keep private (VM2-ERT-BATCH1): whenever cl-print loads (debug.el's
-;; *Backtrace*, ERT), they print through the owned method instead.
-(with-eval-after-load 'cl-print (require 'romacs-cl-print))
-;; One walk for every frame's locals (ledger/divergences DBG-GET-FRAMES).
-(with-eval-after-load 'backtrace (require 'romacs-backtrace))
-;; SCRAM's key derivation natively (VM2-SCRAM1).
-(with-eval-after-load 'sasl-scram-rfc (require 'romacs-sasl-scram))
-;; Gnus's shipped data is in `data-directory' (VM2-ETC1).
-(with-eval-after-load 'nnheader (require 'romacs-nnheader))
 ;; package.el and package-vc.el install; their long work runs in a worker VM
 ;; in a session (romacs-package.el).  GNU's own test suite, which
 ;; `EMACS_TEST_DIRECTORY' marks, tests them as they are.
@@ -185,9 +189,9 @@ and load nothing when none is."
 (defalias 'minibuffer--sort-by-position #'romacs--sort-by-history)
 ;; M-x completes over the command set the runtime keeps, not the obarray
 ;; (MX-COMMAND-SET); a later load of simple.el gets it again.
-(romacs-follow-gnu-file 'simple "completion/romacs-commands")
+(romacs-follow-gnu-file 'simple "romacs-commands")
 ;; Help's completion lists symbols once a prompt and loads no file.
-(romacs-follow-gnu-file 'help-fns "completion/romacs-help-completion")
+(romacs-follow-gnu-file 'help-fns "romacs-help-completion")
 (load "frame.el" nil t t)
 (load "startup.el" nil t t)
 ;; Romacs owns the display layer of frame.el and faces.el (VM2-DISPLAY1).
@@ -200,8 +204,10 @@ and load nothing when none is."
 (load "romacs-help.el" nil t t)
 ;; GNU's eval.c `funcall-with-delayed-message', over a timer.
 (load "romacs-eval.el" nil t t)
+;; GNU primitives absent by design signal why, not `void-function'.
+(load "romacs-absent.el" nil t t)
 (load "font-core.el" nil t t)
-(load "emacs-lisp/syntax.el" nil t t)
+(load "syntax.el" nil t t)
 ;; The syntax summaries' switches (ledger/divergences VM2-SYNTAX-SUMMARIES).
 (load "romacs-syntax.el" nil t t)
 ;; Redisplay's switches.
@@ -212,34 +218,34 @@ and load nothing when none is."
 ;; loadup.el:268: a toolkit build (pinned GNU's PGTK) defines scroll bars.
 (load "scroll-bar.el" nil t t)
 (load "select.el" nil t t)
-(load "emacs-lisp/timer.el" nil t t)
-(load "emacs-lisp/easymenu.el" nil t t)
+(load "timer.el" nil t t)
+(load "easymenu.el" nil t t)
 (load "isearch.el" nil t t)
 (load "rfn-eshadow.el" nil t t)
 (load "menu-bar.el" nil t t)
 (load "tab-bar.el" nil t t)
-(load "emacs-lisp/lisp.el" nil t t)
-(load "textmodes/page.el" nil t t)
+(load "lisp.el" nil t t)
+(load "page.el" nil t t)
 (load "register.el" nil t t)
-(load "textmodes/paragraphs.el" nil t t)
-(load "progmodes/prog-mode.el" nil t t)
-(load "emacs-lisp/lisp-mode.el" nil t t)
-(load "textmodes/text-mode.el" nil t t)
+(load "paragraphs.el" nil t t)
+(load "prog-mode.el" nil t t)
+(load "lisp-mode.el" nil t t)
+(load "text-mode.el" nil t t)
 ;; Romacs preloads spell checking, on by default (`global-flyspell-mode').
-(load "textmodes/ispell.el" nil t t)
-(load "textmodes/flyspell.el" nil t t)
-(load "textmodes/fill.el" nil t t)
+(load "ispell.el" nil t t)
+(load "flyspell.el" nil t t)
+(load "fill.el" nil t t)
 (load "newcomment.el" nil t t)
 (load "replace.el" nil t t)
-(load "emacs-lisp/tabulated-list.el" nil t t)
+(load "tabulated-list.el" nil t t)
 ;; loadup.el's window-system block (loadup.el:290-298): Romacs is a
 ;; graphical machine, and pinned GNU, a graphical build, preloads it in
 ;; batch too.  Then dynamic-setting (loadup.el:300), which GNU's
 ;; xsettings.c provides in that build.
 (load "fringe.el" nil t t)
-(load "emacs-lisp/regexp-opt.el" nil t t)
+(load "regexp-opt.el" nil t t)
 (load "image.el" nil t t)
-(load "international/fontset.el" nil t t)
+(load "fontset.el" nil t t)
 (load "dnd.el" nil t t)
 (load "tool-bar.el" nil t t)
 (load "dynamic-setting.el" nil t t)
@@ -252,8 +258,8 @@ and load nothing when none is."
 ;; (VM2-WINSYS1).
 (provide 'pgtk)
 (load "pgtk-dnd.el" nil t t)
-(load "term/common-win.el" nil t t)
-(load "term/pgtk-win.el" nil t t)
+(load "common-win.el" nil t t)
+(load "pgtk-win.el" nil t t)
 (load "romacs-pgtk.el" nil t t)
 ;; menu.c's popup menus and dialogs, as GNU's text menus (VM2-MENU1).
 (load "romacs-menu.el" nil t t)
@@ -262,25 +268,25 @@ and load nothing when none is."
 ;; loadup.el's Windows section: of it Romacs keeps w32-fns.el's shells,
 ;; which `shell-quote-argument' asks there; before elisp-mode, as GNU's.
 (if (eq system-type 'windows-nt) (load "w32-fns.el" nil t t))
-(load "progmodes/elisp-mode.el" nil t t)
-(load "emacs-lisp/float-sup.el" nil t t)
-(load "vc/vc-hooks.el" nil t t)
-(load "vc/ediff-hook.el" nil t t)
+(load "elisp-mode.el" nil t t)
+(load "float-sup.el" nil t t)
+(load "vc-hooks.el" nil t t)
+(load "ediff-hook.el" nil t t)
 (load "uniquify.el" nil t t)
 (load "electric.el" nil t t)
 (load "paren.el" nil t t)
-(load "emacs-lisp/shorthands.el" nil t t)
-(load "emacs-lisp/eldoc.el" nil t t)
-(load "emacs-lisp/cconv.el" nil t t)
+(load "shorthands.el" nil t t)
+(load "eldoc.el" nil t t)
+(load "cconv.el" nil t t)
 ;; loadup.el preloads cus-start with this flag bound, under `dump-mode',
 ;; where it does not provide itself: Custom's `(require 'cus-start)'
 ;; then loads the types and groups the preload skips.
 (dlet ((cus-start--preload t)) (load "cus-start.el" nil t t))
 (setq features (delq 'cus-start features))
 (load "tooltip.el" nil t t)
-(load "international/iso-transl.el" nil t t)
-(load "emacs-lisp/rmc.el" nil t t)
-(load "leim/leim-list.el" nil t t)
+(load "iso-transl.el" nil t t)
+(load "rmc.el" nil t t)
+(load "leim-list.el" nil t t)
 ;; loadup.el:476: Snarf-documentation (doc.c:500), as loadup runs it when
 ;; it does not dump: the C variables' docstrings, from DOC, for the help
 ;; commands.  DOC's functions need nothing here: a primitive finds its own
@@ -303,15 +309,54 @@ Custom delayed, gets its record's position as `variable-documentation'."
 (setq debugger #'debug)
 ;; loadup.el:391.
 (setq internal-make-interpreted-closure-function #'cconv-make-interpreted-closure)
-;; lread.c Fload keeps the name of each file the dump loads, newest first:
-;; GNU's Lisp in this chain, relative to its directory.
-(setq preloaded-file-list
-      (let ((root (file-name-directory (locate-file "simple" load-path '(".el")))))
-        (setq lisp-directory root)
-        (delq nil (mapcar (lambda (entry)
-                            (and (stringp (car entry)) (string-prefix-p root (car entry))
-                                 (file-name-sans-extension (substring (car entry) (length root)))))
-                          load-history))))
+(defconst romacs-loadup--gnu-names
+  '("emacs-lisp/backquote" "emacs-lisp/byte-run" "emacs-lisp/cconv" "emacs-lisp/cl-generic"
+    "emacs-lisp/cl-preloaded" "emacs-lisp/debug-early" "emacs-lisp/easymenu" "emacs-lisp/eldoc"
+    "emacs-lisp/float-sup" "emacs-lisp/lisp" "emacs-lisp/lisp-mode" "emacs-lisp/macroexp"
+    "emacs-lisp/map-ynp" "emacs-lisp/nadvice" "emacs-lisp/oclosure" "emacs-lisp/regexp-opt"
+    "emacs-lisp/rmc" "emacs-lisp/seq" "emacs-lisp/shorthands" "emacs-lisp/syntax"
+    "emacs-lisp/tabulated-list" "emacs-lisp/timer"
+    "international/characters" "international/charprop.el" "international/charscript"
+    "international/cp51932" "international/emoji-zwj" "international/eucjp-ms"
+    "international/fontset" "international/iso-transl" "international/mule"
+    "international/mule-cmds" "international/mule-conf"
+    "international/uni-bidi.el" "international/uni-brackets.el" "international/uni-category.el"
+    "international/uni-lowercase.el" "international/uni-mirrored.el"
+    "international/uni-special-lowercase.el" "international/uni-special-titlecase.el"
+    "international/uni-special-uppercase.el" "international/uni-titlecase.el"
+    "international/uni-uppercase.el"
+    "language/burmese" "language/cham" "language/chinese" "language/cyrillic" "language/czech"
+    "language/english" "language/ethiopic" "language/european" "language/georgian"
+    "language/greek" "language/hebrew" "language/indian" "language/indonesian"
+    "language/japanese" "language/khmer" "language/korean" "language/lao" "language/misc-lang"
+    "language/philippine" "language/romanian" "language/sinhala" "language/slovak"
+    "language/tai-viet" "language/thai" "language/tibetan" "language/utf-8-lang"
+    "language/vietnamese"
+    "leim/leim-list.el" "progmodes/elisp-mode" "progmodes/prog-mode"
+    "term/common-win" "term/pgtk-win" "term/tty-colors"
+    "textmodes/fill" "textmodes/flyspell" "textmodes/ispell" "textmodes/page"
+    "textmodes/paragraphs" "textmodes/text-mode" "vc/ediff-hook" "vc/vc-hooks")
+  "The names GNU's `preloaded-file-list' gives the libraries its dump loads from
+a subdirectory of GNU's lisp/, as the pinned GNU's list holds them, plus
+loadup.el's ispell and flyspell sites.  GNU records each preloaded file by the
+name it was loaded by; a library a `require' loaded keeps its bare name.")
+
+(defun romacs-loadup--gnu-name (library)
+  "LIBRARY as GNU's `preloaded-file-list' names it (`romacs-loadup--gnu-names')."
+  (or (seq-find (lambda (name) (equal (file-name-base name) library)) romacs-loadup--gnu-names)
+      library))
+
+(defun romacs-loadup--preloaded-names (history root)
+  "The libraries of HISTORY, a `load-history', loaded from under ROOT,
+newest first, each as GNU's `preloaded-file-list' names it."
+  (delq nil (mapcar (lambda (entry)
+                      (let ((file (car entry)))
+                        (and (stringp file) (string-prefix-p root file)
+                             (romacs-loadup--gnu-name (file-name-base file)))))
+                    history)))
+
+;; lread.c Fload keeps the name of each file the dump loads, newest first.
+(setq preloaded-file-list (romacs-loadup--preloaded-names load-history lisp-directory))
 
 ;; The locale step changes the language and coding state the chain left; a
 ;; later step, as a VM restored from a world takes in its own process,
@@ -387,7 +432,7 @@ then begins initialization, in the directory the process started in."
   ;; startup.el command-line (startup.el:1343): where this process's Lisp is.
   ;; Loadup already resolved `lisp-directory' for this Lisp tree.
   (unless lisp-directory
-    (setq lisp-directory (file-name-directory (locate-file "simple" load-path '(".el")))))
+    (setq lisp-directory (romacs-loadup--lisp-directory load-path)))
   ;; The replay is startup's, before the user's init only.  A freshly
   ;; restored world already holds `romacs--locale-defaults', so only a
   ;; replay after a prior locale step needs to restore it.
@@ -433,6 +478,17 @@ no wrapper forms."
                   (funcall thunk)
                 (eval (car (or saved (get symbol 'standard-value)))))))
     (funcall (or (get symbol 'custom-set) #'set-default) symbol val)))
+(defun romacs--messages-buffer-start ()
+  "Make the *Messages* buffer every session starts with, as GNU does.
+emacs.c main logs an empty message, which makes the buffer, so
+`kill-buffer' and `other-buffer' may fall back on it and batch has it
+too; normal-top-level (startup.el:736) puts it in `messages-buffer-mode'
+with *scratch*'s directory.  Romacs's log (lisp/vm/message.el) would
+otherwise make it only at the first message."
+  (let ((dir default-directory))
+    (with-current-buffer (get-buffer-create messages-buffer-name)
+      (messages-buffer-mode)
+      (setq default-directory (or dir (expand-file-name "~/"))))))
 (defun romacs-batch-startup ()
   "Take the per-process steps of startup.el's `command-line', as batch does.
 The per-user directory is found as `normal-top-level' finds it, then the
@@ -456,6 +512,7 @@ and `after-init-time' its clock."
         ;; The frame init_display made; a window session has none
         ;; (lisp/session/romacs-gui-loadup.el).
         (setq terminal-frame (selected-frame))
+        (romacs--messages-buffer-start)
         (romacs--startup-environment)
         (let ((user-emacs-directory-warning nil))
           (mapc #'romacs--reevaluate-delayed-setting romacs-loadup-delayed-init-variables))
@@ -466,13 +523,20 @@ and `after-init-time' its clock."
 (defvar romacs-startup-function #'romacs-batch-startup
   "The per-process startup steps this session took last.
 A session that takes its own after the chain's sets it to them
-\(lisp/session/romacs-gui-loadup.el); `romacs-world-restart' takes them again.")
+\(lisp/session/romacs-gui-loadup.el); `romacs-world-restart'
+takes them again.")
 (declare-function romacs-site-lisp-start "romacs-site-lisp" (&optional directories))
 (defun romacs--batch-top-level (quick args)
   "Run a GNU `--batch' session with QUICK and command-line ARGS.
 Preloaded so batch invocations avoid compiling the top-level wrapper form
 on every process start."
   (catch 'top-level
+    ;; The host moves startup switches ahead of the actions, as sort_args does.
+    (while (member (car args) '("--no-site-file" "-no-site-file"
+                                "--no-x-resources" "-no-x-resources"))
+      (if (member (pop args) '("--no-site-file" "-no-site-file"))
+          (setq site-run-file nil)
+        (setq inhibit-x-resources t)))
     (setq command-line-args (cons (expand-file-name invocation-name invocation-directory) (copy-sequence args))
           command-line-default-directory default-directory)
     (if quick
@@ -506,15 +570,15 @@ GUI once the user's init has loaded (`romacs-gui-loadup-after-init')."
 (frame-set-background-mode (selected-frame))
 
 (defconst romacs--world-reseed
-  '((cl-extra "emacs-lisp/cl-extra.el"
+  '((cl-extra "cl-extra.el"
      (setq cl--random-state (cl--make-random-state (cl--random-time)))
      "GNU dumps no cl- library but cl-preloaded, so each process seeds the state from its clock when cl-extra loads")
-    (find-func "emacs-lisp/find-func.el"
+    (find-func "find-func.el"
      (setq find-function-C-source-directory
            (let ((dir (expand-file-name "src" source-directory)))
              (if (file-accessible-directory-p dir) dir)))
      "GNU dumps no find-func.el, so each process computes the directory, against its default-directory, when find-func loads")
-    (org-persist "org/org-persist.el"
+    (org-persist "org-persist.el"
      ;; org-persist.el's last form: the timer is this process's.
      (unless (and org-persist--disable-when-emacs-Q (not user-init-file))
        (when (timerp org-persist--refresh-gc-lock-timer)

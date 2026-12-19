@@ -1,11 +1,13 @@
 //! The launch markers stay out of every child without the environment
 //! changing (`romacs_vm::host::LAUNCH_MARKERS`). The host module, the one
-//! place outside tests that could change it (tests/host_boundary_lint.rs
+//! place outside tests that could change it (`tests/host_boundary_lint.rs`
 //! keeps the rest of the VM from `std::env::set_var` and `remove_var`),
 //! calls neither: a change while another thread reads the environment is
 //! undefined behaviour in the C library, and the VM's threads read it.
 //! What a child inherits is held at run time by romacs-vm-gui's
-//! tests/launch_markers.rs.
+//! `tests/launch_markers.rs`.
+#[path = "support/source_files.rs"]
+mod source_files;
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -15,7 +17,7 @@ use romacs_vm::host::{self, LAUNCH_MARKERS};
 fn the_host_never_changes_the_environment() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![root.join("host.rs")];
-    files.extend(std::fs::read_dir(root.join("host")).unwrap().map(|entry| entry.unwrap().path()));
+    files.extend(source_files::under(&root.join("host"), None));
     for file in files {
         let source = std::fs::read_to_string(&file).unwrap();
         for call in ["set_var(", "remove_var(", "setenv(", "unsetenv(", "putenv(", "clearenv("] {

@@ -1,8 +1,10 @@
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval.rs");
 #[path = "support/source_only_bootstrap.rs"]
 mod source_only_bootstrap;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
+use source_only_bootstrap::lisp_path::library;
 
 #[test]
 fn predicate_rejects_every_bare_kind() {
@@ -26,7 +28,7 @@ fn predicate_rejects_every_bare_kind() {
         "(funcall #'symbol-with-pos-p 'ordinary)",
         "(let ((symbols-with-pos-enabled t)) (symbol-with-pos-p 'ordinary))",
     ] {
-        let result = vm.eval_source(form).and_then(|v| v.display());
+        let result = eval_display(&mut vm, form);
         assert_eq!(result, Ok("nil".into()), "predicate must reject a bare object: {form}");
     }
     assert_eq!(vm.eval_source("(list (fboundp 'symbol-with-pos-p) (functionp #'symbol-with-pos-p))").unwrap().display().unwrap(), "(t t)");
@@ -35,18 +37,17 @@ fn predicate_rejects_every_bare_kind() {
 /// VALUE of SOURCE in VM, printed with `prin1`.
 fn printed(vm: &mut Vm, source: &str) -> String {
     let form = format!("(prin1-to-string {source})");
-    let text = vm.eval_source(&form).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"));
+    let text = eval_display(vm, &form).unwrap_or_else(|e| panic!("{source}: {e}"));
     serde_json::from_str::<String>(&text).unwrap()
 }
 
-/// Pinned GNU 32.0.50's answers (`$ROMACS_GNU_ORACLE --batch`), but for
-/// the backquote, which Romacs's printer writes as a list.
+/// Pinned GNU 32.0.50's answers (`$ROMACS_GNU_ORACLE --batch`).
 #[test]
 fn reader_positions_symbols_as_gnu_does() {
     let mut vm = Vm::new();
     let text = r#"(foo 'bar nil t #:baz [qux 1] #s(rec a) \"s\" ?a :kw ## \\,x `(a ,b))"#;
     assert_eq!(printed(&mut vm, &format!("(read-positioning-symbols \"{text}\")")),
-        r#"(#<symbol foo at 1> '#<symbol bar at 6> nil #<symbol t at 14> #<symbol baz at 18> [#<symbol qux at 23> 1] #s(rec a) "s" 97 #<symbol :kw at 47> ## #<symbol \,x at 54> (\` (#<symbol a at 60> (\, #<symbol b at 63>))))"#);
+        r#"(#<symbol foo at 1> '#<symbol bar at 6> nil #<symbol t at 14> #<symbol baz at 18> [#<symbol qux at 23> 1] #s(rec a) "s" 97 #<symbol :kw at 47> ## #<symbol \,x at 54> `(#<symbol a at 60> ,#<symbol b at 63>))"#);
     assert_eq!(printed(&mut vm, "(read-positioning-symbols \"  ééé\")"), "#<symbol ééé at 2>");
     assert_eq!(printed(&mut vm, "(read-positioning-symbols \"#_abc\")"), "#<symbol abc at 2>");
     assert_eq!(printed(&mut vm, "(read-positioning-symbols \"(a . b)\")"), "(#<symbol a at 1> . #<symbol b at 5>)");
@@ -187,14 +188,14 @@ fn positioned_symbol_chain_frontier() {
     let mut vm = Vm::new();
     vm.record_load_steps(true);
     vm.install_lisp_prelude().unwrap();
-    vm.set_load_path(&[root.join("lisp"), source_only.path().to_owned()]).unwrap();
+    vm.set_load_path(&source_only.load_path(&root)).unwrap();
     for file in ["debug-early.el", "byte-run.el", "backquote.el"] {
-        vm.load_file(&root.join("lisp/emacs-lisp").join(file)).unwrap();
+        vm.load_file(&library(&root, file)).unwrap();
     }
-    for file in ["subr.el", "keymap.el", "emacs-lisp/pcase.el", "emacs-lisp/gv.el", "emacs-lisp/inline.el"] {
-        vm.load_file(&root.join("lisp").join(file)).unwrap();
+    for file in ["subr.el", "keymap.el", "pcase.el", "gv.el", "inline.el"] {
+        vm.load_file(&library(&root, file)).unwrap();
     }
-    let result = vm.load_file(&root.join("lisp/emacs-lisp/ert.el")).map(|_| ());
+    let result = vm.load_file(&library(&root, "ert.el")).map(|_| ());
     assert!(result.is_err(), "frontier must be remeasured if ERT loads");
     let report = vm.load_report();
     let cl_macs: Vec<_> = report["steps"].as_array().unwrap().iter()

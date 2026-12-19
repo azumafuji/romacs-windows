@@ -23,7 +23,7 @@ fn scene_projection_uses_zero_emergency_font_lookups() {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    let view = target.create_view(&Default::default());
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     for presentation in 1..=2 {
         if presentation == 2 {
             vm.eval_source(
@@ -48,7 +48,7 @@ fn scene_projection_uses_zero_emergency_font_lookups() {
             ),
         );
         renderer.render_frame_glyphs(
-            &view, &frame, &mut atlas, mapping, false, None,
+            &view, &frame, &mut atlas, mapping, false,
         );
         eprintln!(
             "presentation={presentation} unresolved_face_text_total={}",

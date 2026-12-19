@@ -7,7 +7,7 @@
 
 ;;; Commentary:
 ;; The Catppuccin Latte palette as a Romacs theme: its base colours, from
-;; which lisp/ui/romacs-theme.el derives every face.
+;; which lisp/ui/themes/romacs-theme.el derives every face.
 
 ;;; Code:
 

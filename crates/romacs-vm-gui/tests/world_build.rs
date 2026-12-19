@@ -5,6 +5,8 @@
 //! an installer does beside the executable (src/batch.rs). The batch world
 //! is the GUI's companion: one the installation serves is not built again,
 //! and one that cannot be built is a warning, not a failed build.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 
 fn build(home: &std::path::Path) -> (bool, String) {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui"))
@@ -120,10 +122,10 @@ fn a_gui_world_serves_a_session_however_it_was_started() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A `--batch' session's world holds the stock theme the chain enables
-/// (lisp/ui/romacs-theme.el `romacs-theme-start'): the session that prepares
-/// it and one restored from it both start in `default'. The first says why
-/// it booted from source under ROMACS_DIAGNOSTICS=1; the second says nothing.
+/// A `--batch` session's world holds the stock theme the chain enables
+/// (lisp/ui/themes/romacs-theme.el `romacs-theme-start`): the session that prepares
+/// it and one restored from it both start in `default`. The first says why
+/// it booted from source under `ROMACS_DIAGNOSTICS=1`; the second says nothing.
 #[test]
 fn a_batch_world_starts_in_the_stock_theme() {
     use std::os::unix::fs::PermissionsExt;
@@ -144,7 +146,7 @@ fn a_batch_world_starts_in_the_stock_theme() {
     let (said, err) = session("1");
     assert!(said.contains("THEMES (default)") && err.contains(r#""mode":"source""#) && err.contains(r#""reason""#), "{said}\n{err}");
     let image = || std::fs::read_dir(&store).unwrap().filter_map(Result::ok).any(|e| e.path().extension().is_some_and(|x| x == "rwi"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_mins(5);
     while !image() && std::time::Instant::now() < deadline { std::thread::sleep(std::time::Duration::from_millis(500)); }
     assert!(image(), "no batch world was built in {}", store.display());
     // Restored, and as quiet as GNU's batch by default.

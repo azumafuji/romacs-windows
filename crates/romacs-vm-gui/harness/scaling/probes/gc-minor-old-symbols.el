@@ -22,5 +22,6 @@
              (intern (format "scaling-old-%d" i) scaling--minor-obarray)
              (define-error (intern (format "scaling-old-error-%d" i)) "Old"))
            nil)
-  :body (let ((until (+ gcs-done 8)))
-          (while (< gcs-done until) (make-list 1000 nil))))
+  :body (scaling-collecting
+         (let ((until (+ gcs-done 8)))
+           (while (< gcs-done until) (make-list 1000 nil)))))

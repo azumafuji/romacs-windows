@@ -56,7 +56,7 @@ import live_oracle as live
 import parity_live
 
 ROOT = Path(__file__).resolve().parents[3]
-TAB_FILE = ROOT / 'lisp/help-macro.el'
+TAB_FILE = parity_live.lisp_layout.library(ROOT, 'help-macro')
 
 # The journeys start where a GNU init that inhibits the startup screen
 # starts: in *scratch*, or in the visited file alone.  Without it GNU, and

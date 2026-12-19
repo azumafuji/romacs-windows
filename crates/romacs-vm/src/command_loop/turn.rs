@@ -3,8 +3,7 @@
 //! it with `(owner--turn-start KIND OBJECT)`, runs its body, and closes it on
 //! every exit, normal or not: `(romacs-turn-end KIND OUTCOME)` iff the start
 //! returned, then the step's typing end. On beta nothing keeps a label stack
-//! (§2.7): KIND goes to the owner hooks and no further. The Lisp entry
-//! `romacs--turn` lands with its first caller (L1b-0).
+//! (§2.7): KIND goes to the owner hooks and no further.
 //!
 //! A turn is a T2 chain (`prim::Step`) in its caller's continuation
 //! activation, its body a call of a T2 primitive under an unwind cleanup
@@ -20,7 +19,7 @@ use crate::{Value, Vm};
 
 /// A step id, or a count, as a saved register.
 pub(super) fn fixnum(n: u64) -> Value {
-    Value::integer(i64::try_from(n).expect("a step id or count")).expect("a step id or count is a fixnum")
+    Value::expect_fixnum(n)
 }
 /// A saved step id (`fixnum`).
 pub(super) fn step_id(v: Value) -> StepId {
@@ -47,10 +46,28 @@ pub(super) fn run_hook(cx: &mut Leaf<'_>, hook: Known, then: Then, saved: &[Valu
 /// The command that ran becomes the last one; a repeatable one unless its
 /// key was a mouse event (a cons).
 pub(super) fn rotate(vm: &mut Vm) -> Result<(), Fault> {
-    let (this, real) = (get(vm, Known::ThisCommand), get(vm, Known::RealThisCommand));
+    let this = get(vm, Known::ThisCommand);
+    let real = get(vm, Known::RealThisCommand);
+    let event = get(vm, Known::LastCommandEvent);
+    rotate_command(vm, this, real, event)
+}
+
+/// A command overtaking a waiter sees that command as its predecessor.
+/// Rotate on admission, after quit routing: timers and a targeted quit
+/// are not new commands. The waiter resumes with its own stream cells.
+pub(super) fn overtake(vm: &mut Vm) -> Result<(), Fault> {
+    let Some(saved) = vm.previous_command() else { return Ok(()) };
+    let [this, real, event, prefix] = [Known::ThisCommand, Known::RealThisCommand, Known::LastCommandEvent, Known::CurrentPrefixArg]
+        .map(|name| saved.outer(vm, name));
+    put(vm, Known::LastPrefixArg, prefix)?;
+    rotate_command(vm, this, real, event)?;
+    vm.store_stream(super::Store::BeginCommand);
+    Ok(())
+}
+
+fn rotate_command(vm: &mut Vm, this: Value, real: Value, event: Value) -> Result<(), Fault> {
     put(vm, Known::LastCommand, this)?;
     put(vm, Known::RealLastCommand, real)?;
-    let event = get(vm, Known::LastCommandEvent);
     if vm.cons_pair(event).is_err() { put(vm, Known::LastRepeatableCommand, real)?; }
     Ok(())
 }
@@ -128,56 +145,57 @@ const T_BUSY: usize = 4;
 const T_VALUE: usize = 5;
 const T_BODY: usize = 6;
 
+/// An ordinary command-loop call with the same continuation on every
+/// return and a cleanup for escapes which leave the call.
+pub(super) const fn protected(then: Then, unwound: Then) -> Protect {
+    Protect {
+        guard: Guard::NONE, then, caught: then, thrown: then, unwound: Some(unwound),
+        frame: crate::step_call::CallFrame::Ordinary,
+    }
+}
+
 /// Open TURN. Both owner hooks are read as the turn opens, and the end's
 /// definition kept for its close: a definition made during the turn (a
 /// reload of keyboard.el) neither ends a turn it did not start nor leaves one
 /// unended. The start is called unless it is the shipped no-op (which
 /// starts the turn uncalled) or void (which starts nothing).
-pub(super) fn turn(cx: &mut Leaf<'_>, turn: &Turn<'_>) -> Next {
+pub(super) fn turn(cx: &mut Leaf<'_>, turn: &Turn<'_>) -> Step {
     let vm = cx.vm_mut();
     let start = hook(vm, Known::OwnerTurnStart);
     let end = end_callable(vm);
     let step = turn.step.map_or(Value::NIL, fixnum);
-    let started = if start == Some(false) { Value::TRUE } else { Value::NIL };
-    let busy = if turn.busy { Value::TRUE } else { Value::NIL };
-    let mut saved = vec![turn.label, step, end, started, busy, turn.value, turn.body];
+    let started = Value::from_bool(start == Some(false));
+    let busy = Value::from_bool(turn.busy);
+    let mut saved = cx.step_vec(&[turn.label, step, end, started, busy, turn.value]);
+    if start != Some(true) { return open(cx, saved, turn.body, turn.args); }
+    saved.push(turn.body);
     saved.extend_from_slice(turn.args);
-    if start != Some(true) { return open(cx, Value::NIL, &saved); }
     let f = cx.known_symbol(Known::OwnerTurnStart);
     let kind = owner_kind(cx.vm_mut(), turn.label);
     let args = cx.step_vec(&[kind, turn.object]);
-    let saved = cx.step_vec(&saved);
-    Ok(Step::Protected { f, args, protect: &START, saved })
+    Step::Protected { f, args, protect: &START, saved }
 }
 
-/// The start's call: an escape from it ends the turn unstarted.
-const START: Protect = Protect { guard: Guard::NONE, then: started, caught: started, thrown: started, unwound: Some(typing_unwound), free_level: false };
+/// A returned start owns an end, even if its body later escapes.
+const START: Protect = protected(|cx, _, saved| {
+    let mut state = cx.step_vec(&saved[..T_BODY]);
+    state[T_STARTED] = Value::TRUE;
+    Ok(open(cx, state, saved[T_BODY], &saved[T_BODY + 1..]))
+}, TYPING_UNWOUND);
 
-fn started(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let mut saved = saved.to_vec();
-    saved[T_STARTED] = Value::TRUE;
-    open(cx, Value::NIL, &saved)
-}
-
-/// The turn's body, busy as a command when asked: the evaluator is busy
-/// (quittable on one `C-g`) only while a command runs, not during
-/// key-sequence reads or hooks between keys.
-fn open(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let mut state = saved[..T_BODY].to_vec();
+/// A command is busy (quittable on one `C-g`) only while its body runs.
+/// Keep the previous state in the activation for both ways out.
+fn open(cx: &mut Leaf<'_>, mut state: Vec<Value>, f: Value, args: &[Value]) -> Step {
     if state[T_BUSY] == Value::TRUE {
         let vm = cx.vm_mut();
         let prev = vm.mutator.quit.busy_state();
         if prev != BusyState::Command { vm.enter_busy(); }
         state[T_BUSY] = fixnum(u64::from(prev.as_u8()));
     }
-    let f = saved[T_BODY];
-    let args = cx.step_vec(&saved[T_BODY + 1..]);
-    let state = cx.step_vec(&state);
-    Ok(Step::Protected { f, args, protect: &BODY, saved: state })
+    Step::Protected { f, args: cx.step_vec(args), protect: &BODY, saved: state }
 }
 
-/// The body's call: its close on every exit.
-const BODY: Protect = Protect { guard: Guard::NONE, then: body_returned, caught: body_returned, thrown: body_returned, unwound: Some(body_unwound), free_level: false };
+const BODY: Protect = protected(body_returned, body_unwound);
 
 /// The busy state the body entered left, back to the one around it.
 fn leave_busy(vm: &mut Vm, saved: &[Value]) {
@@ -213,23 +231,17 @@ fn close(cx: &mut Leaf<'_>, outcome: Value, saved: &[Value], protect: &'static P
     Ok(Step::Protected { f: saved[T_END], args, protect, saved })
 }
 
-/// The close after a normal end: an escape from the end hook ends the
-/// typing as a failed step's.
-const CLOSE: Protect = Protect { guard: Guard::NONE, then: closed, caught: closed, thrown: closed, unwound: Some(typing_unwound), free_level: false };
-/// The close under an escape: the step's typing ends failed either way.
-const CLOSE_UNWOUND: Protect = Protect { guard: Guard::NONE, then: typing_unwound, caught: typing_unwound, thrown: typing_unwound, unwound: Some(typing_unwound), free_level: false };
+/// An escape from the end hook makes even a normal turn a failed step.
+/// Under an existing escape the step fails however the end hook exits.
+const CLOSE: Protect = protected(|cx, _, saved| Ok(end_typing(cx, saved, true)), TYPING_UNWOUND);
+const CLOSE_UNWOUND: Protect = protected(TYPING_UNWOUND, TYPING_UNWOUND);
+const TYPING_UNWOUND: Then = |cx, _, saved| Ok(end_typing(cx, saved, false));
 
-/// The turn closed: the step's typing ends, and the caller's step answers
-/// its value.
-fn closed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    if let Some(id) = saved[T_STEP].integer_value() { cx.vm_mut().typing_end(step_id(Value::integer(id).expect("a step id")), true); }
-    Ok(Step::Done(saved[T_VALUE]))
-}
-
-/// An escape ends the step's typing as a failed step's, and goes on.
-fn typing_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    if saved[T_STEP] != Value::NIL { cx.vm_mut().typing_end(step_id(saved[T_STEP]), false); }
-    Ok(Step::Done(Value::NIL))
+fn end_typing(cx: &mut Leaf<'_>, saved: &[Value], completed: bool) -> Step {
+    if saved[T_STEP] != Value::NIL {
+        cx.vm_mut().typing_end(step_id(saved[T_STEP]), completed);
+    }
+    Step::Done(if completed { saved[T_VALUE] } else { Value::NIL })
 }
 
 /// `romacs--command-loop-prologue ENTRY`: keyboard.c `command_loop_1`'s
@@ -240,7 +252,7 @@ fn typing_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// `deactivate-mark` are cleared and the command keys too,
 /// `post-command-hook` runs, and the last command rotates
 /// (`romacs--command-loop-recover`). Value: nil.
-pub(crate) fn command_loop_prologue(cx: &mut Leaf<'_>, entry: Value) -> Next {
+pub(crate) fn command_loop_prologue(cx: &mut Leaf<'_>, entry: Value) -> Step {
     let label = cx.known_symbol(Known::CommandPrologue);
     let body = cx.known_symbol(Known::RomacsCommandLoopRecover);
     turn(cx, &Turn { label, object: Value::NIL, step: None, value: Value::NIL, body, args: &[entry], busy: false })
@@ -305,12 +317,12 @@ mod tests {
         let value = vm.intern("v");
         let shown = |vm: &mut Vm, v: Value| vm.display(v).unwrap();
         let (tag, quit, error) = (vm.intern("done"), vm.known_symbol(Known::Quit), vm.known_symbol(Known::Error));
-        let thrown = vm.exit_outcome(&Escape::Throw(tag, value));
+        let thrown = Escape::Throw(tag, value).outcome(&mut crate::prim::Leaf::new(&mut vm));
         assert_eq!(shown(&mut vm, thrown), "(throw done v)");
-        let quitted = vm.exit_outcome(&Escape::Signal(quit, Value::NIL));
+        let quitted = Escape::Signal(quit, Value::NIL).outcome(&mut crate::prim::Leaf::new(&mut vm));
         assert_eq!(shown(&mut vm, quitted), "(quit)");
         let data = vm.list_value(&[value]);
-        let failed = vm.exit_outcome(&Escape::Signal(error, data));
+        let failed = Escape::Signal(error, data).outcome(&mut crate::prim::Leaf::new(&mut vm));
         assert_eq!(shown(&mut vm, failed), "(error (error v))");
     }
 }

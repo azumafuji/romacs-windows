@@ -31,10 +31,11 @@ pub mod image;
 pub mod save;
 pub mod safe;
 
-use crate::data::Object;
+mod content;
 use crate::forwarded::Fwd;
 use crate::{Value, VariableRedirect, Vm, host};
 use serde_json::json;
+type Digest = Result<String, &'static str>;
 
 /// A tracked value's root (§6.2). `Observed` is no root: a variable startup
 /// may read.
@@ -76,25 +77,18 @@ pub(crate) struct Tracking {
     random: bool,
     /// The roots not interned when the build began, tracked as they are.
     pending: Vec<(&'static str, Root)>,
-    /// The delayed list as startup began.
+    /// The delayed list as startup began. A later run can reuse it.
     delayed: Vec<usize>,
-    /// The delayed list of the last startup run, which a later one computes
-    /// again.
-    superseded: Vec<usize>,
     /// Startup is running: variables are wrapped and reads are inputs.
     observing: bool,
     /// The inputs in first-read order, each once.
     inputs: Vec<Input>,
     seen: rustc_hash::FxHashSet<Input>,
-    /// Each input's content digest as startup ended, or the kind of object
-    /// that made it undigestable.
-    digests: Vec<Result<String, &'static str>>,
-    /// The variables startup wrote, each once, and their content digests
-    /// as it ended; and the last superseded run's.
-    outputs: Vec<usize>,
-    output_digests: Vec<(usize, Result<String, &'static str>)>,
-    /// Each as the superseded run left it and as the next run began.
-    pub(super) previous_outputs: Vec<(usize, Result<String, &'static str>, Result<String, &'static str>)>,
+    /// Each input with its digest, or the kind that prevented a digest.
+    checks: Vec<(Input, Digest)>,
+    /// Defaults to read at startup boundaries, in first-write order. A
+    /// forwarded read can materialize lazy defaults or intern symbols.
+    written: Vec<usize>,
 }
 
 /// A tracked variable: its root, the redirect the tracking keeps, and the
@@ -104,6 +98,90 @@ struct Cell {
     root: Root,
     redirect: Option<VariableRedirect>,
     older: Vec<usize>,
+}
+
+impl Input {
+    fn json(self, names: &[String]) -> serde_json::Value {
+        let name = |slot: usize| &names[slot];
+        match self {
+            Input::Variable(slot) => json!({"input": "variable", "symbol": name(slot)}),
+            Input::Property(slot, key) => json!({"input": "property", "symbol": name(slot), "property": name(key)}),
+            Input::Plist(slot) => json!({"input": "plist", "symbol": name(slot)}),
+            Input::Function(slot) => json!({"input": "function", "symbol": name(slot)}),
+        }
+    }
+
+    fn record(self, names: &[String], digest: &Digest) {
+        let mut item = self.json(names);
+        match digest {
+            Ok(digest) => {
+                item["digest"] = json!(digest);
+                host::record("input", item);
+            }
+            Err(kind) => {
+                item["object"] = json!(kind);
+                host::note_uncaptured("undigestable", item);
+            }
+        }
+    }
+}
+
+impl Tracking {
+    fn observe_variable(&mut self, slot: usize, name: &str, read: bool) {
+        if read {
+            self.observe(Input::Variable(slot));
+        } else if name != "last-coding-system-used" && !self.written.contains(&slot) {
+            // The coding primitives report their own operation on every call.
+            self.written.push(slot);
+        }
+    }
+
+    fn observe(&mut self, input: Input) -> bool {
+        if !self.seen.insert(input) { return false; }
+        self.inputs.push(input);
+        true
+    }
+
+    /// Follow a called symbol through its function aliases. Already seen
+    /// symbols also stop a cycle.
+    fn observe_function(&mut self, mut slot: usize, slots: &[crate::Slot]) {
+        for _ in 0..slots.len() {
+            if !self.observe(Input::Function(slot)) { return; }
+            let Some(next) = slots[slot].function.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
+            slot = next;
+        }
+    }
+
+    /// A read during startup becomes an input. Afterwards a whole-plist
+    /// write overlaps any property read, and conversely.
+    fn access_property(&mut self, slot: usize, key: Option<usize>, access: Access) -> bool {
+        if self.observing {
+            if access == Access::Read {
+                self.observe(key.map_or(Input::Plist(slot), |key| Input::Property(slot, key)));
+            }
+            return false;
+        }
+        access == Access::Write && (self.seen.contains(&Input::Plist(slot)) || match key {
+            Some(key) => self.seen.contains(&Input::Property(slot, key)),
+            None => self.seen.iter().any(|&input| matches!(input, Input::Property(s, _) if s == slot)),
+        })
+    }
+
+    fn release(&mut self, redirects: &mut [Option<VariableRedirect>], remove: impl Fn(Root) -> bool) {
+        self.cells.retain(|&slot, cell| {
+            if !remove(cell.root) { return true; }
+            redirects[slot] = cell.redirect;
+            false
+        });
+    }
+
+    fn variable_root(&mut self, name: &str) -> Option<Root> {
+        if let Some(at) = self.pending.iter().position(|(pending, _)| *pending == name) {
+            Some(self.pending.swap_remove(at).1)
+        } else {
+            self.observing.then_some(Root::Observed)
+        }
+    }
 }
 
 impl Vm {
@@ -154,7 +232,7 @@ impl Vm {
         self.mutator_rest.spare_programs.clear();
         // Compiled patterns' SIMD searchers hold function pointers; each is
         // compiled again at its first search.
-        self.mutator_rest.regexp_cache = Default::default();
+        self.mutator_rest.regexp_cache = crate::regexp::PatternCache::default();
         self.file_name_patterns = crate::regexp::FileNamePatterns::default();
         // Compiled queries are plain Rust data (`query::Program`), but the
         // memo is keyed by each grammar's `TSLanguage` address, which moves
@@ -163,10 +241,11 @@ impl Vm {
         self.flat_tables.forget();
         self.string_pool.clear();
         self.lambda_lists.clear();
+        self.lambda_list_writes.clear();
         // An escape deferred in the builder is that session's own.
         self.drop_deferred_escapes();
         self.pane_headers = crate::display::HeaderParts::default();
-        self.idle_since = None;
+        self.ui.idle_since = None;
         // HOST(slot:exec-path, slot:initial-environment, slot:process-environment): clears the
         // environment lists before a world capture; restore rebuilds them
         for name in ["process-environment", "initial-environment", "exec-path"] {
@@ -174,7 +253,7 @@ impl Vm {
             self.set_var(slot, Value::NIL);
         }
         self.environment_snapshot = None;
-        self.isolate_forget_claim();
+        self.isolates.forget_claim();
     }
 
     /// A top-level form of a loaded file ends: a re-seed form's variable is
@@ -222,18 +301,18 @@ impl Vm {
             }
             // Once the first run ends the list is t: a later run computes
             // the first run's variables.
-            if delayed.is_empty() {
-                delayed = self.tracking_mut().superseded.clone();
+            let tracking = self.tracking_mut();
+            if !delayed.is_empty() {
+                tracking.delayed = delayed;
             }
-            self.tracking_mut().delayed = delayed;
-            self.tracking_mut().observing = true;
+            tracking.observing = true;
             for slot in 0..self.variable_redirects.len() {
                 if self.variable_redirects[slot].is_some() {
                     self.track_variable(slot, Root::Observed);
                 }
             }
             self.mutator.backtrace.observe();
-            self.set_call_flag(crate::CALL_OBSERVING, true);
+            self.sync_call_flags();
         } else {
             self.end_startup();
         }
@@ -243,67 +322,53 @@ impl Vm {
     /// inputs leave the tracking, which the later run tracks again as it ends.
     fn supersede_startup(&mut self) {
         let tracking = self.tracking_mut();
-        let earlier: Vec<usize> = tracking.cells.iter()
-            .filter(|(_, cell)| matches!(cell.root, Root::Delayed | Root::Input)).map(|(&slot, _)| slot).collect();
         tracking.inputs.clear();
         tracking.seen.clear();
-        tracking.digests.clear();
-        tracking.outputs.clear();
-        let previous = std::mem::take(&mut tracking.output_digests);
-        let previous = previous.into_iter().map(|(slot, first)| (slot, first, self.input_digest(Input::Variable(slot)))).collect();
-        self.tracking_mut().previous_outputs = previous;
-        for slot in earlier {
-            if let Some(cell) = self.tracking_mut().cells.remove(&slot) {
-                self.variable_redirects[slot] = cell.redirect;
-            }
+        tracking.checks.clear();
+        let written = std::mem::take(&mut tracking.written);
+        self.read_startup_defaults(&written);
+        let tracking = self.tracking.as_mut().expect("a build's tracking");
+        tracking.release(&mut self.variable_redirects, |root| matches!(root, Root::Delayed | Root::Input));
+    }
+
+    fn read_startup_defaults(&mut self, written: &[usize]) {
+        for &slot in written {
+            let _ = self.untracked(slot, |vm| vm.default_value(slot));
         }
     }
 
     fn end_startup(&mut self) {
         let calls = self.mutator.backtrace.observed();
-        self.set_call_flag(crate::CALL_OBSERVING, false);
-        let tracking = self.tracking_mut();
+        self.sync_call_flags();
+        let tracking = self.tracking.as_mut().expect("a build's tracking");
         tracking.observing = false;
-        let observed: Vec<usize> = tracking.cells.iter().filter(|(_, cell)| cell.root == Root::Observed).map(|(&slot, _)| slot).collect();
-        for slot in observed {
-            let cell = self.tracking_mut().cells.remove(&slot).expect("an observed cell");
-            self.variable_redirects[slot] = cell.redirect;
-        }
+        tracking.release(&mut self.variable_redirects, |root| root == Root::Observed);
         for slot in calls {
-            self.observe_function(slot);
+            tracking.observe_function(slot, &self.slots);
         }
-        let delayed = std::mem::take(&mut self.tracking_mut().delayed);
-        self.tracking_mut().superseded = delayed.clone();
+        let delayed = std::mem::take(&mut tracking.delayed);
         let names: Vec<&str> = delayed.iter().map(|&slot| self.symbol_names[slot].as_str()).collect();
         host::record("delayed", json!({"symbols": names}));
-        for slot in delayed {
+        for &slot in &delayed {
             self.track_variable(slot, Root::Delayed);
         }
-        let inputs = self.tracking_mut().inputs.clone();
+        self.tracking_mut().delayed = delayed;
+        let inputs = std::mem::take(&mut self.tracking_mut().inputs);
         for &input in &inputs {
             if let Input::Variable(slot) = input {
                 self.track_variable(slot, Root::Input);
             }
         }
-        let digests: Vec<_> = inputs.iter().map(|&input| self.input_digest(input)).collect();
-        for (&input, digest) in inputs.iter().zip(&digests) {
-            let mut item = self.input_json(input);
-            match digest {
-                Ok(digest) => {
-                    item["digest"] = json!(digest);
-                    host::record("input", item);
-                }
-                // Its later changes could not be found.
-                Err(kind) => {
-                    item["object"] = json!(kind);
-                    host::note_uncaptured("undigestable", item);
-                }
-            }
+        // Reading a forwarded default can itself record a host query.
+        // Leave those queries before the first input in the build trace.
+        let checks: Vec<_> = inputs.into_iter().map(|input| (input, self.input_digest(input))).collect();
+        for (input, digest) in &checks {
+            input.record(&self.symbol_names, digest);
         }
-        self.tracking_mut().digests = digests;
-        let outputs = std::mem::take(&mut self.tracking_mut().outputs);
-        let output_digests = outputs.into_iter().map(|slot| (slot, self.input_digest(Input::Variable(slot)))).collect();
-        self.tracking_mut().output_digests = output_digests;
+        self.tracking_mut().checks = checks;
+        let written = std::mem::take(&mut self.tracking_mut().written);
+        self.read_startup_defaults(&written);
+        self.tracking_mut().written = written;
     }
 
     fn tracking_mut(&mut self) -> &mut Tracking {
@@ -316,15 +381,15 @@ impl Vm {
     pub(crate) fn track_variable(&mut self, slot: usize, root: Root) {
         self.forwarding(slot);
         let redirect = self.variable_redirects.get(slot).copied().flatten();
-        match redirect {
-            Some(VariableRedirect::Forwarded(Fwd::Tracked(_))) => {}
-            Some(VariableRedirect::Plain | VariableRedirect::PlainWritable | VariableRedirect::Forwarded(_)) => {
+        match (redirect, u32::try_from(slot)) {
+            (Some(VariableRedirect::Forwarded(Fwd::Tracked(_))), _) => {}
+            (Some(VariableRedirect::Plain | VariableRedirect::PlainWritable | VariableRedirect::Forwarded(_)), Ok(index)) => {
                 // HOST(dynamic:saved): reads the bound variable, not the saved value
                 let older = (0..self.mutator.dynamic.len()).filter(|&at| self.mutator.dynamic[at].0 == slot).collect();
                 self.tracking_mut().cells.insert(slot, Cell { root, redirect, older });
-                self.variable_redirects[slot] = Some(VariableRedirect::Forwarded(Fwd::Tracked(slot as u32)));
+                self.variable_redirects[slot] = Some(VariableRedirect::Forwarded(Fwd::Tracked(index)));
             }
-            _ if root == Root::Observed => {}
+            (_, Ok(_)) if root == Root::Observed => {}
             _ => host::note_uncaptured("untrackable", json!({"root": root as u8, "symbol": self.symbol_names[slot]})),
         }
     }
@@ -332,12 +397,8 @@ impl Vm {
     /// While startup runs, a variable whose redirect is first resolved is
     /// observed too.
     pub(crate) fn observe_new_variable(&mut self, slot: usize) {
-        let pending = self.tracking.as_ref().and_then(|tracking| tracking.pending.iter().position(|(name, _)| *name == self.symbol_names[slot]));
-        if let Some(at) = pending {
-            let (_, root) = self.tracking_mut().pending.swap_remove(at);
+        if let Some(tracking) = &mut self.tracking && let Some(root) = tracking.variable_root(&self.symbol_names[slot]) {
             self.track_variable(slot, root);
-        } else if self.tracking.as_ref().is_some_and(|tracking| tracking.observing) {
-            self.track_variable(slot, Root::Observed);
         }
     }
 }
@@ -441,8 +502,8 @@ impl Vm {
         let read = matches!(access, Access::Read | Access::SavedRead);
         if host::in_startup() {
             if cell.root == Root::Observed {
-                // HOST(pure): the world recorder's own output, not a process's
-                if read { self.observe(Input::Variable(slot)) } else { self.output(slot) }
+                let tracking = self.tracking.as_mut().expect("a build's tracking");
+                tracking.observe_variable(slot, &self.symbol_names[slot], read);
             }
             return;
         }
@@ -456,22 +517,12 @@ impl Vm {
             bound == slot && !cell.older.contains(&at) && (!per_buffer || kind == crate::Let::Default || owner == buffer)
                 && self.binding_here(slot, owner));
         if !shadowed {
-            let within = self.innermost_function();
+            let mut frames = self.backtrace_functions().take(8).map(|f| self.symbol_name_of(f));
+            let within = frames.next().flatten();
+            let calls: Vec<_> = within.iter().cloned().chain(frames.flatten()).collect();
             host::note_uncaptured("per-process", json!({"root": cell.root as u8, "access": access_name(access),
-                                         "symbol": self.symbol_names[slot], "in": within, "calls": self.innermost_calls(8)}));
+                                         "symbol": self.symbol_names[slot], "in": within, "calls": calls}));
         }
-    }
-
-    /// The functions of the innermost COUNT Lisp calls, innermost first,
-    /// for a reader of what was not captured to find the code that made it.
-    pub(super) fn innermost_calls(&self, count: usize) -> Vec<String> {
-        self.backtrace_functions().take(count).filter_map(|function| self.symbol_name_of(function)).collect()
-    }
-
-    /// The function the innermost Lisp call is in, for the reader of what
-    /// was not captured: the site names the top-level form, this the code under it.
-    pub(super) fn innermost_function(&self) -> Option<String> {
-        self.backtrace_functions().next().and_then(|function| self.symbol_name_of(function))
     }
 
     /// ACCESS to the value a `let` saved in dynamic entry AT, by
@@ -497,9 +548,10 @@ impl Vm {
     /// capture a watched root. An input's value may be read.
     pub(crate) fn tracked_watched(&mut self, slot: usize) {
         if self.variable_trapped(slot) && !host::in_startup()
-            && self.tracked_cell(slot).is_some_and(|cell| !matches!(cell.root, Root::Observed | Root::Input))
+            && let Some(cell) = self.tracked_cell(slot)
+            && !matches!(cell.root, Root::Observed | Root::Input)
         {
-            host::note_uncaptured("per-process", json!({"root": self.tracked_cell(slot).unwrap().root as u8, "access": "watched",
+            host::note_uncaptured("per-process", json!({"root": cell.root as u8, "access": "watched",
                                          "symbol": self.symbol_names[slot]}));
         }
     }
@@ -513,46 +565,14 @@ impl Vm {
         }
     }
 
-    fn observe(&mut self, input: Input) {
-        let tracking = self.tracking_mut();
-        if tracking.seen.insert(input) {
-            tracking.inputs.push(input);
-        }
-    }
-
-    /// Startup wrote the variable at SLOT. A variable the primitives set to
-    /// report the operation they just did is none of its outputs: startup
-    /// computes nothing there for the session, whose every read reports
-    /// its own (GNU's coding.c sets `last-coding-system-used' at each
-    /// decode and encode).
-    fn output(&mut self, slot: usize) {
-        const REPORTS: &[&str] = &["last-coding-system-used"];
-        if REPORTS.contains(&self.symbol_names[slot].as_str()) {
-            return;
-        }
-        let tracking = self.tracking_mut();
-        if !tracking.outputs.contains(&slot) {
-            tracking.outputs.push(slot);
-        }
-    }
-
     /// While startup runs, `get` of SYMBOL's property KEY (None: its whole
     /// plist) is an input. After it, a write of one is not captured.
     pub(crate) fn tracked_property(&mut self, symbol: Value, key: Option<Value>, access: Access, _stored: Option<Value>) {
-        let Some(tracking) = self.tracking.as_ref() else { return };
-        let (Some(slot), key) = (symbol.index_if(7).and_then(|i| i.checked_sub(1)), key.and_then(|k| k.index_if(7)).map(|i| i - 1)) else { return };
-        if tracking.observing {
-            if access == Access::Read {
-                self.observe(key.map_or(Input::Plist(slot), |key| Input::Property(slot, key)));
-            }
-            return;
-        }
-        let written = tracking.seen.contains(&Input::Plist(slot)) || match key {
-            Some(key) => tracking.seen.contains(&Input::Property(slot, key)),
-            None => tracking.inputs.iter().any(|&input| matches!(input, Input::Property(s, _) if s == slot)),
-        };
-        if access == Access::Write && written {
-            let property = key.map(|key| self.symbol_names[key].clone());
+        let Some(tracking) = &mut self.tracking else { return };
+        let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { return };
+        let key = key.and_then(|k| k.index_if(7)).map(|i| i - 1);
+        if tracking.access_property(slot, key, access) {
+            let property = key.map(|key| &self.symbol_names[key]);
             host::note_uncaptured("per-process", json!({"root": Root::Input as u8, "access": "write", "symbol": self.symbol_names[slot], "property": property}));
         }
     }
@@ -564,48 +584,25 @@ impl Vm {
         }
     }
 
-    /// A call through SLOT, and every symbol its function cell names in turn.
-    fn observe_function(&mut self, mut slot: usize) {
-        for _ in 0..self.slots.len() {
-            if self.tracking_mut().seen.contains(&Input::Function(slot)) {
-                return;
-            }
-            self.observe(Input::Function(slot));
-            match self.slots[slot].function.index_if(7).and_then(|i| i.checked_sub(1)) {
-                Some(next) => slot = next,
-                None => return,
-            }
-        }
-    }
-
     /// The content check that canonicalize will make: each input whose
     /// content changed since startup ended is noted as not captured, naming it. A mutation in
     /// place (`setcar`, `puthash`) has no write site; this finds it.
     pub fn world_check_inputs(&mut self) {
-        let Some(tracking) = self.tracking.as_ref() else { return };
-        let checks: Vec<(Input, String)> = tracking.inputs.iter().copied().zip(tracking.digests.iter().cloned())
-            .filter_map(|(input, digest)| Some((input, digest.ok()?))).collect();
-        for (input, digest) in checks {
-            if self.input_digest(input).as_ref() != Ok(&digest) {
-                let mut item = self.input_json(input);
+        let Some(tracking) = &mut self.tracking else { return };
+        let checks = std::mem::take(&mut tracking.checks);
+        for (input, digest) in &checks {
+            let Ok(digest) = digest else { continue };
+            if self.input_digest(*input).as_ref() != Ok(digest) {
+                let mut item = input.json(&self.symbol_names);
                 item["access"] = json!("changed");
                 item["root"] = json!(Root::Input as u8);
                 host::note_uncaptured("per-process", item);
             }
         }
+        self.tracking_mut().checks = checks;
     }
 
-    fn input_json(&self, input: Input) -> serde_json::Value {
-        let name = |slot: usize| self.symbol_names[slot].clone();
-        match input {
-            Input::Variable(slot) => json!({"input": "variable", "symbol": name(slot)}),
-            Input::Property(slot, key) => json!({"input": "property", "symbol": name(slot), "property": name(key)}),
-            Input::Plist(slot) => json!({"input": "plist", "symbol": name(slot)}),
-            Input::Function(slot) => json!({"input": "function", "symbol": name(slot)}),
-        }
-    }
-
-    fn input_digest(&mut self, input: Input) -> Result<String, &'static str> {
+    fn input_digest(&mut self, input: Input) -> Digest {
         let value = match input {
             Input::Variable(slot) => self.untracked(slot, |vm| vm.default_value(slot)).unwrap_or(Value::UNBOUND),
             Input::Property(slot, key) => self.plist_lookup(self.slots[slot].plist, Value::reference(key + 1, 7)),
@@ -613,121 +610,6 @@ impl Vm {
             Input::Function(slot) => self.slots[slot].function,
         };
         self.content_digest(value)
-    }
-
-    /// SHA-256 of VALUE's content: the structure and bytes of the conses,
-    /// strings with their text properties, vectors, records, bool vectors,
-    /// char tables, syntax tables, hash tables (with their test, weakness,
-    /// size, free list and each entry's stored hash), closures and cells it
-    /// reaches, each once; a later reach names the first by its order. A
-    /// stored hash that read a heap index digests as only that fact.
-    /// Every object leads with its kind and every variable-length field with
-    /// its length, so no two contents share a byte stream. Nothing depends
-    /// on an arena index, which a collection moves. An object whose
-    /// observable state this cannot read, such as a buffer, a marker or a
-    /// process, is an error naming its kind.
-    fn content_digest(&self, value: Value) -> Result<String, &'static str> {
-        use sha2::Digest;
-        let mut hasher = sha2::Sha256::new();
-        let mut seen = rustc_hash::FxHashMap::default();
-        let mut stack = vec![value];
-        while let Some(v) = stack.pop() {
-            hasher.update(v.tag().to_le_bytes());
-            if matches!(v.tag(), 0 | 3 | 4 | 5) {
-                let order = seen.len();
-                let first = *seen.entry(v.0).or_insert(order);
-                hasher.update([u8::from(first != order)]);
-                if first != order {
-                    hasher.update(first.to_le_bytes());
-                    continue;
-                }
-            }
-            match (v.tag(), self.object_if(v)) {
-                (3, _) => {
-                    let (car, cdr) = self.cons_pair(v).expect("a cons");
-                    stack.extend([cdr, car]);
-                }
-                (4, _) => {
-                    let closure = &self.closures[v.payload() as usize];
-                    hasher.update(closure.function.to_le_bytes());
-                    hasher.update([closure.captures.len(), closure.metadata.len()].map(usize::to_le_bytes).concat());
-                    stack.push(closure.document);
-                    stack.extend(closure.metadata.iter().chain(&closure.captures).rev());
-                }
-                (5, _) => stack.push(self.read_capture_cell(v.payload() as usize)),
-                (7, _) if v != Value::UNBOUND => {
-                    let slot = v.payload() as usize - 1;
-                    let name = &self.symbol_names[slot];
-                    framed(&mut hasher, name.as_bytes());
-                    let interned = self.names.get(name) == Some(&slot);
-                    hasher.update([u8::from(interned)]);
-                    if !interned {
-                        hasher.update(v.0.to_le_bytes());
-                    }
-                }
-                (_, Some(Object::String(text) | Object::RawString(text))) => {
-                    hasher.update([b's', u8::from(text.is_multibyte())]);
-                    framed(&mut hasher, text.bytes());
-                    stack.extend(property_runs(&text.properties, &self.store_pool, text.bytes().len(), &mut hasher));
-                }
-                (_, Some(Object::Bytes(bytes))) => {
-                    hasher.update([b'y']);
-                    framed(&mut hasher, bytes);
-                }
-                (_, Some(Object::Float(f))) => {
-                    hasher.update([b'f']);
-                    hasher.update(f.to_bits().to_le_bytes());
-                }
-                (_, Some(Object::Bignum(n))) => {
-                    hasher.update([b'n']);
-                    framed(&mut hasher, &n.to_signed_bytes_le());
-                }
-                (_, Some(object @ (Object::Vector(items) | Object::Record(items)))) => {
-                    hasher.update([if matches!(object, Object::Record(_)) { b'r' } else { b'v' }]);
-                    hasher.update(items.len().to_le_bytes());
-                    stack.extend(items.iter().rev());
-                }
-                (_, Some(Object::BoolVector(bits))) => {
-                    hasher.update([b'b']);
-                    framed(&mut hasher, bits.printed().as_bytes());
-                }
-                (_, Some(Object::CharTable(table))) => {
-                    hasher.update([b'c']);
-                    stack.extend(char_table_content(table, &mut hasher)?);
-                }
-                (_, Some(Object::SyntaxTable(entries))) => {
-                    hasher.update([b't']);
-                    hasher.update(entries.len().to_le_bytes());
-                    for (&at, &class) in entries {
-                        hasher.update(at.to_le_bytes());
-                        hasher.update([class as u8]);
-                    }
-                }
-                (_, Some(Object::HashTable(table))) => {
-                    hasher.update([b'h', table.test.code(), table.weakness as u8]);
-                    if let crate::hash::Test::User(name, _) = table.test { hasher.update(name.0.to_le_bytes()); }
-                    hasher.update([table.size(), table.count()].map(usize::to_le_bytes).concat());
-                    let free: Vec<u8> = table.free_slots().iter().flat_map(|slot| slot.to_le_bytes()).collect();
-                    framed(&mut hasher, &free);
-                    for (slot, key, value) in table.entries() {
-                        match table.content_hash(slot) {
-                            Some(hash) => {
-                                hasher.update([b'k']);
-                                hasher.update(hash.to_le_bytes());
-                            }
-                            None => hasher.update([b'i']),
-                        }
-                        stack.extend([value, key]);
-                    }
-                }
-                (_, Some(object)) => return Err(object_kind(object)),
-                _ => {
-                    hasher.update([b'_']);
-                    hasher.update(v.0.to_le_bytes());
-                }
-            }
-        }
-        Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
     }
 
     /// A use of the random state (root 5).
@@ -743,82 +625,39 @@ impl Vm {
     }
 }
 
-/// BYTES into HASHER, after their length.
-fn framed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
-    use sha2::Digest;
-    hasher.update(bytes.len().to_le_bytes());
-    hasher.update(bytes);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// TEXT's property runs as Lisp sees them, their count and each run's
-/// bounds into HASHER: the property keys' symbols and the values, for the
-/// caller to digest.
-fn property_runs(
-    properties: &crate::data::StringProperties,
-    pool: &crate::store_val::StorePool,
-    len: usize,
-    hasher: &mut sha2::Sha256,
-) -> Vec<Value> {
-    use sha2::Digest;
-    let runs: Vec<_> = if properties.is_empty() {
-        Vec::new()
-    } else {
-        properties.runs().iter(0..len).collect()
-    };
-    hasher.update(runs.len().to_le_bytes());
-    let mut values = Vec::new();
-    for (range, set) in runs {
-        hasher.update([range.start, range.end, set.props().len()].map(usize::to_le_bytes).concat());
-        for p in set.props() {
-            values.extend([crate::store_val::key_from_store(p.key).symbol(), pool.resolve(&p.value)]);
+    #[test]
+    fn startup_observes_each_alias_once_even_in_cycles() {
+        for len in 1..16 {
+            let mut slots: Vec<_> = (0..len).map(|_| crate::Slot::new()).collect();
+            for (i, slot) in slots.iter_mut().enumerate() {
+                slot.function = Value::reference((i + 1) % len + 1, 7);
+            }
+            let mut tracking = Tracking::default();
+            for i in 0..len {
+                tracking.observe_function(i, &slots);
+            }
+            assert_eq!(tracking.inputs, (0..len).map(Input::Function).collect::<Vec<_>>());
         }
     }
-    values.reverse();
-    values
-}
 
-/// TABLE's mapping, as `aref` reads it, ASCII slot included: the count of
-/// extras and each run of characters that share a value, into HASHER; the
-/// purpose, default, parent, extras and run values, for the caller to
-/// digest.
-fn char_table_content(table: &crate::char_table::CharTable, hasher: &mut sha2::Sha256) -> Result<Vec<Value>, &'static str> {
-    use sha2::Digest;
-    let mut values = vec![table.purpose(), table.default(), table.parent()];
-    hasher.update(table.extras().len().to_le_bytes());
-    values.extend(table.extras());
-    let span = |at| table.span(at).map_err(|_| "char-table");
-    let (mut from, (mut value, _, mut to)) = (0, span(0)?);
-    while to + 1 < crate::char_table::CharTable::LEN {
-        let (next, start, end) = span(to + 1)?;
-        if next != value {
-            hasher.update([from, to].map(usize::to_le_bytes).concat());
-            values.push(value);
-            (from, value) = (start, next);
+    #[test]
+    fn startup_property_reads_cover_only_overlapping_writes() {
+        let keys = [None, Some(1), Some(2)];
+        for read in keys {
+            let mut tracking = Tracking { observing: true, ..Tracking::default() };
+            assert!(!tracking.access_property(3, read, Access::Read));
+            assert!(!tracking.access_property(3, read, Access::Write));
+            tracking.observing = false;
+            for write in keys {
+                let overlaps = read.is_none() || write.is_none() || read == write;
+                assert_eq!(tracking.access_property(3, write, Access::Write), overlaps);
+                assert!(!tracking.access_property(4, write, Access::Write));
+                assert!(!tracking.access_property(3, write, Access::Read));
+            }
         }
-        to = end;
-    }
-    hasher.update([from, to].map(usize::to_le_bytes).concat());
-    values.push(value);
-    values.reverse();
-    Ok(values)
-}
-
-/// The kind of an object whose content `content_digest` cannot read.
-fn object_kind(object: &Object) -> &'static str {
-    match object {
-        Object::Window(_) => "window",
-        Object::Frame(_) => "frame",
-        Object::Terminal(_) => "terminal",
-        Object::WindowConfiguration(_) => "window-configuration",
-        Object::Sqlite(_) => "sqlite",
-        Object::Treesit(_) => "treesit",
-        Object::Process(_) => "process",
-        Object::SubCharTable(_) => "sub-char-table",
-        Object::Buffer(_) => "buffer",
-        Object::Marker(_) => "marker",
-        Object::Overlay(_) => "overlay",
-        Object::ByteBuffer(_) => "byte buffer",
-        Object::Obarray(_) => "obarray",
-        _ => "object",
     }
 }

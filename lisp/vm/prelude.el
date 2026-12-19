@@ -1,4 +1,4 @@
-;;; prelude.el --- VM2 T3 tier: loops that call Lisp  -*- lexical-binding: t -*-
+;;; prelude.el --- Primitive loops that call Lisp  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -167,11 +167,16 @@ textprop.c Fprevious_char_property_change."
   "Return the buffer with buffer-local VARIABLE `equal' to VALUE.
 If there is no such live buffer, return nil.
 See also `find-buffer-visiting'."
-  (catch 'romacs--find-buffer
-    (dolist (buffer (buffer-list))
-      (when (equal value (buffer-local-value variable buffer))
-        (throw 'romacs--find-buffer buffer)))
-    nil))
+  (let ((found (if (eq variable 'buffer-file-number)
+                   (romacs--file-number-buffer variable value)
+                 t)))
+    (if (eq found t)
+        (catch 'romacs--find-buffer
+          (dolist (buffer (buffer-list))
+            (when (equal value (buffer-local-value variable buffer))
+              (throw 'romacs--find-buffer buffer)))
+          nil)
+      found)))
 
 ;; eval.c's `buffer-local-toplevel-value' and its setter.
 
@@ -338,7 +343,7 @@ using `string-make-multibyte' or `string-make-unibyte', which see."
            (signal 'args-out-of-range (list start end)))
          ;; update_buffer_properties runs these before the text is read.
          (when (and (boundp 'buffer-access-fontify-functions) buffer-access-fontify-functions)
-           (error "VM2 insert-buffer-substring with buffer-access-fontify-functions is unsupported"))
+           (error "Romacs VM insert-buffer-substring with buffer-access-fontify-functions is unsupported"))
          (buffer-substring b e))))
     nil))
 
@@ -362,58 +367,57 @@ order, or with HIGHEST the first."
 ;; fns.c's `secure-hash' and `md5': extract_data_from_object chooses and
 ;; encodes the data, and `romacs--secure-hash' digests it.
 
+(defun romacs--hash-buffer-coding (buffer start end)
+  "Choose how to encode BUFFER's region from START to END for a digest.
+A unibyte file buffer without a local coding still consults
+`file-coding-system-alist' before forcing raw text."
+  (or coding-system-for-write
+      (let* ((local (and buffer-file-coding-system
+                         (local-variable-p 'buffer-file-coding-system)
+                         buffer-file-coding-system))
+             (raw (and (not local) (not enable-multibyte-characters)))
+             (file (unless local (buffer-file-name buffer)))
+             (coding (or local
+                         (and file (cdr-safe (find-operation-coding-system
+                                              'write-region start end file)))
+                         buffer-file-coding-system)))
+        (cond (raw 'raw-text)
+              ((and (boundp 'select-safe-coding-system-function)
+                    (fboundp select-safe-coding-system-function))
+               (funcall select-safe-coding-system-function start end coding nil))
+              (t coding)))))
+
+(defun romacs--hash-check-coding (coding noerror)
+  "Return CODING if valid, otherwise use raw text if NOERROR or signal."
+  (cond ((coding-system-p coding) coding)
+        (noerror 'raw-text)
+        (t (signal 'coding-system-error (list coding)))))
+
 (defun romacs--hash-data (object start end coding-system noerror)
-  "The encoded bytes of OBJECT from START to END to digest.
-fns.c extract_data_from_object."
+  "Return encoded bytes of OBJECT from START to END for a digest.
+GNU fns.c extract_data_from_object slices strings after encoding,
+but reads buffer text before encoding it in the caller's buffer."
   (cond
    ((stringp object)
-    (unless coding-system
-      (setq coding-system (if (multibyte-string-p object)
-                              (coding-system-priority-list t)
-                            'raw-text)))
-    (unless (coding-system-p coding-system)
-      (if noerror
-          (setq coding-system 'raw-text)
-        (signal 'coding-system-error (list coding-system))))
-    (when (multibyte-string-p object)
-      (let ((last-coding-system-used last-coding-system-used))
-        (setq object (encode-coding-string object coding-system))))
-    (substring-no-properties object start end))
+    (let* ((multibyte (multibyte-string-p object))
+           (coding (or coding-system (if multibyte (coding-system-priority-list t) 'raw-text)))
+           (checked (romacs--hash-check-coding coding noerror)))
+      (when multibyte
+        (let ((last-coding-system-used last-coding-system-used))
+          (setq object (encode-coding-string object checked))))
+      (substring-no-properties object start end)))
    ((bufferp object)
-    (let ((text
-           (with-current-buffer object
-             (let ((b (if start (romacs--fixnum-coerce-marker start) (point-min)))
-                   (e (if end (romacs--fixnum-coerce-marker end) (point-max))))
-               (when (> b e) (setq b (prog1 e (setq e b))))
-               (unless (and (<= (point-min) b) (<= e (point-max)))
-                 (signal 'args-out-of-range (list start end)))
-               (unless coding-system
-                 ;; As write-region decides it.
-                 (if coding-system-for-write
-                     (setq coding-system coding-system-for-write)
-                   (let ((force-raw-text nil))
-                     (setq coding-system buffer-file-coding-system)
-                     (when (or (null coding-system)
-                               (not (local-variable-p 'buffer-file-coding-system)))
-                       (setq coding-system nil)
-                       (unless enable-multibyte-characters (setq force-raw-text t)))
-                     (when (and (null coding-system) (buffer-file-name object))
-                       (let ((val (find-operation-coding-system
-                                   'write-region b e (buffer-file-name object))))
-                         (when (and (consp val) (cdr val)) (setq coding-system (cdr val)))))
-                     (when (and (null coding-system) buffer-file-coding-system)
-                       (setq coding-system buffer-file-coding-system))
-                     (when (and (not force-raw-text)
-                                (boundp 'select-safe-coding-system-function)
-                                (fboundp select-safe-coding-system-function))
-                       (setq coding-system (funcall select-safe-coding-system-function
-                                                    b e coding-system nil)))
-                     (when force-raw-text (setq coding-system 'raw-text))))
-                 (unless (coding-system-p coding-system)
-                   (if noerror
-                       (setq coding-system 'raw-text)
-                     (signal 'coding-system-error (list coding-system)))))
-               (buffer-substring-no-properties b e)))))
+    (let (text)
+      (with-current-buffer object
+        (let ((b (if start (romacs--fixnum-coerce-marker start) (point-min)))
+              (e (if end (romacs--fixnum-coerce-marker end) (point-max))))
+          (when (> b e) (setq b (prog1 e (setq e b))))
+          (unless (and (<= (point-min) b) (<= e (point-max)))
+            (signal 'args-out-of-range (list start end)))
+          (unless coding-system
+            (setq coding-system (romacs--hash-check-coding
+                                 (romacs--hash-buffer-coding object b e) noerror)))
+          (setq text (buffer-substring-no-properties b e))))
       (if (multibyte-string-p text)
           (encode-coding-string text coding-system)
         text)))
@@ -490,11 +494,11 @@ and forward again however it exits."
 
 ;;; The debugger on the signal path
 
-;; GNU eval.c maybe_call_debugger.  The signal path (threaded_signal.rs
+;; GNU eval.c maybe_call_debugger.  The signal path (threaded/signal_handlers.rs
 ;; debugger_wanted) has already found the debugger considered for the error,
 ;; `inhibit-debugger' nil and `debug-on-quit' or `debug-on-error' non-nil;
 ;; when this says yes, it calls `debugger' itself under call_debugger's
-;; bindings (threaded.rs call_debugger), so no frame of this file's sits
+;; bindings (threaded/unwind.rs call_debugger), so no frame of this file's sits
 ;; between the debugger and the error.
 (defun romacs--call-debugger-p (conditions error)
   "Whether to call `debugger' for ERROR, whose CONDITIONS are its
@@ -614,7 +618,7 @@ code's match data and current buffer, as for a process filter."
 
 ;;; Evaluating buffer text: lread.c readevalloop
 
-(defun romacs--lexical-cookie ()
+(defun romacs-lexical-cookie ()
   "lread.c lisp_file_lexical_cookie: `lex', `dyn' or nil, from the
 `lexical-binding' file variable on the line at point (the next one after
 a #! line).  Point is unchanged."
@@ -641,25 +645,6 @@ form; nil at the end of the accessible text."
       (skip-chars-forward " \t\n\f\r ")
       (if (eq (char-after) ?\;) (skip-chars-forward "^\n") (setq done t))))
   (not (eobp)))
-
-(defun romacs--build-load-history (filename entire)
-  "lread.c build_load_history: FILENAME's entry in `load-history' from
-`current-load-list', replacing an old one when ENTIRE, else merged in."
-  (let ((tail load-history) (previous nil) (found nil))
-    (while (consp tail)
-      (if (not (equal filename (car-safe (car tail))))
-          (setq previous tail)
-        (setq found t)
-        (if entire
-            (if previous (setcdr previous (cdr tail)) (setq load-history (cdr tail)))
-          (let ((new current-load-list))
-            (while (consp new)
-              (if (not (member (car new) (car tail)))
-                  (setcar tail (cons (car (car tail)) (cons (car new) (cdr (car tail))))))
-              (setq new (cdr new))))))
-      (setq tail (cdr tail)))
-    (if (or entire (not found))
-        (setq load-history (cons (reverse current-load-list) load-history)))))
 
 (defun romacs--readevalloop-read (buffer readfun)
   "The next form of BUFFER at point for `romacs--readevalloop', as
@@ -742,7 +727,7 @@ lread.c Feval_buffer over `romacs--readevalloop'."
         (if (local-variable-p 'lexical-binding buf)
             (romacs--readevalloop buf filename printflag nil nil nil)
           (let ((lexical-binding
-                 (let ((cookie (save-current-buffer (set-buffer buf) (romacs--lexical-cookie))))
+                 (let ((cookie (save-current-buffer (set-buffer buf) (romacs-lexical-cookie))))
                    (cond ((eq cookie 'lex) t)
                          ((eq cookie 'dyn) nil)
                          ((and (boundp 'internal--get-default-lexical-binding-function)
@@ -764,280 +749,6 @@ reads each expression in place of `read'.  lread.c Feval_region over
   (let ((standard-output (or printflag 'symbolp))
         (eval-buffer-list (cons (current-buffer) eval-buffer-list)))
     (romacs--readevalloop (current-buffer) buffer-file-name printflag read-function start end)
-    nil))
-
-;; GNU fringe.c's bitmap registry.  A bitmap symbol's `fringe' property is
-;; its number, as fringe.el gives the standard ones 1 to 24; a definition
-;; keeps (ROWS WIDTH ALIGN PERIODIC) in `romacs--fringe-bitmap', ROWS
-;; with each row's leftmost pixel in bit 15, which redisplay reads
-;; (fringe.rs) before the standard bitmap of its number.
-
-(defun define-fringe-bitmap (bitmap bits &optional height width align)
-  "Define fringe bitmap BITMAP from BITS of size HEIGHT x WIDTH.
-GNU fringe.c `Fdefine_fringe_bitmap'."
-  (unless (symbolp bitmap) (signal 'wrong-type-argument (list 'symbolp bitmap)))
-  (unless (or (vectorp bits) (stringp bits) (bool-vector-p bits))
-    (signal 'wrong-type-argument (list 'arrayp bits)))
-  (and height (not (integerp height)) (signal 'wrong-type-argument (list 'fixnump height)))
-  (and width (not (integerp width)) (signal 'wrong-type-argument (list 'fixnump width)))
-  (and width (or (< width 1) (> width 16))
-       (signal 'args-out-of-range (list width "Width must be from 1 to 16")))
-  (let* ((h (length bits))
-         (rows (if height (max 0 (min height 255)) h))
-         (fill (if (> rows h) (/ (- rows h) 2) 0))
-         (w (or width 8))
-         (periodic (and (consp align) (consp (cdr align)) (car (cdr align))))
-         (align (if (consp align) (car align) align))
-         (j rows)
-         (bitmap-rows nil))
-    (unless (memq align '(nil top center bottom)) (error "Bad align argument"))
-    (while (> j 0)
-      (setq j (1- j))
-      (let* ((i (- j fill))
-             (elt (and (>= i 0) (< i h) (aref bits i))))
-        (setq bitmap-rows (cons (if (integerp elt) (logand (ash elt (- 16 w)) #xffff) 0) bitmap-rows))))
-    (unless (get bitmap 'fringe)
-      (let ((n 25) (tail fringe-bitmaps))
-        ;; The least number above the standard ones no bitmap holds.
-        (while tail
-          (if (eq (get (car tail) 'fringe) n)
-              (setq n (1+ n) tail fringe-bitmaps)
-            (setq tail (cdr tail))))
-        (setq fringe-bitmaps (cons bitmap fringe-bitmaps))
-        (put bitmap 'fringe n)))
-    (put bitmap 'romacs--fringe-bitmap (list bitmap-rows w align periodic))
-    ;; Windows show the new bits on their next redisplay.
-    (force-window-update)
-    bitmap))
-
-(defun destroy-fringe-bitmap (bitmap)
-  "Destroy fringe bitmap BITMAP, restoring a standard one it overrode.
-GNU fringe.c `Fdestroy_fringe_bitmap'."
-  (unless (symbolp bitmap) (signal 'wrong-type-argument (list 'symbolp bitmap)))
-  (let ((n (get bitmap 'fringe)))
-    (when (integerp n)
-      (put bitmap 'romacs--fringe-bitmap nil)
-      (put bitmap 'romacs--fringe-face nil)
-      (when (> n 24)
-        (setq fringe-bitmaps (delq bitmap fringe-bitmaps))
-        (put bitmap 'fringe nil))
-      (force-window-update)))
-  nil)
-
-(defun set-fringe-bitmap-face (bitmap &optional face)
-  "Set face for fringe bitmap BITMAP to FACE; nil restores the `fringe' face.
-GNU fringe.c `Fset_fringe_bitmap_face'."
-  (unless (integerp (get bitmap 'fringe)) (error "Undefined fringe bitmap"))
-  (put bitmap 'romacs--fringe-face face)
-  (force-window-update)
-  nil)
-
-;; GNU xdisp.c's tab bar.  Its row is the captions of the menu items the
-;; [tab-bar] key binds in the active keymaps (tab_bar_items,
-;; build_desired_tab_bar_string), which tab-bar.el's keymap filter makes,
-;; and a click runs the binding of [tab-bar EVENT] with a position whose
-;; column `tab-bar--event-to-item' maps back to an item over the same walk.
-
-(defun romacs--tab-bar-items ()
-  "The tab bar's menu items, (KEY CAPTION BINDING), in their order."
-  (let ((map (lookup-key (cons 'keymap (nreverse (current-active-maps))) [tab-bar]))
-        (items nil))
-    (when (keymapp map)
-      (map-keymap
-       (lambda (key binding)
-         (when (and (eq (car-safe binding) 'menu-item)
-                    (let ((visible (plist-member (nthcdr 3 binding) :visible)))
-                      (or (not visible) (eval (car (cdr visible)) t))))
-           (let ((caption (nth 1 binding)))
-             (setq caption (if (stringp caption) caption (eval caption t)))
-             (when (stringp caption)
-               (setq items (cons (list key caption (nth 2 binding)) items))))))
-       map))
-    (nreverse items)))
-
-(defun romacs--tab-bar-string ()
-  "The tab bar's row: its items' captions, concatenated."
-  (apply #'concat (mapcar (lambda (item) (nth 1 item)) (romacs--tab-bar-items))))
-
-(defun romacs--tab-bar-click (column type)
-  "Run the tab bar's binding for a mouse event of TYPE at COLUMN of its row.
-The event's position has no window, as on a text terminal, so the tab bar's
-commands find the item by COLUMN; its key sequence is [tab-bar TYPE]."
-  (let* ((event (list type (list nil 'tab-bar (cons column 0) 0)))
-         (keys (vector 'tab-bar event))
-         (command (key-binding (vector 'tab-bar type) t)))
-    (when (commandp command)
-      (setq last-input-event event
-            last-nonmenu-event event
-            last-command-event event
-            this-command command)
-      (call-interactively command nil keys)
-      (setq last-command command))))
-
-;;;; The mouse: frame.c, over what the host says of the pointer
-
-(defun romacs--mouse (x y)
-  "(FRAME X . Y) on the selected frame, through `mouse-position-function'."
-  (let ((position (cons (selected-frame) (cons x y))))
-    (if mouse-position-function (funcall mouse-position-function position) position)))
-
-(defun mouse-pixel-position ()
-  "Return a list (FRAME X . Y) giving the mouse frame and position in pixels.
-X and Y are nil when the mouse is not over the frame, or there is none."
-  (let ((at (romacs--pointer)))
-    (romacs--mouse (car at) (cdr at))))
-
-(defun mouse-position ()
-  "Return a list (FRAME X . Y) giving the mouse frame and position in characters.
-X and Y are nil when the mouse is not over the frame, or there is none."
-  (let ((at (romacs--pointer)))
-    (if at
-        (let ((border (frame-internal-border-width)))
-          (romacs--mouse (floor (- (car at) border) (frame-char-width))
-                         (floor (- (cdr at) border) (frame-char-height))))
-      (romacs--mouse nil nil))))
-
-(defun handle-switch-frame (event)
-  "Handle a switch-frame event EVENT.
-Switch-frame events are usually bound to this function.
-A switch-frame event is an event Emacs sends itself to
-indicate that input is arriving in a new frame. It does not
-necessarily represent user-visible input focus."
-  (interactive "^e")
-  ;; frame.c Fhandle_switch_frame: the prefix argument the command loop
-  ;; just cleared is kept, and do_switch_frame selects the frame.
-  (setq prefix-arg current-prefix-arg)
-  (run-hooks 'mouse-leave-buffer-hook)
-  (let ((frame (car (cdr-safe event))))
-    (if (frame-live-p frame) (select-frame frame) nil)))
-
-(defun mouse-position-in-root-frame ()
-  "Return (X . Y), `mouse-position' on the root frame.
-Romacs's frames measure from the root frame's corner, as a Wayland
-frame's position is not known."
-  (let ((position (mouse-position)))
-    (and (framep (car position))
-         (cons (or (car (cdr position)) 0) (or (cdr (cdr position)) 0)))))
-
-(defun romacs--check-mouse-target (frame x y)
-  "frame.c's checks of FRAME, X and Y, which nothing warps with.
-pgtkterm.c frame_set_mouse_pixel_position is empty: Wayland has no warp."
-  (unless (frame-live-p frame) (signal 'wrong-type-argument (list 'frame-live-p frame)))
-  (dolist (n (list x y))
-    (unless (integerp n) (signal 'wrong-type-argument (list 'integerp n)))
-    (unless (<= -2147483648 n 2147483647)
-      (signal 'args-out-of-range (list n -2147483648 2147483647)))))
-
-(defun set-mouse-position (frame x y)
-  "Ask to move the mouse pointer to character X, Y of FRAME.
-Wayland lets no client do it, so nothing moves, as pgtk's."
-  (romacs--check-mouse-target frame x y))
-
-(defun set-mouse-pixel-position (frame x y)
-  "Ask to move the mouse pointer to pixel X, Y of FRAME.
-Wayland lets no client do it, so nothing moves, as pgtk's."
-  (romacs--check-mouse-target frame x y))
-
-;;;; The window title
-
-(defun romacs--title-format-static-p (format)
-  "Whether the mode-line FORMAT reads only `%b', `%%', `multiple-frames',
-and fixed text: its expansion moves only with what `Vm::frame_title_key'
-covers."
-  (cond ((stringp format) (not (string-match-p "%[^b%]" format)))
-        ((consp format) (and (not (keywordp (car format)))
-                             (romacs--title-format-static-p (car format))
-                             (romacs--title-format-static-p (cdr format))))
-        ((integerp format) t)
-        (t (memq format '(nil t multiple-frames)))))
-
-;;;; Word motion through `find-word-boundary-function-table'
-
-(defun romacs--word-at-p (position)
-  "Whether the character at POSITION is a word's, as syntax.c scan_words reads it."
-  (let ((class (logand (car (syntax-after position)) 65535)))
-    (or (= class 2) (and words-include-escapes (memq class '(9 10))))))
-
-(defun romacs--scan-words (from count)
-  "syntax.c scan_words: the position COUNT words from FROM, else nil.
-Nil means an edge of the accessible text came first.  A word start or
-end whose character has a function in `find-word-boundary-function-table'
-goes where that says."
-  (let ((beg (point-min)) (end (point-max)) (table find-word-boundary-function-table))
-    (catch 'edge
-      (while (> count 0)
-        (while (progn (when (= from end) (throw 'edge nil))
-                      (prog1 (not (romacs--word-at-p from)) (setq from (1+ from)))))
-        (let ((function (aref table (char-after (1- from)))))
-          (if (fboundp function)
-              (let ((position (funcall function (1- from) end)))
-                (when (and (fixnump position) (< from position) (<= position (point-max)))
-                  (setq from position)))
-            (while (and (/= from end) (romacs--word-at-p from)) (setq from (1+ from)))))
-        (setq count (1- count)))
-      (while (< count 0)
-        (while (progn (when (= from beg) (throw 'edge nil))
-                      (setq from (1- from))
-                      (not (romacs--word-at-p from))))
-        (let ((function (aref table (char-after from))))
-          (if (fboundp function)
-              (let ((position (funcall function from beg)))
-                (when (and (fixnump position) (<= (point-min) position) (< position from))
-                  (setq from position)))
-            (while (and (/= from beg) (romacs--word-at-p (1- from))) (setq from (1- from)))))
-        (setq count (1+ count)))
-      from)))
-
-(defun romacs--forward-word (count)
-  "syntax.c Fforward_word over `romacs--scan-words'."
-  (let* ((reached (romacs--scan-words (point) count))
-         (position (or reached (if (> count 0) (point-max) (point-min))))
-         (kept (constrain-to-field position (point))))
-    (goto-char kept)
-    (eq kept reached)))
-
-;; lread.c substitute_object_recurse, for edebug.el's reader of `#N=': PLACEHOLDER
-;; replaced by OBJECT everywhere in OBJECT.  With COMPLETED t every node is
-;; remembered; a hash table names the nodes that can start a cycle.
-(defun lread--substitute-object-in-subtree (object placeholder completed)
-  "Replace PLACEHOLDER with OBJECT in OBJECT, as the reader does for `#N='.
-COMPLETED is t, or a hash table of the nodes that may be cycle entry points."
-  (let ((seen (make-hash-table :test 'eq)) (absent (list nil)) recurse)
-    (setq recurse
-          (lambda (tree)
-            (cond
-             ((eq tree placeholder) object)
-             ((or (symbolp tree) (numberp tree) (bool-vector-p tree) (gethash tree seen)) tree)
-             (t
-              (when (or (eq completed t) (not (eq (gethash tree completed absent) absent)))
-                (puthash tree t seen))
-              (cond
-               ((consp tree)
-                (let ((cell tree) (going t))
-                  (while going
-                    (setcar cell (funcall recurse (car cell)))
-                    (let ((next (cdr cell)))
-                      (if (and (consp next) (not (eq next placeholder)) (not (gethash next seen)))
-                          (progn
-                            (when (or (eq completed t) (not (eq (gethash next completed absent) absent)))
-                              (puthash next t seen))
-                            (setq cell next))
-                        (setcdr cell (funcall recurse next))
-                        (setq going nil))))))
-               ((or (vectorp tree) (recordp tree))
-                (dotimes (i (length tree))
-                  (aset tree i (funcall recurse (aref tree i)))))
-               ((hash-table-p tree)
-                (maphash (lambda (key value) (puthash key (funcall recurse value) tree)) tree))
-               ((stringp tree)
-                (dolist (interval (object-intervals tree))
-                  (set-text-properties (nth 0 interval) (nth 1 interval)
-                                       (funcall recurse (nth 2 interval)) tree)))
-               ((or (char-table-p tree) (closurep tree)))
-               (t (signal 'wrong-type-argument (list 'sequencep tree))))
-              tree))))
-    (unless (eq (funcall recurse object) object)
-      (error "Unexpected mutation error in reader"))
     nil))
 
 ;;; prelude.el ends here

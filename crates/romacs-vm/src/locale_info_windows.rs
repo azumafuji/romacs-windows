@@ -125,7 +125,7 @@ pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&CStr>, ignore_case: 
         Some(name) if name.is_empty() => environment("LC_COLLATE"),
         Some(name) => {
             let text = name.to_string_lossy();
-            named(&text).ok_or_else(|| format!("Invalid locale {text}: {}", crate::prim::strerror(libc::ENOENT)))?
+            named(&text).ok_or_else(|| format!("Invalid locale {text}: {}", crate::host::error_text(libc::ENOENT)))?
         }
     };
     let cut = |s: &[u32]| s.iter().position(|&c| c == 0).map_or(s, |end| &s[..end]).to_vec();
@@ -141,7 +141,7 @@ pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&CStr>, ignore_case: 
 
 /// Character codes as UTF-16; a code past Unicode's (a raw byte's) has none.
 fn units(codes: &[u32]) -> Result<Vec<u16>, String> {
-    let invalid = || format!("Invalid string for collation: {}", crate::prim::strerror(libc::EILSEQ));
+    let invalid = || format!("Invalid string for collation: {}", crate::host::error_text(libc::EILSEQ));
     let mut out = Vec::with_capacity(codes.len());
     for &code in codes {
         match code {

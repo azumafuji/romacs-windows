@@ -1,6 +1,7 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).map(|v| v.display().unwrap()).unwrap_or_else(|e| format!("ERROR {e}"))
+    eval_signal(vm, source, "ERROR")
 }
 #[test]
 fn file_identity_native_aliases_and_replacement() {
@@ -24,7 +25,7 @@ fn file_identity_native_aliases_and_replacement() {
     let bits = format!("{before:?}");
     let rooted = before.root();
     vm.collect_garbage();
-    assert_ne!(format!("{:?}", rooted.get(&mut vm).unwrap()), bits, "IDENTITY_BUFFER_ACTUALLY_MOVED");
+    assert_ne!(format!("{:?}", rooted.get(&vm).unwrap()), bits, "IDENTITY_BUFFER_ACTUALLY_MOVED");
     for alias in [&hard, &sym] {
         assert_eq!(eval(&mut vm, &format!("(get-file-buffer {})", quote(alias))), "nil", "IDENTITY_GNU_GET_FILE_BUFFER_IS_PATH_ONLY");
         assert_eq!(eval(&mut vm, &format!("(eq (romacs-find-buffer-visiting {}) identity-buffer)", quote(alias))), "t", "IDENTITY_NATIVE_INODE_ALIAS: {}", alias.display());
@@ -45,4 +46,74 @@ fn file_identity_native_aliases_and_replacement() {
     assert_eq!(eval(&mut vm, "(progn (setq buffer-file-name nil) (romacs-find-buffer-visiting \"nonexistent\"))"), "nil", "IDENTITY_CLEARED_VISIT");
     assert_eq!(eval(&mut vm, &format!("(with-temp-buffer (insert-file-contents {} t) (eq (get-file-buffer {}) (current-buffer)))", quote(&hard), quote(&hard))), "t", "IDENTITY_CURRENT_ANONYMOUS_BUFFER");
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn visits_follow_shared_mutation_order_and_reused_nodes() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_gc_moving(true);
+    assert_eq!(eval(&mut vm, r#"
+        (progn
+          (defvar buffer-file-number nil)
+          (make-variable-buffer-local 'buffer-file-number)
+          (setq va (get-buffer-create "visit-A") vb (get-buffer-create "visit-B")
+                shared-name (copy-sequence "/v1") shared-number (list 1 2))
+          (dolist (b (list va vb))
+            (with-current-buffer b
+              (setq buffer-file-name shared-name buffer-file-truename shared-name
+                    buffer-file-number shared-number)))
+          (defun visit-matches (b name number)
+            (and (eq b (get-file-buffer name))
+                 (eq b (get-truename-buffer name))
+                 (eq b (find-buffer 'buffer-file-number number))))
+          (visit-matches va "/v1" '(1 2)))"#), "t");
+    vm.collect_garbage();
+    assert_eq!(eval(&mut vm, r#"(progn (aset shared-name 2 ?2)
+        (and (not (get-file-buffer "/v1")) (not (get-truename-buffer "/v1"))
+             (visit-matches va "/v2" '(1 2))))"#), "t");
+    vm.collect_garbage();
+    for check in [
+        r#"(progn (setcar (cdr shared-number) 3)
+                  (and (not (find-buffer 'buffer-file-number '(1 2))) (visit-matches va "/v2" '(1 3))))"#,
+        r#"(progn (bury-buffer-internal va) (visit-matches vb "/v2" '(1 3)))"#,
+        r#"(progn (romacs--lead-buffer-list (list va)) (visit-matches va "/v2" '(1 3)))"#,
+        r#"(with-current-buffer va
+             (rename-buffer "visit-renamed")
+             (and (let ((buffer-file-name "/v3") (buffer-file-truename "/v3")
+                        (buffer-file-number '(3 4)))
+                    (and (visit-matches va "/v3" '(3 4)) (visit-matches vb "/v2" '(1 3))))
+                  (visit-matches va "/v2" '(1 3))))"#,
+        r#"(progn (kill-buffer va) (get-buffer-create "visit-reused") (visit-matches vb "/v2" '(1 3)))"#,
+        r#"(progn (with-current-buffer vb (kill-all-local-variables 'reset))
+                  (visit-matches nil "/v2" '(1 3)))"#,
+    ] {
+        assert_eq!(eval(&mut vm, check), "t", "{check}");
+    }
+}
+
+#[test]
+fn file_number_lookup_keeps_the_general_lisp_contract() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    assert_eq!(eval(&mut vm, r#"
+        (progn
+          (defvar buffer-file-number '(7 9))
+          (make-variable-buffer-local 'buffer-file-number)
+          (setq first (current-buffer) last-visit (get-buffer-create "last-visit"))
+          (with-current-buffer last-visit (setq buffer-file-number (list 7 9)))
+          (list (eq first (find-buffer 'buffer-file-number '(7 9)))
+                (progn (set-default 'buffer-file-number nil)
+                       (eq last-visit (find-buffer 'buffer-file-number '(7 9))))
+                (with-current-buffer last-visit
+                  (setcdr buffer-file-number '(8))
+                  (eq last-visit (find-buffer 'buffer-file-number '(7 8))))
+                (with-current-buffer last-visit
+                  (setq buffer-file-number '(7 (9 . 1)))
+                  (eq last-visit (find-buffer 'buffer-file-number '(7 (9 . 1)))))
+                (with-current-buffer first
+                  (make-local-variable 'buffer-file-number)
+                  (makunbound 'buffer-file-number)
+                  (condition-case err (find-buffer 'buffer-file-number '(7 8))
+                    (void-variable (car err))))))"#), "(t t t t void-variable)");
 }

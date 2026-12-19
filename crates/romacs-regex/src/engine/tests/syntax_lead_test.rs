@@ -7,7 +7,7 @@ use crate::engine::dfa;
 use crate::engine::matcher::route::matcher_entry_count;
 use crate::engine::pattern::MatchRegisters;
 use crate::engine::search::{build_search_optimizations, re_search, with_fastmap_disabled};
-use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxCacheKey, SyntaxLookup, default_char_has_category};
+use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxLookup, default_char_has_category};
 use crate::engine::syntax_lead::syntax_lead;
 use crate::syntax_class::SyntaxClass;
 
@@ -37,15 +37,15 @@ fn syntax_leads() {
     ] {
         assert_eq!(lead_of(pattern), expected, "{pattern:?}");
     }
-    let folded = regex_compile("\\s|", false, true).expect("pattern compiles");
-    assert_eq!(syntax_lead(&folded), None);
+    let folded_pure = regex_compile("\\s|", false, true).expect("pattern compiles");
+    assert_eq!(syntax_lead(&folded_pure).map(|l| l.parts()), Some((vec![], class(SyntaxClass::StringFence))));
+    let folded_lit = regex_compile("\\s|\\|a", false, true).expect("pattern compiles");
+    assert_eq!(syntax_lead(&folded_lit), None);
 }
 
-/// The standard table with `syntax-table' properties at some positions, and
-/// a frontier past which a lazy `syntax-propertize' has yet to look.
+/// The standard table with `syntax-table` properties at some positions.
 struct Propertized {
     properties: Vec<Option<SyntaxClass>>,
-    read_limit: usize,
 }
 impl SyntaxLookup for Propertized {
     fn char_syntax(&self, c: char) -> SyntaxClass {
@@ -57,17 +57,8 @@ impl SyntaxLookup for Propertized {
     fn char_has_category(&self, c: char, cat: u8) -> bool {
         default_char_has_category(c, cat)
     }
-    fn cache_key(&self) -> SyntaxCacheKey {
-        SyntaxCacheKey::Standard
-    }
-    fn table_write_tick(&self) -> u64 {
-        0
-    }
     fn plain_syntax_until(&self, pos: usize) -> usize {
         (pos..self.properties.len()).find(|&at| self.properties[at].is_some()).unwrap_or(usize::MAX)
-    }
-    fn syntax_read_limit(&self) -> usize {
-        self.read_limit
     }
 }
 
@@ -96,7 +87,7 @@ fn syntax_led_search_enters_the_matcher_at_its_classes_only() {
         properties[100] = Some(SyntaxClass::Word);
         properties[2000] = Some(SyntaxClass::StringFence);
         properties[3000] = Some(SyntaxClass::Punctuation);
-        let syntax = Propertized { properties, read_limit: usize::MAX };
+        let syntax = Propertized { properties };
         let before = matcher_entry_count();
         let found = re_search(&compiled, text, 0, isize::try_from(text.len()).unwrap(), &syntax, 0);
         assert_eq!(found.map(|(at, _)| at), Some(2000));
@@ -140,8 +131,7 @@ fn syntax_lead_fuzz_agrees_with_the_exhaustive_oracle() {
         let text: String = (0..next(24)).map(|_| alphabet[next(alphabet.len())]).collect();
         let text = text.as_bytes();
         let properties = (0..text.len()).map(|_| (next(6) == 0).then(|| classes[next(classes.len())])).collect();
-        let read_limit = if next(3) == 0 { next(text.len() + 1) } else { usize::MAX };
-        let syntax = Propertized { properties, read_limit };
+        let syntax = Propertized { properties };
         let starts: Vec<usize> = (0..=text.len()).filter(|&at| at == text.len() || (text[at] & 0xC0) != 0x80).collect();
         for &start in &starts {
             for &stop in starts.iter().filter(|&&stop| stop >= start) {

@@ -1,5 +1,5 @@
-//! fns.c `random' over the VM's generator (`crate::random').
-use super::*;
+//! fns.c `random` over the VM's generator (`crate::random`).
+use super::{Fault, Kind, Leaf, Value};
 
 impl Leaf<'_> {
     pub(crate) fn random(&mut self, limit: Value) -> super::super::Out {
@@ -11,7 +11,7 @@ impl Leaf<'_> {
             self.vm.random.seed_bytes(&seed);
         } else if let Some(n) = limit.integer_value() {
             if n <= 0 { return Err(Fault::Range1(limit)); }
-            return Ok(Value::integer(self.vm.random.below(n)).map_err(Fault::Error)?);
+            return Value::integer(self.vm.random.below(n)).map_err(Fault::Error);
         } else if self.kind(limit) == Kind::Bignum {
             let n = self.bigint_value(limit).expect("bignum");
             let Some(n) = n.to_biguint().filter(|n| *n > num_bigint::BigUint::ZERO) else { return Err(Fault::Range1(limit)) };

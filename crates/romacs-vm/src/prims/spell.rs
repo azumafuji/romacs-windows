@@ -1,4 +1,4 @@
-//! Spell checking (lisp/textmodes/flyspell.el, ispell.el): a buffer's
+//! Spell checking (lisp/text/flyspell.el, ispell.el): a buffer's
 //! languages, checked in process on the spell thread (`crate::spell`), its
 //! misspelled words painted in `flyspell-incorrect` by redisplay.
 use super::Value;

@@ -5,7 +5,7 @@ use crate::syntax_scan::{Options, ParseState, Pos, Scanner, SCLOSE, SCOMMENT, SE
 use std::collections::BTreeMap;
 
 /// PLAIN with a syntax per position where PROPERTIES has one, as
-/// `syntax-table' properties honoured.
+/// `syntax-table` properties honoured.
 pub(super) struct Propertied<'a, F: Fn(u8) -> i32> {
     pub(super) plain: &'a Plain<F>,
     pub(super) properties: &'a [Option<i32>],
@@ -24,6 +24,82 @@ impl<F: Fn(u8) -> i32> crate::syntax_scan::Text for Propertied<'_, F> {
 /// What Lisp's list form keeps of a scanner's state: no continuation.
 fn listed(state: &ParseState) -> ParseState {
     ParseState { continuation: None, maxdepth: 0, mindepth: 0, ..state.clone() }
+}
+
+#[test]
+fn target_depth_stops_at_the_first_delimiter_across_leaf_boundaries() {
+    let table = |c| match c {
+        b'(' => SOPEN, b')' => SCLOSE, b'"' => SSTRING, b';' => SCOMMENT,
+        b'\n' => SENDCOMMENT, b' ' => SWHITESPACE, _ => SWORD,
+    };
+    let ppss = BTreeMap::new();
+    for at in [0, 5, 7, 8, 13, 15, 16, 125, 127, 128, 512, 1023] {
+        let text = [vec![b' '; at], b"(a) \" ) \" ; )\n)(".to_vec(), vec![b' '; 1100 - at]].concat();
+        let plain = Plain { text, table };
+        let mut scanner = Scanner { text: &plain, begv: plain.pos(1), zv: plain.pos(i64::MAX), options: Options::default(),
+                                    ppss: &ppss, defun_start: None, modiff: 1 };
+        let mut index = SyntaxIndex { leaf: 8, ..SyntaxIndex::default() };
+        let end = scanner.zv.char;
+        // The entry depth alone is not a stop. A return to it after an
+        // opener is, even when the close is the last byte of a leaf.
+        for target in [1, 0, -1, 2, i64::MIN, -1, 0, 1] {
+            let mut plain_state = ParseState::default();
+            scanner.scan_sexps_forward(&mut plain_state, plain.pos(1), end, target, false, 0).unwrap();
+            let mut actual = ParseState::default();
+            let served = index.parse_checked(&mut scanner, plain.text.len(), Context::default(), (1, end, target), &mut actual, true);
+            assert_eq!(served, Ok(Ok(true)), "offset {at} target {target}");
+            assert_eq!(actual, plain_state, "offset {at} target {target}");
+            if at == 0 && index.stats.served == 1 {
+                assert!(index.leaves() <= forward::READY + 1, "an immediate stop must leave the tail raw");
+            }
+        }
+    }
+}
+
+#[test]
+fn target_depth_near_a_subtree_start_does_not_scan_the_whole_subtree() {
+    let hit = FANOUT * FANOUT * LEAF;
+    let mut text = vec![b' '; 3 * hit];
+    text[hit] = b'(';
+    let plain = Plain { text, table: |c| if c == b'(' { SOPEN } else { SWHITESPACE } };
+    let ppss = BTreeMap::new();
+    let mut scanner = Scanner { text: &plain, begv: plain.pos(1), zv: plain.pos(i64::MAX), options: Options::default(),
+                                ppss: &ppss, defun_start: None, modiff: 1 };
+    let mut index = SyntaxIndex::default();
+    let context = Context::default();
+    // The partition is already checked, as after a list scan.
+    let slot = index.prepare(plain.text.len(), context.clone());
+    index.cut_fresh(&scanner, slot).unwrap();
+    let mut state = ParseState::default();
+    let query = (position(hit - 1), scanner.zv.char, 1);
+    let served = index.parse_checked(&mut scanner, plain.text.len(), context, query, &mut state, true);
+    assert_eq!(served, Ok(Ok(true)));
+    assert_eq!(state.location, position(hit + 1));
+    assert!(index.stats.leaf_scans <= forward::READY as u64, "{:?}", index.stats);
+}
+
+#[test]
+fn target_depth_keeps_the_old_state_across_a_poll_and_resumes_at_the_right_depth() {
+    let plain = Plain { text: [b"((a ".to_vec(), vec![b'x'; 2000], b"))) after".to_vec()].concat(),
+                        table: |c| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
+    let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
+    let ppss = BTreeMap::new();
+    let text = Quitting { plain: &plain, left: std::cell::Cell::new(0) };
+    let mut scanner = Scanner { text: &text, begv: text.pos(1), zv: text.pos(i64::MAX), options: Options::default(),
+                                ppss: &ppss, defun_start: None, modiff: 1 };
+    let mut state = ParseState::default();
+    let end = scanner.zv.char;
+    scanner.scan_sexps_forward(&mut state, text.pos(1), 5, i64::MIN, false, 0).unwrap();
+    let start = listed(&state);
+    let mut state = start.clone();
+    let mut expected = start.clone();
+    scanner.scan_sexps_forward(&mut expected, text.pos(5), end, 0, false, 0).unwrap();
+    text.left.set(1100);
+    let mut run = |state: &mut ParseState| index.parse_checked(&mut scanner, plain.text.len(), Context::default(), (5, end, 0), state, true);
+    assert_eq!(run(&mut state), Err(crate::syntax_scan::Halt::Poll));
+    assert_eq!(state, start);
+    assert_eq!(run(&mut state), Ok(Ok(true)));
+    assert_eq!(state, expected);
 }
 
 /// The leaves a served parse of FROM..TO from START scans between its
@@ -93,7 +169,7 @@ fn summaries_serve_what_the_scanner_gives() {
             let plain = Propertied { plain: &plain, properties: &properties };
             let ppss = BTreeMap::new();
             let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options, ppss: &ppss, defun_start: None, modiff: 1 };
-            let context = Context { table: 1, writes: stamp, escaped_ends: options.comment_end_can_be_escaped, properties: true };
+            let context = Context { table: 1, writes: stamp, escaped_ends: options.comment_end_can_be_escaped, properties: true, ..Context::default() };
             for _ in 0..6 {
                 let from = if rng.chance(50) { 1 } else { position(rng.below(text.len() + 1)) };
                 let to = position(offset(from) + rng.below(text.len() - offset(from) + 1));
@@ -106,7 +182,7 @@ fn summaries_serve_what_the_scanner_gives() {
                 scanner.scan_sexps_forward(&mut expected, plain.pos(from), to, i64::MIN, false, 0).unwrap();
                 let mut served = start.clone();
                 let plain_leaves = index.stats.plain_leaves;
-                if index.parse(&mut scanner, text.len(), context.clone(), from, to, &mut served).unwrap() {
+                if index.parse(&mut scanner, text.len(), context.clone(), (from, to, i64::MIN), &mut served).unwrap() {
                     assert_eq!(index.stats.plain_leaves - plain_leaves, unsafe_runs(&index, &mut scanner, &start, from, to),
                                "case {case} round {round}: leaves scanned, leaves in unsafe runs");
                 } else {
@@ -147,7 +223,7 @@ fn three_keys_by_turns_with_exact_counts_are_served() {
         let run = if rng.chance(50) { 90 + rng.below(40) } else { 0 };
         let mut text: Vec<u8> = (0..len).map(|i| if i <= run { b'(' } else { b"))))( x\"'"[rng.below(9)] }).collect();
         let mut index = SyntaxIndex { leaf: 1 + rng.below(12), ..SyntaxIndex::default() };
-        let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+        let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
         for round in 0..12 {
             text[0] = b"x\"'"[round % 3];
             index.edit(0, 1, 1);
@@ -159,7 +235,7 @@ fn three_keys_by_turns_with_exact_counts_are_served() {
                 let mut expected = ParseState::default();
                 scanner.scan_sexps_forward(&mut expected, plain.pos(1), to, i64::MIN, false, 0).unwrap();
                 let mut state = ParseState::default();
-                if index.parse(&mut scanner, len, context.clone(), 1, to, &mut state).unwrap() {
+                if index.parse(&mut scanner, len, context.clone(), (1, to, i64::MIN), &mut state).unwrap() {
                     served += 1;
                 } else {
                     scanner.scan_sexps_forward(&mut state, plain.pos(1), to, i64::MIN, false, 0).unwrap();
@@ -190,7 +266,7 @@ fn a_leaf_that_reaches_the_cap_and_closes_past_the_bottom_is_served() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 300, ..SyntaxIndex::default() };
     let end = position(text.len());
     let mut expected = ParseState::default();
@@ -199,10 +275,17 @@ fn a_leaf_that_reaches_the_cap_and_closes_past_the_bottom_is_served() {
     for round in 0..2 {
         let scans = index.stats.leaf_scans;
         let mut served = ParseState::default();
-        assert!(index.parse(&mut scanner, text.len(), context.clone(), 1, end, &mut served).unwrap());
+        assert!(index.parse(&mut scanner, text.len(), context.clone(), (1, end, i64::MIN), &mut served).unwrap());
         assert_eq!(served, expected);
         assert_eq!(index.stats.plain_leaves, 0);
         assert_eq!(round == 1, index.stats.leaf_scans == scans, "kept summaries serve the second parse");
+    }
+    // The true depth can exceed the level stack in both directions.
+    // Each hit must stop at its delimiter inside the same cached leaf.
+    for target in [99, 100, 120, 121, 0, -1, -10, -11] {
+        let mut state = ParseState::default();
+        let served = index.parse_checked(&mut scanner, text.len(), context.clone(), (1, end, target), &mut state, true);
+        assert_eq!(served, Ok(Ok(true)), "target {target}");
     }
 }
 
@@ -215,7 +298,7 @@ fn nesting_past_the_level_cap_is_served() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     let places = [position(text.len()), 400, 300, 700, 900, position(text.len())];
     for round in 0..2 {
@@ -224,7 +307,7 @@ fn nesting_past_the_level_cap_is_served() {
             let mut expected = ParseState::default();
             scanner.scan_sexps_forward(&mut expected, plain.pos(1), to, i64::MIN, false, 0).unwrap();
             let mut served = ParseState::default();
-            assert!(index.parse(&mut scanner, text.len(), context.clone(), 1, to, &mut served).unwrap());
+            assert!(index.parse(&mut scanner, text.len(), context.clone(), (1, to, i64::MIN), &mut served).unwrap());
             assert_eq!(served, expected, "to {to}");
         }
         assert_eq!(index.stats.plain_leaves, 0);
@@ -241,14 +324,14 @@ fn an_edit_rescans_one_leaf() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => crate::syntax_scan::SOPEN, b')' => crate::syntax_scan::SCLOSE, b' ' | b'\n' => 0, _ => table[usize::from(c)] } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
-    index.parse(&mut scanner, text.len(), context.clone(), 1, 4001, &mut ParseState::default()).unwrap();
+    index.parse(&mut scanner, text.len(), context.clone(), (1, 4001, i64::MIN), &mut ParseState::default()).unwrap();
     let cold = index.stats.leaf_scans;
     assert!(cold >= 38, "{cold}");
     // Replace one character near the start with another of the same class.
     index.edit(1, 2, 1);
-    index.parse(&mut scanner, text.len(), context, 1, 4001, &mut ParseState::default()).unwrap();
+    index.parse(&mut scanner, text.len(), context, (1, 4001, i64::MIN), &mut ParseState::default()).unwrap();
     assert_eq!(index.stats.leaf_scans - cold, 0, "the edited leaf is the first, scanned plain at the start");
 }
 
@@ -261,13 +344,13 @@ fn a_small_parse_of_a_fresh_text_cuts_what_it_reads() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' | b'\n' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
     for (from, to, leaves) in [(16_001, 17_281, 60..=80), (1, 1_281, 120..=150), (1, 32_001, 1_500..=1_700)] {
         let mut expected = ParseState::default();
         scanner.scan_sexps_forward(&mut expected, plain.pos(from), to, i64::MIN, false, 0).unwrap();
         let mut served = ParseState::default();
-        assert!(index.parse(&mut scanner, text.len(), context.clone(), from, to, &mut served).unwrap());
+        assert!(index.parse(&mut scanner, text.len(), context.clone(), (from, to, i64::MIN), &mut served).unwrap());
         assert_eq!(served, expected, "{from}..{to}");
         assert!(leaves.contains(&index.leaves()), "{from}..{to} left {} leaves", index.leaves());
     }
@@ -280,9 +363,9 @@ fn a_small_parse_of_a_small_text_cuts_it_whole() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => SOPEN, b')' => SCLOSE, b' ' | b'\n' => SWHITESPACE, _ => SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
-    assert!(index.parse(&mut scanner, text.len(), context, 9_001, 9_101, &mut ParseState::default()).unwrap());
+    assert!(index.parse(&mut scanner, text.len(), context, (9_001, 9_101, i64::MIN), &mut ParseState::default()).unwrap());
     assert!((850..=950).contains(&index.leaves()), "{} leaves", index.leaves());
 }
 
@@ -293,13 +376,13 @@ fn a_refilled_text_is_served_again() {
     let plain = Plain { text: text.clone(), table: |c: u8| match c { b'(' => crate::syntax_scan::SOPEN, b')' => crate::syntax_scan::SCLOSE, b' ' | b'\n' => 0, _ => crate::syntax_scan::SWORD } };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 20, ..SyntaxIndex::default() };
-    assert!(index.parse(&mut scanner, 600, context.clone(), 1, 601, &mut ParseState::default()).unwrap());
+    assert!(index.parse(&mut scanner, 600, context.clone(), (1, 601, i64::MIN), &mut ParseState::default()).unwrap());
     index.edit(0, 600, 0);
     index.edit(0, 0, 600);
     assert!(index.leaves() >= 30, "{} leaves", index.leaves());
-    assert!(index.parse(&mut scanner, 600, context, 1, 601, &mut ParseState::default()).unwrap());
+    assert!(index.parse(&mut scanner, 600, context, (1, 601, i64::MIN), &mut ParseState::default()).unwrap());
 }
 
 /// A run of a two-character comment starter longer than a leaf leaves
@@ -313,13 +396,13 @@ fn a_long_comment_starter_run_is_crossed() {
     let plain = Plain { text: text.clone(), table };
     let ppss = BTreeMap::new();
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     let end = position(text.len());
     let mut expected = ParseState::default();
     scanner.scan_sexps_forward(&mut expected, plain.pos(1), end, i64::MIN, false, 0).unwrap();
     let mut served = ParseState::default();
-    assert!(index.parse(&mut scanner, text.len(), context, 1, end, &mut served).unwrap());
+    assert!(index.parse(&mut scanner, text.len(), context, (1, end, i64::MIN), &mut served).unwrap());
     assert_eq!(served, expected);
     let stats = index.stats;
     // The run's leaves and the one that ends it, and no other.
@@ -339,7 +422,7 @@ fn a_spent_comment_is_not_served() {
     let ppss = BTreeMap::new();
     let options = Options { comment_end_can_be_escaped: true, ..Options::default() };
     let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options, ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: true, properties: false };
+    let context = Context { table: 1, writes: 0, escaped_ends: true, properties: false, ..Context::default() };
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     let (from, end) = (position(125), position(text.len()));
     let mut start = ParseState::default();
@@ -349,7 +432,7 @@ fn a_spent_comment_is_not_served() {
     scanner.scan_sexps_forward(&mut expected, plain.pos(from), end, i64::MIN, false, 0).unwrap();
     assert!(expected.continuation.is_some_and(|c| c.spent));
     let mut served = start.clone();
-    assert!(!index.parse(&mut scanner, text.len(), context, from, end, &mut served).unwrap());
+    assert!(!index.parse(&mut scanner, text.len(), context, (from, end, i64::MIN), &mut served).unwrap());
     assert_eq!((served, index.stats.declined[Decline::Unresumable as usize]), (start, 1));
 }
 
@@ -364,7 +447,7 @@ fn leaves_of(node: &Node, out: &mut Vec<(usize, u8, u8, bool)>) {
 }
 
 /// A fresh tree made ready whole for a context in one pass (the first
-/// served parse) has the leaves `ready' makes leaf by leaf: the same cuts,
+/// served parse) has the leaves `ready` makes leaf by leaf: the same cuts,
 /// moved past escapes, char quotes, math and split comment starters the
 /// same way, with the same checked and unsafe bits for every context.
 #[test]
@@ -382,7 +465,7 @@ fn a_fresh_tree_cut_whole_matches_one_cut_leaf_by_leaf() {
         let slot = u8::try_from(rng.below(CONTEXTS)).unwrap();
         let mut whole = SyntaxIndex { leaf, root: Some(Node::raw(len)), ..SyntaxIndex::default() };
         let mut by_leaf = SyntaxIndex { leaf, root: Some(Node::raw(len)), ..SyntaxIndex::default() };
-        whole.cut_fresh(&scanner, slot);
+        whole.cut_fresh(&scanner, slot).unwrap();
         while by_leaf.ready(&scanner, slot, (0, len)) {}
         let (mut a, mut b) = (Vec::new(), Vec::new());
         leaves_of(whole.root.as_ref().unwrap(), &mut a);
@@ -390,4 +473,126 @@ fn a_fresh_tree_cut_whole_matches_one_cut_leaf_by_leaf() {
         assert_eq!(a, b, "case {case}, leaf {leaf}, slot {slot}, text {:?}", String::from_utf8_lossy(&bytes));
         assert_eq!(whole.root.as_ref().unwrap().chars, len);
     }
+}
+
+/// PLAIN whose scans stop for a quit poll once at the step LEFT counts
+/// down to, a counted loop's ask spending its 1024 steps, and never with
+/// LEFT at 0.
+struct Quitting<'a, F: Fn(u8) -> i32> {
+    plain: &'a Plain<F>,
+    // CELL(Plain): a test text's step budget, no Value.
+    left: std::cell::Cell<u64>,
+}
+impl<F: Fn(u8) -> i32> crate::syntax_scan::Text for Quitting<'_, F> {
+    fn char_at(&self, at: Pos) -> u32 { self.plain.char_at(at) }
+    fn inc(&self, at: Pos) -> Pos { self.plain.inc(at) }
+    fn dec(&self, at: Pos) -> Pos { self.plain.dec(at) }
+    fn pos(&self, charpos: i64) -> Pos { self.plain.pos(charpos) }
+    fn syntax(&self, at: Pos) -> i32 { self.plain.syntax(at) }
+    fn table_syntax(&self, c: u32) -> i32 { self.plain.table_syntax(c) }
+    fn stop_due(&self) -> bool {
+        self.spend(1)
+    }
+    fn stop_uncounted(&self) -> bool {
+        self.spend(1024)
+    }
+}
+impl<F: Fn(u8) -> i32> Quitting<'_, F> {
+    fn spend(&self, steps: u64) -> bool {
+        let left = self.left.get();
+        self.left.set(left.saturating_sub(steps));
+        left != 0 && left <= steps
+    }
+}
+
+/// A served parse a quit poll stops, again and again a few steps into its
+/// run: each stop leaves the caller's state as it was and keeps the
+/// summaries of the leaves it read whole, so each run goes on from them,
+/// the text is scanned once with a leaf more for each stop, and the parse
+/// that ends is the uninterrupted one's, as are later parses.
+#[test]
+fn a_parse_a_poll_stops_keeps_its_leaves_and_goes_on() {
+    let mut rng = Rng(0x0005_70b5_0e11);
+    let text = nested_text(&mut rng, 20_000);
+    let table = with_parens(random_table(&mut rng));
+    let plain = Plain { text: text.clone(), table: |c: u8| table[usize::from(c)] };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
+    let end = position(text.len());
+    let parse = |index: &mut SyntaxIndex, left: u64, to: i64| {
+        let quitting = Quitting { plain: &plain, left: std::cell::Cell::new(left) };
+        let ppss = BTreeMap::new();
+        let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &quitting, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+        let mut state = ParseState::default();
+        let served = index.parse(&mut scanner, text.len(), context.clone(), (1, to, i64::MIN), &mut state);
+        (served, state)
+    };
+    let mut whole = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    let (served, expected) = parse(&mut whole, 0, end);
+    assert_eq!(served, Ok(true));
+    let mut plain_state = ParseState::default();
+    let ppss = BTreeMap::new();
+    let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &plain, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+    scanner.scan_sexps_forward(&mut plain_state, plain.pos(1), end, i64::MIN, false, 0).unwrap();
+    assert_eq!(expected, plain_state);
+    let scans = whole.stats.leaf_scans;
+    assert!(scans > 150, "{scans} leaves scanned");
+
+    let mut index = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    // Cut first: a cut a poll stops starts again (`a_poll_while_a_fresh_text_is_cut_leaves_it_raw`).
+    assert_eq!(parse(&mut index, 0, 2), (Ok(false), ParseState::default()));
+    assert_eq!(index.stats.leaf_scans, 0);
+    let mut stops = 0;
+    let state = loop {
+        let before = index.stats.leaf_scans;
+        match parse(&mut index, 1 + rng.below(400) as u64, end) {
+            (Err(crate::syntax_scan::Halt::Poll), state) => {
+                assert_eq!(state, ParseState::default(), "a stopped parse leaves its state");
+                let read = index.stats.leaf_scans - before;
+                // A leaf of 100 characters takes 100 steps or more.
+                assert!(read <= 5, "stop {stops}: a run of at most 400 steps read {read} leaves");
+                stops += 1;
+            }
+            (served, state) => {
+                assert_eq!(served, Ok(true));
+                break state;
+            }
+        }
+    };
+    assert!(stops > 100, "{stops} stops");
+    assert_eq!(state, expected);
+    assert!(index.stats.leaf_scans <= scans + stops, "{} leaves scanned, {scans} uninterrupted, {stops} stops", index.stats.leaf_scans);
+    for to in [end / 3, end / 2, end - 7] {
+        assert_eq!(parse(&mut index, 0, to), parse(&mut whole, 0, to), "to {to}");
+    }
+}
+
+/// A fresh text of escapes, where a cut finds no safe place for a whole
+/// leaf: a quit poll during its cutting stops the parse with the tree
+/// still one raw leaf, and the parse run again cuts it as one never
+/// stopped does.
+#[test]
+fn a_poll_while_a_fresh_text_is_cut_leaves_it_raw() {
+    let text: Vec<u8> = b"\\\\\\\\\\\\\\\\\\\\\\\\(x) ".repeat(4000);
+    let plain = Plain { text: text.clone(), table: |c: u8| match c { b'\\' => SESCAPE, b'(' => SOPEN, b')' => SCLOSE, b' ' => SWHITESPACE, _ => SWORD } };
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false, ..Context::default() };
+    let end = position(text.len());
+    let parse = |index: &mut SyntaxIndex, left: u64| {
+        let quitting = Quitting { plain: &plain, left: std::cell::Cell::new(left) };
+        let ppss = BTreeMap::new();
+        let mut scanner = Scanner { begv: plain.pos(1), zv: plain.pos(i64::MAX), text: &quitting, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
+        let mut state = ParseState::default();
+        let served = index.parse(&mut scanner, text.len(), context.clone(), (1, end, i64::MIN), &mut state);
+        (served, state)
+    };
+    let mut whole = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    let expected = parse(&mut whole, 0);
+    assert!(whole.leaves() > 500, "{} leaves", whole.leaves());
+    let mut index = SyntaxIndex { leaf: 100, ..SyntaxIndex::default() };
+    // Its fifth leaf's ask stops it.
+    let (stopped, state) = parse(&mut index, 5 * 1024);
+    assert_eq!((stopped, state), (Err(crate::syntax_scan::Halt::Poll), ParseState::default()));
+    assert!(index.root.as_ref().is_some_and(|root| root.is_leaf() && root.raw) && !index.cut_whole, "a stopped cut leaves the raw leaf");
+    assert_eq!(index.stats.leaf_scans, 0);
+    assert_eq!(parse(&mut index, 0), expected);
+    assert_eq!(index.leaves(), whole.leaves());
 }

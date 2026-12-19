@@ -3,25 +3,25 @@
 //! The datum is converted to source, compiled and executed by a reentrant
 //! engine. LEXICAL nil makes every
 //! binding the form introduces dynamic, as GNU's interpreter does with
-//! `internal-interpreter-environment' nil; t or an alist selects lexical
-//! binding, an alist's `(SYMBOL . VALUE)' entries becoming the initial lexical
+//! `internal-interpreter-environment` nil; t or an alist selects lexical
+//! binding, an alist's `(SYMBOL . VALUE)` entries becoming the initial lexical
 //! bindings. A lexical pair already backed by a capture cell shares that
 //! cell with the evaluation. A signal or throw is handed back to the caller's
-//! engine unchanged, so `condition-case' and `catch' around `eval' see GNU's
-//! condition, data and tag (`threaded::reentrant_load').
+//! engine unchanged, so `condition-case` and `catch` around `eval` see GNU's
+//! condition, data and tag (`threaded::reentrant_load`).
 //!
-//! As in `eval_sub', bare symbols read their lexical binding or their
+//! As in `eval_sub`, bare symbols read their lexical binding or their
 //! current value cell. They, other atoms and quoted data need no compilation.
 //!
 //! Recorded limits (ledger/divergences VM2-EVAL2): other forms are converted to
 //! compiler source. Objects with no source spelling (closures, buffers, ...)
 //! are carried as themselves (`Form::Object`), so they evaluate and stay
-//! `eq'; list, string and vector structure is copied, so nested quoted
-//! structure is not `eq' to the original. A bare symbol in the alist is
-//! locally special, as in GNU: the form's `let' bindings of it, and those of
+//! `eq`; list, string and vector structure is copied, so nested quoted
+//! structure is not `eq` to the original. A bare symbol in the alist is
+//! locally special, as in GNU: the form's `let` bindings of it, and those of
 //! the closures it makes, are dynamic, while an alist binding of the same
 //! name stays lexical.
-use super::*;
+use super::{Binding, Closure, Form, Name, NameMap, NameSet, Result, Value, Vm, threaded};
 use std::ops::ControlFlow;
 
 #[derive(Default)]
@@ -31,7 +31,7 @@ struct EvalEnvironment {
 }
 
 
-/// What `eval' of a datum comes to before any of it runs: its value, or
+/// What `eval` of a datum comes to before any of it runs: its value, or
 /// the request entry compiled for it with the capture cells it closes over.
 pub(crate) enum Evaluation {
     Value(Value),
@@ -39,7 +39,7 @@ pub(crate) enum Evaluation {
 }
 
 impl Vm {
-    /// `eval' in place, for Rust callers; Lisp's runs its request as a call
+    /// `eval` in place, for Rust callers; Lisp's runs its request as a call
     /// of its own engine (prims/eval.rs).
     pub(super) fn eval_primitive(&mut self, args: &[Value]) -> Result<Value> {
         // REENTRY(eval_prepare, clean): ARGS are read before its Lisp runs and not after; only what it returns is used
@@ -55,7 +55,7 @@ impl Vm {
         result
     }
 
-    /// `eval' of ARGS up to running it: atoms, quoted data and symbols
+    /// `eval` of ARGS up to running it: atoms, quoted data and symbols
     /// answered, any other form compiled as request code, whose entry the
     /// caller releases after its call (the closures it made are retired
     /// once unreachable).
@@ -190,9 +190,14 @@ impl Vm {
     }
 
     /// The closure that runs request ENTRY over CAPTURES, as the `closure`
-    /// instruction makes one: what Lisp's `eval' calls.
+    /// instruction makes one: what Lisp's `eval` calls.
     pub(crate) fn request_closure(&mut self, entry: usize, captures: Vec<Value>) -> Value {
         self.alloc_closure(Closure { function: entry, captures, metadata: vec![], document: Value::NIL })
+    }
+    /// The entry run by the request closure. A continuation holds the
+    /// closure, so a mark keeps its entry and a compaction moves it.
+    pub(crate) fn request_entry(&self, request: Value) -> Option<usize> {
+        Some(self.closures.get(request.index_if(4)?)?.function)
     }
 
     fn eval_capture_cells(&mut self, pairs: NameMap<Name, (Value, Value)>)
@@ -216,7 +221,7 @@ impl Vm {
 mod tests {
     use super::*;
 
-    /// Each `eval' compiles its form; that code must die with its last
+    /// Each `eval` compiles its form; that code must die with its last
     /// reference, or every collection walks all code ever evaluated.
     #[test]
     fn evaluated_code_is_retired_once_unreachable() {
@@ -236,7 +241,7 @@ mod tests {
         assert_eq!(vm.eval_source_raw("(eval-probe 40)").unwrap().as_integer().unwrap(), 42);
     }
 
-    /// Lisp's `eval' releases its request entry on every exit: an error or
+    /// Lisp's `eval` releases its request entry on every exit: an error or
     /// a throw out of evaluated code retains none of it.
     #[test]
     fn an_escaping_eval_releases_its_code() {
@@ -254,8 +259,8 @@ mod tests {
         assert!(live(&vm) <= before, "escaped evaluations retained code: {} live functions, {before} before", live(&vm));
     }
 
-    /// GNU's eval_sub lists no frame of its own: the backtrace under
-    /// `eval' names `eval' and then the form's calls, never the request
+    /// GNU's `eval_sub` lists no frame of its own: the backtrace under
+    /// `eval` names `eval` and then the form's calls, never the request
     /// closure, which Lisp must not hold past its entry's release.
     #[test]
     fn an_evaluated_form_s_backtrace_names_no_request() {

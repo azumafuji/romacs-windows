@@ -1,7 +1,7 @@
-use romacs_vm::{Fixed, Vm};
+use romacs_vm::{Fixed, Local, Vm};
 
 fn expect(vm: &mut Vm, form: &str, printed: &str) {
-    let result = vm.eval_source(form).and_then(|v| v.display());
+    let result = vm.eval_source(form).and_then(Local::display);
     assert_eq!(result, Ok(printed.to_owned()), "{form}");
 }
 
@@ -111,12 +111,11 @@ fn locate_library_searches_without_loading() {
     let mut vm = Vm::new();
     expect(&mut vm, "(locate-library \"s124-does-not-exist\")", "nil");
     let dir = std::env::var_os("TMPDIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
         .join(format!("s124-buffer-library-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("fixture.el"), "(setq s124-loaded t)").unwrap();
-    vm.set_load_path(&[dir.clone()]).unwrap();
+    vm.set_load_path(std::slice::from_ref(&dir)).unwrap();
     let expected = format!("{:?}", dir.join("fixture.el").to_string_lossy());
     expect(&mut vm, "(locate-library \"fixture\")", &expected);
     expect(&mut vm, "(boundp 's124-loaded)", "nil");

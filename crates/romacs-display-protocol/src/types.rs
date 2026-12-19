@@ -3,6 +3,9 @@
 use std::num::NonZeroU64;
 use std::ops::{Add, Sub};
 
+mod relief;
+pub use relief::relief_pixels;
+
 macro_rules! display_id_type {
     ($name:ident, $raw:ty) => {
         #[repr(transparent)]
@@ -159,10 +162,9 @@ impl Px {
 /// truncation is exact (Sterbenz: the two are within a factor of two, or
 /// the truncation is 0, or V is a whole number), so comparing that with
 /// one half rounds half away from zero as `round` does.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "the saturating truncation is the point: see above")]
 fn round_cells(v: f32) -> u32 {
-    let whole = v as u32;
-    if v - whole as f32 >= 0.5 { whole.saturating_add(1) } else { whole }
+    let whole = crate::px::extent(v);
+    if v - crate::px::of(whole) >= 0.5 { whole.saturating_add(1) } else { whole }
 }
 
 impl Add for Px {
@@ -242,7 +244,11 @@ impl std::fmt::Display for Cell {
 /// `srgb_component_to_linear` formula so table lookups are
 /// bit-identical to the direct computation.
 static SRGB_U8_TO_LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
-    std::array::from_fn(|i| Color::srgb_component_to_linear(i as f32 / 255.0))
+    let mut values = [0.0; 256];
+    for channel in 0..=u8::MAX {
+        values[usize::from(channel)] = Color::srgb_component_to_linear(f32::from(channel) / 255.0);
+    }
+    values
 });
 
 /// Linear-space decision boundaries for quantizing a linear component
@@ -253,12 +259,18 @@ static SRGB_U8_TO_LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock:
 /// replaces a `powf` per component.
 static LINEAR_TO_SRGB_U8_BOUNDARIES: std::sync::LazyLock<[f32; 255]> =
     std::sync::LazyLock::new(|| {
-        std::array::from_fn(|j| Color::srgb_component_to_linear((j as f32 + 0.5) / 255.0))
+        let mut bounds = [0.0; 255];
+        for channel in 0..u8::MAX {
+            bounds[usize::from(channel)] =
+                Color::srgb_component_to_linear((f32::from(channel) + 0.5) / 255.0);
+        }
+        bounds
     });
 
 /// RGBA color with f32 components (0.0 - 1.0)
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[must_use]
 pub struct Color {
     pub r: f32,
     pub g: f32,
@@ -279,18 +291,15 @@ impl Color {
     /// Performs sRGB→linear conversion since Emacs colors are sRGB
     /// and the GPU surface uses an sRGB format (expects linear values).
     pub fn from_pixel(pixel: u32) -> Self {
-        let a = ((pixel >> 24) & 0xFF) as u8;
-        let r = ((pixel >> 16) & 0xFF) as usize;
-        let g = ((pixel >> 8) & 0xFF) as usize;
-        let b = (pixel & 0xFF) as usize;
+        let [a, r, g, b] = pixel.to_be_bytes();
         // If alpha is 0, assume fully opaque
         let a = if a == 0 { 255 } else { a };
         let lut = &*SRGB_U8_TO_LINEAR;
         Self {
-            r: lut[r],
-            g: lut[g],
-            b: lut[b],
-            a: a as f32 / 255.0,
+            r: lut[usize::from(r)],
+            g: lut[usize::from(g)],
+            b: lut[usize::from(b)],
+            a: f32::from(a) / 255.0,
         }
     }
 
@@ -318,7 +327,7 @@ impl Color {
     /// Convert a single linear component (0.0-1.0) back to sRGB.
     /// Inverse of `srgb_component_to_linear`.
     fn linear_component_to_srgb(c: f32) -> f32 {
-        if c <= 0.0031308 {
+        if c <= 0.003_130_8 {
             c * 12.92
         } else {
             1.055 * c.powf(1.0 / 2.4) - 0.055
@@ -327,17 +336,9 @@ impl Color {
 
     /// Convert this color from linear space back to sRGB.
     ///
-    /// Use at output boundaries that expect sRGB values, such as
-    /// the TTY rasterizer which emits 24-bit ANSI color codes
-    /// interpreted as sRGB by terminals. The GPU surface
-    /// (`Bgra8UnormSrgb`) handles this conversion automatically,
-    /// so only non-GPU outputs need it.
-    ///
-    /// Mirrors the architectural boundary in GNU Emacs where
-    /// face pixel values (sRGB) are emitted directly to the TTY
-    /// via terminfo `setab`/`setaf` with no conversion
-    /// (`src/term.c::tty_defined_color`), while the X11/Cairo
-    /// backend lets the server apply gamma at draw time.
+    /// The `Bgra8UnormSrgb` surface encodes on write, so only outputs outside
+    /// it need this: CPU-side clears/blits and colours baked into textures
+    /// (busy logo).
     pub fn linear_to_srgb(self) -> Self {
         Self {
             r: Self::linear_component_to_srgb(self.r),
@@ -347,11 +348,32 @@ impl Color {
         }
     }
 
+    /// Quantize a normalized component or mask to the nearest byte, without a
+    /// color-space conversion. Half steps round up. NaN gives zero.
+    #[must_use]
+    pub fn channel(c: f32) -> u8 {
+        Self::round_byte(c.clamp(0.0, 1.0) * 255.0)
+    }
+
+    /// Round a component interpolated in byte units. Saturate at 0 and 255.
+    /// Half steps round up. NaN gives zero.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "rounded channels saturate at the byte boundaries"
+    )]
+    pub fn round_byte(c: f32) -> u8 {
+        c.round() as u8
+    }
+
     /// Quantize a linear component directly to its 8-bit sRGB value:
     /// equivalent to `(linear_component_to_srgb(c).clamp(0.0, 1.0) * 255.0)
     /// .round() as u8` but via a binary search over precomputed linear-space
-    /// midpoint boundaries instead of a `powf`. Hot on the TTY emit path,
-    /// which converts cell colors every rasterized frame.
+    /// midpoint boundaries instead of a `powf`. Used where sRGB bytes are
+    /// needed outside the sRGB surface: box tessellation and busy-logo
+    /// textures in the wgpu renderer, and `#rrggbb` diagnostics.
+    #[must_use]
     pub fn linear_component_to_srgb_u8(c: f32) -> u8 {
         let bounds = &*LINEAR_TO_SRGB_U8_BOUNDARIES;
         // A missing ordering routes NaN to 0, matching the saturating `as u8`
@@ -362,7 +384,7 @@ impl Color {
         if c >= bounds[254] {
             return 255;
         }
-        bounds.partition_point(|&bound| bound <= c) as u8
+        u8::try_from(bounds.partition_point(|&bound| bound <= c)).unwrap_or(u8::MAX)
     }
 
     // Common colors
@@ -502,7 +524,7 @@ impl Rect {
 /// unselected or unfocused one as a faint ghost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[derive(strum::VariantNames)]
+#[derive(strum::VariantNames, strum::IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum CursorLookStyle {
     Plain,
@@ -515,6 +537,7 @@ pub enum CursorLookStyle {
 // ---------------------------------------------------------------------------
 
 /// Ease-out exponential: `1 − 2^(−10t)` — sharp deceleration.
+#[must_use]
 pub fn ease_out_expo(t: f32) -> f32 {
     if t >= 1.0 {
         1.0
@@ -528,7 +551,7 @@ mod tests;
 
 #[cfg(test)]
 mod round_cells_tests {
-    /// The rounding a slot id takes, against `round', on every kind of value.
+    /// The rounding a slot id takes, against `round`, on every kind of value.
     #[test]
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "the reference is the cast")]
     fn round_cells_is_round_clamped() {

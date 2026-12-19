@@ -27,7 +27,10 @@
 ;;; Code:
 (require 'cl-lib)
 (require 'server)
+(require 'romacs-build)
 (require 'romacs-mcp)
+(require 'warm-restart-paths)
+(require 'romacs-service-socket)
 
 (defgroup romacs-server nil
   "Server-first Romacs sessions."
@@ -85,10 +88,25 @@ any more is unlinked at once.")
       (if next (aset next 0 previous) (setq romacs-server--order-last previous)))))
 
 (defun romacs-server-directory (name)
-  "The private directory of server NAME's native socket."
-  (expand-file-name (concat "romacs/" name "/")
-                    (or (getenv "XDG_RUNTIME_DIR")
-                        (format "/tmp/romacs%d" (user-uid)))))
+  "Return the private directory shared by server NAME and its keeper."
+  (file-name-directory (expand-file-name (romacs--keeper-call 'socket name))))
+
+(defun romacs-server--make-directory (name)
+  "Make server NAME's directory and return it.
+Under `$XDG_RUNTIME_DIR' make it with its parents and give it mode 700.
+In shared temporary space check each private directory from romacsUID
+down.  Resolve only the temporary directory's own links for those
+checks so that sockets keep their short /tmp names on macOS."
+  (let ((directory (romacs-server-directory name)))
+    (if (getenv "XDG_RUNTIME_DIR")
+        (progn (make-directory directory t)
+               (set-file-modes directory #o700))
+      (let* ((temporary (file-truename (expand-file-name "../../.." directory)))
+             (base (expand-file-name (format "romacs%d" (user-uid)) temporary))
+             (servers (expand-file-name "romacs" base)))
+        (dolist (dir (list base servers (expand-file-name name servers)))
+          (romacs-service-ensure-private-dir dir))))
+    directory))
 
 ;;; Native waiters
 
@@ -315,13 +333,17 @@ bound while a request is read, and the window frame is the server's."
   (error "Romacs has no text-terminal frames; use -c"))
 
 (defun romacs-server--kill-terminal (orig &optional arg)
-  "Around `save-buffers-kill-terminal': in a server, offer to save and
-close the window; the session goes on (`romacs --stop' ends it)."
-  (if (or (not romacs-server-name) romacs-server-exit-with-last-frame)
-      (funcall orig arg)
-    (save-some-buffers arg)
-    (romacs--native-window 'hide)
-    (run-hooks 'romacs-server-window-closed-hook)))
+  "Close this server frame.  Offer to save before hiding the last window."
+  (cond ((not romacs-server-name) (funcall orig arg))
+        ((catch 'peer
+           (dolist (frame (frame-list))
+             (when (and (not (eq frame (selected-frame))) (frame-visible-p frame)
+                        (not (frame-parent frame)) (not (frame-parameter frame 'delete-before)))
+               (throw 'peer t))))
+         (delete-frame))
+        (romacs-server-exit-with-last-frame (funcall orig arg))
+        (t (save-some-buffers arg)
+           (romacs-server-window-closed))))
 
 ;;; A newer build
 
@@ -348,19 +370,9 @@ last told of a newer one.")
   (when-let* ((true (and file (file-truename file))) (attributes (file-attributes true)))
     (list true (file-attribute-inode-number attributes) (file-attribute-modification-time attributes))))
 
-(defun romacs-server--build-label (true)
-  "The short commit of the build at TRUE (a build directory, or a binary
-beside its build.json), or nil."
-  (let ((record (expand-file-name "build.json" (if (file-directory-p true) true (file-name-directory true)))))
-    (when (file-readable-p record)
-      (with-temp-buffer
-        (insert-file-contents record)
-        (let ((commit (ignore-errors (gethash "commit" (json-parse-buffer)))))
-          (and (stringp commit) (substring commit 0 (min 8 (length commit)))))))))
-
 (defun romacs-server-build-notice (true)
   "What the server says when the build at TRUE was installed."
-  (let ((label (romacs-server--build-label true))
+  (let ((label (romacs-build-label true))
         (switch (if (fboundp 'romacs-restart)
                     (substitute-command-keys "\\[romacs-restart] to switch")
                   "quit and relaunch to switch")))
@@ -389,15 +401,7 @@ beside its build.json), or nil."
 
 ;;; Lifecycle
 
-(defvar warm-restart-directory)
 (defvar romacs-checkpoint--inhibit-recovery)
-
-(defun romacs-server--pending-restart (name)
-  "Where a restart of server NAME names its image (warm-restart.el's
-`warm-restart-pending-file'), without loading warm-restart."
-  (expand-file-name (format "pending-%s" name)
-                    (or (bound-and-true-p warm-restart-directory)
-                        (expand-file-name "romacs/warm-restart/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))))
 
 (defun romacs-server-window-closed ()
   "The server's window was closed: non-nil when the session should end."
@@ -410,9 +414,7 @@ beside its build.json), or nil."
 ;;;###autoload
 (defun romacs-server-start (name)
   "Serve this session as NAME: the native socket, and GNU's for emacsclient."
-  (let ((directory (romacs-server-directory name)))
-    (make-directory directory t)
-    (set-file-modes directory #o700)
+  (let ((directory (romacs-server--make-directory name)))
     (setq romacs-server-name name)
     (romacs-mcp-register-method "romacs/frame" #'romacs-server--frame)
     (romacs-mcp-register-method "romacs/eval" #'romacs-server--eval)
@@ -441,7 +443,7 @@ beside its build.json), or nil."
     (romacs-usage-log-server-session name)
     ;; Started (by a launcher) while a restart of this server was under
     ;; way: the session it carries is restored here, once.
-    (when (file-exists-p (romacs-server--pending-restart name))
+    (when (file-exists-p (warm-restart--pending-path name))
       ;; Not a crash's session: no crash checkpoint is recovered over it.
       (setq romacs-checkpoint--inhibit-recovery t)
       (run-at-time 0 nil (lambda () (require 'warm-restart) (warm-restart-adopt-pending name))))

@@ -1,0 +1,5 @@
+## World snapshots
+
+| # | Mechanism | GNU | Romacs | Boundary |
+|---|---|---|---|---|
+| VM2-WORLD3 | Which buffers a restored process starts in its startup directory | `init_buffer` (`src/buffer.c`) sets `default-directory` of `*scratch*` (the current buffer) and ` *Minibuf-0*` only; every other buffer in a dump keeps its dump-time directory, and a GNU dump holds few others. | `Vm::world_reinit` (`crates/romacs-vm/src/world/image.rs`) sets it in every live buffer the world holds, multibyte and unibyte alike: a world serves `lisp/`, a user's init and their packages, so it can capture any buffer, and each belongs to the process that restores it, not to the one that built it. | **Package-observable** only for a buffer other than `*scratch*` and the minibuffer made before the capture: it reads the restoring process's directory where a GNU dump would keep its builder's. Today's shipped worlds hold no such buffer, so both rules agree on them (`tests/world_image.rs` `a_restored_world_starts_every_live_buffer_in_its_startup_directory`). | <!-- symbols: default-directory -->
