@@ -14,10 +14,6 @@
 #[expect(clippy::wildcard_imports, reason = "a part of the module above, split by system")]
 use super::*;
 
-/// Who serves a process whose arena did not start: here, every process, so
-/// the allocator a restored one has on Linux.
-pub(super) const FALLBACK: romacs_allocator::PlatformAllocator = romacs_allocator::PLATFORM_ALLOCATOR;
-
 /// No range is reserved.
 pub fn reserved(_: usize, _: usize) -> bool {
     false
@@ -38,12 +34,6 @@ pub(super) struct Unmapped(std::convert::Infallible);
 /// Give pages of an arena back: there are none.
 pub(super) fn release(words: Words, _: usize, _: usize) -> usize {
     match words.none.0 {}
-}
-
-/// No image is mapped: what Linux answers in a process without an arena.
-#[expect(clippy::unnecessary_wraps, reason = "Unix's, which may find another image adopted")]
-pub(super) fn map_image(_: &std::fs::File) -> Option<Restore> {
-    Some(Restore::Map)
 }
 
 /// Where this process's executable loaded, for an image's record: 0, as on
@@ -71,13 +61,3 @@ pub fn may_reserve() -> bool {
 /// Give the system the whole pages in spare capacity a table reserved: none
 /// does (`may_reserve`), and the call is only advice.
 pub(crate) fn release_spare<T>(_: &mut [std::mem::MaybeUninit<T>]) {}
-
-/// Give back the production allocator's free pages in a process it serves,
-/// as `trim` does once an image is adopted: `STATE` says so once a block was
-/// asked for. It may say so too in a process of another allocator that only
-/// asked whether an arena runs, where this gives back nothing.
-pub(super) fn trim_fallback() {
-    if STATE.load(Ordering::Acquire) == SYSTEM {
-        romacs_allocator::release_free();
-    }
-}

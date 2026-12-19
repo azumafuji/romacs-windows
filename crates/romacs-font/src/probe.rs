@@ -175,7 +175,13 @@ pub fn named_instance_variation_coords(
         .iter()
         .zip(coords)
         .filter(|&(axis, value)| *value != axis.default)
-        .filter_map(|(axis, value)| FontVariationCoord::try_new(u32::try_from(axis.tag).ok()?, design_units(*value)))
+        .filter_map(|(axis, value)| {
+            #[cfg(windows)]
+            let tag = axis.tag;
+            #[cfg(not(windows))]
+            let tag = u32::try_from(axis.tag).ok()?;
+            FontVariationCoord::try_new(tag, design_units(*value))
+        })
         .collect()
 }
 

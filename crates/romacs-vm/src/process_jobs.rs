@@ -16,8 +16,10 @@ const TICK: Duration = Duration::from_millis(5);
 
 pub struct Request {
     pub argv: Vec<String>,
+    #[cfg_attr(windows, expect(dead_code, reason = "CLI jobs are Unix-only"))]
     pub input: Vec<u8>,
     pub directory: PathBuf,
+    #[cfg_attr(windows, expect(dead_code, reason = "CLI jobs are Unix-only"))]
     pub timeout: Duration,
 }
 

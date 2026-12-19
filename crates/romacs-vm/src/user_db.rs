@@ -4,6 +4,7 @@ pub(crate) struct Account {
     pub name: String,
     pub gecos: String,
     /// `pw_dir`, absent when the entry has none.
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix user lookup reads home"))]
     pub home: Option<String>,
 }
 

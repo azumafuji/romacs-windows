@@ -206,8 +206,8 @@ fn numeric(offset: i64) -> String {
     let n = offset.unsigned_abs();
     let sign = if offset < 0 { '-' } else { '+' };
     if offset == 0 { "GMT".into() }
-    else if n % 3600 == 0 { format!("{sign}{:02}", n / 3600) }
-    else if n % 60 == 0 { format!("{sign}{:02}{:02}", n / 3600, n / 60 % 60) }
+    else if n.is_multiple_of(3600) { format!("{sign}{:02}", n / 3600) }
+    else if n.is_multiple_of(60) { format!("{sign}{:02}{:02}", n / 3600, n / 60 % 60) }
     else { format!("{sign}{:02}{:02}{:02}", n / 3600, n / 60 % 60, n % 60) }
 }
 
@@ -329,7 +329,8 @@ pub fn system_zone_identity() -> io::Result<(i64, i64, u64)> {
 /// Windows's, when it tells no zone; ICU's, when its table cannot be read.
 // HOST(pure): a system query; the table is kept for this process
 pub fn system_zone() -> io::Result<Arc<ZoneTable>> {
-    static KEPT: Mutex<Option<((i64, i64, u64), Arc<ZoneTable>)>> = Mutex::new(None);
+    type ZoneIdentity = (i64, i64, u64);
+    static KEPT: Mutex<Option<(ZoneIdentity, Arc<ZoneTable>)>> = Mutex::new(None);
     let identity = system_zone_identity()?;
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, table)) = kept.as_ref().filter(|(at, _)| *at == identity) { return Ok(table.clone()); }

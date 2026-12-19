@@ -16,7 +16,9 @@ pub mod transport;
 pub mod transport;
 
 use std::collections::{HashMap, VecDeque};
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::Write;
 #[cfg(unix)]
 use std::io::{self, Read};

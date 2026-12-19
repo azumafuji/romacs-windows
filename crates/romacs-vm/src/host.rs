@@ -184,6 +184,7 @@ pub use store::{
 pub use store::{make_store_private, open_store_file_at, store_dir_is_empty};
 
 /// rustix's error, as std's.
+#[cfg(unix)]
 fn os(error: rustix::io::Errno) -> io::Error {
     error.into()
 }

@@ -210,6 +210,7 @@ impl Peer {
         Err(invalid("fork reports are not available on Windows"))
     }
 
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix isolate child exit reporting"))]
     pub(super) fn report_exit(&self, pid: i32, status: i32) -> io::Result<()> {
         let body = [pid.to_le_bytes(), status.to_le_bytes()];
         let bytes = packet(Kind::Reaped, 0, 0, body.as_flattened());
@@ -316,6 +317,7 @@ pub(crate) fn job_memory_exit() -> ! {
 /// pidfd, so its spawner can reach the child's group at the worker's death
 /// (`subprocess::spawn`, `process_jobs`). Best effort: a command it could not
 /// report outlives it, as after a crash (VM2-ISOLATE-MEMORY).
+#[cfg_attr(windows, expect(dead_code, reason = "Unix isolate child spawn reporting"))]
 pub(crate) fn child_spawned(pid: i32) {
     if let Some(socket) = parent_socket() {
         let pidfd = crate::host::pidfd_open(pid);

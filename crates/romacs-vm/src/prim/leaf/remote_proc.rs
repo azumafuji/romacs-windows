@@ -3,7 +3,7 @@
 #![expect(clippy::too_many_arguments, reason = "mirrors Emacs process-file / make-process primitive arities")]
 #![expect(clippy::unnecessary_wraps, reason = "Leaf process hooks return Result to match process.rs")]
 #![expect(clippy::similar_names, reason = "POSIX pid/ppid bindings mirror Emacs process-attributes")]
-#![expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "validated positive PTY dimensions and watch IDs")]
+#![cfg_attr(unix, expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "validated positive PTY dimensions and watch IDs"))]
 #[cfg(unix)]
 use std::os::fd::AsFd;
 
@@ -167,6 +167,7 @@ impl Leaf<'_> {
         Some(self.vm.remote.signal_process(key, *id, signo).is_ok())
     }
 
+    #[cfg_attr(windows, expect(dead_code, reason = "PTY window resize is Unix-only"))]
     pub(super) fn remote_try_window_size(&self, proc: Value, width: u16, height: u16) -> Option<Value> {
         let (key, id) = self.channel(proc)?.remote_proc.as_ref()?;
         Some(Value::from_bool(self.vm.remote.resize_process(key, *id, width, height).is_ok()))

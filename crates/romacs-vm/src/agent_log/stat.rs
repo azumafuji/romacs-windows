@@ -7,6 +7,7 @@
 use std::os::fd::AsFd;
 
 /// The fields a caller reads.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 pub(super) enum Want {
     Type,
@@ -17,6 +18,7 @@ pub(super) enum Want {
 
 /// What a stat answered: the modification time (seconds, nanoseconds),
 /// the inode and the size. A field not wanted may be zero.
+#[cfg(unix)]
 pub(super) struct Meta {
     pub mtime: (i64, i64),
     pub ino: u64,

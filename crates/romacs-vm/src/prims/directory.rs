@@ -275,6 +275,7 @@ pub(super) fn file_attributes(cx: &mut Leaf<'_>, path: PathBuf, names: bool, tab
 }
 
 /// A name miss finishes the original row, even if NSS returns no name.
+#[cfg_attr(windows, expect(dead_code, reason = "Unix async NSS name lookup"))]
 pub(super) fn lookup_names(cx: &mut Leaf<'_>, mut row: Attributes, tables: [Value; 2]) -> Next {
     cx.directory_job(move |stop| {
         row.lookup_names(stop);

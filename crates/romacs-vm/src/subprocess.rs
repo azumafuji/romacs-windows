@@ -110,6 +110,7 @@ impl Process {
     }
     /// The PID Lisp sees may be remote. Only a local spawn populates
     /// `Channel::pid` and gives the table a child to reap.
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix process spawn helper"))]
     pub(crate) fn started(&mut self, channel: &mut Channel, pid: i64, tty: Option<Value>, pty_in: bool, pty_out: bool) {
         self.pid = pid;
         self.alive = true;
@@ -268,6 +269,7 @@ fn child(pid: i32) -> Option<rustix::process::Pid> {
     if pid > 0 { rustix::process::Pid::from_raw(pid) } else { None }
 }
 
+#[cfg_attr(windows, expect(dead_code, reason = "Unix errno helper"))]
 pub(crate) fn last_error() -> io::Error {
     io::Error::last_os_error()
 }

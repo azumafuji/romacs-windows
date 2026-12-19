@@ -53,6 +53,7 @@ enum MarkFor {
 
 /// What a mark twin's mark found beside the tables' colours (`Vm::mark_only`):
 /// what `check_reachable` compares a mark with.
+#[cfg_attr(windows, expect(dead_code, reason = "used by Unix mark twin"))]
 pub(crate) struct MarkedSet {
     pub(crate) code_marks: Vec<bool>,
     pub(crate) obarray_symbols_live: HashSet<usize>,

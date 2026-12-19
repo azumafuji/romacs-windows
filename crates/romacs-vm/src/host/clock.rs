@@ -389,10 +389,9 @@ pub struct RandomSource(());
 /// The system's random source, which never blocks.
 // HOST(pure): opens nothing: each read asks the system
 #[cfg(windows)]
-#[expect(clippy::unnecessary_wraps, reason = "Unix's, which opens a file")]
 pub fn random_source() -> io::Result<RandomSource> {
     if building() {
-        p_read(Fact::Seed, "random source".into());
+        p_read(Fact::Seed, "random source");
     }
     Ok(RandomSource(()))
 }
@@ -401,7 +400,6 @@ pub fn random_source() -> io::Result<RandomSource> {
 impl RandomSource {
     /// BYTES filled, or an error and none of them to be used.
     // HOST(pure): a clock, a meter or entropy: a query
-    #[expect(clippy::unused_self, reason = "the source is what a caller holds")]
     pub fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
         sys::random(bytes)
     }

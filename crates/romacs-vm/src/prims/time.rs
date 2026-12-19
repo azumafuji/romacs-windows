@@ -172,6 +172,7 @@ fn exact_pair(cx: &mut Leaf<'_>, time: ExactStamp) -> Value {
 
 /// `Ftime_convert` ((TICKS . HZ), Qnil): the exact stamp in
 /// `current-time-list`'s form.
+#[cfg_attr(windows, expect(dead_code, reason = "Unix clock ticks conversion"))]
 pub(super) fn ticks_time(cx: &mut Leaf<'_>, ticks: i128, hz: i64) -> Out {
     let stamp = ExactStamp { ticks: ticks.into(), hz: hz.into(), identity: FrequencyIdentity::Lisp(Value::integer(hz).map_err(Fault::Error)?) };
     Ok(if cx.list_time_output()? { exact_list(cx, &stamp) } else { exact_pair(cx, stamp) })

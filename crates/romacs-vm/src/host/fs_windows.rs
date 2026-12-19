@@ -27,7 +27,6 @@ use super::super::identity::{self, Others};
 use super::super::record::{building, errno, gate, probed};
 use super::super::{bytes, file_path, sys, unavailable};
 use super::{Failed, Found, FsUsage, Ids, Left, Recovery, recovery};
-use crate::subprocess::endpoint::Endpoint;
 
 /// Others may do anything with the file while it is open here.
 const ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -415,30 +414,6 @@ pub(super) fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     let text = PathBuf::from(OsString::from_wide(&target.as_os_str().encode_wide().map(parted).collect::<Vec<_>>()));
     let there = link.parent().map_or_else(|| text.clone(), |dir| dir.join(&text));
     if there.is_dir() { std::os::windows::fs::symlink_dir(text, link) } else { std::os::windows::fs::symlink_file(text, link) }
-}
-
-// File notification: nothing watches files on Windows yet, so there is no
-// watcher to give the rest.
-
-/// A watcher: refused.
-// HOST(pure): does nothing
-pub fn inotify_init() -> io::Result<Endpoint> {
-    Err(unavailable("A file watcher is"))
-}
-
-// HOST(pure): refuses: no watcher is made on Windows (`inotify_init`)
-pub fn inotify_add_watch(_: &Endpoint, _: &CStr, _: u32) -> io::Result<i32> {
-    Err(unavailable("A file watcher is"))
-}
-
-// HOST(pure): refuses: no watcher is made on Windows (`inotify_init`)
-pub fn inotify_rm_watch(_: &Endpoint, _: i32) -> io::Result<()> {
-    Err(unavailable("A file watcher is"))
-}
-
-// HOST(pure): refuses: no watcher is made on Windows (`inotify_init`)
-pub fn inotify_read(_: &Endpoint) -> io::Result<Vec<u8>> {
-    Err(unavailable("A file watcher is"))
 }
 
 // Modes and identity of open files.

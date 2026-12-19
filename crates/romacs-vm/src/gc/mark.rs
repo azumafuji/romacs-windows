@@ -28,6 +28,7 @@ impl Vm {
     /// kept when `KEEP_WEAK`, stopped before a collection drops anything or
     /// sweeps. The colours stay in the tables (`Table::marked`); the rest is
     /// returned.
+    #[cfg_attr(windows, expect(dead_code, reason = "used by Unix mark twin"))]
     pub(crate) fn mark_only(&mut self, roots: &[Value], keep_weak: bool) -> MarkedSet {
         let in_obarray: Vec<_> = self.slots.iter().map(|s| s.home.reclaimable()).collect();
         let marked = self.mark_heap(roots, &in_obarray, MarkFor::Only { keep_weak }, 1, &mut Lap(None)).expect("no key ends it");

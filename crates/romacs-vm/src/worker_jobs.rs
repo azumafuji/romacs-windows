@@ -50,8 +50,10 @@ impl<T> JobTickets<T> {
 }
 
 enum Progress<T> {
+    #[cfg_attr(windows, expect(dead_code, reason = "worker jobs are Unix-only"))]
     Queued,
     Running,
+    #[cfg_attr(windows, expect(dead_code, reason = "worker jobs are Unix-only"))]
     Ready(T),
 }
 
@@ -117,6 +119,7 @@ impl<T> Drop for Ticket<T> {
 /// their signals so the main thread takes them. A turn holds at most
 /// one ticket as it waits. Dropped tickets cancel queued work.
 pub(crate) struct Pool {
+    #[cfg_attr(windows, expect(dead_code, reason = "worker jobs are Unix-only"))]
     threads: rayon::ThreadPool,
 }
 

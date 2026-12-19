@@ -181,6 +181,7 @@ pub(crate) fn is_watched_evaluator() -> bool {
 }
 
 /// Async-signal-safe SIGUSR2 snapshot request from `isolate::note_user_signal`.
+#[cfg(unix)]
 pub(super) fn note_sigusr2_inspect() {
     if INSPECT_ENABLED.load(Ordering::SeqCst) {
         INSPECT_REQUESTED.fetch_add(1, Ordering::SeqCst);
@@ -250,6 +251,7 @@ pub fn inspect_watch() {
 /// In a child just forked: no inspection is pending (one asked of the zygote
 /// is the zygote's), and none is listened or watched for, since the threads
 /// that did so are not in the child.
+#[cfg(unix)]
 pub(super) fn forget_inherited() {
     INSPECT_SERVED.store(INSPECT_REQUESTED.load(Ordering::SeqCst), Ordering::SeqCst);
     INSPECT_ENABLED.store(false, Ordering::SeqCst);

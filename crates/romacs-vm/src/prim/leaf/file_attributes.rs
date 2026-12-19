@@ -22,6 +22,7 @@ impl Leaf<'_> {
     }
 
     /// Copy the listing's name. A peer can run while the other ID is resolved.
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix NSS uid/gid attribute lookups"))]
     pub(crate) fn cached_identity(&self, id: u32, table: Value) -> Option<Vec<u8>> {
         let value = self.vm.eq_hash_get(table, Value::expect_fixnum(id))?;
         let name = self.string_ref(value)?.as_str()?;
@@ -30,6 +31,7 @@ impl Leaf<'_> {
 
     /// Only a new host name goes into TABLE. Return a fresh string for
     /// either source, or the numeric ID when the host supplied no name.
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix NSS uid/gid attribute lookups"))]
     pub(crate) fn file_attribute_identity(&mut self, id: u32, row: Option<Vec<u8>>, table: Value) -> Out {
         let key = Value::expect_fixnum(id);
         let Some(bytes) = row else { return Ok(key) };
@@ -43,6 +45,7 @@ impl Leaf<'_> {
 
     /// The account name of user or GROUP ID, when it is UTF-8. A host
     /// lookup, which can block on NSS.
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix NSS uid/gid attribute lookups"))]
     pub(crate) fn identity_name(id: u32, group: bool, stop: &dyn Fn() -> bool) -> Option<Vec<u8>> {
         let mut buffer = 1024;
         loop {

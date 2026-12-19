@@ -72,6 +72,7 @@ impl Pending {
 /// Drop unclaimed events on every return path, including RPC and pipe errors.
 pub(super) struct Spawn<'a>(&'a ProcTable, &'a str);
 
+#[cfg_attr(windows, expect(dead_code, reason = "Unix bridge_pipes spawns remote processes"))]
 pub(super) fn spawning<'a>(table: &'a ProcTable, conn: &'a str) -> Spawn<'a> {
     lock(table).pending.entry(conn.to_owned()).or_default().spawns += 1;
     Spawn(table, conn)
@@ -122,6 +123,7 @@ impl Bridge {
 
 impl Spawn<'_> {
     /// Start replay off the caller, which has yet to receive the read end.
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix bridge_pipes spawns remote processes"))]
     pub(super) fn claim(self, id: u64, stdout: File, stderr: Option<File>) -> io::Result<()> {
         let mut table = lock(self.0);
         let pending = table.pending.get_mut(self.1).ok_or_else(|| io::Error::other("missing spawn"))?;

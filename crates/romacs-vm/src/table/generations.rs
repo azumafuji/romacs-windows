@@ -154,6 +154,7 @@ impl<T> Table<T> {
         self.colors.iter().map(|&color| color & (IN_USE | OLD | MARK) == IN_USE)
     }
     /// Whether each entry holds an object: in use, whatever else its colour says.
+    #[cfg_attr(windows, expect(dead_code, reason = "used by Unix mark twin"))]
     pub(crate) fn held(&self) -> Vec<bool> {
         self.colors.iter().map(|&color| color & IN_USE != 0).collect()
     }

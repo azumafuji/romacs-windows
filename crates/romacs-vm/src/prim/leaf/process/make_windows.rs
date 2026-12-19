@@ -34,9 +34,11 @@ impl Leaf<'_> {
         let input = proc_windows::pipe(false).map_err(|e| self.file_errno("Creating pipe", &e))?;
         let output = proc_windows::pipe(true).map_err(|e| self.file_errno("Creating pipe", &e))?;
         let error = self.stderr_end(stderrproc)?;
-        let mut channel = Channel::default();
-        channel.infd = Some(self.source(proc_windows::add_reader(output.ours), "Creating pipe")?);
-        channel.outfd = Some(self.source(proc_windows::add_writer(input.ours), "Creating pipe")?);
+        let mut channel = Channel {
+            infd: Some(self.source(proc_windows::add_reader(output.ours), "Creating pipe")?),
+            outfd: Some(self.source(proc_windows::add_writer(input.ours), "Creating pipe")?),
+            ..Channel::default()
+        };
         let run = self.intern("run");
         self.process_mut(proc).set(Slot::Status, run);
         let stdio = [&input.theirs, &output.theirs, error.as_ref().unwrap_or(&output.theirs)];
