@@ -6,7 +6,8 @@ reproducible step-by-step build and verification guide for contributors.
 
 ## Branch and repository layout note
 
-The Windows port currently lives on `windows/gui-bringup` (on
+The `windows/arm64-bringup` branch carries the Windows ARM64 port merged with
+upstream Romacs v0.3.0 (`aeef847ce`) on top of `windows/gui-bringup` (from
 `https://github.com/fatfingererr/romacs-windows`); `windows/master` tracks
 upstream Linux Romacs plus the Windows README and benchmark harness.
 
@@ -18,13 +19,17 @@ with `core.autocrlf=false` so files are checked out with LF line endings.
 
 ## Risk Audit: Porting Romacs to Windows on ARM64
 
-### 1. Confirmed ARM64-specific blockers (fixed on this branch)
+### 1. Confirmed ARM64 and Windows fixes on this branch
 
 | Area | File | Risk / Root Cause | Fix & Status |
 |---|---|---|---|
-| jemalloc target triple | `crates/vendor/tikv-jemalloc-sys/build.rs` (`gnu_target`) | `gnu_target()` mapped `i686-` and `x86_64-pc-windows-msvc` to `*-pc-mingw32`, but omitted `aarch64-pc-windows-msvc`. `jemalloc/configure` fell through to `abi="elf"` and failed with `configure: error: pthread.h is missing`. | Added `"aarch64-pc-windows-msvc" => "aarch64-pc-mingw32"` (and updated `romacs.patch` and `ROMACS.md`). **Fixed & verified.** |
-| jemalloc ARM64 `MemoryBarrier` namespace collision | `crates/vendor/tikv-jemalloc-sys/jemalloc/include/jemalloc/internal/atomic_msvc.h` | On x64 (`__faststorefence`) and ARM32 (`__dmb(...)`), Windows SDK `winnt.h` defines `MemoryBarrier` as a macro. On ARM64, `winnt.h` defines `MemoryBarrier` as a `FORCEINLINE` C function. Jemalloc's `private_namespace` symbol pass saw `MemoryBarrier` in `.sym.obj` files and emitted `#define MemoryBarrier _rjem_je_MemoryBarrier` after `winnt.h` had already defined `MemoryBarrier`, causing `LNK2001: unresolved external symbol _rjem_je_MemoryBarrier` across every jemalloc object file. | Call `__dmb(_ARM64_BARRIER_SY)` directly under `#if defined(_M_ARM64)` (identical to `winnt.h`'s body, and an intrinsic that never emits a symbol). Updated `romacs.patch` and `ROMACS.md`. **Fixed & verified.** |
-| Hardcoded x86_64 `system-configuration` | `crates/romacs-vm/src/forwarded.rs` (`HOST_CONFIGURATION`) | `if cfg!(windows) { "x86_64-pc-windows-msvc" }` reported `x86_64-pc-windows-msvc` on ARM64 Windows, causing Lisp (`system-configuration`, `url-privacy.el`, etc.) to misidentify the architecture. | Added `cfg!(all(windows, target_arch = "aarch64"))` arm returning `"aarch64-pc-windows-msvc"`. **Fixed & verified.** |
+| jemalloc target triple | `crates/vendor/tikv-jemalloc-sys/build.rs` (`gnu_target`) | `gnu_target()` mapped `i686-` and `x86_64-pc-windows-msvc` to `*-pc-mingw32`, but omitted `aarch64-pc-windows-msvc`. `jemalloc/configure` fell through to `abi="elf"` and failed with `configure: error: pthread.h is missing`. | Added `"aarch64-pc-windows-msvc" => "aarch64-pc-mingw32"` (and updated `crates/vendor/tikv-jemalloc-sys/romacs.patch` and `crates/vendor/tikv-jemalloc-sys/ROMACS.md`). **Fixed & verified.** |
+| jemalloc ARM64 `MemoryBarrier` namespace collision | `crates/vendor/tikv-jemalloc-sys/jemalloc/include/jemalloc/internal/atomic_msvc.h` | On x64 (`__faststorefence`) and ARM32 (`__dmb(...)`), Windows SDK `winnt.h` defines `MemoryBarrier` as a macro. On ARM64, `winnt.h` defines `MemoryBarrier` as a `FORCEINLINE` C function. Jemalloc's `private_namespace` symbol pass saw `MemoryBarrier` in `.sym.obj` files and emitted `#define MemoryBarrier _rjem_je_MemoryBarrier` after `winnt.h` had already defined `MemoryBarrier`, causing `LNK2001: unresolved external symbol _rjem_je_MemoryBarrier` across every jemalloc object file. | Call `__dmb(_ARM64_BARRIER_SY)` directly under `#if defined(_M_ARM64)` (identical to `winnt.h`'s body, and an intrinsic that never emits a symbol). Updated `crates/vendor/tikv-jemalloc-sys/romacs.patch` and `crates/vendor/tikv-jemalloc-sys/ROMACS.md`. **Fixed & verified.** |
+| Hardcoded x86_64 `system-configuration` | `crates/romacs-vm/src/forwarded/specials.rs` (`HOST_CONFIGURATION`) | `if cfg!(windows) { "x86_64-pc-windows-msvc" }` reported `x86_64-pc-windows-msvc` on ARM64 Windows, causing Lisp (`system-configuration`, `url-privacy.el`, etc.) to misidentify the architecture. | Added `cfg!(all(windows, target_arch = "aarch64"))` arm returning `"aarch64-pc-windows-msvc"`. **Fixed & verified.** |
+| Eager startup allocations in `Vm::new()` | `crates/romacs-vm/src/vm_init.rs`, `crates/romacs-vm/src/forwarded/initialize.rs` | `exec-suffixes`, `shell-file-name`, and `shell-command-switch` were allocated eagerly during `Vm::new()` on Windows, breaking the zero-allocation startup invariant and causing 39 GC/startup/char-table/window/world test failures. | Initialized lazily on Windows, restoring zero-allocation `Vm::new()`. **Fixed & verified.** |
+| SQLite extension path allowlist | `crates/romacs-vm/src/prim/leaf/sqlite.rs` (`extension_allowed`) | `extension_allowed` only split module paths on `'/'`, rejecting Windows `\` paths. | Split on `['/', '\\']` on Windows (fixes both SQLite extension cancellation/quit tests). **Fixed & verified.** |
+| `tools/test-ert` Windows compatibility | `tools/test-ert` | Runner relied on POSIX paths, `reaper.py`/`start_new_session`, `os.getuid`, and `signal.SIGHUP`. | Ported to Windows using POSIX-formatted paths, UTF-8 I/O, `TEMP`/`TMP`, direct `Popen`, and backslash-safe logs without `getuid`/`SIGHUP`. **Fixed & verified.** |
+| Warning-free build and lint baseline | Workspace crates on `aarch64-pc-windows-msvc` | Post-merge Windows code paths carried compiler, default Clippy, and `clippy::pedantic` warnings. | Cleared all crate warnings across `cargo check`, `cargo clippy`, `cargo clippy -- -W clippy::pedantic`, and `cargo test -p romacs-vm --lib --no-run` (only the external `tikv-jemalloc-sys` build-script notice remains). **Fixed & verified.** |
 
 ### 2. Windows ARM64 build-environment and toolchain risks
 
@@ -73,24 +78,22 @@ with `core.autocrlf=false` so files are checked out with LF line endings.
 
 ### 3. Architecture-sensitive subsystems audited and verified on ARM64
 
-- **Native stack pointer & stack growth (`eval_depth.rs`, `stacker`/`psm`):**
+- **Native stack pointer & stack growth (`crates/romacs-vm/src/eval_depth.rs`, `stacker`/`psm`):**
   `crates/romacs-vm/src/eval_depth.rs` already implements `aarch64` inline
   assembly (`mov {}, sp`).  `psm v0.1.32` and `stacker v0.1.25` compile, link,
-  and pass 24/25 tests in `cargo test -p romacs-vm --test eval_depth`
+  and pass **25/25** tests in `cargo test -p romacs-vm --test eval_depth`
   (including `native_stack_probe`, `t2_native_dispatch_is_bounded_without_lto`,
-  `long_loop_polls_never_abort_on_a_small_stack`, and
-  `eval_in_a_loop_runs_in_constant_native_stack`).  The single failing test
-  (`a_file_of_20000_forms_loads_and_evaluates_as_a_buffer`) is a Windows
-  backslash-escaping bug in the test itself (`C:\Users\...` read as `\U`), not
-  an ARM64 defect.
-- **Threaded dispatch (`threaded.rs`, `threaded_audited.rs`):**
+  `long_loop_polls_never_abort_on_a_small_stack`,
+  `eval_in_a_loop_runs_in_constant_native_stack`, and
+  `a_file_of_20000_forms_loads_and_evaluates_as_a_buffer` after fixing the
+  Windows backslash-escaping bug in `crates/romacs-vm/tests/eval_depth.rs`).
+- **Threaded dispatch (`crates/romacs-vm/src/threaded.rs`, `crates/romacs-vm/src/threaded/`):**
   The 64-byte handler fetch-alignment `global_asm!` / `link_section` block and
   machine-code dispatch tests are gated to
   `all(target_os = "linux", target_arch = "x86_64")`.  In release builds on
   ARM64 Windows, 700,000-iteration loops (`gethash`, `puthash`, `format`,
   `string-match`, `intern`) and a 1,000,000-iteration hash loop all completed
-  without hitting the native stack overflow observed on x86_64 Windows in
-  `doc/benchmarks-windows.md`.
+  without native stack overflow.
 - **Direct C FFI (`libffi-sys v4.2.3`, `crates/romacs-vm/src/foreign/native.rs`):**
   `foreign/native.rs` already recognizes ARM64 PE machine `0xaa64`.
   `foreign-call` works natively on `aarch64-pc-windows-msvc` across integer,
@@ -119,18 +122,33 @@ them:
   Windows), `romacs-mail` (depends on `rustix` process/thread features),
   `romacs-remote` transports, and `user-uid` (blocks Org fontification).
 - **Test & tool caveats on Windows:**
-  - `cargo test -p romacs-vm --lib` does not compile on Windows yet (~70 errors
-    in Unix-only `#[cfg(test)]` modules such as `isolate.rs`, `inspect.rs`, and
-    `quit_reach_tests.rs`).
-  - `tools/test-ert` fails on Windows with `AttributeError: module 'signal' has
-    no attribute 'SIGHUP'`.
+  - `cargo test --locked -p romacs-vm --lib --target aarch64-pc-windows-msvc -- --test-threads=4`
+    compiles with **0 crate warnings** and passes **2,052 / 2,078**
+    (**2,052 passed, 16 failed, 10 ignored**).  The 16 remaining failures are:
+    - 4 GNU oracle tests requiring `ROMACS_GNU_ORACLE` / `ROMACS_GNU_SOURCE` /
+      `romacs-keymap-env.sh` (`c_specials_cite_their_defvar_and_are_localizable`,
+      `map_keymap_real_autoload_top_and_embedded`, `invisible_gnu_oracle`,
+      `key_description_gnu_oracle`).
+    - 4 Tree-sitter external C grammar tests expecting `libtree-sitter-c.so`
+      (`treesit::query_memo::*` ×2, `tree_sitter_parse_and_query_quit`,
+      `tree_sitter_visible_retry_keeps_the_callers_stop`).
+    - 8 Windows-unavailable subsystem tests: `profiler::profiler_tests::*` ×4,
+      `prim::leaf::agent_log::tests::*` ×2 (worker jobs unavailable on Windows),
+      `inspect::tests::a_stopped_listener_writes_nothing_after` ×1, and
+      `compiled_lisp::compiled_lisp_tests::a_compile_that_failed_still_gives_its_record`
+      ×1 (`host::command()` in `crates/romacs-vm/src/host/process.rs`
+      intentionally returns unavailable until child process-group/session
+      termination is implemented on Windows).
+  - `tools/test-ert` now runs natively on Windows (verified on
+    `test/romacs/lisp/` suites).
   - `cargo test -p romacs-font --lib` requires `HOME` or
     `ROMACS_TEST_FONTS_DIR` populated via `tools/fetch-test-fixtures` (22
     fixture tests panic without it), and `otf_cache_tests::replacement_in_place_changes_and_failures_do_not_pin_stale_metadata`
     fails on NTFS when a file is replaced in-place within the same timestamp
     granularity.
-  - `tools/test-elisp`, `tools/romacs-lint`, `tools/lib/agents_md.py check`,
-    and `tools/tests/test_windows_paths.py` work natively on Windows ARM64.
+  - `tools/test-elisp`, `tools/test-ert`, `tools/romacs-lint`,
+    `tools/lib/agents_md.py check`, and `tools/tests/test_windows_paths.py`
+    work natively on Windows ARM64.
 
 ---
 
@@ -272,51 +290,67 @@ $exe = 'target\aarch64-pc-windows-msvc\release\romacs-vm-gui.exe'
 dumpbin /headers $exe | Select-String "machine" | Select-Object -First 1
 dumpbin /dependents $exe
 
-# 2. Batch smoke check:
+# 2. Check and pedantic Clippy (0 crate warnings):
+cargo clippy --locked -p romacs-vm-gui -p romacs-mcp --target aarch64-pc-windows-msvc -- -W clippy::pedantic
+
+# 3. Batch smoke check:
 & $exe -Q --batch --eval '(princ system-configuration)'
 
-# 3. Romacs's Elisp test suite (53 tests):
+# 4. Romacs's Elisp test suite (53 tests) and ERT runner:
 python tools/test-elisp --binary $exe
+python tools/test-ert --binary $exe --file test/romacs/lisp/backtrace-definition-links-tests.el
 
-# 4. Portable Rust unit tests:
+# 5. Portable Rust unit tests:
 cargo test --locked -p romacs-allocator --target aarch64-pc-windows-msvc
-cargo test --locked -p romacs-store --lib --target aarch64-pc-windows-msvc
-cargo test --locked -p romacs-regex --lib --target aarch64-pc-windows-msvc
 cargo test --locked -p romacs-core --lib --target aarch64-pc-windows-msvc
+cargo test --locked -p romacs-model --lib --target aarch64-pc-windows-msvc
+cargo test --locked -p romacs-regex --lib --target aarch64-pc-windows-msvc
+cargo test --locked -p romacs-store --lib --target aarch64-pc-windows-msvc
 
-# 5. Launch the native GUI (with GNU loadup):
+# 6. VM tests:
+cargo test --locked -p romacs-vm --test eval_depth --target aarch64-pc-windows-msvc
+cargo test --locked -p romacs-vm --lib --target aarch64-pc-windows-msvc -- --test-threads=4
+
+# 7. Launch the native GUI (with GNU loadup):
 & $exe --loadup
 ```
 
 ---
 
-## Verified Results (Reference Machine)
+## Verified Results (Reference Machine — Romacs v0.3.0)
 
 Measured on Windows 11 Enterprise Build 28000 (Qualcomm ARMv8, Adreno X2-90
 Vulkan 1.4.351), Visual Studio 18 (`MSVC 14.52.37025`, Windows SDK
 `10.0.26100.0`), Rust `1.96.1-aarch64-pc-windows-msvc`:
 
 - **Release build (`--release --locked -p romacs-vm-gui -p romacs-mcp`):**
-  succeeded in 8m 27s; `romacs-vm-gui.exe` (56.5 MB), `romacs-agent-host.exe`
-  (643 KB), `romacs-mcp.exe` (109 KB) — all `AA64` with only standard Windows
-  and UCRT DLL dependencies.
-- **Batch & runtime probes (`release`):**
-  - `-Q --batch`: 712 ms, `system-type=windows-nt`,
-    `system-configuration="aarch64-pc-windows-msvc"`.
-  - `--loadup --batch`: 686 ms (182 features), bundled Tree-sitter C parser,
-    bundled SQLite, `call-process`, `foreign-call` (`libffi` across
-    `GetCurrentProcessId`, `abs`, `strlen`, `sin`, `cos`), and 700k/1M-iteration
-    loops all passed.
-- **Live GUI + Vulkan probe (`release --loadup --trace-latency`):**
-  opened `winit` window (35 ms), initialized Vulkan on
-  `Qualcomm(R) Adreno(TM) X2-90 GPU` (336 ms), drew and presented first frame
-  (466 ms, 5,756 glyphs via static MSVC ARM64 FreeType), reached `ready:true`,
-  and exited cleanly via `kill-emacs`.
+  `romacs-vm-gui.exe` (62.6 MB), `romacs-agent-host.exe` (757 KB),
+  `romacs-mcp.exe` (125 KB) — all `AA64` with only standard Windows and UCRT
+  DLL dependencies.
+- **Compiler & Clippy hygiene:**
+  0 crate warnings across `cargo check`, `cargo clippy`,
+  `cargo clippy -- -W clippy::pedantic`, and
+  `cargo test -p romacs-vm --lib --no-run` (all with
+  `--locked --target aarch64-pc-windows-msvc`; only the external
+  `tikv-jemalloc-sys` build-script notice remains).
+- **Batch & runtime probes (`v0.3.0`):**
+  - `-Q --batch` and `--loadup --batch`: `system-type=windows-nt`,
+    `system-configuration="aarch64-pc-windows-msvc"`, `directory-files`,
+    bundled Tree-sitter C parser, bundled SQLite, `call-process`,
+    `foreign-call` (`libffi`), and 700k-iteration loops all passed.
+- **Live GUI + Vulkan probe (`v0.3.0`):**
+  opened `winit` window on `Qualcomm(R) Adreno(TM) X2-90 GPU` (Vulkan), painted
+  the loading frame, completed 134/134 loadup sites, and reached ready in
+  2.5s.
 - **Automated tests:**
-  - `tools/test-elisp`: 53/53 passed in 0.141s (`release`)
-  - `romacs-allocator`: 2/2 passed
-  - `romacs-store --lib`: 80/80 passed
-  - `romacs-regex --lib`: 171/171 passed
-  - `romacs-core --lib`: 20/20 passed
-  - `romacs-vm --test eval_depth`: 24/25 passed (1 Windows path-escaping test bug)
-  - `tools/lib/agents_md.py check` and `tools/tests/test_windows_paths.py`: passed
+  - `tools/test-elisp`: 53/53 passed
+  - `tools/test-ert`: verified on `test/romacs/lisp/` suites
+    (`backtrace-definition-links-tests.el`: 4/4 passed; `command-dispatch-tests.el`: 7/8 passed,
+    1 skipped; `change-native-tests.el`: 7/8 passed)
+  - `romacs-vm --test eval_depth`: 25/25 passed
+  - `romacs-vm --lib -- --test-threads=4`: 2,052 passed, 16 failed, 10 ignored
+  - Portable Rust unit tests (365/365): `romacs-allocator` (2/2),
+    `romacs-core --lib` (66/66), `romacs-model --lib` (9/9),
+    `romacs-regex --lib` (167/167), `romacs-store --lib` (121/121)
+  - `tools/lib/agents_md.py check` and `tools/tests/test_windows_paths.py`
+    (4/4): passed
