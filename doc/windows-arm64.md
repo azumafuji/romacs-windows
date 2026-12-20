@@ -38,7 +38,8 @@ with `core.autocrlf=false` so files are checked out with LF line endings.
 | `eventfd`, worker jobs, and parked file I/O (`deb56add1`) | `crates/romacs-vm/src/{document_host.rs,host/proc_windows/registry.rs,host/process.rs,owner_turn.rs,prim/leaf/fileio.rs,worker_jobs.rs}` | `host::eventfd()`, `worker_jobs::Pool::start`, `owner_turn::Waiters` wake-on-write, and `Leaf::can_park_file_io` were unavailable on Windows. | Implemented native Windows `eventfd`, worker jobs, wake-on-write, and parked file I/O; fixed both `prim::leaf::agent_log::tests::*` tests and eliminated all `Worker jobs` ERT errors. **Fixed & verified.** |
 | Native TCP and `AF_UNIX` stream sockets (`3fff5befd`) | `crates/romacs-vm/src/{host/proc_windows/socket.rs,host/error.rs,prim/leaf/process/make_windows.rs,subprocess/windows.rs,tls.rs}` | `make-network-process` lacked Windows TCP (IPv4/IPv6), `:nowait`, and `AF_UNIX` stream sockets. | Implemented Winsock + `WSAEventSelect` stream sockets integrated into `proc_windows::registry`; eliminated all 119 `Network connections` ERT errors. **Fixed & verified.** |
 | `romacs-mcp` / `romacs-agent-host` `AF_UNIX` & `(:family local)` (`c719e585c`, T-AGENT-2) | `crates/romacs-mcp/src/{lib.rs,local_socket.rs,local_socket_windows.rs,host_windows.rs,main.rs,relay.rs,reconnect.rs}`, `crates/romacs-vm/src/{host/identity_windows.rs,host/fs_windows.rs,host/proc_windows/socket.rs}`, `lisp/vm/subprocess.el`, `lisp/session/server.el`, `lisp/agents/` | `romacs-mcp.exe` rejected Windows, `romacs-agent-host.exe` only supported `--stdio`, Windows `AF_UNIX` reparse points failed `canonicalize`/`access`/`file-attributes`, `shutdown(SD_BOTH)` does not wake blocked `recv()` on `afunix.sys`, and unprivileged Windows cannot create symlinks for relay routes. | Added shared `romacs_mcp::local_socket` Winsock `AF_UNIX` layer (with `FIONBIO` + `WSAPoll` 25 ms shutdown wake and `romacs-route` pointer resolution), dual `--socket`/`--stdio` host transport, `IO_REPARSE_TAG_AF_UNIX` (`FileKind::Socket` `'s'`) and `ERROR_CANT_ACCESS_FILE` fallback in `romacs-vm`, advertised `(:family local)`, and added Windows detached launch and `romacs-route` pointer fallback in Lisp (unblocked `romacs-agent-notes-host-tests.el` 5/5 and 19 additional ERT files; 0 regressions). **Fixed & verified.** |
-| `list-system-processes`, `process-attributes`, and `signal-process` | `crates/romacs-vm/src/{host/proc_table_windows.rs,host/proc_windows/children.rs,host/identity_rules.rs,host.rs,prims/system_process.rs,prims/time.rs,subprocess/windows.rs}`, `tools/test-ert` | `list-system-processes` and `process-attributes` returned `"The system's processes are not available on Windows yet"` (47 ERT failures and `romacs-agent-cold-start-tests.el` timeout), `signal-process` lacked probe `0` and external `TERM`/`KILL` for detached supervisors/grandchildren, and `tools/test-ert` aborted with `WinError 32` when a test child held a temp dir open. | Implemented `ToolHelp` snapshot + `GetProcessId` masking guard + `GetProcessTimes`/`GetProcessMemoryInfo`/`GlobalMemoryStatusEx`/`OpenProcessToken`/`NtQueryInformationProcess(ProcessCommandLineInformation)` in `proc_table_windows.rs`, enabled `signal-process` `0` and external `TerminateProcess`, and set `ignore_cleanup_errors=(os.name == 'nt')` in `tools/test-ert` (eliminated all 47 `"The system's processes are not available"` errors and all ERT timeouts; +51 passed, −30 failed, 0 regressions). **Fixed & verified.** |
+| `list-system-processes`, `process-attributes`, and `signal-process` (`96dc63f95`) | `crates/romacs-vm/src/{host/proc_table_windows.rs,host/proc_windows/children.rs,host/identity_rules.rs,host.rs,prims/system_process.rs,prims/time.rs,subprocess/windows.rs}`, `tools/test-ert` | `list-system-processes` and `process-attributes` returned `"The system's processes are not available on Windows yet"` (47 ERT failures and `romacs-agent-cold-start-tests.el` timeout), `signal-process` lacked probe `0` and external `TERM`/`KILL` for detached supervisors/grandchildren, and `tools/test-ert` aborted with `WinError 32` when a test child held a temp dir open. | Implemented `ToolHelp` snapshot + `GetProcessId` masking guard + `GetProcessTimes`/`GetProcessMemoryInfo`/`GlobalMemoryStatusEx`/`OpenProcessToken`/`NtQueryInformationProcess(ProcessCommandLineInformation)` in `proc_table_windows.rs`, enabled `signal-process` `0` and external `TerminateProcess`, and set `ignore_cleanup_errors=(os.name == 'nt')` in `tools/test-ert` (eliminated all 47 `"The system's processes are not available"` errors and all ERT timeouts; +51 passed, −30 failed, 0 regressions). **Fixed & verified.** |
+| Windows read-only file predicates, `file-name-case-insensitive-p`, and `romacs-mail` SQLite handle release | `crates/romacs-vm/src/prims/{filename.rs,savejourney.rs,filesave.rs,file_accessible_directory.rs}`, `lisp/mail/{romacs-mail.el,romacs-mail-search.el}` | `host_path` signaled `Invalid file name` on unrepresentable names (such as `" *temp*"`, `\n`, `"`, `:`, `//./`) inside read-only predicates and `file-name-case-insensitive-p` (breaking `abbreviate-file-name` / `org-map-entries` across Org and Gnosis, 26 ERT failures) and ran before `find-file-name-handler` in several primitives; `romacs-mail--teardown` leaked open `index.sqlite` handles when disconnected or dropped while a `romacs-mail-search-mode` buffer was alive (8 Windows sharing-violation failures). | Added `host_path_opt` (keeping `host_path` strict for mutating/open/create paths), moved handler dispatch ahead of path conversion, added ancestor-directory fallback in `file-name-case-insensitive-p`, and tracked deferred `romacs-mail` SQLite handles in `romacs-mail--detached-dbs` released on explicit disconnect or via `kill-buffer-hook` in `romacs-mail-search-mode` (cut `Invalid file name` to 3 write/create tests, eliminated all 8 `index.sqlite` sharing violations, flipped 11 ERT files to `PASS`, +31 passed / −31 failed, 0 regressions). **Fixed & verified.** |
 
 ### 2. Windows ARM64 build-environment and toolchain risks
 
@@ -153,20 +154,21 @@ them:
     `server_socket`).  `tests/transport.rs` still fails on Windows because it
     invokes `python3` (the Microsoft Store alias).
   - `tools/test-ert` now runs natively on Windows.  Across the full 591-suite
-    run (`--jobs 8 --timeout 120`), **447/591 files pass** (**8,961 passed,
-    556 failed, 164 skipped, 0 timeouts, 0 incomplete** in 421.3s — **92.6%**
+    run (`--jobs 8 --timeout 120`), **458/591 files pass** (**8,992 passed,
+    525 failed, 164 skipped, 0 timeouts, 0 incomplete** in 398.3s — **92.9%**
     pass rate; up from 393/591 & 8,383 at `e36c8aae3`, 426/591 & 8,760 at
-    `3fff5befd`, and 448/591 & 8,910 with 2 timeouts at `c719e585c`).
-    Remaining failure buckets: 144 `ert-test-failed` mismatches, 120 symlink
+    `3fff5befd`, 448/591 & 8,910 with 2 timeouts at `c719e585c`, and 447/591 &
+    8,961 at `96dc63f95`).
+    Remaining failure buckets: 145 `ert-test-failed` mismatches, 120 symlink
     privilege errors (`Making symbolic link`), 75 Windows ACL `chmod` errors,
-    45 `No browser service in this session`, 26 invalid file name errors, 24
-    missing POSIX CLI/path errors (`cat`, `ls`, `sh`, `/var/tmp`, etc.), 15
-    original document page unavailable, 13 no documents build, 12
-    `isolate-refused` (worker VMs unavailable), 8 open-handle delete sharing
-    violations, 8 missing keeper executable errors, 8 remaining
-    Windows-unavailable host APIs (`Remote connections` ×6, `Signal sigusr1`
-    ×2), and 6 `wrong-type-argument` errors (0 `Worker jobs`, 0 `Network
-    connections`, and 0 `The system's processes are not available` errors).
+    44 `No browser service in this session`, 32 document-host unavailable
+    errors, 22 missing POSIX CLI/path errors (`cat`, `ls`, `sh`, `/var/tmp`,
+    etc.), 12 `isolate-refused` (worker VMs unavailable), 10 missing keeper
+    executable errors, 6 remaining Windows-unavailable host APIs (`Remote
+    connections` / `Signal sigusr1`), 6 `wrong-type-argument` errors, and 3
+    `Invalid file name` write/create errors (0 open-handle delete sharing
+    violations, 0 `Worker jobs`, 0 `Network connections`, and 0 `The system's
+    processes are not available` errors).
   - `cargo test -p romacs-font --lib` requires `HOME` or
     `ROMACS_TEST_FONTS_DIR` populated via `tools/fetch-test-fixtures` (22
     fixture tests panic without it), and `otf_cache_tests::replacement_in_place_changes_and_failures_do_not_pin_stale_metadata`
@@ -372,14 +374,16 @@ Vulkan 1.4.351), Visual Studio 18 (`MSVC 14.52.37025`, Windows SDK
   2.5s.
 - **Automated tests:**
   - `tools/test-elisp`: 53/53 passed
-  - `tools/test-ert` (full 591 suites, `--jobs 8 --timeout 120`): **447/591
-    files passed**; **8,961 passed, 556 failed, 164 skipped, 0 timeouts,
-    0 incomplete** in 421.3s (**92.6%** pass rate; up from 269/591 files and
+  - `tools/test-ert` (full 591 suites, `--jobs 8 --timeout 120`): **458/591
+    files passed**; **8,992 passed, 525 failed, 164 skipped, 0 timeouts,
+    0 incomplete** in 398.3s (**92.9%** pass rate; up from 269/591 files and
     6,372 passed before `romacs-user-id`, 393/591 and 8,383 passed at
-    `e36c8aae3`, 426/591 and 8,760 passed at `3fff5befd`, and 448/591 and
-    8,910 with 2 timeouts at `c719e585c`)
+    `e36c8aae3`, 426/591 and 8,760 passed at `3fff5befd`, 448/591 and 8,910
+    with 2 timeouts at `c719e585c`, and 447/591 and 8,961 passed at
+    `96dc63f95`)
   - `romacs-vm --test eval_depth`: 25/25 passed
   - `romacs-vm --lib -- --test-threads=4`: 2,069 passed, 14 failed, 10 ignored
+    (plus new `savejourney::windows_invalid_name_tests` passing 1/1)
   - `romacs-mcp --lib --bin romacs-agent-host --bin romacs-mcp --test server_socket`:
     85/85 passed (33 `romacs-agent-host`, 51 `romacs-mcp`, 1 `server_socket`)
   - Portable Rust unit tests (365/365): `romacs-allocator` (2/2),

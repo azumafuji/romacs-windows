@@ -63,7 +63,6 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         return Ok(Step::Done(Value::NIL));
     }
     let id_format = saved[0];
-    let path = super::fileio::file_name_path(cx, expanded)?;
     let operation = cx.intern("file-attributes");
     let handler = super::fileio::find_file_name_handler(cx, expanded, operation)?;
     if handler != Value::NIL {
@@ -74,6 +73,7 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         if id_format != Value::NIL { args.push(id_format); }
         return Ok(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] });
     }
+    let Some(path) = super::filename::host_path_opt(cx, expanded)? else { return Ok(Step::Done(Value::NIL)); };
     let named = id_format != Value::NIL && id_format != cx.intern("integer");
     // A Dired listing's account tables answer only its exact 'string call.
     let tables = if cx.symbol_key(id_format) == Some("string") { cx.file_attribute_name_tables(saved[1]) } else { None };
@@ -260,7 +260,7 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
     if handler != Value::NIL {
         return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::RETURNED, saved: vec![] });
     }
-    let path = super::fileio::file_name_path(cx, filename)?;
+    let Some(path) = super::filename::host_path_opt(cx, filename)? else { return Ok(Step::Done(Value::NIL)); };
     Ok(Step::Done(symlink_target(cx, &path).unwrap_or(Value::NIL)))
 }
 
@@ -568,8 +568,30 @@ fn case_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     if handler != Value::NIL {
         return Ok(Step::Call { f: handler, args: vec![operation, expanded], then: super::RETURNED, saved: vec![] });
     }
-    let path = super::fileio::file_name_path(cx, expanded)?;
-    Ok(Step::Done(Value::from_bool(folds_case(&path))))
+    Ok(Step::Done(Value::from_bool(case_insensitive_for(cx, expanded)?)))
+}
+
+fn case_insensitive_for(cx: &Leaf<'_>, expanded: Value) -> std::result::Result<bool, Fault> {
+    if let Some(path) = super::filename::host_path_opt(cx, expanded)? {
+        return Ok(folds_case(&path));
+    }
+    // Windows cannot represent the full name (for example " *temp*"): walk
+    // back to the nearest representable ancestor and ask its case rule.
+    let bytes = cx.file_name_bytes(expanded)?;
+    let mut prefix = bytes.as_slice();
+    while let Some(cut) = prefix.iter().rposition(|&b| separator(b)) {
+        let candidate = if cut == 0 || (cfg!(windows) && cut == 2 && prefix[1] == b':') {
+            &prefix[..=cut]
+        } else {
+            &prefix[..cut]
+        };
+        if let Ok(path) = crate::host::file_path(candidate.to_vec()) {
+            return Ok(folds_case(&path));
+        }
+        if candidate.len() == prefix.len() { break; }
+        prefix = candidate;
+    }
+    Ok(cfg!(windows))
 }
 
 // Deliberately differs from pinned GNU, whose GNU/Linux answer is nil by
@@ -685,5 +707,58 @@ mod case_tests {
         for errno in [libc::EACCES, libc::ENOENT, libc::ENOSYS] {
             assert!(!classify_case(error(errno).ok(), unasked), "{errno}");
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_invalid_name_tests {
+    fn eval_show(vm: &mut crate::Vm, src: &str) -> String {
+        let value = vm.eval_source_raw(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        vm.display(value).unwrap_or_else(|e| panic!("display {src}: {e:?}"))
+    }
+
+    #[test]
+    fn invalid_windows_names_answer_nil_for_readonly_predicates_and_dispatch_handlers() {
+        let mut vm = crate::Vm::new();
+        for expr in [
+            "(file-exists-p \" *temp*\")",
+            "(file-readable-p \" *temp*\")",
+            "(file-writable-p \" *temp*\")",
+            "(file-executable-p \" *temp*\")",
+            "(file-regular-p \" *temp*\")",
+            "(file-directory-p \" *temp*\")",
+            "(file-accessible-directory-p \" *temp*\")",
+            "(file-symlink-p \" *temp*\")",
+            "(file-attributes \" *temp*\")",
+            "(file-modes \" *temp*\")",
+            "(file-exists-p \"foo\\nbar\")",
+            "(file-exists-p \"foo\\\"bar\")",
+            "(file-exists-p \"foo:bar\")",
+            "(file-exists-p \"//./bad\")",
+        ] {
+            assert_eq!(eval_show(&mut vm, expr), "nil", "{expr}");
+        }
+        assert_eq!(eval_show(&mut vm, "(file-name-case-insensitive-p \" *temp*\")"), "t");
+        assert_eq!(eval_show(&mut vm, "(file-name-case-insensitive-p \"c:/bad:dir/ *temp*\")"), "t");
+        assert_eq!(
+            eval_show(&mut vm, "(file-newer-than-file-p \" *temp*\" \"c:/Windows\")"),
+            "nil"
+        );
+        assert_eq!(
+            eval_show(&mut vm, "(file-newer-than-file-p \"c:/Windows\" \" *temp*\")"),
+            "t"
+        );
+        let handler = "(let ((file-name-handler-alist \
+            (list (cons \"^/ssh:\" (lambda (op &rest args) \
+                (if (eq op 'expand-file-name) (car args) (list 'handled op))))))) \
+            (file-attributes \"/ssh:host:path\"))";
+        assert_eq!(eval_show(&mut vm, handler), "(handled file-attributes)");
+        let writable_handler = "(let ((file-name-handler-alist \
+            (list (cons \"^/ssh:\" (lambda (op &rest args) \
+                (if (eq op 'expand-file-name) (car args) (list 'handled op))))))) \
+            (file-writable-p \"/ssh:host:path\"))";
+        assert_eq!(eval_show(&mut vm, writable_handler), "(handled file-writable-p)");
+        let mkdir_err = vm.eval_source_raw("(make-directory-internal \" *bad*\")");
+        assert!(mkdir_err.is_err(), "make-directory-internal must still signal on invalid name");
     }
 }

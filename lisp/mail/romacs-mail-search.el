@@ -677,6 +677,7 @@ It persists in the image, as `romacs-option-save' does."
               romacs-list-empty-function (lambda () (propertize "No matching threads." 'face 'romacs-mail-muted))
               revert-buffer-function (lambda (&rest _) (romacs-mail-search-refresh)))
   (add-hook 'window-size-change-functions #'romacs-mail-search--resized nil t)
+  (add-hook 'kill-buffer-hook #'romacs-mail--on-kill-buffer nil t)
   (romacs-mail-find-track-row))
 
 (put 'romacs-mail-search-mode 'romacs-mail-keep-index-open t)

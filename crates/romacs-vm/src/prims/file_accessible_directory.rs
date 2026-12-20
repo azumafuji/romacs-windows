@@ -15,7 +15,7 @@ fn accessible_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next 
         // The name as Windows is given it (`file_name_path'), which has no
         // `/.': whether it is a directory. Which rights make one accessible
         // there is not asked yet.
-        let path = super::fileio::file_name_path(cx, expanded)?;
+        let Some(path) = super::filename::host_path_opt(cx, expanded)? else { return Ok(Step::Done(Value::NIL)); };
         return Ok(Step::Done(if crate::host::probe(crate::host::Probe::IsDir, &path) { Value::TRUE } else { Value::NIL }));
     }
     let path = cx.string_text(expanded)?;

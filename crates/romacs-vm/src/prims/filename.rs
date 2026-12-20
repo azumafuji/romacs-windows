@@ -22,6 +22,15 @@ pub(super) fn host_path(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<
     })
 }
 
+/// VALUE as the host path, or `None` when the host cannot represent the name
+/// (e.g. Windows names with `*`, `"`, `:`, `\n`). Read-only predicates and
+/// `file-name-case-insensitive-p` use this so nonexistent unrepresentable names
+/// answer `nil` (or check a valid ancestor) instead of signaling `file-error`.
+pub(super) fn host_path_opt(cx: &Leaf<'_>, value: Value) -> std::result::Result<Option<std::path::PathBuf>, Fault> {
+    let bytes = cx.file_name_bytes(value)?;
+    Ok(crate::host::file_path(bytes).ok())
+}
+
 /// The directory a missing PATH would be made in, as GNU's
 /// `file-writable-p` asks of it: up to PATH's last slash; on Windows its
 /// parent.

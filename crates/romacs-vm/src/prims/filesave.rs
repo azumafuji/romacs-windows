@@ -23,19 +23,19 @@ fn dir_to_file(
     saved: &[Value],
     args: usize,
     always: bool,
-) -> std::result::Result<std::result::Result<(std::path::PathBuf, Value), Next>, Fault> {
+) -> std::result::Result<std::result::Result<Value, Next>, Fault> {
     if saved.len() > args {
         if !cx.is_readable_string(expanded) {
             return Err(Fault::Error("Invalid handler in ‘file-name-handler-alist’".into()));
         }
-        return Ok(Ok(as_file(cx, expanded)?));
+        return Ok(Ok(expanded));
     }
     let bytes = cx.string_bytes(expanded)?;
     if !always && (bytes.len() < 2 || bytes.last() != Some(&b'/')) {
-        return Ok(Ok(as_file(cx, expanded)?));
+        return Ok(Ok(expanded));
     }
     match super::savejourney::directory_file_name(cx, expanded)? {
-        Step::Done(file) => Ok(Ok(as_file(cx, file)?)),
+        Step::Done(file) => Ok(Ok(file)),
         Step::Call { f, args, .. } => {
             let mut saved = saved.to_vec();
             saved.push(Value::TRUE);
@@ -90,8 +90,8 @@ fn file_writable_p(cx, filename: Value) -> Next {
     expanding(cx, filename, file_writable_expanded, vec![])
 }}
 fn file_writable_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
-    let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "file-writable-p", vec![expanded])? { return call; }
+    let Some(path) = super::filename::host_path_opt(cx, expanded)? else { return Ok(Step::Done(Value::NIL)); };
     utf8_file_names(cx, "filesave")?;
     let writable = match Leaf::filesave_access(path.as_os_str(), crate::host::W_OK) {
         Ok(()) => true,
@@ -109,8 +109,9 @@ fn file_modes(cx, filename: Value; optional flag: Value) -> Next {
 }}
 fn file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let flag = saved[0];
-    let (path, expanded) = match dir_to_file(cx, expanded, file_modes_expanded, saved, 1, false)? { Ok(file) => file, Err(call) => return call };
+    let expanded = match dir_to_file(cx, expanded, file_modes_expanded, saved, 1, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, expanded, "file-modes", vec![expanded, flag])? { return call; }
+    let Some(path) = super::filename::host_path_opt(cx, expanded)? else { return Ok(Step::Done(Value::NIL)); };
     utf8_file_names(cx, "filesave")?;
     let value = match host::file_mode(&path, flag == Value::NIL) {
         Ok(mode) => Value::integer(i64::from(mode)).map_err(Fault::Error)?,
@@ -268,8 +269,8 @@ fn make_temp_name(cx, prefix: Value) {
 
 /// fileio.c `check_file_access`: expand, dispatch a handler, then faccessat.
 fn check_file_access(cx: &mut Leaf<'_>, expanded: Value, mode: i32, operation: &str) -> Next {
-    let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, operation, vec![expanded])? { return call; }
+    let Some(path) = super::filename::host_path_opt(cx, expanded)? else { return Ok(Step::Done(Value::NIL)); };
     utf8_file_names(cx, "filesave")?;
     Ok(Step::Done(Value::from_bool(Leaf::filesave_access(path.as_os_str(), mode).is_ok() && super::filename::runs(&path, mode))))
 }
@@ -294,9 +295,9 @@ fn file_regular_p(cx, filename: Value) -> Next {
     expanding(cx, filename, file_regular_expanded, vec![])
 }}
 fn file_regular_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    // expand_and_dir_to_file, then stat following symlinks.
-    let (path, expanded) = match dir_to_file(cx, expanded, file_regular_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
+    let expanded = match dir_to_file(cx, expanded, file_regular_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, expanded, "file-regular-p", vec![expanded])? { return call; }
+    let Some(path) = super::filename::host_path_opt(cx, expanded)? else { return Ok(Step::Done(Value::NIL)); };
     utf8_file_names(cx, "filesave")?;
     Ok(Step::Done(if host::metadata(&path).is_ok_and(|m| m.file_type().is_file()) { Value::TRUE } else { Value::NIL }))
 }
@@ -306,9 +307,9 @@ fn file_directory_p(cx, filename: Value) -> Next {
     expanding(cx, filename, file_directory_expanded, vec![])
 }}
 fn file_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    // expand_and_dir_to_file, then a directory or a symlink to one.
-    let (path, expanded) = match dir_to_file(cx, expanded, file_directory_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
+    let expanded = match dir_to_file(cx, expanded, file_directory_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, expanded, "file-directory-p", vec![expanded])? { return call; }
+    let Some(path) = super::filename::host_path_opt(cx, expanded)? else { return Ok(Step::Done(Value::NIL)); };
     utf8_file_names(cx, "filesave")?;
     Ok(Step::Done(if host::probe(host::Probe::IsDir, &path) { Value::TRUE } else { Value::NIL }))
 }
@@ -345,7 +346,8 @@ fn delete_directory_internal(cx, directory: Value) -> Next {
     expanding(cx, directory, delete_directory_expanded, vec![])
 }}
 fn delete_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    let (path, expanded) = match dir_to_file(cx, expanded, delete_directory_expanded, saved, 0, true)? { Ok(file) => file, Err(call) => return call };
+    let expanded = match dir_to_file(cx, expanded, delete_directory_expanded, saved, 0, true)? { Ok(file) => file, Err(call) => return call };
+    let (path, expanded) = as_file(cx, expanded)?;
     utf8_file_names(cx, "filesave")?;
     host::remove_dir(&path).map_err(|e| errno(cx, "Removing directory", &[expanded], &e))?;
     Ok(Step::Done(Value::NIL))
@@ -457,8 +459,8 @@ fn set_file_times(cx, filename: Value; optional timestamp: Value, flag: Value) -
 fn set_file_times_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let (timestamp, flag) = (saved[0], saved[1]);
     let time = if timestamp == Value::NIL { None } else { Some(super::time::timespec(cx, timestamp)?) };
-    let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "set-file-times", vec![expanded, timestamp, flag])? { return call; }
+    let (path, expanded) = as_file(cx, expanded)?;
     utf8_file_names(cx, "filesave")?;
     Leaf::filesave_utimens(&path, time, flag != Value::NIL)
         .map_err(|e| errno(cx, "Setting file times", &[expanded], &e))?;
@@ -522,12 +524,14 @@ fn newer_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     utf8_file_names(cx, "filesave")?;
     // file_attribute_errno: a missing file is no error.
     let modified = crate::host::modified_time;
-    let first = match host::metadata(super::fileio::file_name_path(cx, absname1)?) {
+    let Some(path1) = super::filename::host_path_opt(cx, absname1)? else { return Ok(Step::Done(Value::NIL)); };
+    let first = match host::metadata(path1) {
         Ok(m) => modified(&m),
         Err(e) if metadata_missing(&e) => return Ok(Step::Done(Value::NIL)),
         Err(e) => return Err(errno(cx, "Getting attributes", &[absname1], &e)),
     };
-    let second = match host::metadata(super::fileio::file_name_path(cx, absname2)?) {
+    let Some(path2) = super::filename::host_path_opt(cx, absname2)? else { return Ok(Step::Done(Value::TRUE)); };
+    let second = match host::metadata(path2) {
         Ok(m) => modified(&m),
         Err(e) if metadata_missing(&e) => return Ok(Step::Done(Value::TRUE)),
         Err(e) => return Err(errno(cx, "Getting attributes", &[absname2], &e)),
@@ -662,9 +666,10 @@ fn file_acl(cx, filename: Value) -> Next {
     expanding(cx, filename, acl_expanded, vec![])
 }}
 fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    let (path, absname) = match dir_to_file(cx, expanded, acl_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
+    let absname = match dir_to_file(cx, expanded, acl_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, absname, "file-acl", vec![absname])? { return call; }
     utf8_file_names(cx, "filesave")?;
+    let (path, absname) = as_file(cx, absname)?;
     #[cfg(windows)]
     return super::savejourney::rules_acl(cx, &path, absname);
     #[cfg(unix)]
@@ -739,7 +744,7 @@ fn file_selinux_context(cx, filename: Value) -> Next {
     expanding(cx, filename, context_expanded, vec![])
 }}
 fn context_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    let (_, absname) = match dir_to_file(cx, expanded, context_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
+    let absname = match dir_to_file(cx, expanded, context_expanded, saved, 0, false)? { Ok(file) => file, Err(call) => return call };
     if let Some(call) = handler(cx, absname, "file-selinux-context", vec![absname])? { return call; }
     let mut context = Value::NIL;
     for _ in 0..4 { context = cx.cons(Value::NIL, context); }

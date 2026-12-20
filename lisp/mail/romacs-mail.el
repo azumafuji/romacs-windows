@@ -362,13 +362,29 @@ thread's snippets by message id, read after its `tree' reply.")
   (prog1 (nreverse (romacs-mail--conn-queued conn))
     (setf (romacs-mail--conn-queued conn) nil)))
 
-(defun romacs-mail--index-in-use-p ()
-  "Return non-nil if a buffer's mode keeps the index open for paging."
+(defvar romacs-mail--detached-dbs nil
+  "SQLite index handles deferred on disconnect until paging buffers close.")
+
+(defun romacs-mail--index-in-use-p (&optional except)
+  "Return non-nil if a live buffer other than EXCEPT keeps the index open."
   (cl-some (lambda (buf)
-             (when (buffer-live-p buf)
+             (when (and (buffer-live-p buf) (not (eq buf except)))
                (cl-some (lambda (mode) (get mode 'romacs-mail-keep-index-open))
                         (derived-mode-all-parents (buffer-local-value 'major-mode buf)))))
            (buffer-list)))
+
+(defun romacs-mail--release-detached-dbs (&optional except)
+  "Close detached SQLite index handles once no buffer but EXCEPT needs them."
+  (when (and romacs-mail--detached-dbs
+             (not (romacs-mail--index-in-use-p except)))
+    (let ((dbs romacs-mail--detached-dbs))
+      (setq romacs-mail--detached-dbs nil)
+      (dolist (db dbs)
+        (ignore-errors (sqlite-close db))))))
+
+(defun romacs-mail--on-kill-buffer ()
+  "Release detached SQLite handles when the last paging buffer closes."
+  (romacs-mail--release-detached-dbs (current-buffer)))
 
 (defun romacs-mail--teardown (conn close-db)
   "Tear down CONN, failing pending requests and closing SQLite if CLOSE-DB."
@@ -377,7 +393,8 @@ thread's snippets by message id, read after its `tree' reply.")
     (setf (romacs-mail--conn-retry-timer conn) nil))
   (when-let* ((db (romacs-mail--conn-db conn)))
     (setf (romacs-mail--conn-db conn) nil)
-    (when (and close-db (not (romacs-mail--index-in-use-p)))
+    (if (or (not close-db) (romacs-mail--index-in-use-p))
+        (push db romacs-mail--detached-dbs)
       (ignore-errors (sqlite-close db))))
   (let ((queued (mapcar #'caddr (romacs-mail--take-queued conn)))
         (pending (hash-table-values (romacs-mail--conn-pending conn))))
@@ -400,7 +417,8 @@ thread's snippets by message id, read after its `tree' reply.")
         romacs-mail--reconnect-delay 0.25)
   (when-let* ((conn romacs-mail--conn))
     (setq romacs-mail--conn nil)
-    (romacs-mail--teardown conn t)))
+    (romacs-mail--teardown conn t))
+  (romacs-mail--release-detached-dbs))
 
 (defun romacs-mail--schedule-reconnect ()
   "Schedule an async reconnect/respawn with exponential backoff."
