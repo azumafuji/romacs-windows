@@ -156,14 +156,14 @@ pub use process::{
 pub use process::{
     allocate_pty, catch_termination_signals, kill, open_tty, set_thread_name, set_umask, spawn_child, umask,
 };
-#[cfg(unix)]
 pub(crate) use socket::LOCAL_SOCKET_PATH_MAX;
-pub use socket::{Family, connect, connect_nonblocking, listen, lookup_addresses, resolve};
+pub use socket::{Family, connect, connect_local, connect_local_nonblocking, connect_nonblocking, listen, listen_local, lookup_addresses, resolve};
 #[cfg(unix)]
 pub use socket::{
-    accept, connect_local, connect_local_nonblocking, keeper_attach, keeper_exec, keeper_heal,
-    keeper_reconnect, listen_local,
+    accept, keeper_attach, keeper_exec, keeper_heal, keeper_reconnect,
 };
+#[cfg(windows)]
+pub(crate) use socket::accept;
 
 #[cfg(target_os = "macos")]
 pub use proc_table::{ProcessRecord, Task, Usage, process_ids, process_record, process_state};

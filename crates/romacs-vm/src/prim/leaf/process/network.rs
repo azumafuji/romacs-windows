@@ -1,17 +1,13 @@
 //! Stream socket creation and the Lisp forms returned by process select.
 use super::{Channel, Fault, Held, Leaf, Out, Slot, Value, sp};
-#[cfg(unix)]
 use crate::host;
 use crate::subprocess::Address;
-#[cfg(unix)]
+use crate::subprocess::endpoint::Endpoint;
 use std::io;
 // HOST(use-host): Only the address values returned by the host's resolvers.
 use std::net::{IpAddr, SocketAddr};
-#[cfg(unix)]
-use std::os::fd::OwnedFd;
 
 /// What make-network-process listens on or connects to.
-#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows connects yet"))]
 pub(crate) enum Target {
     /// HOST:PORT, in one Internet family (Some(true) for IPv6) or either.
     Inet { host: String, port: u16, family: Option<bool> },
@@ -21,14 +17,12 @@ pub(crate) enum Target {
 
 /// The connected (or attempted) peer and the remaining addresses in
 /// reverse order, for `Channel::connect_poll` to pop on retry.
-#[cfg(unix)]
 struct Socket {
-    fd: OwnedFd,
+    fd: Endpoint,
     remote: Option<Address>,
     rest: Vec<SocketAddr>,
 }
 
-#[cfg(unix)]
 enum OpenError {
     Name(String),
     Bind(io::Error),
@@ -36,7 +30,20 @@ enum OpenError {
     Failed(io::Error),
 }
 
-#[cfg(unix)]
+fn wrap_listener(listener: std::net::TcpListener) -> io::Result<Endpoint> {
+    #[cfg(unix)]
+    { Ok(std::os::fd::OwnedFd::from(listener)) }
+    #[cfg(windows)]
+    { host::proc_windows::add_tcp_listener(listener).map(|k| Endpoint::Source(crate::subprocess::endpoint::Registration(k))) }
+}
+
+fn wrap_stream(stream: std::net::TcpStream) -> io::Result<Endpoint> {
+    #[cfg(unix)]
+    { Ok(std::os::fd::OwnedFd::from(stream)) }
+    #[cfg(windows)]
+    { host::proc_windows::add_tcp_stream(stream).map(|k| Endpoint::Source(crate::subprocess::endpoint::Registration(k))) }
+}
+
 impl Target {
     fn open(self, server: bool, nowait: bool) -> Result<Socket, OpenError> {
         match self {
@@ -48,14 +55,15 @@ impl Target {
                 let mut last = OpenError::Unresolved;
                 while let Some(addr) = addrs.pop() {
                     let result = if server {
-                        host::listen(addr).map(|l| (OwnedFd::from(l), None))
+                        host::listen(addr).and_then(wrap_listener).map(|fd| (fd, None))
                     } else if nowait {
                         host::connect_nonblocking(addr).map(|fd| (fd, Some(Address::Inet(addr))))
                     } else {
                         host::connect(addr).and_then(|s| {
-                            let peer = sp::socket_address(s.lend(), false)?
-                                .ok_or_else(|| crate::host::c_error(libc::ENOTCONN))?;
-                            Ok((OwnedFd::from(s), Some(peer)))
+                            let fd = wrap_stream(s)?;
+                            let peer = sp::socket_address(fd.lend(), false)?
+                                .ok_or_else(|| host::c_error(libc::ENOTCONN))?;
+                            Ok((fd, Some(peer)))
                         })
                     };
                     match result {
@@ -69,20 +77,38 @@ impl Target {
     }
 }
 
-#[cfg(unix)]
 fn local_socket(path: Vec<u8>, server: bool, nowait: bool) -> Result<Socket, OpenError> {
-    use crate::host::LOCAL_SOCKET_PATH_MAX;
-    use std::os::unix::ffi::OsStrExt;
-    let file = std::path::Path::new(std::ffi::OsStr::from_bytes(&path));
-    if path.len() > LOCAL_SOCKET_PATH_MAX {
-        return Err(OpenError::Name(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
-                                           file.display(), path.len())));
+    use host::LOCAL_SOCKET_PATH_MAX;
+    #[cfg(unix)]
+    let file_buf = {
+        use std::os::unix::ffi::OsStrExt;
+        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path))
+    };
+    #[cfg(windows)]
+    let file_buf = host::file_path(path.clone()).map_err(OpenError::Failed)?;
+    let file = file_buf.as_path();
+    #[cfg(unix)]
+    let path_len = path.len();
+    #[cfg(windows)]
+    let path_len = file.to_str().map_or(LOCAL_SOCKET_PATH_MAX + 1, |s| host::proc_windows::strip_extended(s).len());
+    if path_len > LOCAL_SOCKET_PATH_MAX {
+        return Err(OpenError::Name(format!("Service name too long: {} ({path_len} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
+                                           file.display())));
     }
     let (fd, remote) = if server {
         let listener = host::listen_local(file).map_err(OpenError::Bind)?;
-        (OwnedFd::from(listener), None)
+        #[cfg(unix)]
+        let listener = Endpoint::from(listener);
+        (listener, None)
     } else {
-        let fd = if nowait { host::connect_local_nonblocking(file) } else { host::connect_local(file).map(OwnedFd::from) };
+        let fd = if nowait {
+            host::connect_local_nonblocking(file)
+        } else {
+            let stream = host::connect_local(file);
+            #[cfg(unix)]
+            let stream = stream.map(Endpoint::from);
+            stream
+        };
         (fd.map_err(OpenError::Failed)?, Some(Address::Local(path)))
     };
     Ok(Socket { fd, remote, rest: Vec::new() })
@@ -95,7 +121,6 @@ impl Leaf<'_> {
     /// got, or (failed . ERROR) for a :nowait connection that failed at
     /// once, ERROR the file error's data (GNU's status); signals GNU's
     /// file-error with CONTACT.
-    #[cfg(unix)]
     pub(crate) fn process_network(&mut self, proc: Value, server: bool, nowait: bool, target: Target, contact: Value) -> Out {
         let Socket { fd, remote, rest } = match target.open(server, nowait) {
             Ok(socket) => socket,

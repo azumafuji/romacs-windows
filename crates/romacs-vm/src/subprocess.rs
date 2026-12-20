@@ -604,7 +604,6 @@ fn poll_millis(fds: &[(RawFd, i16)], millis: i32, raw: fn(&mut [libc::pollfd], i
 
 /// A socket address as `conv_sockaddr_to_lisp` reads it: IPv4 and IPv6 with
 /// their port, or a local socket's path (empty for an unnamed socket).
-#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows connects yet"))]
 pub(crate) enum Address {
     Inet(std::net::SocketAddr),
     Local(Vec<u8>),

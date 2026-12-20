@@ -33,7 +33,7 @@ use romacs_core::turn::SourceKey;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
@@ -43,6 +43,7 @@ use windows_sys::Win32::System::Threading::{INFINITE, RegisterWaitForSingleObjec
 const CK_IO: usize = 1;
 const CK_EXIT: usize = 2;
 const CK_STOP: usize = 3;
+pub(super) const CK_SOCKET: usize = 4;
 /// The bytes read ahead a pipe: one operation, as a pipe buffer holds.
 const READ_AHEAD: u32 = 64 * 1024;
 /// The bytes one write takes at most.
@@ -92,6 +93,7 @@ enum Source {
     Reader { handle: OwnedHandle, ahead: Vec<u8>, reading: Reading, pending: Option<Pending> },
     Writer { handle: OwnedHandle, pending: Option<Pending>, broken: Option<i32> },
     Process { process: OwnedHandle, wait: usize, watch: *mut Watch, exited: bool },
+    Socket(Arc<super::socket::Entry>),
     Wake { woken: bool },
     Null,
 }
@@ -118,6 +120,8 @@ struct Inner {
     /// reactor panicked, or a thread panicked under the lock. Every wait then
     /// answers BROKEN at once, as the select's `POLL_FAILED`.
     failed: bool,
+    sockets: HashMap<u64, Weak<super::socket::Entry>>,
+    next_socket: u64,
 }
 
 struct Shared {
@@ -171,7 +175,10 @@ impl Registry {
         // SAFETY: a new completion port, owned by Shared until the registry drops.
         let port = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1) };
         if port.is_null() { return Err(io::Error::last_os_error()); }
-        let inner = Inner { slots: Vec::new(), free: Vec::new(), draining: HashSet::new(), lingering: HashMap::new(), failed: false };
+        let inner = Inner {
+            slots: Vec::new(), free: Vec::new(), draining: HashSet::new(),
+            lingering: HashMap::new(), failed: false, sockets: HashMap::new(), next_socket: 1,
+        };
         let shared = Arc::new(Shared { port: port as usize, inner: Mutex::new(inner), changed: Condvar::new() });
         let theirs = Arc::clone(&shared);
         let started = std::thread::Builder::new().name("wait-registry".into()).spawn(move || {
@@ -275,6 +282,11 @@ impl Registry {
         match source(&mut inner, key) {
             None => return Err(gone()),
             Some(Source::Null) => return Ok(0),
+            Some(Source::Socket(entry)) => {
+                let entry = Arc::clone(entry);
+                drop(inner);
+                return entry.recv(out);
+            }
             Some(Source::Wake { woken }) => {
                 if !*woken { return Err(would_block()); }
                 *woken = false;
@@ -315,6 +327,11 @@ impl Registry {
         let (handle, pending, broken) = match source(&mut inner, key) {
             None => return Err(gone()),
             Some(Source::Null) => return Ok(data.len()),
+            Some(Source::Socket(entry)) => {
+                let entry = Arc::clone(entry);
+                drop(inner);
+                return entry.send(data);
+            }
             Some(Source::Wake { woken }) => {
                 if !data.is_empty() {
                     *woken = true;
@@ -366,6 +383,12 @@ impl Registry {
                     None
                 }
                 Some(Source::Process { process, wait, watch, .. }) => Some((process, wait, watch)),
+                Some(Source::Socket(entry)) => {
+                    self.shared.changed.notify_all();
+                    drop(inner);
+                    drop(entry);
+                    return;
+                }
                 _ => None,
             };
             self.shared.changed.notify_all();
@@ -440,6 +463,7 @@ fn events(inner: &mut Inner, key: SourceKey, asked: i16) -> i16 {
             if broken.is_some() { BROKEN } else if pending.is_none() { WRITABLE & asked } else { 0 }
         }
         Some(Source::Process { exited, .. }) => if *exited { READABLE & asked } else { 0 },
+        Some(Source::Socket(entry)) => entry.poll_events(asked),
         Some(Source::Wake { woken }) => if *woken { READABLE & asked } else { 0 },
         Some(Source::Null) => WRITABLE & asked,
     }
@@ -560,6 +584,7 @@ fn reactor(shared: &Shared) {
             match entry.lpCompletionKey {
                 CK_STOP => stopping = true,
                 CK_EXIT => process_exited(&mut inner, entry),
+                CK_SOCKET => socket_ready(&mut inner, entry),
                 CK_IO => complete(&mut inner, entry.lpOverlapped.cast::<Op>()),
                 _ => {}
             }
@@ -575,6 +600,30 @@ fn process_exited(inner: &mut Inner, entry: &OVERLAPPED_ENTRY) {
     let generation = u32::try_from(entry.lpOverlapped as usize).ok();
     let Some(key) = generation.and_then(|generation| SourceKey::new(entry.dwNumberOfBytesTransferred, generation)) else { return };
     if let Some(Source::Process { exited, .. }) = source(inner, key) { *exited = true; }
+}
+
+fn socket_ready(inner: &mut Inner, entry: &OVERLAPPED_ENTRY) {
+    let id = u64::from(entry.dwNumberOfBytesTransferred) | ((entry.lpOverlapped as u64) << 32);
+    if let Some(socket) = inner.sockets.get(&id).and_then(Weak::upgrade) { socket.drain_events(); } else { inner.sockets.remove(&id); }
+}
+
+pub(super) fn next_socket_slot() -> io::Result<(usize, u64)> {
+    let registry = registry()?;
+    let mut inner = lock(&registry.shared);
+    let id = inner.next_socket;
+    inner.next_socket += 1;
+    Ok((registry.shared.port, id))
+}
+
+pub(super) fn insert_socket(id: u64, entry: Arc<super::socket::Entry>) -> io::Result<SourceKey> {
+    let mut inner = lock(&registry()?.shared);
+    inner.sockets.insert(id, Arc::downgrade(&entry));
+    Registry::insert(&mut inner, Source::Socket(entry))
+}
+
+pub(super) fn socket_entry(key: SourceKey) -> Option<Arc<super::socket::Entry>> {
+    let mut inner = lock(&REGISTRY.get()?.as_ref().ok()?.shared);
+    match source(&mut inner, key) { Some(Source::Socket(entry)) => Some(Arc::clone(entry)), _ => None }
 }
 
 /// OP's completion: into its source's level while its key holds, else only

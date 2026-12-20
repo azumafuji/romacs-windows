@@ -99,12 +99,6 @@ impl Leaf<'_> {
         self.attach_channel(proc, channel);
         Ok(proc)
     }
-    /// make-network-process's socket: refused, a :nowait one too, which a
-    /// `failed` status would pass off as a connection that was tried.
-    pub(crate) fn process_network(&mut self, proc: Value, server: bool, _: bool, _: Target, contact: Value) -> Out {
-        self.process(proc)?;
-        Err(self.refused(if server { "make server process failed" } else { "make client process failed" }, "Network connections are", contact))
-    }
     /// `call_process`'s child, as Unix's (`make_unix.rs`): ARGV with ENV in
     /// DIR reading INFILE (a Lisp name, `null-device` too), its output to a
     /// pipe, the null device or a file made anew, its errors with it or to

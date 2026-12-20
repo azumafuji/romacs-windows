@@ -101,8 +101,8 @@ impl std::fmt::Display for CError {
 impl std::error::Error for CError {}
 
 /// The C number that says what Windows's NUMBER does, None where C has no
-/// such error. Winsock's numbers, from 10000 up, have none here yet: no
-/// socket of the VM's runs on Windows.
+/// such error. Winsock's numbers, from 10004 up, map to their POSIX
+/// counterparts for stream sockets.
 #[cfg(windows)]
 fn of_windows(number: i32) -> Option<i32> {
     Some(match number {
@@ -138,6 +138,43 @@ fn of_windows(number: i32) -> Option<i32> {
         1142 => libc::EMLINK,
         // ERROR_INVALID_FUNCTION, _NOT_SUPPORTED, _CALL_NOT_IMPLEMENTED: the file system cannot
         1 | 50 | 120 => libc::ENOSYS,
+        _ => return of_winsock(number),
+    })
+}
+
+/// Winsock error codes (WSA*) mapped to C errno values.
+#[cfg(windows)]
+fn of_winsock(number: i32) -> Option<i32> {
+    Some(match number {
+        10004 => libc::EINTR,
+        10009 => libc::EBADF,
+        10013 => libc::EACCES,
+        10014 => libc::EFAULT,
+        10022 => libc::EINVAL,
+        10024 => libc::EMFILE,
+        10035 => libc::EAGAIN,
+        10036 => libc::EINPROGRESS,
+        10037 => libc::EALREADY,
+        10038 => libc::ENOTSOCK,
+        10040 => libc::EMSGSIZE,
+        10042 => libc::ENOPROTOOPT,
+        10043 => libc::EPROTONOSUPPORT,
+        10045 => libc::EOPNOTSUPP,
+        10047 => libc::EAFNOSUPPORT,
+        10048 => libc::EADDRINUSE,
+        10049 => libc::EADDRNOTAVAIL,
+        10050 => libc::ENETDOWN,
+        10051 => libc::ENETUNREACH,
+        10053 => libc::ECONNABORTED,
+        10054 => libc::ECONNRESET,
+        10055 => libc::ENOBUFS,
+        10056 => libc::EISCONN,
+        10057 => libc::ENOTCONN,
+        10058 => libc::EPIPE,
+        10060 => libc::ETIMEDOUT,
+        10061 => libc::ECONNREFUSED,
+        10063 => libc::ENAMETOOLONG,
+        10065 => libc::EHOSTUNREACH,
         _ => return None,
     })
 }
@@ -161,6 +198,12 @@ fn kind(number: i32) -> io::ErrorKind {
         libc::EINTR => ErrorKind::Interrupted,
         libc::ETIMEDOUT => ErrorKind::TimedOut,
         libc::EPIPE => ErrorKind::BrokenPipe,
+        libc::ECONNREFUSED => ErrorKind::ConnectionRefused,
+        libc::ECONNRESET => ErrorKind::ConnectionReset,
+        libc::ECONNABORTED => ErrorKind::ConnectionAborted,
+        libc::ENOTCONN => ErrorKind::NotConnected,
+        libc::EADDRINUSE => ErrorKind::AddrInUse,
+        libc::EADDRNOTAVAIL => ErrorKind::AddrNotAvailable,
         libc::ENOSYS => ErrorKind::Unsupported,
         _ => ErrorKind::Other,
     }
@@ -217,8 +260,13 @@ const TEXTS: &[(i32, &str)] = &[
     (libc::ENOTSUP, "Operation not supported"),
     (libc::ECONNREFUSED, "Connection refused"),
     (libc::ECONNRESET, "Connection reset by peer"),
+    (libc::ECONNABORTED, "Connection aborted"),
     (libc::ENOTCONN, "Transport endpoint is not connected"),
     (libc::ETIMEDOUT, "Connection timed out"),
+    (libc::EADDRINUSE, "Address already in use"),
+    (libc::EADDRNOTAVAIL, "Cannot assign requested address"),
+    (libc::EHOSTUNREACH, "No route to host"),
+    (libc::ENETUNREACH, "Network is unreachable"),
 ];
 
 #[cfg(test)]
@@ -260,7 +308,7 @@ mod tests {
         assert_eq!(c_number(&windows(13)), None, "13 is `invalid data', not EACCES");
         assert_eq!(c_number(&windows(21)), None, "21 is `not ready', not EISDIR");
         assert_eq!(c_number(&windows(0)), None);
-        assert_eq!(c_number(&windows(10061)), None, "a Winsock number is not yet read");
+        assert_eq!(c_number(&windows(10061)), Some(libc::ECONNREFUSED));
         for number in 0..=140 {
             let error = c_error(number);
             assert_eq!((error.raw_os_error(), c_number(&error)), (None, Some(number)), "a C number is no system number");

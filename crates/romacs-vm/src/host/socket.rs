@@ -185,14 +185,75 @@ pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<OwnedFd> {
     connect_in_progress(family, &addr)
 }
 
-/// A connection begun: refused on Windows.
+#[cfg(windows)]
+pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = super::proc_windows::LOCAL_SOCKET_PATH_MAX;
+
+/// A listening local (`AF_UNIX`) stream socket bound to PATH.
 ///
 /// # Errors
-/// Always returns unavailable.
-// HOST(pure): does nothing
+/// A world build returns `EPERM`. Otherwise propagates socket creation and bind
+/// errors.
+// HOST(acquisition): a socket: a listener or a connection
 #[cfg(windows)]
-pub fn connect_nonblocking(_: SocketAddr) -> io::Result<crate::subprocess::endpoint::Endpoint> {
-    Err(super::unavailable("Network connections are"))
+pub fn listen_local(path: &std::path::Path) -> io::Result<crate::subprocess::endpoint::Endpoint> {
+    use crate::subprocess::endpoint::{Endpoint, Registration};
+    gate(|| format!("listen {}", super::bytes(path)))?;
+    super::proc_windows::listen_local(path).map(|key| Endpoint::Source(Registration(key)))
+}
+
+/// Open a blocking local (`AF_UNIX`) stream connection to PATH.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates local socket connection
+/// errors.
+// HOST(acquisition): a socket: a listener or a connection
+#[cfg(windows)]
+pub fn connect_local(path: &std::path::Path) -> io::Result<crate::subprocess::endpoint::Endpoint> {
+    use crate::subprocess::endpoint::{Endpoint, Registration};
+    gate(|| format!("connect {}", super::bytes(path)))?;
+    super::proc_windows::connect_local(path).map(|key| Endpoint::Source(Registration(key)))
+}
+
+/// `connect_network_socket`'s nonblocking connect to the local socket PATH.
+///
+/// # Errors
+/// A world build returns `EPERM`. A path over the socket limit gives
+/// `ENAMETOOLONG`. Propagates address, socket and connect errors.
+// HOST(acquisition): a socket: a listener or a connection
+#[cfg(windows)]
+pub fn connect_local_nonblocking(path: &std::path::Path) -> io::Result<crate::subprocess::endpoint::Endpoint> {
+    use crate::subprocess::endpoint::{Endpoint, Registration};
+    gate(|| format!("connect {}", super::bytes(path)))?;
+    super::proc_windows::connect_local_nonblocking(path).map(|key| Endpoint::Source(Registration(key)))
+}
+
+/// Accept on the listening socket LISTENER: the connection and the peer's address.
+///
+/// # Errors
+/// A refused effect or an error accepting the connection.
+// HOST(acquisition): a socket: a listener or a connection
+#[cfg(windows)]
+pub(crate) fn accept(listener: crate::subprocess::endpoint::EndpointRef<'_>) -> io::Result<(crate::subprocess::endpoint::Endpoint, Option<crate::subprocess::Address>)> {
+    use crate::subprocess::endpoint::{Endpoint, Registration};
+    match listener {
+        Endpoint::Source(source) => {
+            gate(|| format!("accept on {}", source.0.slot()))?;
+            super::proc_windows::accept_socket(source.0).map(|(key, addr)| (Endpoint::Source(Registration(key)), addr))
+        }
+        Endpoint::Handle(_) => Err(super::c_error(libc::EBADF)),
+    }
+}
+
+/// `connect_network_socket`'s nonblocking connect to ADDR on Windows.
+///
+/// # Errors
+/// A world build returns `EPERM`. Propagates socket and connect errors.
+// HOST(acquisition): a socket: a listener or a connection
+#[cfg(windows)]
+pub fn connect_nonblocking(addr: SocketAddr) -> io::Result<crate::subprocess::endpoint::Endpoint> {
+    use crate::subprocess::endpoint::{Endpoint, Registration};
+    gate(|| format!("connect {addr}"))?;
+    super::proc_windows::connect_inet_nonblocking(addr).map(|key| Endpoint::Source(Registration(key)))
 }
 
 // The keeper (crate romacs-keeper): the process that holds this session's

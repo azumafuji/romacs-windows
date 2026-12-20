@@ -223,9 +223,13 @@ pub(crate) fn write(fd: EndpointRef<'_>, buf: &[u8]) -> io::Result<usize> {
     }
 }
 
-/// A socket's end of output: no socket is made yet, and a pipe's end is its
-/// closing (`process_send_eof` drops it).
-pub(crate) fn end_output(_: EndpointRef<'_>) {}
+/// A socket's end of output (`SD_SEND`); a pipe's end is its closing
+/// (`process_send_eof` drops it).
+pub(crate) fn end_output(fd: EndpointRef<'_>) {
+    if let Endpoint::Source(source) = fd {
+        proc_windows::shutdown_write(source.0);
+    }
+}
 
 /// Sources never block, and a plain handle is never read here.
 #[expect(clippy::unnecessary_wraps, reason = "Unix's shape")]
@@ -234,26 +238,32 @@ pub(crate) fn set_nonblocking(_: EndpointRef<'_>) -> io::Result<()> {
 }
 
 /// A plain handle's duplicate, not inheritable: a pipe process's end lent to
-/// a child. A source has one owner, the registry, and is never duplicated.
+/// a child. A socket source shares its entry across two registry slots.
 pub(crate) fn dup(fd: &Endpoint) -> io::Result<Endpoint> {
     match fd {
         // HOST(acquisition): duplicates a pipe's end a child is lent
         Endpoint::Handle(handle) => handle.try_clone().map(Endpoint::Handle),
-        Endpoint::Source(_) => Err(unavailable("Duplicating a wait source is")),
+        Endpoint::Source(source) => proc_windows::dup_socket(source.0).map(|key| Endpoint::Source(Registration(key))),
     }
 }
 
-pub(crate) fn socket_address(_: EndpointRef<'_>, _: bool) -> io::Result<Option<Address>> {
-    Err(unavailable("Sockets are"))
+pub(crate) fn socket_address(fd: EndpointRef<'_>, local: bool) -> io::Result<Option<Address>> {
+    match fd {
+        Endpoint::Source(source) => proc_windows::socket_address(source.0, local),
+        Endpoint::Handle(_) => Err(no_source()),
+    }
 }
 
-pub(crate) fn accept(_: EndpointRef<'_>) -> io::Result<(Endpoint, Option<Address>)> {
-    Err(unavailable("Sockets are"))
+pub(crate) fn accept(fd: EndpointRef<'_>) -> io::Result<(Endpoint, Option<Address>)> {
+    crate::host::accept(fd)
 }
 
-/// No socket is made, so none has an error.
-pub(crate) fn socket_error(_: EndpointRef<'_>) -> i32 {
-    libc::EBADF
+/// `SO_ERROR` or pending connect error for socket FD.
+pub(crate) fn socket_error(fd: EndpointRef<'_>) -> i32 {
+    match fd {
+        Endpoint::Source(source) => proc_windows::socket_error(source.0),
+        Endpoint::Handle(_) => libc::EBADF,
+    }
 }
 
 /// No terminal is made, so a process's end of input is never a character.

@@ -283,7 +283,7 @@ impl Session {
     /// `emacs_gnutls_read`: plaintext into BUF; Ok(0) at the peer's close
     /// (orderly or not), EAGAIN when no record is complete.
     pub(crate) fn read(&mut self, fd: EndpointRef<'_>, buf: &mut [u8]) -> io::Result<usize> {
-        let again = || io::Error::from_raw_os_error(libc::EAGAIN);
+        let again = || crate::host::c_error(libc::EAGAIN);
         if self.stage != stage::READY {
             return Err(again());
         }
@@ -319,7 +319,7 @@ impl Session {
     /// of BYTES until FD is writable again.
     pub(crate) fn write(&mut self, fd: EndpointRef<'_>, bytes: &[u8]) -> io::Result<usize> {
         if self.stage != stage::READY {
-            return Err(io::Error::from_raw_os_error(libc::EAGAIN));
+            return Err(crate::host::c_error(libc::EAGAIN));
         }
         let mut taken = 0;
         while taken < bytes.len() {
