@@ -17,17 +17,18 @@ path = "src/host.rs"
 romacs-json = { path = "../romacs-json" }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 
-# The host keeps the editor's pipes from the harness (host_windows.rs), one
-# call no crate wraps safely: the version and feature romacs-vm builds.
+# The host keeps the editor's pipes from the harness (host_windows.rs) and
+# local AF_UNIX sockets wrap Winsock (local_socket_windows.rs): the version
+# and features romacs-vm builds.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
 
-# Denied, not forbidden, for host_windows.rs's `inherit_flag` alone
-# (`#[expect(unsafe_code)]`): main.rs, relay.rs, host_unix.rs and host_ring
-# forbid it, and host.rs on every system but Windows.
+# Denied, not forbidden, for host_windows.rs's `inherit_flag` and
+# local_socket_windows.rs (`#[expect(unsafe_code)]`): main.rs, relay.rs,
+# host_unix.rs and host_ring forbid it, and host.rs on every system but Windows.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"

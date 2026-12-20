@@ -109,3 +109,29 @@ fn local_af_unix_server_clients_eof_and_path_limit() {
     let err = listen_local(&too_long).unwrap_err();
     assert_eq!(crate::host::c_number(&err), Some(libc::ENAMETOOLONG));
 }
+
+#[test]
+fn local_af_unix_facts_access_and_route_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("stat.sock");
+    let route_path = dir.path().join("route.sock");
+    let server = listen_local(&sock_path).unwrap();
+
+    let facts = crate::host::facts(&sock_path).unwrap();
+    assert_eq!(facts.kind, crate::host::FileKind::Socket);
+    assert!(facts.modes.starts_with('s'), "expected socket mode, got {}", facts.modes);
+
+    let c_path = std::ffi::CString::new(sock_path.to_str().unwrap()).unwrap();
+    assert!(crate::host::access(&c_path, crate::host::F_OK, crate::host::Ids::Effective).is_ok());
+
+    std::fs::write(&route_path, format!("romacs-route\n{}\n", sock_path.display())).unwrap();
+    let client = connect_local(&route_path).unwrap();
+    assert_ne!(poll(&[(server, READABLE)], 5_000)[0] & READABLE, 0);
+    let (peer, _) = accept_socket(server).unwrap();
+    assert_eq!(write(client, b"route").unwrap(), 5);
+    shutdown_write(client);
+    assert_eq!(read_all_until_eof(peer), b"route");
+    close(peer);
+    close(client);
+    close(server);
+}

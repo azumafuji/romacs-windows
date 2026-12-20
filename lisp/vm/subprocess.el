@@ -731,10 +731,7 @@ GNU callproc.c Fcall_process_region."
 
 ;; syms_of_process (process.c:9083-9111): `make-network-process' with the subfeatures
 ;; this implementation supports, in GNU's order: TCP servers, `:service t', IPv6, IPv4 and local
-;; sockets, `:nowait' connections.  Windows omits `(:family local)' from the advertised list until
-;; `romacs-agent-host.exe' supports AF_UNIX; direct `:family local' calls still work natively.
-(provide 'make-network-process (if (eq system-type 'windows-nt)
-                                 '((:server t) (:service t) (:family ipv6) (:family ipv4) (:nowait t))
-                               '((:server t) (:service t) (:family ipv6) (:family ipv4) (:family local) (:nowait t))))
+;; sockets, `:nowait' connections.
+(provide 'make-network-process '((:server t) (:service t) (:family ipv6) (:family ipv4) (:family local) (:nowait t)))
 
 ;;; subprocess.el ends here

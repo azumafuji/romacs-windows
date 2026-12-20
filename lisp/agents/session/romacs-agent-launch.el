@@ -422,35 +422,36 @@ its child is at work (`romacs-agent-children-working')."
 
 (defun romacs-agent--launch-unit (session command unit)
   "Run COMMAND, SESSION's supervisor, as user unit UNIT when a user manager
-answers, else detached (`setsid')."
-  (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
-  (set-file-modes (file-name-directory (romacs-agent-host-socket session)) #o700)
-  ;; Arguments (paths, a directory) go out as UTF-8, whatever the locale:
-  ;; the supervisor reads UTF-8.  The harness gets the editor's
-  ;; environment but for the editor's own launch variables.
-  (if (zerop (let* ((coding-system-for-write 'utf-8-unix)
-                    ;; Named from the editor's environment, before it is cleared.
-                    (dropped (romacs-agent--dropped-variables))
-                    (process-environment (romacs-agent--harness-environment)))
-               (apply #'call-process "systemd-run" nil nil nil
-                      (append (list "--user" "--quiet" "--collect" (concat "--unit=" unit)
-                                    "--slice=romacs-agents.slice"
-                                    (concat "--working-directory=" (expand-file-name default-directory)))
-                              (mapcar (lambda (p) (concat "--property=" p)) romacs-agent-unit-properties)
-                              ;; Nor from the user manager's own environment.
-                              (list (concat "--property=UnsetEnvironment="
-                                            (string-join dropped " ")))
-                              (romacs-agent--environment-arguments)
-                              (cons "--" command)))))
-      (setf (romacs-agent-unit session) unit)
-    ;; A session the agents service started is tracked, or not started:
-    ;; said as a launch that failed is.
-    (when (plist-get (romacs-agent-options session) :tracked)
-      (error "Session %s is not started: no user unit could be made for its host" (romacs-agent-title session)))
-    (let ((coding-system-for-write 'utf-8-unix)
-          (process-environment (romacs-agent--harness-environment)))
-      (apply #'call-process "setsid" nil 0 nil "--fork" command))
-    (setf (romacs-agent-unit session) nil)))
+answers, else detached (`setsid' on Unix, direct detached launch on Windows)."
+  (romacs-agent--private-directory (file-name-directory (romacs-agent-host-socket session)))
+  (if (eq system-type 'windows-nt)
+      (let ((coding-system-for-write 'utf-8-unix)
+            (process-environment (romacs-agent--harness-environment)))
+        (apply #'call-process (car command) nil 0 nil (cdr command))
+        (setf (romacs-agent-unit session) nil))
+    (if (zerop (let* ((coding-system-for-write 'utf-8-unix)
+                      ;; Named from the editor's environment, before it is cleared.
+                      (dropped (romacs-agent--dropped-variables))
+                      (process-environment (romacs-agent--harness-environment)))
+                 (apply #'call-process "systemd-run" nil nil nil
+                        (append (list "--user" "--quiet" "--collect" (concat "--unit=" unit)
+                                      "--slice=romacs-agents.slice"
+                                      (concat "--working-directory=" (expand-file-name default-directory)))
+                                (mapcar (lambda (p) (concat "--property=" p)) romacs-agent-unit-properties)
+                                ;; Nor from the user manager's own environment.
+                                (list (concat "--property=UnsetEnvironment="
+                                              (string-join dropped " ")))
+                                (romacs-agent--environment-arguments)
+                                (cons "--" command)))))
+        (setf (romacs-agent-unit session) unit)
+      ;; A session the agents service started is tracked, or not started:
+      ;; said as a launch that failed is.
+      (when (plist-get (romacs-agent-options session) :tracked)
+        (error "Session %s is not started: no user unit could be made for its host" (romacs-agent-title session)))
+      (let ((coding-system-for-write 'utf-8-unix)
+            (process-environment (romacs-agent--harness-environment)))
+        (apply #'call-process "setsid" nil 0 nil "--fork" command))
+      (setf (romacs-agent-unit session) nil))))
 
 ;;; Recovering from a missing working directory
 

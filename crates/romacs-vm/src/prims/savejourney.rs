@@ -138,7 +138,7 @@ pub(super) fn attribute_list(cx: &mut Leaf<'_>, entry: Option<Attributes>, _: Op
     let Some(Attributes { facts, link, user, group }) = entry else { return Ok(Value::NIL) };
     let file_type = match facts.kind {
         crate::host::FileKind::Directory => Value::TRUE,
-        crate::host::FileKind::File => Value::NIL,
+        crate::host::FileKind::File | crate::host::FileKind::Socket => Value::NIL,
         crate::host::FileKind::Link => match link {
             Some(target) => cx.file_name_value(crate::host::lisp_name(target.as_os_str())),
             None => return Ok(Value::NIL),

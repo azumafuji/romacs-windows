@@ -31,6 +31,6 @@ pub use windows::{
 };
 #[cfg(windows)]
 pub(super) use windows::{
-    Others, has_own_rules, is_link, make_private, make_private_dir, placed, rules_text, same_directory, set_rules_text, take_folder_rules,
+    Others, has_own_rules, is_af_unix, is_link, make_private, make_private_dir, placed, rules_text, same_directory, set_rules_text, take_folder_rules,
     may_clear_read_only, withhold,
 };

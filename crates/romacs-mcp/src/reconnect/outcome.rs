@@ -273,9 +273,8 @@ mod tests {
     /// question about it queued to a writer: the editor's end of it.
     fn queued_question(cancel: bool) -> (Relay, Id, String) {
         use std::io::Read;
-        use std::os::unix::net::UnixStream;
         let relay = relay(30);
-        let (sent, mut editor) = UnixStream::pair().unwrap();
+        let (sent, mut editor) = romacs_mcp::local_socket::pair().unwrap();
         let mut lost = call(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"t"}}"#, "w");
         let wire = lost.wire.clone();
         let lines = {

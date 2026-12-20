@@ -14,7 +14,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
-use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows_sys::Win32::Foundation::{ERROR_CANT_ACCESS_FILE, ERROR_SHARING_VIOLATION};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_EXECUTE,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
@@ -81,6 +81,16 @@ pub(super) fn read_to_string(path: &Path) -> io::Result<String> {
 
 pub(super) use identity::has_own_rules as has_acl;
 
+/// Retry opening an `AF_UNIX` reparse point with `FILE_FLAG_OPEN_REPARSE_POINT`
+/// when Windows refuses normal traversal with `ERROR_CANT_ACCESS_FILE`.
+fn open_socket_fallback(path: &Path, rights: u32, err: io::Error) -> io::Result<File> {
+    if err.raw_os_error() != Some(ERROR_CANT_ACCESS_FILE.cast_signed()) { return Err(err); }
+    match open(path, rights, true) {
+        Ok(file) if identity::is_af_unix(&file) => Ok(file),
+        _ => Err(err),
+    }
+}
+
 /// Asked of Windows itself: the file is opened for just these rights, and
 /// closed. One another program holds may still be used by its rules, which
 /// is what is asked. To run a file is here the right to; that Windows also
@@ -88,8 +98,10 @@ pub(super) use identity::has_own_rules as has_acl;
 pub(super) fn access(path: &CStr, mode: i32, _: Ids) -> io::Result<()> {
     let asked = [(4, FILE_READ_DATA), (2, FILE_WRITE_DATA | FILE_APPEND_DATA), (1, FILE_EXECUTE)];
     let rights = asked.iter().filter(|(bit, _)| mode & bit != 0).fold(FILE_READ_ATTRIBUTES, |all, (_, right)| all | right);
-    match open(&named(path)?, rights, false) {
+    let path = named(path)?;
+    match open(&path, rights, false) {
         Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => Ok(()),
+        Err(error) => open_socket_fallback(&path, rights, error).map(drop),
         opened => opened.map(drop),
     }
 }
@@ -434,7 +446,11 @@ pub(super) fn open_mode(file: &File, path: &Path) -> io::Result<u32> {
 
 /// PATH's mode bits, worked out; a link's own unless FOLLOW.
 pub(super) fn file_mode(path: &Path, follow: bool) -> io::Result<u32> {
-    crate::host_calls::counted("mode", || identity::mode_of(&open(path, READ_CONTROL | FILE_READ_ATTRIBUTES, !follow)?, path))
+    let rights = READ_CONTROL | FILE_READ_ATTRIBUTES;
+    crate::host_calls::counted("mode", || {
+        let opened = open(path, rights, !follow).or_else(|e| if follow { open_socket_fallback(path, rights, e) } else { Err(e) })?;
+        identity::mode_of(&opened, path)
+    })
 }
 
 // Replacing a file whole.

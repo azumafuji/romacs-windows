@@ -619,12 +619,24 @@ fn private_rules(children: bool) -> io::Result<Vec<u32>> {
 
 // What a file is.
 
+/// `IO_REPARSE_TAG_AF_UNIX` (winnt.h): NTFS reparse point tag for Unix domain sockets.
+const IO_REPARSE_TAG_AF_UNIX: u32 = 0x8000_0023;
+
+/// Whether the open FILE is a Windows `AF_UNIX` socket reparse point.
+// HOST(pure): reads the reparse tag of an open handle
+pub(in super::super) fn is_af_unix(file: &File) -> bool {
+    by_handle::<FILE_ATTRIBUTE_TAG_INFO>(file, FileAttributeTagInfo)
+        .is_ok_and(|t| t.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && t.ReparseTag == IO_REPARSE_TAG_AF_UNIX)
+}
+
 /// Which kind of file `file-attributes` reports on Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileKind {
     Directory,
     /// A symbolic link or a junction: a reparse point that stands for a name.
     Link,
+    /// A Windows `AF_UNIX` domain socket reparse point.
+    Socket,
     File,
 }
 
@@ -663,8 +675,11 @@ pub fn facts(path: &Path) -> io::Result<Facts> {
     let standard: FILE_STANDARD_INFO = by_handle(&file, FileStandardInfo)?;
     let tag: FILE_ATTRIBUTE_TAG_INFO = by_handle(&file, FileAttributeTagInfo)?;
     // A name surrogate (bit 29 of the tag) stands for another name: a link or a junction.
-    let link = tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && tag.ReparseTag & 0x2000_0000 != 0;
-    let kind = if link { FileKind::Link } else if basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 { FileKind::Directory } else { FileKind::File };
+    let reparse = tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let kind = if reparse && tag.ReparseTag == IO_REPARSE_TAG_AF_UNIX { FileKind::Socket }
+        else if reparse && tag.ReparseTag & 0x2000_0000 != 0 { FileKind::Link }
+        else if basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 { FileKind::Directory }
+        else { FileKind::File };
     let descriptor = if readable { descriptor(&file, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION).ok() } else { None };
     let rules = descriptor.as_deref().and_then(Rules::read);
     let since_1970 = |ticks: i64| {
@@ -770,7 +785,7 @@ fn modes(kind: FileKind, attributes: u32, rules: Option<&Rules>, path: &Path) ->
         Some(rights) => [(FILE_READ_DATA, 'r', true), (FILE_WRITE_DATA, 'w', !unwritable), (FILE_EXECUTE, 'x', runs)].iter()
             .map(|&(right, letter, may)| if rights & right != 0 && may { letter } else { '-' }).collect(),
     };
-    let letter = match kind { FileKind::Directory => 'd', FileKind::Link => 'l', FileKind::File => '-' };
+    let letter = match kind { FileKind::Directory => 'd', FileKind::Link => 'l', FileKind::Socket => 's', FileKind::File => '-' };
     Ok(format!("{letter}{}{}{}", three(mine), three(others), three(others)))
 }
 

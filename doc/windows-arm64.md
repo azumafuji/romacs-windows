@@ -32,6 +32,12 @@ with `core.autocrlf=false` so files are checked out with LF line endings.
 | Warning-free build and lint baseline | Workspace crates on `aarch64-pc-windows-msvc` | Post-merge Windows code paths carried compiler, default Clippy, and `clippy::pedantic` warnings. | Cleared all crate warnings across `cargo check`, `cargo clippy`, `cargo clippy -- -W clippy::pedantic`, and `cargo test -p romacs-vm --lib --no-run` (only the external `tikv-jemalloc-sys` build-script notice remains). **Fixed & verified.** |
 | `user-uid` / Windows SID callers | `lisp/org/org-macs.el`, `lisp/packages/gnosis/gnosis-scheduler.el`, `lisp/packages/gnosis/gnosis-db.el`, `lisp/session/server.el`, `lisp/session/restart/romacs-checkpoint-write.el`, `lisp/services/romacs-service-core.el`, `lisp/services/romacs-service-socket.el`, `lisp/agents/romacs-mcp.el`, `lisp/agents/session/romacs-agent-relay.el`, `lisp/terminal/eshell/`, `lisp/mail/message.el` | Windows has no numeric uid/gid (`user-uid` errors and `file-attribute-user-id` returns a SID string), breaking `org-id-uuid` / `org-persist` hooks, Gnosis IDs, checkpoint/server/socket ownership checks, Eshell, and mail IDs. | Switched to `romacs-user-id`, `equal` (instead of `eql`/`=`), `%s` formatting, and Windows-safe root guards (eliminated 1,892 `user-uid` errors, all 43 SID `number-or-marker-p` errors, and all 171 `org-persist` `kill-emacs-hook` errors). **Fixed & verified.** |
 | Process encoding fallback | `lisp/vm/process-creation.el` (`romacs--complement-process-encoding-system`) | Fallback branch `i=2` called `(car (coding-system-priority-list t))`, which returns a symbol (e.g. `utf-8`) instead of a list. Masked on Linux; exposed on Windows by `lisp/w32-fns.el` setting `default-process-coding-system` to `(undecided-dos . undecided-unix)`. | Removed the erroneous `car` and added regression test in `test/romacs/lisp/subprocess-tests.el` (eliminated all 53 `wrong-type-argument: listp utf-8` errors and the `vc-review-tests.el` incomplete run). **Fixed & verified.** |
+| SQLite / `owner.lock` teardown (`8fa744b02`) | Windows file-lock teardown before `delete-directory` | Open `owner.lock` and SQLite handles blocked directory removal on Windows with sharing violations. | Released `owner.lock` and SQLite handles before `delete-directory` (cut open-handle delete sharing violations from 131 down to 8). **Fixed & verified.** |
+| Workspace-mode `event-modifiers` and `zerop` (`f7f9dd745`) | Workspace-mode Lisp startup / primitives | `event-modifiers` was not loaded and `zerop` failed on undefined values in workspace mode. | Loaded `event-modifiers` and fixed `zerop` with undefined values in workspace mode. **Fixed & verified.** |
+| Remaining `wrong-type-argument` failures (`e9de68a47`) | Windows Lisp/VM callers | Residual actionable `wrong-type-argument` failures surfaced across the Windows ERT suite. | Fixed remaining actionable `wrong-type-argument` failures. **Fixed & verified.** |
+| `eventfd`, worker jobs, and parked file I/O (`deb56add1`) | `crates/romacs-vm/src/{document_host.rs,host/proc_windows/registry.rs,host/process.rs,owner_turn.rs,prim/leaf/fileio.rs,worker_jobs.rs}` | `host::eventfd()`, `worker_jobs::Pool::start`, `owner_turn::Waiters` wake-on-write, and `Leaf::can_park_file_io` were unavailable on Windows. | Implemented native Windows `eventfd`, worker jobs, wake-on-write, and parked file I/O; fixed both `prim::leaf::agent_log::tests::*` tests and eliminated all `Worker jobs` ERT errors. **Fixed & verified.** |
+| Native TCP and `AF_UNIX` stream sockets (`3fff5befd`) | `crates/romacs-vm/src/{host/proc_windows/socket.rs,host/error.rs,prim/leaf/process/make_windows.rs,subprocess/windows.rs,tls.rs}` | `make-network-process` lacked Windows TCP (IPv4/IPv6), `:nowait`, and `AF_UNIX` stream sockets. | Implemented Winsock + `WSAEventSelect` stream sockets integrated into `proc_windows::registry`; eliminated all 119 `Network connections` ERT errors. **Fixed & verified.** |
+| `romacs-mcp` / `romacs-agent-host` `AF_UNIX` & `(:family local)` (T-AGENT-2) | `crates/romacs-mcp/src/{lib.rs,local_socket.rs,local_socket_windows.rs,host_windows.rs,main.rs,relay.rs,reconnect.rs}`, `crates/romacs-vm/src/{host/identity_windows.rs,host/fs_windows.rs,host/proc_windows/socket.rs}`, `lisp/vm/subprocess.el`, `lisp/session/server.el`, `lisp/agents/` | `romacs-mcp.exe` rejected Windows, `romacs-agent-host.exe` only supported `--stdio`, Windows `AF_UNIX` reparse points failed `canonicalize`/`access`/`file-attributes`, `shutdown(SD_BOTH)` does not wake blocked `recv()` on `afunix.sys`, and unprivileged Windows cannot create symlinks for relay routes. | Added shared `romacs_mcp::local_socket` Winsock `AF_UNIX` layer (with `FIONBIO` + `WSAPoll` 25 ms shutdown wake and `romacs-route` pointer resolution), dual `--socket`/`--stdio` host transport, `IO_REPARSE_TAG_AF_UNIX` (`FileKind::Socket` `'s'`) and `ERROR_CANT_ACCESS_FILE` fallback in `romacs-vm`, advertised `(:family local)`, and added Windows detached launch and `romacs-route` pointer fallback in Lisp (unblocked `romacs-agent-notes-host-tests.el` 5/5 and 19 additional ERT files; 0 regressions). **Fixed & verified.** |
 
 ### 2. Windows ARM64 build-environment and toolchain risks
 
@@ -117,16 +123,16 @@ These are not ARM64-specific, but contributors on Windows ARM64 will encounter
 them:
 
 - **Unported subsystems:** world images / live snapshots (starts from source),
-  worker VMs (`isolate-spawn`), `romacs-keeper` and `AF_UNIX` local sockets
-  (persistent agent sessions, MCP relay), `romacs-browser` (`build.rs` and
+  worker VMs (`isolate-spawn`), `romacs-keeper`, `romacs--inspect-listen`
+  (debug inspect endpoint), `romacs-browser` (`build.rs` and
   `tests/layout.rs` hardcode `x86_64_unknown_linux_gnu.rs` CEF bindings;
   `tools/cef/*` are x86_64 Linux-only), `romacs-documents` (MuPDF gated off on
   Windows), `romacs-mail` (depends on `rustix` process/thread features), and
   `romacs-remote` transports.
 - **Test & tool caveats on Windows:**
   - `cargo test --locked -p romacs-vm --lib --target aarch64-pc-windows-msvc -- --test-threads=4`
-    compiles with **0 crate warnings** and passes **2,052 / 2,078**
-    (**2,052 passed, 16 failed, 10 ignored**).  The 16 remaining failures are:
+    compiles with **0 crate warnings** and passes **2,064 / 2,088**
+    (**2,064 passed, 14 failed, 10 ignored**).  The 14 remaining failures are:
     - 4 GNU oracle tests requiring `ROMACS_GNU_ORACLE` / `ROMACS_GNU_SOURCE` /
       `romacs-keymap-env.sh` (`c_specials_cite_their_defvar_and_are_localizable`,
       `map_keymap_real_autoload_top_and_embedded`, `invisible_gnu_oracle`,
@@ -134,23 +140,30 @@ them:
     - 4 Tree-sitter external C grammar tests expecting `libtree-sitter-c.so`
       (`treesit::query_memo::*` ×2, `tree_sitter_parse_and_query_quit`,
       `tree_sitter_visible_retry_keeps_the_callers_stop`).
-    - 8 Windows-unavailable subsystem tests: `profiler::profiler_tests::*` ×4,
-      `prim::leaf::agent_log::tests::*` ×2 (worker jobs unavailable on Windows),
+    - 6 Windows-unavailable subsystem tests: `profiler::profiler_tests::*` ×4,
       `inspect::tests::a_stopped_listener_writes_nothing_after` ×1, and
       `compiled_lisp::compiled_lisp_tests::a_compile_that_failed_still_gives_its_record`
       ×1 (`host::command()` in `crates/romacs-vm/src/host/process.rs`
       intentionally returns unavailable until child process-group/session
-      termination is implemented on Windows).
+      termination is implemented on Windows).  Both
+      `prim::leaf::agent_log::tests::*` failures are now fixed.
+  - `cargo test --locked -p romacs-mcp --lib --bin romacs-agent-host --bin romacs-mcp --test server_socket --target aarch64-pc-windows-msvc`
+    passes **85/85** (33 `romacs-agent-host`, 51 `romacs-mcp`, 1
+    `server_socket`).  `tests/transport.rs` still fails on Windows because it
+    invokes `python3` (the Microsoft Store alias).
   - `tools/test-ert` now runs natively on Windows.  Across the full 591-suite
-    run (`--jobs 8 --timeout 120`), **393/591 files pass** (**8,383 passed,
-    1,125 failed, 168 skipped, 1 timeout, 0 incomplete** — **86.6%** pass rate).
-    Remaining failure buckets: 292 Windows-unavailable host APIs (`Worker jobs`,
-    `Network connections`, `Remote connections`, modes), 181 `ert-test-failed`
-    mismatches, 139 missing POSIX CLI tools (`cat`, `ls`, `sh`, `sleep`, etc.),
-    131 open-handle delete sharing violations (`Removing old name`), 118 symlink
-    privilege errors (`Making symbolic link`), 68 Windows ACL `chmod` errors,
-    44 `No browser service in this session`, 11 remaining `wrong-type-argument`
-    errors, and 2 `user-uid` Unix-mode tests (`romacs-editing-style-tests.el`).
+    run (`--jobs 8 --timeout 120`), **448/591 files pass** (**8,910 passed,
+    586 failed, 164 skipped, 2 timeouts, 0 incomplete** — **92.2%** pass rate;
+    up from 393/591 files and 8,383 passed at `e36c8aae3`, and 426/591 files
+    and 8,760 passed at `3fff5befd`).  Remaining failure buckets: 144
+    `ert-test-failed` mismatches, 120 symlink privilege errors (`Making symbolic
+    link`), 74 Windows ACL `chmod` errors, 49 Windows-unavailable host APIs,
+    45 `No browser service in this session`, 26 invalid file name errors, 24
+    missing POSIX CLI/path errors (`cat`, `ls`, `sh`, `/var/tmp`, etc.), 15
+    original document page unavailable, 13 no documents build, 12
+    `isolate-refused` (worker VMs unavailable), 8 open-handle delete sharing
+    violations, and 8 missing keeper executable errors (0 `Worker jobs` and 0
+    `Network connections` errors).
   - `cargo test -p romacs-font --lib` requires `HOME` or
     `ROMACS_TEST_FONTS_DIR` populated via `tools/fetch-test-fixtures` (22
     fixture tests panic without it), and `otf_cache_tests::replacement_in_place_changes_and_failures_do_not_pin_stale_metadata`
@@ -288,8 +301,8 @@ cargo build --release --locked -p romacs-vm-gui -p romacs-mcp --target aarch64-p
 
 Produced binaries under `target\aarch64-pc-windows-msvc\release\`:
 - `romacs-vm-gui.exe` (editor + `--batch`)
-- `romacs-agent-host.exe` (child agent supervisor over stdio)
-- `romacs-mcp.exe`
+- `romacs-agent-host.exe` (agent supervisor over `AF_UNIX` and stdio)
+- `romacs-mcp.exe` (stdio-to-`AF_UNIX` MCP relay)
 
 ### 5. Verify the build
 
@@ -318,9 +331,10 @@ cargo test --locked -p romacs-model --lib --target aarch64-pc-windows-msvc
 cargo test --locked -p romacs-regex --lib --target aarch64-pc-windows-msvc
 cargo test --locked -p romacs-store --lib --target aarch64-pc-windows-msvc
 
-# 6. VM tests:
+# 6. VM & MCP tests:
 cargo test --locked -p romacs-vm --test eval_depth --target aarch64-pc-windows-msvc
 cargo test --locked -p romacs-vm --lib --target aarch64-pc-windows-msvc -- --test-threads=4
+cargo test --locked -p romacs-mcp --lib --bin romacs-agent-host --bin romacs-mcp --test server_socket --target aarch64-pc-windows-msvc
 
 # 7. Launch the native GUI (with GNU loadup):
 & $exe --loadup
@@ -335,8 +349,8 @@ Vulkan 1.4.351), Visual Studio 18 (`MSVC 14.52.37025`, Windows SDK
 `10.0.26100.0`), Rust `1.96.1-aarch64-pc-windows-msvc`:
 
 - **Release build (`--release --locked -p romacs-vm-gui -p romacs-mcp`):**
-  `romacs-vm-gui.exe` (62.6 MB), `romacs-agent-host.exe` (757 KB),
-  `romacs-mcp.exe` (125 KB) — all `AA64` with only standard Windows and UCRT
+  `romacs-vm-gui.exe` (62.7 MB), `romacs-agent-host.exe` (770 KB),
+  `romacs-mcp.exe` (810 KB) — all `AA64` with only standard Windows and UCRT
   DLL dependencies.
 - **Compiler & Clippy hygiene:**
   0 crate warnings across `cargo check`, `cargo clippy`,
@@ -355,12 +369,15 @@ Vulkan 1.4.351), Visual Studio 18 (`MSVC 14.52.37025`, Windows SDK
   2.5s.
 - **Automated tests:**
   - `tools/test-elisp`: 53/53 passed
-  - `tools/test-ert` (full 591 suites, `--jobs 8 --timeout 120`): **393/591
-    files passed**; **8,383 passed, 1,125 failed, 168 skipped, 1 timeout,
-    0 incomplete** in 409.7s (**86.6%** pass rate; up from 269/591 files and
-    6,372 passed before the `romacs-user-id` and process-encoding fixes)
+  - `tools/test-ert` (full 591 suites, `--jobs 8 --timeout 120`): **448/591
+    files passed**; **8,910 passed, 586 failed, 164 skipped, 2 timeouts,
+    0 incomplete** in 539.8s (**92.2%** pass rate; up from 269/591 files and
+    6,372 passed before `romacs-user-id`, 393/591 and 8,383 passed at
+    `e36c8aae3`, and 426/591 and 8,760 passed at `3fff5befd`)
   - `romacs-vm --test eval_depth`: 25/25 passed
-  - `romacs-vm --lib -- --test-threads=4`: 2,052 passed, 16 failed, 10 ignored
+  - `romacs-vm --lib -- --test-threads=4`: 2,064 passed, 14 failed, 10 ignored
+  - `romacs-mcp --lib --bin romacs-agent-host --bin romacs-mcp --test server_socket`:
+    85/85 passed (33 `romacs-agent-host`, 51 `romacs-mcp`, 1 `server_socket`)
   - Portable Rust unit tests (365/365): `romacs-allocator` (2/2),
     `romacs-core --lib` (66/66), `romacs-model --lib` (9/9),
     `romacs-regex --lib` (167/167), `romacs-store --lib` (121/121)

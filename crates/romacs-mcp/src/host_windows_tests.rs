@@ -1,7 +1,7 @@
 //! The stdio transport's queue (`host_windows.rs`): what reaches stdout, in
 //! what order, and what waits on what. Its sink here is memory, or one held.
 //! And the editor's pipes kept from the processes the host starts.
-use super::{Outgoing, QUEUED, Stream, inherit_flag, keep_editor_pipes};
+use super::{LocalStream, Outgoing, QUEUED, Stream, close_endpoint, inherit_flag, keep_editor_pipes, listen};
 use std::io::{self, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::sync::{Arc, Condvar, Mutex};
@@ -40,7 +40,7 @@ fn started(sink: &Sink) -> (Arc<Outgoing>, Stream, std::thread::JoinHandle<()>) 
     let outgoing = Arc::new(Outgoing::default());
     let (writing, sink) = (outgoing.clone(), sink.clone());
     let writer = std::thread::spawn(move || writing.write_out(sink));
-    (outgoing.clone(), Stream(outgoing), writer)
+    (outgoing.clone(), Stream::Stdio(outgoing), writer)
 }
 
 #[test]
@@ -141,4 +141,89 @@ fn clearing_the_flag_neither_closes_nor_makes_a_handle() {
     let mut got = String::new();
     reader.read_to_string(&mut got).unwrap();
     assert_eq!(got, "still open");
+}
+
+fn temp_socket_path(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("romacs-host-win-{label}-{}.sock", std::process::id()))
+}
+
+#[test]
+fn socket_listen_echo_and_close_endpoint() {
+    let path = temp_socket_path("echo");
+    let _ = std::fs::remove_file(&path);
+    let listener = listen(Some(&path)).unwrap();
+    let server_thread = std::thread::spawn(move || {
+        let mut stream = listener.incoming().next().unwrap().unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buf = [0_u8; 5];
+        stream.read_exact(&mut buf).unwrap();
+        stream.write_all(&buf).unwrap();
+        stream
+    });
+    let mut client = LocalStream::connect(&path).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    client.write_all(b"hello").unwrap();
+    let mut reply = [0_u8; 5];
+    client.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"hello");
+    drop(server_thread.join().unwrap());
+    close_endpoint(Some(&path));
+    assert!(std::fs::symlink_metadata(&path).is_err());
+}
+
+#[test]
+fn socket_try_clone_shutdown_unblocks_reader() {
+    let path = temp_socket_path("shutdown");
+    let _ = std::fs::remove_file(&path);
+    let listener = listen(Some(&path)).unwrap();
+    let server = std::thread::spawn(move || listener.incoming().next().unwrap().unwrap());
+    let client = LocalStream::connect(&path).unwrap();
+    let control = client.try_clone().unwrap();
+    let mut reader = client;
+    let reading = std::thread::spawn(move || {
+        let mut buf = [0_u8; 16];
+        reader.read(&mut buf)
+    });
+    let _accepted = server.join().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    control.shutdown(std::net::Shutdown::Both).unwrap();
+    let res = reading.join().unwrap();
+    assert!(res.as_ref().is_ok_and(|&n| n == 0) || res.is_err());
+    close_endpoint(Some(&path));
+}
+
+#[test]
+fn socket_listen_refuses_live_and_replaces_stale() {
+    let path = temp_socket_path("stale");
+    let _ = std::fs::remove_file(&path);
+    let live = listen(Some(&path)).unwrap();
+    let err = listen(Some(&path)).err().expect("live socket must be refused");
+    assert!(err.contains("is live"), "{err}");
+    drop(live);
+    assert!(std::fs::symlink_metadata(&path).is_ok());
+    let rebound = listen(Some(&path)).unwrap();
+    drop(rebound);
+    close_endpoint(Some(&path));
+}
+
+#[test]
+fn socket_connect_follows_route_pointer_file() {
+    let path = temp_socket_path("target");
+    let route = temp_socket_path("route");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&route);
+    let listener = listen(Some(&path)).unwrap();
+    std::fs::write(&route, format!("romacs-route\n{}\n", path.display())).unwrap();
+    assert_eq!(romacs_mcp::local_socket::resolve(&route).unwrap(), path);
+    let server = std::thread::spawn(move || {
+        let mut stream = listener.incoming().next().unwrap().unwrap();
+        let mut buf = [0_u8; 2];
+        stream.read_exact(&mut buf).unwrap();
+        buf
+    });
+    let mut client = LocalStream::connect(&route).unwrap();
+    client.write_all(b"ok").unwrap();
+    assert_eq!(&server.join().unwrap(), b"ok");
+    let _ = std::fs::remove_file(&route);
+    close_endpoint(Some(&path));
 }

@@ -287,10 +287,12 @@ If nil, no instructions are displayed."
       (file-name-directory internal--daemon-sockname)
     (and (featurep 'make-network-process '(:family local))
 	 (let ((runtime-dir (getenv "XDG_RUNTIME_DIR")))
-	   (if runtime-dir
-	       (expand-file-name "emacs" runtime-dir)
-	     (expand-file-name (format "emacs%s" (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
-                               (or (getenv "TMPDIR") "/tmp"))))))
+	   (cond
+	    (runtime-dir (expand-file-name "emacs" runtime-dir))
+	    ((eq system-type 'windows-nt)
+	     (expand-file-name "emacs" temporary-file-directory))
+	    (t (expand-file-name (format "emacs%s" (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
+				 (or (getenv "TMPDIR") "/tmp")))))))
   "The directory in which to place the server socket.
 If local sockets are not supported, this is nil.")
 

@@ -523,9 +523,35 @@ pub(crate) fn listen_local(path: &Path) -> io::Result<SourceKey> {
     register_owned(sock, false).map(|(key, _)| key)
 }
 
+/// Follow symlinks and Windows `romacs-route\n<target>\n` pointer files up to 4 hops.
+fn resolve_unix_connect_path(path: &Path) -> Cow<'_, Path> {
+    let mut cur = path.to_path_buf();
+    let mut changed = false;
+    for _ in 0..4 {
+        let Ok(meta) = std::fs::symlink_metadata(&cur) else { break };
+        if meta.file_type().is_symlink() {
+            let Ok(link) = std::fs::read_link(&cur) else { break };
+            cur = if link.is_absolute() { link } else { cur.parent().map_or(link.clone(), |p| p.join(&link)) };
+            changed = true;
+            continue;
+        }
+        if meta.is_dir() || std::os::windows::fs::MetadataExt::file_size(&meta) > 4096 { break; }
+        let Ok(bytes) = std::fs::read(&cur) else { break };
+        let Some(rest) = bytes.strip_prefix(b"romacs-route\n") else { break };
+        let Some(line) = rest.split(|&b| b == b'\n').next() else { break };
+        let Ok(target) = std::str::from_utf8(line) else { break };
+        let target = target.trim_end_matches('\r');
+        if target.is_empty() { break; }
+        cur = std::path::PathBuf::from(target);
+        changed = true;
+    }
+    if changed { Cow::Owned(cur) } else { Cow::Borrowed(path) }
+}
+
 /// Connect to an `AF_UNIX` local socket and register it.
 pub(crate) fn connect_local(path: &Path) -> io::Result<SourceKey> {
-    let (addr, len) = local_sockaddr(path)?;
+    let resolved = resolve_unix_connect_path(path);
+    let (addr, len) = local_sockaddr(&resolved)?;
     let sock = create_socket(i32::from(AF_UNIX))?;
     // UNSAFE(std has no AF_UNIX connect on Windows)
     // SAFETY: addr holds len initialized SockAddrUn bytes and sock is live.
@@ -537,7 +563,8 @@ pub(crate) fn connect_local(path: &Path) -> io::Result<SourceKey> {
 
 /// Start a nonblocking `AF_UNIX` connect with `WSAEventSelect` attached first.
 pub(crate) fn connect_local_nonblocking(path: &Path) -> io::Result<SourceKey> {
-    let (addr, len) = local_sockaddr(path)?;
+    let resolved = resolve_unix_connect_path(path);
+    let (addr, len) = local_sockaddr(&resolved)?;
     let sock = create_socket(i32::from(AF_UNIX))?;
     let (key, entry) = register_owned(sock, true)?;
     if let Err(error) = entry.begin_connect((&raw const addr).cast::<SOCKADDR>(), len) {

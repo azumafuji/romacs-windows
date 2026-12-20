@@ -1,26 +1,21 @@
-//! The supervisor's transport where no local socket can be made yet
-//! (Windows, until T-AGENT-2): `--stdio`. Its one server is the editor that
-//! started it, on the host's own stdin and stdout: `CONTRACT.md`'s `child`
-//! supervision, the host ended with that editor. What the server and the
+//! The supervisor's transport on Windows: `--socket` uses native `AF_UNIX`
+//! stream sockets (`romacs_mcp::local_socket`) and `--stdio` serves the one
+//! editor that started the host over stdin and stdout. What the server and the
 //! host say, journal and replay are `host.rs`'s, unchanged; this file carries
 //! the bytes, in place of `host_unix.rs`'s socket.
 //!
-//! - A socket's write blocks at most `ATTACHED_WRITE`, then its server is let
-//!   go and attaches again. Over stdio the editor cannot attach again, so a
-//!   write here never blocks: it queues, and one thread writes the queue to
-//!   stdout, outside the host's lock.
-//! - The harness's output, the one source that can run on, waits (`throttle`)
-//!   while more than `QUEUED` bytes wait (the chunk being written among them),
-//!   outside the lock too: an editor that
-//!   stops reading slows the harness, and holds up nothing else (the
-//!   editor's own lines, the journal of what was read, the exit). Once the
-//!   harness has ended (`harness_ended`), its last output is read at once.
-//! - At the end the queue is written out, `ATTACHED_WRITE` at most
-//!   (`close_endpoint`), so the exit reaches the editor; a write still
-//!   blocked then ends with the process.
-//! - stdout carries the protocol alone: diagnostics go to stderr.
-//! - Those standard handles, the editor's pipes, are kept from the harness
-//!   (`keep_editor_pipes`): the one native call here, `inherit_flag`.
+//! - On `--socket`, a write blocks at most `ATTACHED_WRITE`, then the server
+//!   is let go and attaches again (identical to `host_unix.rs`).
+//! - On `--stdio`, the editor cannot attach again, so a write queues and one
+//!   thread writes the queue to stdout outside the host's lock.
+//! - The harness's output waits (`throttle`) while more than `QUEUED` bytes
+//!   wait on `--stdio`, outside the lock too. Once the harness has ended
+//!   (`harness_ended`), its last output is read at once.
+//! - At the end the `--stdio` queue drains `ATTACHED_WRITE` at most, and a
+//!   `--socket` endpoint file is removed (`close_endpoint`).
+//! - On `--stdio`, stdout carries the protocol alone: diagnostics go to stderr.
+//! - Standard handles are kept from the harness (`keep_editor_pipes`).
+use romacs_mcp::local_socket::{Listener as LocalListener, Stream as LocalStream};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -51,7 +46,7 @@ struct Queue {
 }
 
 #[derive(Default)]
-struct Outgoing {
+pub(crate) struct Outgoing {
     queue: Mutex<Queue>,
     changed: Condvar,
 }
@@ -119,74 +114,136 @@ fn close(queue: &mut Queue) {
     queue.bytes = 0;
 }
 
-/// The editor's attachment: its lines read from stdin, the host's queued for
-/// stdout. A clone is the same attachment, as a socket's is.
+/// The editor's attachment: either a `--stdio` queue or a `--socket` `AF_UNIX`
+/// stream. A clone is the same attachment.
 #[derive(Clone)]
-pub(crate) struct Stream(Arc<Outgoing>);
+pub(crate) enum Stream {
+    Stdio(Arc<Outgoing>),
+    Socket(LocalStream),
+}
 
 impl Stream {
-    /// Writes never block here, so there is no timeout to set.
-    #[expect(clippy::unnecessary_wraps, clippy::unused_self, reason = "a socket's shape")]
-    pub(crate) fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
-        Ok(())
+    pub(crate) fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Stdio(_) => Ok(()),
+            Self::Socket(stream) => stream.set_write_timeout(dur),
+        }
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "a socket's shape")]
+    #[expect(clippy::unnecessary_wraps, reason = "matches UnixStream::try_clone signature")]
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
         Ok(self.clone())
     }
 
-    /// Let the editor go: what waits is dropped, and nothing more is written.
-    #[expect(clippy::unnecessary_wraps, reason = "a socket's shape")]
-    pub(crate) fn shutdown(&self, _: std::net::Shutdown) -> io::Result<()> {
-        close(&mut self.0.lock());
-        self.0.changed.notify_all();
-        Ok(())
+    pub(crate) fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
+        match self {
+            Self::Stdio(outgoing) => {
+                close(&mut outgoing.lock());
+                outgoing.changed.notify_all();
+                Ok(())
+            }
+            Self::Socket(stream) => stream.shutdown(how),
+        }
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut queue = self.0.lock();
-        if queue.closed { return Err(io::ErrorKind::BrokenPipe.into()); }
-        match queue.chunks.back_mut() {
-            Some(last) if last.len() + buf.len() <= CHUNK => last.extend_from_slice(buf),
-            _ => queue.chunks.push_back(buf.to_vec()),
+        match self {
+            Self::Stdio(outgoing) => {
+                let mut queue = outgoing.lock();
+                if queue.closed { return Err(io::ErrorKind::BrokenPipe.into()); }
+                match queue.chunks.back_mut() {
+                    Some(last) if last.len() + buf.len() <= CHUNK => last.extend_from_slice(buf),
+                    _ => queue.chunks.push_back(buf.to_vec()),
+                }
+                queue.bytes += buf.len();
+                outgoing.changed.notify_all();
+                Ok(buf.len())
+            }
+            Self::Socket(stream) => stream.write(buf),
         }
-        queue.bytes += buf.len();
-        self.0.changed.notify_all();
-        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        match self {
+            Self::Stdio(_) => Ok(()),
+            Self::Socket(stream) => stream.flush(),
+        }
     }
 }
 
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        io::stdin().lock().read(buf)
+        match self {
+            Self::Stdio(_) => io::stdin().lock().read(buf),
+            Self::Socket(stream) => stream.read(buf),
+        }
     }
 }
 
-/// The one attachment stdio gives, taken once.
-pub(crate) struct Listener(Mutex<Option<Stream>>);
+type SocketIncoming<'a> = std::iter::Map<romacs_mcp::local_socket::Incoming<'a>, fn(io::Result<LocalStream>) -> io::Result<Stream>>;
+
+/// Incoming attachment iterator over either `--stdio` (once) or `--socket`.
+pub(crate) enum Incoming<'a> {
+    Stdio(std::option::IntoIter<io::Result<Stream>>),
+    Socket(SocketIncoming<'a>),
+}
+
+impl Iterator for Incoming<'_> {
+    type Item = io::Result<Stream>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Stdio(iter) => iter.next(),
+            Self::Socket(iter) => iter.next(),
+        }
+    }
+}
+
+/// Either the single attachment stdio gives or a listening `AF_UNIX` socket.
+pub(crate) enum Listener {
+    Stdio(Mutex<Option<Arc<Outgoing>>>),
+    Socket(LocalListener),
+}
 
 impl Listener {
-    pub(crate) fn incoming(&self) -> std::option::IntoIter<io::Result<Stream>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take().map(Ok).into_iter()
+    pub(crate) fn incoming(&self) -> Incoming<'_> {
+        match self {
+            Self::Stdio(once) => {
+                let item = once.lock().unwrap_or_else(PoisonError::into_inner).take().map(|o| Ok(Stream::Stdio(o)));
+                Incoming::Stdio(item.into_iter())
+            }
+            Self::Socket(listener) => {
+                Incoming::Socket(listener.incoming().map(|res| res.map(Stream::Socket)))
+            }
+        }
     }
 }
 
-/// The attachment on stdin and stdout, its writer started: SOCKET must be
-/// none (`--stdio`).
+/// Bind an `AF_UNIX` listener at SOCKET, replacing only a stale socket, or
+/// start the `--stdio` writer when SOCKET is None.
 pub(crate) fn listen(socket: Option<&Path>) -> Result<Listener, String> {
-    if socket.is_some() { return Err("Windows has no local sockets here yet: give --stdio".into()); }
+    if let Some(socket) = socket {
+        // Never use Path::exists(): it returns false on Windows AF_UNIX reparse points.
+        if std::fs::symlink_metadata(socket).is_ok() {
+            if LocalStream::connect(socket).is_ok() {
+                return Err(format!("{} is live", socket.display()));
+            }
+            std::fs::remove_file(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+        }
+        if let Some(parent) = socket.parent() {
+            create_private(parent)?;
+        }
+        return LocalListener::bind(socket)
+            .map(Listener::Socket)
+            .map_err(|e| format!("{}: {e}", socket.display()));
+    }
     let outgoing = Arc::new(Outgoing::default());
     if OUTGOING.set(outgoing.clone()).is_err() { return Err("stdio is attached once".into()); }
     let writing = outgoing.clone();
     std::thread::Builder::new().name("stdout".into()).spawn(move || writing.write_out(io::stdout().lock())).map_err(|e| e.to_string())?;
-    Ok(Listener(Mutex::new(Some(Stream(outgoing)))))
+    Ok(Listener::Stdio(Mutex::new(Some(outgoing))))
 }
 
 /// Make DIR when it is missing. No access is set: the editor makes a
@@ -212,9 +269,9 @@ pub(crate) fn harness_ended() {
     if let Some(outgoing) = OUTGOING.get() { outgoing.end_harness(); }
 }
 
-/// Write out what waits for the editor, `ATTACHED_WRITE` at most: the exit
-/// is its last record.
-pub(crate) fn close_endpoint(_: Option<&Path>) {
+/// Remove the socket file if any, and drain queued stdio output up to `ATTACHED_WRITE`.
+pub(crate) fn close_endpoint(socket: Option<&Path>) {
+    if let Some(socket) = socket { let _ = std::fs::remove_file(socket); }
     if let Some(outgoing) = OUTGOING.get() { outgoing.drain(super::ATTACHED_WRITE); }
 }
 

@@ -76,7 +76,7 @@ use outcome::{Looked, STOPPED, unknown};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use romacs_mcp::local_socket::{Stream as UnixStream, path_identity};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -169,13 +169,6 @@ struct State {
 fn retry_after(failures: u32, refusals: u32) -> Duration {
     let doubled = |base: u64, n: u32, max: Duration| Duration::from_millis(base.saturating_mul(1 << n.min(16))).min(max);
     if refusals > 0 { doubled(250, refusals, REFUSED_MAX) } else { doubled(50, failures.max(1), Duration::from_secs(2)) }
-}
-
-/// What the socket path is now: a link's or socket's inode and change
-/// time. Relinking a route (rename(2)) or a new listener makes another.
-fn path_identity(path: &std::path::Path) -> Option<(u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).ok().map(|m| (m.ino(), m.ctime(), m.ctime_nsec()))
 }
 
 /// The relay's own ids, which no harness request takes.

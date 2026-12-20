@@ -88,13 +88,36 @@ else this editor's own."
     ;; Refused, absent, or a path no socket can have: nothing answers.
     (error nil)))
 
+(defun romacs-agent--route-target (path)
+  "Return the socket path targeted by route PATH (symlink or Windows pointer file)."
+  (or (file-symlink-p path)
+      (when (eq system-type 'windows-nt)
+        (let ((attrs (file-attributes path 'integer)))
+          (when (and attrs (null (file-attribute-type attrs))
+                     (string-prefix-p "-" (file-attribute-modes attrs))
+                     (<= (file-attribute-size attrs) 4096))
+            (with-temp-buffer
+              (let ((coding-system-for-read 'utf-8-unix))
+                (insert-file-contents path))
+              (when (looking-at "romacs-route\n\\([^\r\n]+\\)")
+                (match-string 1))))))))
+
 (defun romacs-agent--lead (path)
-  "Make PATH a link to this process's endpoint, replacing a link there
-atomically (rename(2)).  Another node there (a socket) is left alone."
-  (let ((temporary (format "%s.%d" path (emacs-pid))) (delete-by-moving-to-trash nil))
-    (when (or (file-symlink-p path) (not (file-exists-p path)))
-      (when (file-symlink-p temporary) (delete-file temporary))
-      (make-symbolic-link (romacs-agent--endpoint) temporary)
+  "Make PATH a link (or Windows route pointer file) to this process's endpoint,
+replacing an existing route atomically.  Another node there (a socket) is left alone."
+  (let ((temporary (format "%s.%d" path (emacs-pid)))
+        (endpoint (romacs-agent--endpoint))
+        (delete-by-moving-to-trash nil))
+    (when (or (romacs-agent--route-target path) (not (file-exists-p path)))
+      (when (or (file-symlink-p temporary) (file-exists-p temporary))
+        (delete-file temporary))
+      (if (not (eq system-type 'windows-nt))
+          (make-symbolic-link endpoint temporary)
+        (condition-case nil
+            (make-symbolic-link endpoint temporary)
+          (file-error
+           (let ((coding-system-for-write 'utf-8-unix))
+             (romacs-mcp-write-private temporary (lambda () (insert "romacs-route\n" endpoint "\n")))))))
       (rename-file temporary path t))))
 
 (defun romacs-agent--legacy-relays (session)
@@ -125,12 +148,13 @@ earlier build."
 
 (defun romacs-agent--stale-p (path)
   "Whether PATH is a socket of ours its process left (that process gone,
-nothing listening) or a link of ours to nothing that answers."
+nothing listening) or a link/route of ours to nothing that answers."
   (let ((attributes (file-attributes path 'integer)))
     (and attributes (equal (file-attribute-user-id attributes)
                            (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
          (or (stringp (file-attribute-type attributes))
-             (string-prefix-p "s" (file-attribute-modes attributes)))
+             (string-prefix-p "s" (file-attribute-modes attributes))
+             (romacs-agent--route-target path))
          (not (process-attributes (or (romacs-agent--socket-pid path) 0)))
          (not (romacs-agent--listening-p path)))))
 
@@ -147,9 +171,9 @@ Without local sockets no relay runs, and there is no route to lead."
   (romacs-agent--lead (romacs-agent--route session))
   (dolist (socket (romacs-agent--legacy-relays session))
     (when (and (romacs-agent--own-directory-p (file-name-directory socket))
-               (not (equal (file-symlink-p socket) romacs-mcp--socket)))
+               (not (equal (romacs-agent--route-target socket) romacs-mcp--socket)))
       (let ((delete-by-moving-to-trash nil))
-        (when (and (file-exists-p socket) (not (file-symlink-p socket)) (romacs-agent--stale-p socket))
+        (when (and (file-exists-p socket) (not (romacs-agent--route-target socket)) (romacs-agent--stale-p socket))
           (delete-file socket))
         (when (or (not (file-exists-p socket)) (romacs-agent--stale-p socket))
           (romacs-agent--lead socket))))))
@@ -222,7 +246,7 @@ and that nothing answers at."
         (dolist (route (directory-files routes t "\\.sock\\'"))
           (unless (file-directory-p (expand-file-name (file-name-base route) (romacs-agent--state-root)))
             ;; Another HOME's process sees no record of a live session here.
-            (when (and (file-symlink-p route) (romacs-agent--stale-p route)) (delete-file route))))))
+            (when (and (romacs-agent--route-target route) (romacs-agent--stale-p route)) (delete-file route))))))
     (let ((editor (expand-file-name "editor/" runtime)))
       (when (romacs-agent--own-directory-p editor)
         (dolist (socket (directory-files editor t "\\`[0-9]+\\.sock\\'"))

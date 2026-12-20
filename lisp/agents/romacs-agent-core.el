@@ -512,9 +512,15 @@ no Romacs tool is offered to its harness."
 sockets no socket is ever there: it names a directory beside the state
 \(never inside it, where each directory is a session's), and asks for no
 user number."
-    (if (or (getenv "XDG_RUNTIME_DIR") (romacs-agent--local-sockets-p))
-        (expand-file-name "romacs/agents/" (or (getenv "XDG_RUNTIME_DIR") (format "/tmp/romacs%d" (user-uid))))
-      (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state"))))
+    (cond
+     ((getenv "XDG_RUNTIME_DIR")
+      (expand-file-name "romacs/agents/" (getenv "XDG_RUNTIME_DIR")))
+     ((eq system-type 'windows-nt)
+      (expand-file-name "romacs/agents/" temporary-file-directory))
+     ((romacs-agent--local-sockets-p)
+      (expand-file-name "romacs/agents/" (format "/tmp/romacs%d" (user-uid))))
+     (t
+      (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))))
 
   (defun romacs-agent--marks-dir ()
     "Return the directory holding agent obligation marks."
@@ -626,7 +632,7 @@ editor a write and a rename, which a loaded disk makes long."
                 (equal (file-truename a) (file-truename b))))))
 
 (defun romacs-agent--private-directory (directory)
-  (make-directory directory t)
+  (with-file-modes #o700 (make-directory directory t))
   (set-file-modes directory #o700)
   directory)
 
