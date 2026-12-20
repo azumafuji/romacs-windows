@@ -130,7 +130,7 @@ a directory when EXPECT-DIR, else a regular file, owned by UID, with no
 permission for group or others."
   (and attrs (integerp modes)
        (eq (file-attribute-type attrs) (and expect-dir t))
-       (eql (file-attribute-user-id attrs) uid)
+       (equal (file-attribute-user-id attrs) uid)
        (zerop (logand modes #o077))))
 
 (defun romacs-checkpoint--parse-stat (text)
@@ -184,7 +184,7 @@ regular file, no symlink (`romacs-checkpoint--private-attrs-p')."
   (let ((name (directory-file-name path)))
     (and (not (file-symlink-p name))
          (romacs-checkpoint--private-attrs-p (file-attributes name) (file-modes name 'nofollow)
-                                             (user-uid) expect-dir))))
+                                             (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)) expect-dir))))
 
 (defun romacs-checkpoint--trusted-dir-p (directory)
   "Non-nil when DIRECTORY is this user's own, private and no symlink."

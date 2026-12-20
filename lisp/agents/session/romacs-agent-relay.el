@@ -119,14 +119,16 @@ earlier build."
   "Whether DIRECTORY is a private directory of this user, not a link."
   (let ((attributes (file-attributes directory 'integer)))
     (and (eq (file-attribute-type attributes) t)
-         (eql (file-attribute-user-id attributes) (user-uid))
+         (equal (file-attribute-user-id attributes)
+                (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
          (equal (file-attribute-modes attributes) "drwx------"))))
 
 (defun romacs-agent--stale-p (path)
   "Whether PATH is a socket of ours its process left (that process gone,
 nothing listening) or a link of ours to nothing that answers."
   (let ((attributes (file-attributes path 'integer)))
-    (and attributes (eql (file-attribute-user-id attributes) (user-uid))
+    (and attributes (equal (file-attribute-user-id attributes)
+                           (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
          (or (stringp (file-attribute-type attributes))
              (string-prefix-p "s" (file-attribute-modes attributes)))
          (not (process-attributes (or (romacs-agent--socket-pid path) 0)))
@@ -254,7 +256,8 @@ supervisor may be starting again."
           ((romacs-agent--listening-p socket) t)
           (t (let ((now (file-attributes socket 'integer)) (delete-by-moving-to-trash nil))
                (when (and now (eql (file-attribute-inode-number now) (file-attribute-inode-number seen))
-                          (eql (file-attribute-user-id now) (user-uid))
+                          (equal (file-attribute-user-id now)
+                                 (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
                           (string-prefix-p "s" (file-attribute-modes now)))
                  (ignore-errors (delete-file socket))))
              nil))))

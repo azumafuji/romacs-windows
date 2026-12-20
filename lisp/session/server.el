@@ -289,7 +289,7 @@ If nil, no instructions are displayed."
 	 (let ((runtime-dir (getenv "XDG_RUNTIME_DIR")))
 	   (if runtime-dir
 	       (expand-file-name "emacs" runtime-dir)
-	     (expand-file-name (format "emacs%d" (user-uid))
+	     (expand-file-name (format "emacs%s" (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
                                (or (getenv "TMPDIR") "/tmp"))))))
   "The directory in which to place the server socket.
 If local sockets are not supported, this is nil.")
@@ -569,6 +569,7 @@ Creates the directory if necessary and makes sure:
 
     ;; Check that it's safe for use.
     (let* ((uid (file-attribute-user-id attrs))
+	   (me (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
 	   (w32 (eq system-type 'windows-nt))
            (unsafe (cond
                     ((not (eq t (file-attribute-type attrs)))
@@ -576,7 +577,7 @@ Creates the directory if necessary and makes sure:
                        (format "it is a %s"
                                (if (stringp (file-attribute-type attrs))
                                    "symlink" "file"))))
-                    ((and w32 (zerop uid)) ; on FAT32?
+                    ((and w32 (integerp uid) (zerop uid)) ; on FAT32?
                      (display-warning
                       'server
                       (format-message "\
@@ -586,14 +587,15 @@ See variable `server-auth-dir' for details."
                                       (file-name-as-directory dir))
                       :warning)
                      nil)
-                    ((and (/= uid (user-uid)) ; is the dir ours?
+                    ((and (not (equal uid me)) ; is the dir ours?
                           (or (not w32)
                               ;; Files created on Windows by Administrator
                               ;; (RID=500) have the Administrators (RID=544)
                               ;; group recorded as the owner.
-                              (/= uid 544) (/= (user-uid) 500)))
-                     (format "it is not owned by you (owner = %s (%d))"
-                             (user-full-name uid) uid))
+                              (not (integerp uid)) (not (integerp me))
+                              (/= uid 544) (/= me 500)))
+                     (format "it is not owned by you (owner = %s (%s))"
+                             (if (integerp uid) (user-full-name uid) uid) uid))
                     (w32 nil)           ; on NTFS?
                     ((let ((modes (file-modes dir 'nofollow)))
                        (unless (zerop (logand (or modes 0) #o077))

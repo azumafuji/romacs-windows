@@ -363,7 +363,8 @@ does not follow symlinks, so they all describe the same node."
   (let ((attributes (file-attributes socket 'integer)))
     (and attributes
          (eq ?s (aref (file-attribute-modes attributes) 0))
-         (eql (file-attribute-user-id attributes) (user-uid))
+         (equal (file-attribute-user-id attributes)
+                (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
          (romacs-mcp--node-snapshot attributes))))
 
 (defun romacs-mcp--stale-socket-id (socket)

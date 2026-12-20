@@ -5878,6 +5878,7 @@ In posting styles use `(\"Expires\" (make-expires-date 30))'."
   (let ((tm (time-convert nil 'integer)))
     (concat
      (if (or (eq system-type 'ms-dos)
+	     (eq system-type 'windows-nt)
 	     ;; message-number-base36 doesn't handle bigints.
 	     (floatp (user-uid)))
 	 (let ((user (downcase (user-login-name))))

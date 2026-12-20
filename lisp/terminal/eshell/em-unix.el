@@ -188,7 +188,8 @@ non-nil if the user is logged in as root (including when
 `file-user-uid').  If VALUE is any other non-nil value, return
 non-nil (always query)."
   (if (eq value 'root)
-      (= (file-user-uid) 0)
+      (and (or (file-remote-p default-directory) (not (eq system-type 'windows-nt)))
+           (= (file-user-uid) 0))
     value))
 
 (defun eshell/man (&rest args)

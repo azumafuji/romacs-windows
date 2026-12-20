@@ -164,12 +164,13 @@ it; that checkpoint, which this session no longer owns."
                  '(44 3 t "ab12")))
   (should-not (romacs-checkpoint--parse-header "ROMACS-SESSION 1\nFORM 3 1 ab12\nBLOB 2 0"))
   (should-not (romacs-checkpoint--parse-header "ROMACS-SESSION 2\nFORM 3 1 ab12\n\n(1)"))
-  (let ((user (user-uid)))
+  (let* ((user (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))
+         (other (if (integerp user) (1+ user) (concat user "-other"))))
     (should (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700 user t))
     (dolist (modes '(#o720 #o777 #o701))
       (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) modes user t)))
     (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700 user nil))
-    (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700 (1+ user) t))))
+    (should-not (romacs-checkpoint--private-attrs-p (file-attributes temporary-file-directory) #o700 other t))))
 
 ;;;; Writing
 

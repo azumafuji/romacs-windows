@@ -37,7 +37,8 @@
   "Return a new opaque review-event identity."
   (secure-hash 'sha256
                (gnosis-sqlite--serialize
-                (list (current-time) (emacs-pid) (random) (user-uid)))))
+                (list (current-time) (emacs-pid) (random)
+                      (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid))))))
 
 (defun gnosis-scheduler--event-id-p (value)
   "Return non-nil when VALUE is a canonical event identity."

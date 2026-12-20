@@ -115,14 +115,14 @@ Signal an error unless MODE is `external', `child' or `keeper'."
   "Return the private services socket directory for RUNTIME-DIR and UID."
   (if (and (stringp runtime-dir) (not (string-empty-p runtime-dir)))
       (expand-file-name "romacs/services" runtime-dir)
-    (expand-file-name "services" (format "/tmp/romacs-%d" uid))))
+    (expand-file-name "services" (format "/tmp/romacs-%s" uid))))
 
 (defun romacs-service-core-private-ancestors (runtime-dir uid)
   "Return ordered directories that must be user-owned 0700 for RUNTIME-DIR/UID."
   (if (and (stringp runtime-dir) (not (string-empty-p runtime-dir)))
       (list (expand-file-name "romacs" runtime-dir)
             (expand-file-name "romacs/services" runtime-dir))
-    (let ((root (format "/tmp/romacs-%d" uid)))
+    (let ((root (format "/tmp/romacs-%s" uid)))
       (list root (expand-file-name "services" root)))))
 
 (defun romacs-service-core-socket-path (spec runtime-dir uid &optional option-val env-val)

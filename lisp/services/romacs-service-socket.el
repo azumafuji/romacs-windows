@@ -25,7 +25,8 @@ When nil, defaults to `$XDG_RUNTIME_DIR/romacs/services' (falling back to
   (if (and (stringp romacs-service-socket-directory)
            (not (string-empty-p romacs-service-socket-directory)))
       (expand-file-name romacs-service-socket-directory)
-    (romacs-service-core-socket-dir (getenv "XDG_RUNTIME_DIR") (user-uid))))
+    (romacs-service-core-socket-dir (getenv "XDG_RUNTIME_DIR")
+                                    (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))))
 
 (defun romacs-service--mkdir-0700 (path parents)
   "Create directory PATH (with PARENTS if non-nil) under a 0700 umask."
@@ -59,8 +60,9 @@ owned by `user-uid'; then give it mode 0700 and check that it took."
     (let ((attrs (file-attributes path 'integer)))
       (unless (and attrs (eq (file-attribute-type attrs) t))
         (error "Service socket path %s is not a real directory" path))
-      (unless (eql (file-attribute-user-id attrs) (user-uid))
-        (error "Service socket directory %s is not owned by uid %d" path (user-uid)))
+      (let ((me (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid))))
+        (unless (equal (file-attribute-user-id attrs) me)
+          (error "Service socket directory %s is not owned by uid %s" path me)))
       (set-file-modes path #o700)
       (let ((mode (logand (or (file-modes path) 0) #o777)))
         (unless (= mode #o700)
@@ -86,7 +88,9 @@ owned by `user-uid'; then give it mode 0700 and check that it took."
         (dolist (part (romacs-service--missing-ancestors dir))
           (romacs-service-ensure-private-dir part))
         (romacs-service-ensure-private-dir dir))
-    (let ((ancestors (romacs-service-core-private-ancestors (getenv "XDG_RUNTIME_DIR") (user-uid))))
+    (let ((ancestors (romacs-service-core-private-ancestors
+                      (getenv "XDG_RUNTIME_DIR")
+                      (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))))
       (dolist (dir ancestors)
         (romacs-service-ensure-private-dir dir))
       (car (last ancestors)))))

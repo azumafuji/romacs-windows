@@ -1137,7 +1137,8 @@ Reject unknown versions and incomplete required schemas without migrating."
   (format "%s:%s" (or prefix "family")
           (secure-hash 'sha256
                        (gnosis-sqlite--serialize
-                        (list (current-time) (emacs-pid) (random) (user-uid))))))
+                        (list (current-time) (emacs-pid) (random)
+                              (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid)))))))
 
 (defun gnosis-db-set-family (ids &optional family-key db)
   "Associate integer thema IDS with FAMILY-KEY in DB.

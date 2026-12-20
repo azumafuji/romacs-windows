@@ -871,7 +871,7 @@ When NEXT is non-nil, check the next line instead."
   (let ((rnd (md5 (format "%s%s%s%s%s%s%s"
 			  (random)
 			  (org-time-convert-to-list nil)
-			  (user-uid)
+			  (if (fboundp 'romacs-user-id) (romacs-user-id) (user-uid))
 			  (emacs-pid)
 			  (user-full-name)
 			  user-mail-address
