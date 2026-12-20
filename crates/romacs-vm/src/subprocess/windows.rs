@@ -88,11 +88,21 @@ pub(crate) fn wait_blocking(pid: i32) -> io::Result<i32> {
 }
 
 /// SIGNAL to child PID (or its group, PID negated, which is the same here):
-/// INT as Ctrl-Break to its group; HUP, KILL and TERM by ending its job.
-/// Never sent to a pid that is no child of Romacs's.
+/// 0 probes liveness via `host::process_state`; INT sends Ctrl-Break to a
+/// managed child's group; HUP, KILL and TERM terminate a managed child's job
+/// or fall back to `TerminateProcess` for an external PID.
 pub(crate) fn signal(pid: i32, signal: i32) -> io::Result<()> {
     let pid = pid.unsigned_abs();
     match signal {
+        0 => {
+            if pid == 0 {
+                return Err(crate::host::c_error(libc::ESRCH));
+            }
+            match crate::host::process_state(i64::from(pid)) {
+                crate::host::Liveness::Alive | crate::host::Liveness::Denied => Ok(()),
+                _ => Err(crate::host::c_error(libc::ESRCH)),
+            }
+        }
         INT => proc_windows::interrupt(pid),
         HUP | KILL | TERM => proc_windows::terminate(pid, signal),
         _ => Err(io::Error::new(io::ErrorKind::Unsupported, format!("Signal {signal} is not available on Windows"))),

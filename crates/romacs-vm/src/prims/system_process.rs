@@ -5,9 +5,7 @@
 //! them (`darwin`, from `host::process_record`). Windows has no /proc, and
 //! nothing here asks it about its processes yet: both are errors there, as
 //! nil would say that no process runs.
-use super::{Fault, Integer, Kind, Leaf, Value};
-#[cfg(unix)]
-use super::{Out, Step};
+use super::{Fault, Integer, Kind, Leaf, Out, Step, Value};
 #[cfg(target_os = "macos")]
 use darwin::attributes;
 
@@ -15,19 +13,14 @@ defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Glob
 fn list_system_processes(cx) -> Next {
     let directory = cx.variable_or_nil("default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "list-system-processes", vec![])? { return call; }
-    #[cfg(windows)]
-    { return Err(unlisted()); }
-    #[cfg(not(windows))]
-    {
-        #[cfg(target_os = "linux")]
-        let pids = process_ids(cx)?.into_iter().rev();
-        // GNU conses the Darwin kernel's records in order, returning the reversed list.
-        #[cfg(target_os = "macos")]
-        let pids = crate::host::process_ids().unwrap_or_default();
-        let mut list = Value::NIL;
-        for pid in pids { list = cx.cons(super::checked_fixnum(pid)?, list); }
-        Ok(Step::Done(list))
-    }
+    #[cfg(target_os = "linux")]
+    let pids = process_ids(cx)?.into_iter().rev();
+    // GNU conses the Darwin kernel's records in order, returning the reversed list.
+    #[cfg(any(target_os = "macos", windows))]
+    let pids = crate::host::process_ids().unwrap_or_default();
+    let mut list = Value::NIL;
+    for pid in pids { list = cx.cons(super::checked_fixnum(pid)?, list); }
+    Ok(Step::Done(list))
 }}
 
 /// /proc's processes: `directory_files_internal`'s "[0-9]+" matches, in the
@@ -47,12 +40,6 @@ fn process_ids(cx: &mut Leaf<'_>) -> Result<Vec<i64>, Fault> {
         .collect())
 }
 
-/// An error where the system's processes cannot be read.
-#[cfg(windows)]
-fn unlisted() -> Fault {
-    Fault::Error("The system's processes are not available on Windows yet".into())
-}
-
 /// string-to-number of a /proc name: its leading decimal digits, else 0.
 #[cfg(target_os = "linux")]
 fn leading_number(name: &str) -> i64 {
@@ -66,9 +53,10 @@ fn process_attributes(cx, pid: Value) -> Next {
     if let Some(call) = super::fileio::handler(cx, directory, "process-attributes", vec![pid])? { return call; }
     let pid = process_id(cx, pid)?;
     #[cfg(windows)]
-    { let _ = pid; Err(unlisted()) }
+    let result = windows::attributes(cx, pid)?;
     #[cfg(not(windows))]
-    Ok(Step::Done(attributes(cx, pid)?))
+    let result = attributes(cx, pid)?;
+    Ok(Step::Done(result))
 }}
 
 fn pid_range_error() -> Fault {
@@ -281,7 +269,6 @@ fn owner_attributes(cx: &mut Leaf<'_>, uid: u32, gid: u32) -> Vec<(&'static str,
     attrs
 }
 
-#[cfg(unix)]
 fn attribute_list(cx: &mut Leaf<'_>, attrs: Vec<(&str, Value)>) -> Value {
     let mut list = Value::NIL;
     for (key, value) in attrs {
@@ -320,7 +307,6 @@ fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str
 
 /// GNU sysdep.c converts the native counters to double before computing
 /// pcpu and pmem. Keep that rounding order, even for large counters.
-#[cfg(unix)]
 #[expect(clippy::cast_precision_loss, reason = "process percentages use double-precision samples of native counters")]
 fn counter(n: impl Into<i128>) -> f64 {
     n.into() as f64
@@ -412,6 +398,68 @@ mod darwin {
     }
 }
 
+#[cfg(windows)]
+mod windows {
+    use super::super::{checked_fixnum, time::ticks_time, time_value::now_nanos};
+    use super::{Fault, Leaf, Out, Value, attribute_list, counter};
+
+    /// Nil when Windows has no live process PID, else the alist in GNU's order.
+    pub(super) fn attributes(cx: &mut Leaf<'_>, pid: i32) -> Out {
+        let Some(record) = crate::host::process_record(pid) else { return Ok(Value::NIL) };
+        let mut attrs = Vec::new();
+        if let Some(euid) = record.euid { attrs.push(("euid", Value::expect_fixnum(euid))); }
+        if let Some(user) = &record.user { attrs.push(("user", cx.string(user))); }
+        if let Some(egid) = record.egid { attrs.push(("egid", Value::expect_fixnum(egid))); }
+        if let Some(group) = &record.group { attrs.push(("group", cx.string(group))); }
+        attrs.push(("comm", cx.string(&record.comm)));
+        attrs.push(("state", cx.string(record.state)));
+        attrs.push(("ppid", checked_fixnum(record.ppid)?));
+        attrs.push(("thcount", checked_fixnum(record.thcount)?));
+        attrs.push(("pri", checked_fixnum(record.pri)?));
+        push_times(cx, &record, &mut attrs)?;
+        push_memory(cx, &record, &mut attrs)?;
+        if let Some(args) = &record.args { attrs.push(("args", cx.string(args))); }
+        Ok(attribute_list(cx, attrs))
+    }
+
+    fn push_times(
+        cx: &mut Leaf<'_>, record: &crate::host::WindowsProcessRecord, attrs: &mut Vec<(&'static str, Value)>,
+    ) -> Result<(), Fault> {
+        if let (Some(utime), Some(stime)) = (record.utime_nanos, record.stime_nanos) {
+            attrs.push(("utime", cx.lisp_time(utime)?));
+            attrs.push(("stime", cx.lisp_time(stime)?));
+            attrs.push(("time", cx.lisp_time(utime + stime)?));
+        }
+        if let Some(start) = record.start_nanos {
+            attrs.push(("start", cx.lisp_time(start)?));
+            let elapsed_us = (now_nanos() / 1000 - start / 1000).max(0);
+            attrs.push(("etime", ticks_time(cx, elapsed_us, 1_000_000)?));
+            if let (Some(utime), Some(stime)) = (record.utime_nanos, record.stime_nanos)
+                && elapsed_us > 0
+            {
+                let pcpu = 100.0 * (counter(utime + stime) / 1e9) / (counter(elapsed_us) / 1e6);
+                attrs.push(("pcpu", cx.float(pcpu)));
+            }
+        }
+        Ok(())
+    }
+
+    fn push_memory(
+        cx: &mut Leaf<'_>, record: &crate::host::WindowsProcessRecord, attrs: &mut Vec<(&'static str, Value)>,
+    ) -> Result<(), Fault> {
+        if let Some(majflt) = record.majflt { attrs.push(("majflt", checked_fixnum(majflt)?)); }
+        if let Some(vsize) = record.vsize_kb { attrs.push(("vsize", checked_fixnum(vsize)?)); }
+        if let Some(rss) = record.rss_kb {
+            attrs.push(("rss", checked_fixnum(rss)?));
+            if let Some(total) = record.total_mem_kb.filter(|&t| t > 0) {
+                let pmem = (100.0 * counter(rss) / counter(total)).min(100.0);
+                attrs.push(("pmem", cx.float(pmem)));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,6 +517,34 @@ mod tests {
         assert_eq!(command_line(b"", b"kworker"), b"[kworker]");
         assert_eq!(total_memory(b"MemTotal:       16000 kB\nMemFree: 1 kB\n"), 16000);
         assert_eq!(total_memory(b""), 2 * 1024 * 1024);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_list_and_attributes_work_from_lisp() {
+        let mut vm = crate::Vm::new();
+        let pid = std::process::id();
+        let eval = |vm: &mut crate::Vm, src: &str| vm.eval_source_raw(src).and_then(|v| vm.display(v)).unwrap();
+        assert_eq!(eval(&mut vm, &format!("(not (null (memq {pid} (list-system-processes))))")), "t");
+        assert_eq!(eval(&mut vm, &format!("(cdr (assq 'state (process-attributes {pid})))")), "\"R\"");
+        assert_eq!(eval(&mut vm, "(process-attributes -1)"), "nil");
+        assert_eq!(eval(&mut vm, &format!("(internal-default-signal-process {pid} 0)")), "0");
+        assert_ne!(eval(&mut vm, "(internal-default-signal-process -1 0)"), "0");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_signal_terminates_external_process() {
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let pid_i32 = i32::try_from(pid).unwrap();
+        assert!(crate::host::process_record(pid_i32).is_some());
+        crate::subprocess::signal(pid_i32, crate::subprocess::signal_number("TERM").unwrap()).unwrap();
+        let _ = child.wait().unwrap();
+        assert!(crate::host::process_record(pid_i32).is_none());
     }
 }
 

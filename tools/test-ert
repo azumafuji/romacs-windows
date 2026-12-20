@@ -268,7 +268,7 @@ def run_suite(path, selector, inventory, binary, timeout, load_paths, store, run
               interrupted):
     if interrupted():
         return None
-    with tempfile.TemporaryDirectory(prefix='romacs-ert-') as temp:
+    with tempfile.TemporaryDirectory(prefix='romacs-ert-', ignore_cleanup_errors=(os.name == 'nt')) as temp:
         home = Path(temp)
         script = home / 'driver.el'
         script.write_text(driver(path, selector, inventory), encoding='utf-8')

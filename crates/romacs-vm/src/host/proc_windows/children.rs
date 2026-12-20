@@ -11,11 +11,14 @@ use super::{job, registry};
 use romacs_core::turn::SourceKey;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
-use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    GetExitCodeProcess, GetProcessId, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+};
 
 /// The exit codes Romacs ends a child with: this, with the signal (1, 9 or
 /// 15) in the low byte. A Romacs code (NTSTATUS's customer bit, "RM"), so a
@@ -127,18 +130,53 @@ pub(crate) fn interrupt(pid: u32) -> io::Result<()> {
     if sent { Ok(()) } else { Err(error) }
 }
 
-/// End child PID and the processes still in its job, for SIGNAL: its exit
-/// code then records it ([`TERMINATED`]).
+/// End child PID and the processes still in its job, or terminate an external
+/// PID verified by `GetProcessId` when PID is not a managed child.
 ///
 /// # Errors
-/// PID is no child of Romacs's; or Windows's.
-// HOST(escape): ends a child and its job's processes
+/// PID is gone/invalid, or Windows refuses termination.
+// HOST(escape): ends a child and its job's processes, or an external process
 pub(crate) fn terminate(pid: u32, signal: i32) -> io::Result<()> {
     crate::host::record::gate(|| format!("signal {signal} to {pid}"))?;
+    let code = TERMINATED | (signal.cast_unsigned() & 0xff);
     let mut children = children();
-    let child = children.get_mut(&pid).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-    job::kill(&child.job, TERMINATED | (signal.cast_unsigned() & 0xff))?;
-    child.ended_by = Some(signal);
+    if let Some(child) = children.get_mut(&pid) {
+        job::kill(&child.job, code)?;
+        child.ended_by = Some(signal);
+        return Ok(());
+    }
+    drop(children);
+    terminate_external(pid, code)
+}
+
+fn terminate_external(pid: u32, code: u32) -> io::Result<()> {
+    if pid == 0 {
+        return Err(crate::host::c_error(libc::ESRCH));
+    }
+    // UNSAFE(std opens no external process by PID: OpenProcess is a system call)
+    // SAFETY: plain integer arguments; returned non-null handle is exclusively owned here.
+    let raw = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        let err = io::Error::last_os_error();
+        return if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER.cast_signed()) {
+            Err(crate::host::c_error(libc::ESRCH))
+        } else {
+            Err(err)
+        };
+    }
+    // UNSAFE(wrap the newly opened process handle)
+    // SAFETY: raw is valid and exclusively owned here.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // UNSAFE(GetProcessId guards against OpenProcess low-2-bit PID masking)
+    // SAFETY: handle is live for the duration of the call.
+    if unsafe { GetProcessId(handle.as_raw_handle()) } != pid {
+        return Err(crate::host::c_error(libc::ESRCH));
+    }
+    // UNSAFE(TerminateProcess stops the verified external process)
+    // SAFETY: handle is live with PROCESS_TERMINATE rights.
+    if unsafe { TerminateProcess(handle.as_raw_handle(), code) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(())
 }
 

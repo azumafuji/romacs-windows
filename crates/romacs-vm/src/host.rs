@@ -32,6 +32,8 @@ mod isolate;
 mod process;
 #[cfg(target_os = "macos")]
 mod proc_table;
+#[cfg(windows)]
+mod proc_table_windows;
 #[cfg(target_os = "macos")]
 mod darwin;
 mod notify;
@@ -167,6 +169,8 @@ pub(crate) use socket::accept;
 
 #[cfg(target_os = "macos")]
 pub use proc_table::{ProcessRecord, Task, Usage, process_ids, process_record, process_state};
+#[cfg(windows)]
+pub use proc_table_windows::{WindowsProcessRecord, process_ids, process_record};
 
 pub use record::{
     Fact, FactClass, Mode, P_ENV, Pinned, Site, SiteGuard, begin_recipe, class, encoded, end_at_dump_point, enter_build, enter_record, form_site,

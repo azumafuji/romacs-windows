@@ -13,7 +13,7 @@ pub struct Sid(Vec<u8>);
 impl Sid {
     /// The one BYTES begin with: a revision, how many parts, six bytes of
     /// authority, and the parts, of four bytes each.
-    pub(super) fn read(bytes: &[u8]) -> Option<Self> {
+    pub(in super::super) fn read(bytes: &[u8]) -> Option<Self> {
         let parts = usize::from(*bytes.get(1)?);
         (bytes[0] == 1 && parts <= 15).then_some(())?;
         bytes.get(..8 + 4 * parts).map(|sid| Self(sid.to_vec()))
@@ -41,7 +41,7 @@ impl Sid {
     fn known(authority: u8, part: u8) -> Self {
         Self(vec![1, 1, 0, 0, 0, 0, 0, authority, part, 0, 0, 0])
     }
-    pub(super) fn bytes(&self) -> &[u8] {
+    pub(in super::super) fn bytes(&self) -> &[u8] {
         &self.0
     }
 }
