@@ -616,4 +616,13 @@ mod tests {
         assert_eq!(vm.busy_buffer_id(buffer), Some(id));
         assert!(!vm.objects.stored_into(index));
     }
+
+    #[test]
+    fn waiters_signal_makes_the_registered_source_readable() {
+        let mut waiters = Waiters::default();
+        let wait = waiters.listen(WaitRecord::prompt()).unwrap();
+        assert_eq!(crate::subprocess::poll_now(&wait.fds).unwrap(), [0]);
+        waiters.signal();
+        assert_eq!(crate::subprocess::poll_now(&wait.fds).unwrap(), [READABLE]);
+    }
 }

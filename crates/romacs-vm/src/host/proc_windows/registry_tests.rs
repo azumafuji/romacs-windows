@@ -130,3 +130,20 @@ fn a_deadline_is_never_early() {
         assert!(started.elapsed() >= Duration::from_millis(millis.unsigned_abs().into()));
     }
 }
+
+#[test]
+fn writing_a_wake_source_wakes_pollers_until_read() {
+    let registry = Arc::new(Registry::new().unwrap());
+    let key = wake_source(&registry);
+    assert_eq!(registry.write(key, &[]).unwrap(), 0);
+    assert_eq!(registry.poll(&[(key, READABLE)], 0), [0], "an empty write does not wake");
+    let waiter_registry = Arc::clone(&registry);
+    let waiter = std::thread::spawn(move || waiter_registry.poll(&[(key, READABLE)], 5_000));
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(registry.write(key, &1u64.to_ne_bytes()).unwrap(), 8);
+    assert_eq!(waiter.join().unwrap(), [READABLE]);
+    assert_eq!(registry.poll(&[(key, READABLE)], 0), [READABLE]);
+    assert_eq!(registry.read(key, &mut [0; 1]).unwrap(), 1);
+    let again = registry.read(key, &mut [0; 1]).unwrap_err();
+    assert_eq!(crate::host::c_number(&again), Some(libc::EAGAIN));
+}

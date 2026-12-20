@@ -112,7 +112,7 @@ impl Pool {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
@@ -171,7 +171,7 @@ mod tests {
     }
 
     fn wait_answer(ticket: &Ticket) -> Answer {
-        let revents = crate::subprocess::poll(&[(ticket.fd(), libc::POLLIN)], Some(Duration::from_secs(10))).unwrap();
+        let revents = crate::subprocess::poll(&[(ticket.fd(), crate::subprocess::endpoint::READABLE)], Some(Duration::from_secs(10))).unwrap();
         assert_ne!(revents[0], 0, "the descriptor turned readable");
         ticket.take().expect("the answer is in once the descriptor is readable")
     }

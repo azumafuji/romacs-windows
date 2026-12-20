@@ -315,6 +315,14 @@ impl Registry {
         let (handle, pending, broken) = match source(&mut inner, key) {
             None => return Err(gone()),
             Some(Source::Null) => return Ok(data.len()),
+            Some(Source::Wake { woken }) => {
+                if !data.is_empty() {
+                    *woken = true;
+                    drop(inner);
+                    self.shared.changed.notify_all();
+                }
+                return Ok(data.len());
+            }
             Some(Source::Writer { handle, pending, broken }) => (handle, pending, broken),
             Some(_) => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
         };

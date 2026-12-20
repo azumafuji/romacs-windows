@@ -648,7 +648,7 @@ impl super::job_wait::Parked for Created {
 
 impl Leaf<'_> {
     pub(crate) fn can_park_file_io(&self) -> bool {
-        cfg!(unix) && self.vm.may_park() && self.vm.turn_blocks_at().is_none()
+        self.vm.may_park() && self.vm.turn_blocks_at().is_none()
             && !self.vm.isolate_has_parent() && crate::host::mode() == crate::host::Mode::Off
     }
 

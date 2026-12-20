@@ -50,10 +50,8 @@ impl<T> JobTickets<T> {
 }
 
 enum Progress<T> {
-    #[cfg_attr(windows, expect(dead_code, reason = "worker jobs are Unix-only"))]
     Queued,
     Running,
-    #[cfg_attr(windows, expect(dead_code, reason = "worker jobs are Unix-only"))]
     Ready(T),
 }
 
@@ -119,7 +117,6 @@ impl<T> Drop for Ticket<T> {
 /// their signals so the main thread takes them. A turn holds at most
 /// one ticket as it waits. Dropped tickets cancel queued work.
 pub(crate) struct Pool {
-    #[cfg_attr(windows, expect(dead_code, reason = "worker jobs are Unix-only"))]
     threads: rayon::ThreadPool,
 }
 
@@ -136,28 +133,21 @@ impl Pool {
     ///
     /// # Errors
     /// Returns the host error if the ticket could not get a descriptor.
-    #[cfg(unix)]
     pub(crate) fn start<T: Send + 'static>(&self, work: impl FnOnce(Stop<'_>) -> T + Send + 'static, panicked: fn() -> T)
                                            -> std::io::Result<Ticket<T>> {
         // HOST(via eventfd): the descriptor a parked turn waits on
-        let ready = std::fs::File::from(crate::host::eventfd()?);
+        let ready = crate::host::eventfd()?;
+        #[cfg(unix)]
+        let ready = std::fs::File::from(ready);
         let job = Arc::new(WorkerJob { cancelled: AtomicBool::new(false), progress: Mutex::new(Progress::Queued), ready });
         let mine = Arc::clone(&job);
         self.threads.spawn_fifo(move || run(&mine, work, panicked));
         Ok(Ticket { job })
     }
-
-    #[cfg(windows)]
-    #[expect(clippy::unused_self, reason = "matches the Unix start signature")]
-    pub(crate) fn start<T: Send + 'static>(&self, _work: impl FnOnce(Stop<'_>) -> T + Send + 'static, _panicked: fn() -> T)
-                                           -> std::io::Result<Ticket<T>> {
-        Err(crate::host::unavailable("Worker jobs are"))
-    }
 }
 
 /// JOB's WORK done, unless given up first: its answer left, then its
 /// descriptor made readable.
-#[cfg(unix)]
 fn run<T: Send>(job: &WorkerJob<T>, work: impl FnOnce(Stop<'_>) -> T, panicked: fn() -> T) {
     let cancelled = || job.cancelled.load(Ordering::Acquire);
     {
@@ -167,5 +157,8 @@ fn run<T: Send>(job: &WorkerJob<T>, work: impl FnOnce(Stop<'_>) -> T, panicked: 
     }
     let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&cancelled))).unwrap_or_else(|_| panicked());
     *job.progress.lock().unwrap_or_else(PoisonError::into_inner) = Progress::Ready(answer);
+    #[cfg(unix)]
     let _ = std::io::Write::write(&mut &job.ready, &1u64.to_ne_bytes());
+    #[cfg(windows)]
+    let _ = crate::subprocess::write(job.ready.lend(), &1u64.to_ne_bytes());
 }

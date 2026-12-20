@@ -687,14 +687,17 @@ pub fn open_tty(name: &[u8]) -> io::Result<OwnedFd> {
     rustix::fs::open(&*path, OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC, rustix::fs::Mode::empty()).map_err(os)
 }
 
-/// A wakeup counter: refused.
+/// A wakeup source in the wait registry (`proc_windows::add_wake`),
+/// readable once written or woken, until read.
 ///
 /// # Errors
-/// Always returns an unavailable error on Windows.
-// HOST(pure): does nothing
+/// A world build returns `EPERM`. Otherwise propagates registry errors.
+// HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 #[cfg(windows)]
 pub fn eventfd() -> io::Result<crate::subprocess::endpoint::Endpoint> {
-    Err(super::unavailable("Wakeup counters are"))
+    gate(|| "eventfd".into())?;
+    let key = super::proc_windows::add_wake()?;
+    Ok(crate::subprocess::endpoint::Endpoint::Source(crate::subprocess::endpoint::Registration(key)))
 }
 
 /// The C library's text for the signal SIGNAL, None if it has none.
