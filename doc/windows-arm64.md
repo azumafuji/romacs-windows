@@ -30,6 +30,8 @@ with `core.autocrlf=false` so files are checked out with LF line endings.
 | SQLite extension path allowlist | `crates/romacs-vm/src/prim/leaf/sqlite.rs` (`extension_allowed`) | `extension_allowed` only split module paths on `'/'`, rejecting Windows `\` paths. | Split on `['/', '\\']` on Windows (fixes both SQLite extension cancellation/quit tests). **Fixed & verified.** |
 | `tools/test-ert` Windows compatibility | `tools/test-ert` | Runner relied on POSIX paths, `reaper.py`/`start_new_session`, `os.getuid`, and `signal.SIGHUP`. | Ported to Windows using POSIX-formatted paths, UTF-8 I/O, `TEMP`/`TMP`, direct `Popen`, and backslash-safe logs without `getuid`/`SIGHUP`. **Fixed & verified.** |
 | Warning-free build and lint baseline | Workspace crates on `aarch64-pc-windows-msvc` | Post-merge Windows code paths carried compiler, default Clippy, and `clippy::pedantic` warnings. | Cleared all crate warnings across `cargo check`, `cargo clippy`, `cargo clippy -- -W clippy::pedantic`, and `cargo test -p romacs-vm --lib --no-run` (only the external `tikv-jemalloc-sys` build-script notice remains). **Fixed & verified.** |
+| `user-uid` / Windows SID callers | `lisp/org/org-macs.el`, `lisp/packages/gnosis/gnosis-scheduler.el`, `lisp/packages/gnosis/gnosis-db.el`, `lisp/session/server.el`, `lisp/session/restart/romacs-checkpoint-write.el`, `lisp/services/romacs-service-core.el`, `lisp/services/romacs-service-socket.el`, `lisp/agents/romacs-mcp.el`, `lisp/agents/session/romacs-agent-relay.el`, `lisp/terminal/eshell/`, `lisp/mail/message.el` | Windows has no numeric uid/gid (`user-uid` errors and `file-attribute-user-id` returns a SID string), breaking `org-id-uuid` / `org-persist` hooks, Gnosis IDs, checkpoint/server/socket ownership checks, Eshell, and mail IDs. | Switched to `romacs-user-id`, `equal` (instead of `eql`/`=`), `%s` formatting, and Windows-safe root guards (eliminated 1,892 `user-uid` errors, all 43 SID `number-or-marker-p` errors, and all 171 `org-persist` `kill-emacs-hook` errors). **Fixed & verified.** |
+| Process encoding fallback | `lisp/vm/process-creation.el` (`romacs--complement-process-encoding-system`) | Fallback branch `i=2` called `(car (coding-system-priority-list t))`, which returns a symbol (e.g. `utf-8`) instead of a list. Masked on Linux; exposed on Windows by `lisp/w32-fns.el` setting `default-process-coding-system` to `(undecided-dos . undecided-unix)`. | Removed the erroneous `car` and added regression test in `test/romacs/lisp/subprocess-tests.el` (eliminated all 53 `wrong-type-argument: listp utf-8` errors and the `vc-review-tests.el` incomplete run). **Fixed & verified.** |
 
 ### 2. Windows ARM64 build-environment and toolchain risks
 
@@ -119,8 +121,8 @@ them:
   (persistent agent sessions, MCP relay), `romacs-browser` (`build.rs` and
   `tests/layout.rs` hardcode `x86_64_unknown_linux_gnu.rs` CEF bindings;
   `tools/cef/*` are x86_64 Linux-only), `romacs-documents` (MuPDF gated off on
-  Windows), `romacs-mail` (depends on `rustix` process/thread features),
-  `romacs-remote` transports, and `user-uid` (blocks Org fontification).
+  Windows), `romacs-mail` (depends on `rustix` process/thread features), and
+  `romacs-remote` transports.
 - **Test & tool caveats on Windows:**
   - `cargo test --locked -p romacs-vm --lib --target aarch64-pc-windows-msvc -- --test-threads=4`
     compiles with **0 crate warnings** and passes **2,052 / 2,078**
@@ -139,8 +141,16 @@ them:
       ×1 (`host::command()` in `crates/romacs-vm/src/host/process.rs`
       intentionally returns unavailable until child process-group/session
       termination is implemented on Windows).
-  - `tools/test-ert` now runs natively on Windows (verified on
-    `test/romacs/lisp/` suites).
+  - `tools/test-ert` now runs natively on Windows.  Across the full 591-suite
+    run (`--jobs 8 --timeout 120`), **393/591 files pass** (**8,383 passed,
+    1,125 failed, 168 skipped, 1 timeout, 0 incomplete** — **86.6%** pass rate).
+    Remaining failure buckets: 292 Windows-unavailable host APIs (`Worker jobs`,
+    `Network connections`, `Remote connections`, modes), 181 `ert-test-failed`
+    mismatches, 139 missing POSIX CLI tools (`cat`, `ls`, `sh`, `sleep`, etc.),
+    131 open-handle delete sharing violations (`Removing old name`), 118 symlink
+    privilege errors (`Making symbolic link`), 68 Windows ACL `chmod` errors,
+    44 `No browser service in this session`, 11 remaining `wrong-type-argument`
+    errors, and 2 `user-uid` Unix-mode tests (`romacs-editing-style-tests.el`).
   - `cargo test -p romacs-font --lib` requires `HOME` or
     `ROMACS_TEST_FONTS_DIR` populated via `tools/fetch-test-fixtures` (22
     fixture tests panic without it), and `otf_cache_tests::replacement_in_place_changes_and_failures_do_not_pin_stale_metadata`
@@ -299,6 +309,7 @@ cargo clippy --locked -p romacs-vm-gui -p romacs-mcp --target aarch64-pc-windows
 # 4. Romacs's Elisp test suite (53 tests) and ERT runner:
 python tools/test-elisp --binary $exe
 python tools/test-ert --binary $exe --file test/romacs/lisp/backtrace-definition-links-tests.el
+python tools/test-ert --binary $exe --jobs 8 --timeout 120
 
 # 5. Portable Rust unit tests:
 cargo test --locked -p romacs-allocator --target aarch64-pc-windows-msvc
@@ -344,9 +355,10 @@ Vulkan 1.4.351), Visual Studio 18 (`MSVC 14.52.37025`, Windows SDK
   2.5s.
 - **Automated tests:**
   - `tools/test-elisp`: 53/53 passed
-  - `tools/test-ert`: verified on `test/romacs/lisp/` suites
-    (`backtrace-definition-links-tests.el`: 4/4 passed; `command-dispatch-tests.el`: 7/8 passed,
-    1 skipped; `change-native-tests.el`: 7/8 passed)
+  - `tools/test-ert` (full 591 suites, `--jobs 8 --timeout 120`): **393/591
+    files passed**; **8,383 passed, 1,125 failed, 168 skipped, 1 timeout,
+    0 incomplete** in 409.7s (**86.6%** pass rate; up from 269/591 files and
+    6,372 passed before the `romacs-user-id` and process-encoding fixes)
   - `romacs-vm --test eval_depth`: 25/25 passed
   - `romacs-vm --lib -- --test-threads=4`: 2,052 passed, 16 failed, 10 ignored
   - Portable Rust unit tests (365/365): `romacs-allocator` (2/2),
