@@ -83,5 +83,14 @@
       (delete-process server)
       (delete-file socket))))
 
+(ert-deftest subprocess-complement-process-encoding-falls-back-to-priority-list ()
+  (let* ((default-process-coding-system '(undecided-dos . undecided-unix))
+         (top (coding-system-base (coding-system-priority-list t)))
+         (eols (coding-system-eol-type top)))
+    (should (eq (romacs--complement-process-encoding-system nil)
+                (if (vectorp eols) (aref eols 0) top)))
+    (should (eq (romacs--complement-process-encoding-system 'undecided-dos)
+                (if (vectorp eols) (aref eols 1) top)))))
+
 (provide 'subprocess-tests)
 ;;; subprocess-tests.el ends here

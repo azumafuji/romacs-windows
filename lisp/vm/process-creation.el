@@ -117,7 +117,7 @@ and is left out itself."
     (while (and (< i 3) (not found))
       (setq cs (cond ((= i 0) coding)
                      ((= i 1) (cdr-safe default-process-coding-system))
-                     (t (car (coding-system-priority-list t)))))
+                     (t (coding-system-priority-list t))))
       (when (and cs (coding-system-p cs))
         (if (and (null base) (not (eq (romacs--coding-type cs) 'undecided)))
             (setq base (coding-system-base cs)))
