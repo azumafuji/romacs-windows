@@ -252,10 +252,7 @@ fn an_entry_released_before_its_first_call_drops_its_body() {
 
 #[test]
 fn damaged_artifacts_are_deleted_on_lookup() {
-    let base = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
-        || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"), std::path::PathBuf::from);
-    let store = base.join(format!("compiled-lisp-unit-{}", std::process::id()));
-    std::fs::create_dir_all(&store).unwrap();
+    let store = test_store("unit");
     let key = [7; 32];
     let (bytes, inputs) = store::encode(&store::Status::Compiled, "/x.el", &[], &[], &[]);
     let path = store::publish(&store, &key, &inputs, &bytes).unwrap();
@@ -320,9 +317,10 @@ fn a_copy_of_the_tree_keys_alike() {
 fn test_store(name: &str) -> PathBuf {
     let base = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
         || std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"), std::path::PathBuf::from);
+    std::fs::create_dir_all(&base).unwrap();
     let store = base.join(format!("compiled-lisp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&store);
-    std::fs::create_dir_all(&store).unwrap();
+    crate::host::create_dir(&store, 0o700).unwrap();
     store
 }
 
@@ -545,6 +543,16 @@ fn a_compile_that_failed_still_gives_its_record() {
 fn the_scratch_directory_is_absolute() {
     let relative = scratch_dir(Some("tmp".into()));
     assert!(relative.is_absolute() && relative.ends_with("tmp"), "{}", relative.display());
-    assert_eq!(scratch_dir(None), Path::new("/tmp"));
-    assert_eq!(scratch_dir(Some("".into())), Path::new("/tmp"));
+    #[cfg(unix)]
+    {
+        assert_eq!(scratch_dir(None), Path::new("/tmp"));
+        assert_eq!(scratch_dir(Some("".into())), Path::new("/tmp"));
+    }
+    #[cfg(windows)]
+    {
+        let none = scratch_dir(None);
+        let empty = scratch_dir(Some("".into()));
+        assert!(none.is_absolute() && none.ends_with("tmp"), "{}", none.display());
+        assert!(empty.is_absolute() && empty.ends_with("tmp"), "{}", empty.display());
+    }
 }

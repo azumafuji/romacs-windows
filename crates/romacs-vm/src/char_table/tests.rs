@@ -92,15 +92,19 @@ fn a_write_dirties_the_char_tables_entry() {
 #[test]
 fn a_table_where_a_freed_table_was_has_its_own_serial() {
     let template = CharTable::new(Value::NIL);
+    let mut freed_serials = std::collections::HashMap::new();
     let mut landed = 0;
-    for _ in 0..1000 {
+    for _ in 0..10_000 {
         let freed = CharTable::new(Value::NIL);
-        let (address, serial) = (Arc::as_ptr(&freed.root), freed.serial);
+        freed_serials.insert(Arc::as_ptr(&freed.root) as usize, freed.serial);
         drop(freed);
         let made = CharTable::new(Value::NIL);
-        if Arc::as_ptr(&made.root) == address {
+        if let Some(&prior_serial) = freed_serials.get(&(Arc::as_ptr(&made.root) as usize)) {
             landed += 1;
-            assert_ne!(made.serial, serial, "a table where a freed table was took its serial");
+            assert_ne!(made.serial, prior_serial, "a table where a freed table was took its serial");
+            if landed >= 10 {
+                break;
+            }
         }
     }
     assert!(landed > 0, "no table landed where a freed table was: the case is not exercised");

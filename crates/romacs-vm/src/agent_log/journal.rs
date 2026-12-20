@@ -164,7 +164,7 @@ fn scan_inputs<E>(
 
 #[cfg(test)]
 mod tests {
-    use super::{CHUNK, HashSet, Read, Transcript, count_turns, inputs, open, scan_inputs};
+    use super::{CHUNK, HashSet, Read, Transcript, count_turns, inputs, scan_inputs};
 
     fn wanted(ids: &[&str]) -> HashSet<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
@@ -216,8 +216,20 @@ mod tests {
         let poll = || Ok::<_, ()>(());
         assert_eq!(inputs(&path, wanted(&["a"]), poll).unwrap(), (false, Vec::new()));
         assert_eq!(inputs(&path, HashSet::new(), poll).unwrap(), (true, Vec::new()));
+        struct FailingReader;
+        impl std::io::Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("simulated read failure"))
+            }
+        }
+        impl std::io::BufRead for FailingReader {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                Err(std::io::Error::other("simulated read failure"))
+            }
+            fn consume(&mut self, _: usize) {}
+        }
         let record = b"{\"in\":{\"romacsQueued\":\"a\"}}\n";
-        let reader = record.as_slice().chain(open(dir.path()).unwrap());
+        let reader = record.as_slice().chain(FailingReader);
         let (complete, matched) = scan_inputs(reader, wanted(&["a", "b"]), poll).unwrap();
         assert!(!complete);
         assert_eq!(matched, ["a"]);

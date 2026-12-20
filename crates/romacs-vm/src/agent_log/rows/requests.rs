@@ -82,7 +82,7 @@ mod tests {
         let data = serde_json::json!({"options":{"parent":"lead","clientRequestId":request}});
         let temp = session.join("new");
         fs::write(&temp, data.to_string()).unwrap();
-        let file = fs::File::open(&temp).unwrap();
+        let file = fs::File::options().write(true).open(&temp).unwrap();
         file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(time)).unwrap();
         fs::rename(temp, session.join("manifest.json")).unwrap();
     }

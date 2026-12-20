@@ -44,7 +44,12 @@ fn c_string(bytes: &[u8]) -> &[u8] {
 /// sqlite-load-extension: MODULE's file name, less a `libsqlite3_mod_`
 /// prefix, is an allowed name followed by a shared-library suffix.
 fn extension_allowed(module: &str) -> bool {
-    let name = module.rsplit('/').next().unwrap_or(module);
+    let name = if cfg!(windows) {
+        module.rsplit(['/', '\\']).next()
+    } else {
+        module.rsplit('/').next()
+    }
+    .unwrap_or(module);
     let name = name.strip_prefix("libsqlite3_mod_").unwrap_or(name);
     EXTENSIONS.iter().any(|allow| {
         name.len() > allow.len() && name.starts_with(allow) && {

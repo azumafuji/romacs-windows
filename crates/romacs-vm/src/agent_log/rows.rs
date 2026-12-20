@@ -928,27 +928,27 @@ mod tests {
         let (_, place) = rows_since(tmp.path(), None, &|| false).unwrap();
         let stopped = tmp.path().join("aa000001/stopped");
         std::fs::write(&stopped, "").unwrap();
-        set_mtime(&stopped, 1_700_000_020, 5);
+        set_mtime(&stopped, 1_700_000_020, 500);
         let (changed, next) = rows_since(tmp.path(), Some(&place), &|| false).unwrap();
         assert_eq!(changed, vec!["aa000001"]);
-        assert_eq!(next.stamp, (1_700_000_020, 5));
+        assert_eq!(next.stamp, (1_700_000_020, 500));
 
         // Write host.json at t=30, poll, then write status.json at the EXACT same mtime t=30.
         let host_json = tmp.path().join("aa000001/host.json");
         std::fs::write(&host_json, json!({"hostRun": "r-tie"}).to_string()).unwrap();
-        set_mtime(&host_json, 1_700_000_030, 7);
+        set_mtime(&host_json, 1_700_000_030, 700);
         let (changed2, next2) = rows_since(tmp.path(), Some(&next), &|| false).unwrap();
         assert_eq!(changed2, vec!["aa000001"]);
-        assert_eq!(next2.stamp, (1_700_000_030, 7));
+        assert_eq!(next2.stamp, (1_700_000_030, 700));
 
         let status_json = tmp.path().join("aa000001/status.json");
         let status_tmp = tmp.path().join("aa000001/status.tmp");
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "starting"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
-        set_mtime(&status_json, 1_700_000_030, 7);
+        set_mtime(&status_json, 1_700_000_030, 700);
         let (changed3, next3) = rows_since(tmp.path(), Some(&next2), &|| false).unwrap();
         assert_eq!(changed3, vec!["aa000001"]);
-        assert_eq!(next3.stamp, (1_700_000_030, 7));
+        assert_eq!(next3.stamp, (1_700_000_030, 700));
 
         // Unchanged poll at the same floor reports nothing.
         let (changed4, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
@@ -957,7 +957,7 @@ mod tests {
         // Atomic rename of status.json itself at the same mtime (new inode) still reports changed.
         std::fs::write(&status_tmp, json!({"hostRun": "r-tie", "state": "idle"}).to_string()).unwrap();
         std::fs::rename(&status_tmp, &status_json).unwrap();
-        set_mtime(&status_json, 1_700_000_030, 7);
+        set_mtime(&status_json, 1_700_000_030, 700);
         let (changed5, _) = rows_since(tmp.path(), Some(&next3), &|| false).unwrap();
         assert_eq!(changed5, vec!["aa000001"]);
     }
@@ -965,22 +965,24 @@ mod tests {
     #[test]
     fn row_projects_native_identity_and_owner_lock_excludes_second_open() {
         let tmp = TempDir::new().unwrap();
-        let d1 = tmp.path().join("aa000001");
+        let root = tmp.path().join("state");
+        crate::host::create_dir(&root, 0o700).unwrap();
+        let d1 = root.join("aa000001");
         std::fs::create_dir_all(&d1).unwrap();
         std::fs::write(
             d1.join("manifest.json"),
             json!({"id": "aa000001", "harness": "claude", "configDir": "/c", "harnessSession": "nat-1", "imported": {"path": "/p/1.jsonl"}}).to_string(),
         ).unwrap();
-        let row = read_one(tmp.path(), "aa000001").unwrap().unwrap();
+        let row = read_one(&root, "aa000001").unwrap().unwrap();
         assert_eq!(row.config_dir.as_deref(), Some("/c"));
         assert_eq!(row.harness_session.as_deref(), Some("nat-1"));
         assert_eq!(row.imported_path.as_deref(), Some("/p/1.jsonl"));
 
-        let lock1 = try_lock_owner(tmp.path()).unwrap();
+        let lock1 = try_lock_owner(&root).unwrap();
         assert!(lock1.is_some());
-        assert!(try_lock_owner(tmp.path()).unwrap().is_none());
+        assert!(try_lock_owner(&root).unwrap().is_none());
         drop(lock1);
-        assert!(try_lock_owner(tmp.path()).unwrap().is_some());
+        assert!(try_lock_owner(&root).unwrap().is_some());
     }
 
     #[test]

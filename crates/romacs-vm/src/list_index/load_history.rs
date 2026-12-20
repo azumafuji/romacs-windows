@@ -332,7 +332,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("lh-reload.el");
         std::fs::write(&f, ";;; -*- lexical-binding: t -*-\n(defun lh-r1 () 1)\n").unwrap();
-        let p = serde_json::to_string(&f.to_string_lossy()).unwrap();
+        let p = serde_json::to_string(&crate::host::lisp_text(f.as_os_str())).unwrap();
         let out = shown(
             &mut vm,
             &format!(
@@ -371,8 +371,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("lh-mut.el");
         std::fs::write(&f, ";;; -*- lexical-binding: t -*-\n(defun lh-m () 1)\n").unwrap();
-        let p = serde_json::to_string(&f.to_string_lossy()).unwrap();
-        let mut renamed = f.to_string_lossy().into_owned();
+        let p = serde_json::to_string(&crate::host::lisp_text(f.as_os_str())).unwrap();
+        let mut renamed = crate::host::lisp_text(f.as_os_str());
         let replacement_char = if renamed.starts_with('/') { 'X' } else { 'Y' };
         renamed.replace_range(0..1, &replacement_char.to_string());
         let p_renamed = serde_json::to_string(&renamed).unwrap();
@@ -564,7 +564,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("lh-watch.el");
         std::fs::write(&f, ";;; -*- lexical-binding: t -*-\n(defun lh-w () 1)\n").unwrap();
-        let p = serde_json::to_string(&f.to_string_lossy()).unwrap();
+        let p = serde_json::to_string(&crate::host::lisp_text(f.as_os_str())).unwrap();
         shown(
             &mut vm,
             &format!(
