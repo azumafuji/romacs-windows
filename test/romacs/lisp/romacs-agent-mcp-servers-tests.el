@@ -19,7 +19,8 @@
   (declare (indent 1))
   `(let ((romacs-agent-extra-mcp-servers ,servers))
      (cl-letf (((symbol-function 'romacs-agent--relay-args) (lambda (_session) '("--route" "/r")))
-               ((symbol-function 'romacs-agent--program) (lambda (name) (concat "/bin/" name))))
+               ((symbol-function 'romacs-agent--program) (lambda (name) (concat "/bin/" name)))
+               ((symbol-function 'romacs-agent--local-sockets-p) (lambda () t)))
        ,@body)))
 
 (ert-deftest romacs-agent-mcp-servers-only-well-formed-ones-and-never-romacs ()
@@ -36,7 +37,7 @@
 
 (ert-deftest romacs-agent-mcp-servers-a-directory-adds-its-own-after-the-option ()
   (let ((romacs-agent-directory-functions
-         (list (lambda (dir) (and (equal dir "/p/") (list :mcp-servers '(("lean" :command "/l/beam")
+         (list (lambda (dir) (and (equal dir (expand-file-name "/p/")) (list :mcp-servers '(("lean" :command "/l/beam")
                                                                          ("tracker" :command "/shadowed"))
                                                           :note "A Lean project.")))
                (lambda (_dir) (error "Broken"))

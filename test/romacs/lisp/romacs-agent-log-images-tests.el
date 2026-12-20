@@ -47,7 +47,7 @@ reads none)."
            (shown (romacs-agent-log-images-message text)))
       (should (equal (substring-no-properties (car shown)) text))
       (should (equal (get-text-property 5 'display (car shown)) "▣ shot.png"))
-      (should-not (get-text-property (string-search "[image](/" text 10) 'display (car shown)))
+      (should-not (get-text-property (string-search (concat "[image](" dir) text 10) 'display (car shown)))
       (let* ((rows (split-string (cdr shown) "\n"))
              (slices (mapcar (lambda (row) (get-text-property 2 'display row)) rows)))
         (should (= (length rows) (min romacs-agent-log-image-lines (max 1 (floor 48 (default-line-height))))))

@@ -1506,7 +1506,7 @@ connected the way a machine is, and the one the board shows."
             (should (timerp (romacs-agent-remote-retry source)))
             (should (= (length (funcall stderr-pipes)) before))
             ;; Reached, but no answer: closed once its time is up.
-            (setq command '("sleep" "30"))
+            (setq command (list (expand-file-name invocation-name invocation-directory) "--batch" "--eval" "(sleep-for 30)"))
             (romacs-agent-remote--open source)
             (let ((client (romacs-agent-remote-client source)))
               (should (romacs-agent-client-live-p client))

@@ -80,9 +80,12 @@ stopper."
   "Start bisecting ROOT's commits with shell COMMAND, run at each: exit
 status 0 good, 125 skip, other bad.  OUTPUT gets the output as it comes;
 CALLBACK nil, or the output when it failed.  Return a stopper."
-  (vc-git--bisect-run root (list "bisect" "run" shell-file-name shell-command-switch command)
-                      (lambda (_text error) (funcall callback error))
-                      output))
+  (let ((shell (if (and (eq system-type 'windows-nt) (string-prefix-p "/" shell-command-switch))
+                   (list "sh" "-c")
+                 (list shell-file-name shell-command-switch))))
+    (vc-git--bisect-run root (append '("bisect" "run") shell (list command))
+                        (lambda (_text error) (funcall callback error))
+                        output)))
 
 (provide 'vc-git-bisect)
 ;;; vc-git-bisect.el ends here

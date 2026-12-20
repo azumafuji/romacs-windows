@@ -195,7 +195,9 @@ contents too.  Return a function that stops git."
          (diff (append vc-git--change-diff (and full '("--binary"))))
          (callback (vc-git--change-only file callback)))
     (if (eq (plist-get entry :status) 'untracked)
-        (vc-git--async root (append (list (car diff) "--no-index") (cdr diff) (list "--" null-device file))
+        ;; Windows `null-device' (//./NUL) fails under `git diff --no-index';
+        ;; Git special-cases "/dev/null" on every platform.
+        (vc-git--async root (append (list (car diff) "--no-index") (cdr diff) (list "--" "/dev/null" file))
                        callback :okstatus '(0 1))
       (vc-git--async root (append diff (vc-git--change-args base target)
                                   (list "--") (delq nil (list (plist-get entry :old) file)))
