@@ -252,6 +252,7 @@ fn a_pending_quit_stops_a_list_scan_before_its_setup() {
 /// guard sees the signal mailbox too. It raises a real signal, so it
 /// runs again in a child of its own.
 #[test]
+#[cfg(unix)]
 fn a_pending_debug_event_stops_a_list_scan_before_its_setup() {
     const CHILD: &str = "ROMACS_SYNTAX_DEBUG_EVENT_CHILD";
     let own = "prim::leaf::syntax_scan::tests::a_pending_debug_event_stops_a_list_scan_before_its_setup";
@@ -292,6 +293,7 @@ fn a_pending_debug_event_stops_a_list_scan_before_its_setup() {
 /// probe would (Sol's r5 case). It raises a real signal, so it runs in
 /// a child of its own.
 #[test]
+#[cfg(unix)]
 fn a_debug_event_queued_across_a_safepoint_stops_a_list_scan_at_entry() {
     const CHILD: &str = "ROMACS_SYNTAX_QUEUED_EVENT_CHILD";
     let own = "prim::leaf::syntax_scan::tests::a_debug_event_queued_across_a_safepoint_stops_a_list_scan_at_entry";

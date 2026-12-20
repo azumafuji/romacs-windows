@@ -10,7 +10,7 @@ use super::*;
 use crate::quit::QuitSignal;
 use std::sync::Arc;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod process_tests;
 #[cfg(test)]
 mod sequence_tests;

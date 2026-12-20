@@ -57,6 +57,26 @@ impl Vm {
 
     /// Install a `C_SPECIALS` variable when its symbol is first interned.
     pub(crate) fn initialize_c_special(&mut self, name: &str, slot: usize) {
+        #[cfg(windows)]
+        match name {
+            "exec-suffixes" => {
+                let suffixes: Vec<Value> = [".exe", ".com", ".bat", ".cmd", ".btm", ""]
+                    .iter()
+                    .map(|s| self.make_lisp_string(s.as_bytes().to_vec(), false))
+                    .collect();
+                let suffixes = self.list_value(&suffixes);
+                self.set_var(slot, suffixes);
+                self.declare_special_slot(slot, true);
+                return;
+            }
+            "shell-command-switch" if crate::host::per_process_env("SHELL").is_none() => {
+                let switch = self.make_lisp_string(b"/c".to_vec(), false);
+                self.set_var(slot, switch);
+                self.declare_special_slot(slot, true);
+                return;
+            }
+            _ => {}
+        }
         let Some(kind) = specials::initial_kind(name) else { return; };
         let value = match kind {
             Kind::Lisp(init) => self.materialize(init),
@@ -100,6 +120,13 @@ impl Vm {
             Init::Float(x) => self.allocate_object(data::Object::Float(x)),
             Init::GcElapsed => self.allocate_object(data::Object::Float(self.gc.elapsed_seconds())),
             Init::Getenv(name, fallback) => {
+                #[cfg(windows)]
+                if name == "SHELL" && crate::host::per_process_env("SHELL").is_none() {
+                    let shell = crate::host::per_process_env("ComSpec")
+                        .map_or_else(|| b"cmd.exe".to_vec(), |path| crate::host::lisp_name(&path));
+                    let multibyte = !shell.is_ascii();
+                    return self.make_lisp_string(shell, multibyte);
+                }
                 let text = crate::host::per_process_env(name).and_then(|v| v.into_string().ok()).unwrap_or_else(|| fallback.to_owned());
                 self.initial_string(&text)
             }

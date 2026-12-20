@@ -317,7 +317,7 @@ fn run(request: &Request, mut command: std::process::Command, cancel: &AtomicBoo
     output
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::time::Instant;

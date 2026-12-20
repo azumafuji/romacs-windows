@@ -76,11 +76,12 @@ fn entries_of(dir: &Path, prefix: &str, ancestors: &mut HashSet<Identity>, found
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn entries_are_the_gpg_files_by_relative_name() {
         let root = std::env::temp_dir().join(format!("romacs-pass-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

@@ -51,9 +51,7 @@ const SIDES: &[(&str, Side)] = &[
     // fonts.rs: native models and document views go to the renderer through the paint sender.
     ("display.model_available", Through), ("display.create_model", Through), ("display.update_model", Through),
     ("display.create_document", Through), ("display.update_document", Through),
-    ("display.bind_browser_surface", Through),
-    #[cfg(unix)]
-    ("display.attach_surface_stream", Through),
+    ("display.bind_browser_surface", Through), ("display.attach_surface_stream", Through),
     ("display.detach_surface_stream", Through), ("display.surface_stream_attached", Through),
     ("display.bind_external_surface", Through), ("display.unbind_external_surface", Through),
     ("display.set_key_edges", Through), ("display.set_surface_pointers", Through),

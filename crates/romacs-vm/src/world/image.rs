@@ -456,6 +456,7 @@ mod tests {
     /// own, so no later touch of it needs the filesystem's room; on another
     /// filesystem its holes stay. Each is tried where one is at hand.
     #[test]
+    #[cfg(unix)]
     fn an_image_in_memory_has_no_holes_and_one_elsewhere_keeps_them() {
         use std::os::unix::fs::MetadataExt;
         let len = 16 << 20;

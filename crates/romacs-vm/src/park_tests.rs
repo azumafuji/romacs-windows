@@ -20,6 +20,7 @@ fn host_wait(step: &Step) -> Woke {
 }
 
 #[test]
+#[cfg(unix)]
 fn call_process_parks_its_turn_until_the_child_ends() {
     let mut vm = Vm::new();
     let id = TurnId(1);

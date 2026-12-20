@@ -424,28 +424,31 @@ mod tests {
     fn eval_buffer_preserves_current_load_list_cons_identity_for_watchers() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
+        let fname = crate::host::lisp_text(std::env::temp_dir().join("lh-watcher-id.el").as_os_str());
         let out = shown(
             &mut vm,
-            "(let ((captured nil)
-                   (fname \"/tmp/lh-watcher-id.el\")
-                   (load-history nil)
-                   (buf (get-buffer-create \" *lh-watch*\")))
-               (let ((watcher (lambda (_sym newval op _where)
-                                (if (and (eq op 'let) (null captured) (consp newval) (equal (car newval) fname))
-                                    (setq captured newval)))))
-                 (add-variable-watcher 'current-load-list watcher)
-                 (unwind-protect
-                     (save-current-buffer
-                       (set-buffer buf)
-                       (insert \"(defalias 'lh-w-f1 (lambda () 1))\\n(defalias 'lh-w-f2 (lambda () 2))\\n\")
-                       (eval-buffer buf nil fname))
-                   (remove-variable-watcher 'current-load-list watcher)
-                   (kill-buffer buf)))
-               (list (eq captured (assoc fname load-history)) captured))",
+            &format!(
+                "(let ((captured nil)
+                       (fname {fname:?})
+                       (load-history nil)
+                       (buf (get-buffer-create \" *lh-watch*\")))
+                   (let ((watcher (lambda (_sym newval op _where)
+                                    (if (and (eq op 'let) (null captured) (consp newval) (equal (car newval) fname))
+                                        (setq captured newval)))))
+                     (add-variable-watcher 'current-load-list watcher)
+                     (unwind-protect
+                         (save-current-buffer
+                           (set-buffer buf)
+                           (insert \"(defalias 'lh-w-f1 (lambda () 1))\\n(defalias 'lh-w-f2 (lambda () 2))\\n\")
+                           (eval-buffer buf nil fname))
+                       (remove-variable-watcher 'current-load-list watcher)
+                       (kill-buffer buf)))
+                   (list (eq captured (assoc fname load-history)) captured))"
+            ),
         );
         assert_eq!(
             out,
-            "(t (\"/tmp/lh-watcher-id.el\" (defun . lh-w-f1) (defun . lh-w-f2)))"
+            format!("(t ({fname:?} (defun . lh-w-f1) (defun . lh-w-f2)))")
         );
     }
 
@@ -489,28 +492,31 @@ mod tests {
     fn eval_buffer_notifies_load_history_variable_watchers() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
+        let fname = crate::host::lisp_text(std::env::temp_dir().join("lh-watch-set.el").as_os_str());
         let out = shown(
             &mut vm,
-            "(let ((events nil)
-                   (fname \"/tmp/lh-watch-set.el\")
-                   (load-history nil)
-                   (buf (get-buffer-create \" *lh-watch-set*\")))
-               (let ((watcher (lambda (sym newval op _where)
-                                (setq events (cons (list sym op (length load-history) (length newval) (length current-load-list)) events)))))
-                 (add-variable-watcher 'load-history watcher)
-                 (unwind-protect
-                     (save-current-buffer
-                       (set-buffer buf)
-                       (insert \"(defalias 'lh-ws-fn (lambda () 1))\\n\")
-                       (eval-buffer buf nil fname)
-                       (eval-buffer buf nil fname))
-                   (remove-variable-watcher 'load-history watcher)
-                   (kill-buffer buf)))
-               (list (nreverse events) (car-safe (car-safe load-history)) (length load-history)))",
+            &format!(
+                "(let ((events nil)
+                       (fname {fname:?})
+                       (load-history nil)
+                       (buf (get-buffer-create \" *lh-watch-set*\")))
+                   (let ((watcher (lambda (sym newval op _where)
+                                    (setq events (cons (list sym op (length load-history) (length newval) (length current-load-list)) events)))))
+                     (add-variable-watcher 'load-history watcher)
+                     (unwind-protect
+                         (save-current-buffer
+                           (set-buffer buf)
+                           (insert \"(defalias 'lh-ws-fn (lambda () 1))\\n\")
+                           (eval-buffer buf nil fname)
+                           (eval-buffer buf nil fname))
+                       (remove-variable-watcher 'load-history watcher)
+                       (kill-buffer buf)))
+                   (list (nreverse events) (car-safe (car-safe load-history)) (length load-history)))"
+            ),
         );
         assert_eq!(
             out,
-            "(((load-history set 0 1 2) (load-history set 1 0 2) (load-history set 0 1 2)) \"/tmp/lh-watch-set.el\" 1)"
+            format!("(((load-history set 0 1 2) (load-history set 1 0 2) (load-history set 0 1 2)) {fname:?} 1)")
         );
     }
 
@@ -518,31 +524,35 @@ mod tests {
     fn nested_eval_buffer_with_local_current_load_list_preserves_outer_list() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
+        let outer_name = crate::host::lisp_text(std::env::temp_dir().join("lh-outer.el").as_os_str());
+        let inner_name = crate::host::lisp_text(std::env::temp_dir().join("lh-inner.el").as_os_str());
         let out = shown(
             &mut vm,
-            "(let ((load-history nil)
-                   (outer (get-buffer-create \" *lh-outer*\"))
-                   (inner (get-buffer-create \" *lh-inner*\")))
-               (unwind-protect
-                   (progn
-                     (save-current-buffer
-                       (set-buffer inner)
-                       (make-local-variable 'current-load-list)
-                       (insert \"(defalias 'lh-nest-in (lambda () 1))\\n\"))
-                     (save-current-buffer
-                       (set-buffer outer)
-                       (insert \"(defalias 'lh-nest-out1 (lambda () 1))\\n\"
-                               \"(eval-buffer \\\" *lh-inner*\\\" nil \\\"/tmp/lh-inner.el\\\")\\n\"
-                               \"(defalias 'lh-nest-out2 (lambda () 2))\\n\")
-                       (eval-buffer outer nil \"/tmp/lh-outer.el\"))
-                     (list (assoc \"/tmp/lh-outer.el\" load-history)
-                           (assoc \"/tmp/lh-inner.el\" load-history)))
-                 (kill-buffer outer)
-                 (kill-buffer inner)))",
+            &format!(
+                "(let ((load-history nil)
+                       (outer (get-buffer-create \" *lh-outer*\"))
+                       (inner (get-buffer-create \" *lh-inner*\")))
+                   (unwind-protect
+                       (progn
+                         (save-current-buffer
+                           (set-buffer inner)
+                           (make-local-variable 'current-load-list)
+                           (insert \"(defalias 'lh-nest-in (lambda () 1))\\n\"))
+                         (save-current-buffer
+                           (set-buffer outer)
+                           (insert \"(defalias 'lh-nest-out1 (lambda () 1))\\n\"
+                                   \"(eval-buffer \\\" *lh-inner*\\\" nil \\\"{inner_name}\\\")\\n\"
+                                   \"(defalias 'lh-nest-out2 (lambda () 2))\\n\")
+                           (eval-buffer outer nil \"{outer_name}\"))
+                         (list (assoc \"{outer_name}\" load-history)
+                               (assoc \"{inner_name}\" load-history)))
+                     (kill-buffer outer)
+                     (kill-buffer inner)))"
+            ),
         );
         assert_eq!(
             out,
-            "((\"/tmp/lh-outer.el\" (defun . lh-nest-out1) (defun . lh-nest-out2)) (\"/tmp/lh-inner.el\" (defun . lh-nest-in)))"
+            format!("(({outer_name:?} (defun . lh-nest-out1) (defun . lh-nest-out2)) ({inner_name:?} (defun . lh-nest-in)))")
         );
     }
 

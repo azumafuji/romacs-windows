@@ -485,6 +485,7 @@ fn a_tree_decides_held_artifacts_itself() {
 /// processes share, says whether it held already, and keeps the
 /// `load-path` searched; a file outside the store has none.
 #[test]
+#[cfg(unix)]
 fn a_compile_record_round_trips_through_its_text() {
     use std::os::unix::ffi::OsStrExt;
     let store = Path::new(std::ffi::OsStr::from_bytes(b"/home/u\xff/store"));

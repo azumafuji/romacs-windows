@@ -403,8 +403,9 @@ mod tests {
         assert_eq!(recorded_root(&exe), Some(dir.join("bin/../tree")), "a tree that is not there keeps the name given");
         std::fs::create_dir_all(dir.join("tree")).unwrap();
         assert_eq!(recorded_root(&exe), Some(std::fs::canonicalize(dir.join("tree")).unwrap()), "one that is there has its own name, with no parent steps");
-        std::fs::write(dir.join("bin").join(RUNTIME_RECORD), "/somewhere/else\n").unwrap();
-        assert_eq!(recorded_root(&exe), Some(PathBuf::from("/somewhere/else")));
+        let abs = if cfg!(windows) { "C:/somewhere/else" } else { "/somewhere/else" };
+        std::fs::write(dir.join("bin").join(RUNTIME_RECORD), format!("{abs}\n")).unwrap();
+        assert_eq!(recorded_root(&exe), Some(PathBuf::from(abs)));
         std::fs::write(dir.join("bin").join(RUNTIME_RECORD), "\n").unwrap();
         assert_eq!(recorded_root(&exe), None);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -436,6 +437,7 @@ mod tests {
     /// an installation's top directory linking its lisp/ and etc/ are the
     /// tree; a directory linking them into two trees is itself.
     #[test]
+    #[cfg(unix)]
     fn a_runtime_tree_is_named_by_where_its_lisp_and_etc_lie() {
         let dir = std::env::temp_dir().join(format!("romacs-true-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -523,6 +525,7 @@ mod tests {
     /// runtime tree that is that checkout, or none: an installation never
     /// names the checkout it was built from.
     #[test]
+    #[cfg(unix)]
     fn source_directory_follows_the_runtime_trees_link() {
         let dir = std::env::temp_dir().join(format!("romacs-source-link-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -272,7 +272,7 @@ fn an_autoloaded_apply_keeps_its_spread_across_a_moving_collection() {
     vm.set_gc_moving(true);
     let source = format!(
         "(progn (fset 'sp-f '(autoload \"{}\" nil nil nil)) (apply #'sp-f (list (list 'a) (list 'b))))",
-        path.display()
+        path.display().to_string().replace('\\', "/")
     );
     let value = vm.eval_source(&source).map(|v| v.display().unwrap());
     std::fs::remove_file(&path).unwrap();

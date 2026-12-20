@@ -129,7 +129,7 @@ fn a_file_of_20000_forms_loads_and_evaluates_as_a_buffer() {
             "(defun gen-f{i} (x) (let ((a x) (b {i})) (setq a (if (> a 0) (* b 2) (- b 1))) (list a \"s{i}\" '(q . {i}))))").unwrap();
     }
     std::fs::write(&file, forms).unwrap();
-    let file = file.display().to_string();
+    let file = file.display().to_string().replace('\\', "/");
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();

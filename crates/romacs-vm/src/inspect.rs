@@ -332,6 +332,7 @@ pub(crate) mod tests {
     /// at its next file call rather than finish, and the store stays as the
     /// stop left it.
     #[test]
+    #[cfg(unix)]
     fn a_stop_ends_a_long_prune_at_once() {
         use std::os::unix::fs::PermissionsExt;
         let _turn = inspection();
@@ -429,6 +430,7 @@ pub(crate) mod tests {
     /// `ACTIVE_NATIVE` while its Lisp callback runs and restores its own
     /// primitive id while its resumed Rust continuation (`write_locked`) stalls.
     #[test]
+    #[cfg(unix)]
     fn a_resumed_step_continuation_publishes_its_primitive() {
         use std::io::Read as _;
         use std::os::unix::fs::OpenOptionsExt as _;

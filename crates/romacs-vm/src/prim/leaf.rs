@@ -202,7 +202,7 @@ mod width;
 mod word_motion;
 mod world;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use call_process_wait::{call_process_stop, wait_child};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use call_process_wait::{ChildEnd, call_process_reap};

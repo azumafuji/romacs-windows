@@ -454,7 +454,7 @@ mod tests {
             (defun al-q-error-caller () (condition-case e (eval '(al-q-error 7)) (error (car (cdr e)))))").unwrap();
         let shown = vm.eval_source_raw("(list (al-q-error-caller) (al-q-error-caller))").unwrap();
         let shown = vm.display(shown).unwrap();
-        let wanted = format!("{}/al-q-error.el: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", dir.canonicalize().unwrap().display());
+        let wanted = format!("{}: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", crate::host::lisp_text(dir.canonicalize().unwrap().join("al-q-error.el").as_os_str()));
         assert_eq!(shown, format!("(\"{wanted}\" \"{wanted}\")"), "a load's error stays its text");
         assert!(vm.mutator.propagated_escape.is_none(), "no escape is left behind");
     }
@@ -491,7 +491,7 @@ mod tests {
         let before = vm.heap_stats().collections;
         vm.eval_source_raw("(load \"al-watched\")").unwrap();
         assert!(vm.heap_stats().collections > before, "the watcher must collect for this proof to mean anything");
-        let expected = dir.join("al-watched.el").to_string_lossy().into_owned();
+        let expected = crate::host::lisp_text(dir.join("al-watched.el").as_os_str());
         let shown = vm.eval_source_raw("(list al-name al-history (car (car load-history)) load-file-name)").unwrap();
         assert_eq!(vm.display(shown).unwrap(), format!("({expected:?} {expected:?} {expected:?} nil)"));
         let shown = vm.eval_source_raw("(setq al-fail t) (setq al-name nil) (list (condition-case err (load \"al-watched\") (error (car (cdr err)))) al-name load-in-progress load-file-name)").unwrap();

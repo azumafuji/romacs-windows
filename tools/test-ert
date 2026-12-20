@@ -132,17 +132,17 @@ def write_inventory(files, directory):
     if len(files) < 2:
         return None
     inventory = directory / 'selected.eld'
-    inventory.write_text('(' + ' '.join(json.dumps(str(p), ensure_ascii=False) for p in files) + ')\n',
+    inventory.write_text('(' + ' '.join(json.dumps(p.as_posix(), ensure_ascii=False) for p in files) + ')\n',
                          encoding='utf-8')
     return inventory
 
 
 def driver(path, selector, inventory=None):
-    quote = json.dumps(str(path), ensure_ascii=False)
-    reporter = (ROOT / 'test/gnu/harness/romacs-real-ert-reporter.el').read_text()
+    quote = json.dumps(path.as_posix(), ensure_ascii=False)
+    reporter = (ROOT / 'test/gnu/harness/romacs-real-ert-reporter.el').read_text(encoding='utf-8')
     elsewhere = '' if inventory is None else (
         f"(defvar {ELSEWHERE} (make-hash-table :test 'equal))\n"
-        f"(with-temp-buffer (insert-file-contents {json.dumps(str(inventory), ensure_ascii=False)})\n"
+        f"(with-temp-buffer (insert-file-contents {json.dumps(inventory.as_posix(), ensure_ascii=False)})\n"
         f"  (dolist (file (read (current-buffer))) (puthash file t {ELSEWHERE})))\n"
         f"(remhash {quote} {ELSEWHERE})\n")
     return (f"(setq load-prefer-newer t)\n(require 'ert)\n{elsewhere}(load {quote} nil t t)\n"
@@ -165,6 +165,8 @@ def host_environment(home, runtime_dir, binary, store, compiled=False):
     env.update(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=runtime_dir,
                ROMACS_TEST_RUNTIME_ROOT=runtime_dir,
                ROMACS_COMPILED_LISP='on' if compiled and store else 'off')
+    if sys.platform == 'win32':
+        env.update(TEMP=str(home), TMP=str(home))
     if store is None:
         env['ROMACS_WORLD'] = 'off'
         env.pop('ROMACS_WORLD_STORE', None)
@@ -227,14 +229,22 @@ def run_host(command, env, home, log, timeout, interrupted):
     with log.open('wb') as sink:
         if interrupted():
             return None
-        process = subprocess.Popen([sys.executable, '-I', str(REAPER), *command], stdout=sink,
-                                   stderr=subprocess.STDOUT, env=dict(env, REAPER_PARENT=str(os.getpid())),
-                                   cwd=home, start_new_session=True)
+        if sys.platform == 'win32':
+            process = subprocess.Popen(command, stdout=sink, stderr=subprocess.STDOUT,
+                                       env=env, cwd=home,
+                                       creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        else:
+            process = subprocess.Popen([sys.executable, '-I', str(REAPER), *command], stdout=sink,
+                                       stderr=subprocess.STDOUT, env=dict(env, REAPER_PARENT=str(os.getpid())),
+                                       cwd=home, start_new_session=True)
     try:
         return wait_host(process, timeout, interrupted)
     finally:
         if process.returncode is None:
-            process.terminate()
+            if sys.platform == 'win32':
+                process.kill()
+            else:
+                process.terminate()
             process.wait()
 
 
@@ -261,7 +271,7 @@ def run_suite(path, selector, inventory, binary, timeout, load_paths, store, run
     with tempfile.TemporaryDirectory(prefix='romacs-ert-') as temp:
         home = Path(temp)
         script = home / 'driver.el'
-        script.write_text(driver(path, selector, inventory))
+        script.write_text(driver(path, selector, inventory), encoding='utf-8')
         env = host_environment(home, runtime_dir, binary, store, compiled)
         command = host_command(binary, store)
         command += load_switches(load_paths + [path.parent])
@@ -285,7 +295,7 @@ def report(result, logs):
     print(f"{result['status'].upper():10} {shown(path)}  {result['passed']}/{result['selected']}"
           f" skipped={result['skipped']} {result['elapsed']:.1f}s", flush=True)
     if logs:
-        target = logs / (str(shown(path)).replace('/', '_') + '.log')
+        target = logs / (str(shown(path)).replace('/', '_').replace('\\', '_') + '.log')
         target.write_text(result['output'], encoding='utf-8')
     if result['status'] not in ('pass', 'empty'):
         lines = [l for l in result['output'].split('\n') if not l.startswith(PREFIX)]
@@ -327,6 +337,8 @@ def selection(args, bases):
 
 
 def runtime_directory():
+    if not hasattr(os, 'getuid'):
+        return tempfile.TemporaryDirectory(prefix='rte-')
     try:
         return tempfile.TemporaryDirectory(prefix='rte-', dir=f'/run/user/{os.getuid()}')
     except OSError:
@@ -458,7 +470,8 @@ def cli():
         if caught is None:
             caught = number
 
-    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signals = (signal.SIGINT, signal.SIGTERM) + ((signal.SIGHUP,) if hasattr(signal, 'SIGHUP') else ())
+    for number in signals:
         signal.signal(number, stop)
     status = main(lambda: caught)
     if caught is not None:

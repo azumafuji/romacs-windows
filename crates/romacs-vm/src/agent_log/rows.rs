@@ -622,6 +622,7 @@ pub(crate) use requests::{Matches, requested};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use rustix::fs::{Timespec, Timestamps};
     use serde_json::json;
     use tempfile::TempDir;
@@ -660,10 +661,19 @@ mod tests {
         assert!(rows_since(root, Some(&end), &|| false).unwrap().0.is_empty());
     }
 
+    #[cfg(unix)]
     fn set_mtime(path: &Path, secs: i64, nsec: i64) {
         let ts = Timespec { tv_sec: secs, tv_nsec: nsec };
         let times = Timestamps { last_access: ts, last_modification: ts };
         rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty()).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn set_mtime(path: &Path, secs: i64, nsec: i64) {
+        let secs = u64::try_from(secs).expect("positive unix timestamp");
+        let nsec = u32::try_from(nsec).expect("nanoseconds fit in u32");
+        let time = std::time::UNIX_EPOCH + std::time::Duration::new(secs, nsec);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
     }
 
     fn write_session(

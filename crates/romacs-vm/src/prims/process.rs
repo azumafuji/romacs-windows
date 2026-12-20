@@ -732,8 +732,16 @@ mod tests {
     #[test]
     fn wait_status_and_drain_with_no_pipe() {
         let mut vm = Vm::new();
-        assert_eq!(printed(&mut vm, "(romacs--wait-status 1792)"), "(exit . 7)");
-        assert_eq!(printed(&mut vm, "(romacs--wait-status 15)"), "(signal . 15)");
+        #[cfg(unix)]
+        {
+            assert_eq!(printed(&mut vm, "(romacs--wait-status 1792)"), "(exit . 7)");
+            assert_eq!(printed(&mut vm, "(romacs--wait-status 15)"), "(signal . 15)");
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(printed(&mut vm, "(romacs--wait-status 7)"), "(exit . 7)");
+            assert_eq!(printed(&mut vm, "(romacs--wait-status 1792)"), "(exit . 1792)");
+        }
         assert_eq!(printed(&mut vm, "(romacs--drain-process nil 7)"), "7");
     }
 
