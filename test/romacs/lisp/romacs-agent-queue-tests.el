@@ -390,6 +390,7 @@ message is sent, `romacs-agent-send' by default.")
                     (should (= delivered 1))
                     (should (= (romacs-agent-queue-length session) 0))))))
           (delete-process (romacs-agent-connection session))
+          (ignore-errors (romacs-agent-store--release-owner))
           (delete-directory dir t))))))
 
 (ert-deftest romacs-agent-dispatch-releases-a-failed-write-for-retry ()
@@ -763,6 +764,7 @@ error event raised on a session, newest first, and `sent' each line written."
             (funcall written '(error (error "Disk full")))
             (should (equal (funcall answered) "9\n"))))))
       (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+      (ignore-errors (romacs-agent-store--release-owner))
       (delete-directory store-root t))))
 
 (ert-deftest romacs-agent-kept-messages-start-their-harness ()
@@ -1110,6 +1112,7 @@ error event raised on a session, newest first, and `sent' each line written."
             (let ((reloaded (romacs-agent-get id)))
               (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue reloaded))
                              '("pending-only-user-prompt"))))))
+      (ignore-errors (romacs-agent-store--release-owner))
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-queue-migrates-legacy-sqlite-once-without-resurrection ()

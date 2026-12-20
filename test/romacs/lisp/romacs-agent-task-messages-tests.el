@@ -86,6 +86,7 @@ line kept (`romacs-agent-task-messages-tests--lines'), not taken at
       (unwind-protect
           (funcall body parent (romacs-agent-task-messages-tests--task root "a" 1)
                    (romacs-agent-task-messages-tests--task root "b" 2))
+        (ignore-errors (romacs-agent-store--release-owner))
         (delete-directory root t)))))
 
 (defun romacs-agent-task-messages-tests--send (task text &optional mode)

@@ -52,6 +52,7 @@ The second page's text goes on to a second line."
           (documents-database (expand-file-name "documents.sqlite" directory)))
      (documents-tests--pdf ,file)
      (unwind-protect (progn ,@body)
+       (documents-store--close)
        (delete-directory directory t))))
 
 (defun documents-tests--query (file query)

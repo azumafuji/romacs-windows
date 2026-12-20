@@ -71,6 +71,10 @@ result."
           (cl-letf (((symbol-function 'romacs-agent--keep-models) #'ignore))
             (romacs-agent-restore)
             (funcall body (romacs-agent-get romacs-agent-tail-tests--id) journal)))
+      (when (cdr romacs-agent-store--db)
+        (ignore-errors (sqlite-close (cdr romacs-agent-store--db)))
+        (setq romacs-agent-store--db nil))
+      (ignore-errors (romacs-agent-store--release-owner))
       (delete-directory root t)
       (delete-directory run t))))
 

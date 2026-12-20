@@ -23,6 +23,7 @@ no session's records or turns seen before it are taken for its own."
           (romacs-agent-store--db nil) (romacs-agent-store--id-sets nil))
      (unwind-protect (progn ,@body)
        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+       (ignore-errors (romacs-agent-store--release-owner))
        (delete-directory store-root t))))
 
 (defconst romacs-agent-test--store-schema

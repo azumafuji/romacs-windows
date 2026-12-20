@@ -34,10 +34,17 @@ was last seen at; it becomes a path before a visit elsewhere replaces it.")
 
 (defvar documents-store--connection nil "The open database: (FILE . CONNECTION), or nil.")
 
+(defun documents-store--close ()
+  "Close the cached documents database connection, if open."
+  (when (sqlitep (cdr documents-store--connection))
+    (ignore-errors (sqlite-close (cdr documents-store--connection))))
+  (setq documents-store--connection nil))
+
 (defun documents-store--database ()
   "The open database `documents-database' names."
   (unless (and (equal (car documents-store--connection) documents-database)
                (sqlitep (cdr documents-store--connection)))
+    (documents-store--close)
     (make-directory (file-name-directory (expand-file-name documents-database)) t)
     (let ((database (sqlite-open documents-database)))
       (sqlite-pragma database "journal_mode = WAL")

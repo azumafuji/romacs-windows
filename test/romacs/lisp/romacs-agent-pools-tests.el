@@ -44,7 +44,9 @@ a time, `allow' marks it allowed."
                                             (list :type 'rate-limit :time (or time 2.0)
                                                   :windows (list (romacs-agent-usage-window "five_hour" 0.2 nil)))))
                  (names (instances) (mapcar (lambda (i) (plist-get i :name)) instances)))
-         (unwind-protect (progn ,@body) (delete-directory root t))))))
+         (unwind-protect (progn ,@body)
+           (ignore-errors (romacs-agent-store--release-owner))
+           (delete-directory root t))))))
 
 (ert-deftest romacs-agent-pools-usage-before-launch ()
   (romacs-agent-pools-tests--with

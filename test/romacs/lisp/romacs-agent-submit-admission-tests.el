@@ -216,6 +216,7 @@ over a CLIENT, METHOD and PARAMS, that returns its (RESULT ERROR)."
                           reply))))
          (mapc #'romacs-agent-client-close clients)
          (romacs-agent-service-stop)
+         (ignore-errors (romacs-agent-store--release-owner))
          (delete-directory root t))))))
 
 (defun romacs-agent-submit-admission-tests--send (id cid text &rest more)

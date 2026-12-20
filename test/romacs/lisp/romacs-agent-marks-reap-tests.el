@@ -55,6 +55,7 @@ to end after."
        (unwind-protect (progn ,@body)
          (dolist (child children) (when (process-live-p child) (delete-process child)))
          (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+         (ignore-errors (romacs-agent-store--release-owner))
          (delete-directory root t)))))
 
 (defun romacs-agent-marks-reap-tests--dir (id &rest fields)

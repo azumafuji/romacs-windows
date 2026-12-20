@@ -91,6 +91,7 @@ state root that has said two things, its writes to its harness in
                       (lambda (_s &optional before) (when before (funcall before)) (cl-incf relaunched))))
              ,@body))
        (when (cdr romacs-agent-store--db) (ignore-errors (sqlite-close (cdr romacs-agent-store--db))))
+       (ignore-errors (romacs-agent-store--release-owner))
        (delete-directory root t)
        (delete-directory run t))))
 

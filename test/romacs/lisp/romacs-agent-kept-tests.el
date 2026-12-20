@@ -59,7 +59,10 @@
                           "cwd" root "title" "kept" "titleAuto" :false "argv" [] "options" (romacs-mcp--object)
                           "seenSeq" 0))
      (cl-letf (((symbol-function 'romacs-agent--keep-models) #'ignore))
-       (unwind-protect (progn ,@body) (delete-directory root t) (delete-directory run t)))))
+       (unwind-protect (progn ,@body)
+         (ignore-errors (romacs-agent-store--release-owner))
+         (delete-directory root t)
+         (delete-directory run t)))))
 
 (defvar romacs-agent-kept-tests--due nil)
 

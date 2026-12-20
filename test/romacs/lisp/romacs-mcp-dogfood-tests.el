@@ -146,7 +146,9 @@ each; TITLE-COLUMN names the title's column (another schema's)."
           ;; Its own home: the harnesses' default directories are under it.
           (process-environment (cons (concat "HOME=" root) process-environment)))
      (make-directory t3 t)
-     (unwind-protect (progn ,@body) (delete-directory root t))))
+     (unwind-protect (progn ,@body)
+       (ignore-errors (romacs-agent-store--release-owner))
+       (delete-directory root t))))
 
 (defun romacs-mcp-dogfood--listed-titles ()
   (romacs-agent-history-list)
@@ -294,6 +296,7 @@ each; TITLE-COLUMN names the title's column (another schema's)."
             (should (string-match-p "claude9.*configured: claude, codex" (cadr err))))
           ;; The description names them.
           (should (string-match-p "your own session's instance.*claude, codex" (romacs-agent-tools--delegate-description))))
+      (ignore-errors (romacs-agent-store--release-owner))
       (delete-directory root t))))
 
 (provide 'romacs-mcp-dogfood-tests)
