@@ -309,12 +309,24 @@ mod tests {
     }
 
     /// The workspace takes subr.el's `undefined` over keyboard.el's
-    /// stand-in: while a macro is defined, an undefined key signals.
+    /// stand-in: while a macro is defined, an undefined key signals; outside
+    /// a macro, `event-modifiers' runs without signalling and preserves
+    /// `prefix-arg' only for down-mouse events.
     #[test]
     fn the_workspace_takes_gnu_undefined() {
         let (mut vm, _, _) = workspace();
         let got = vm.eval_source("(let ((defining-kbd-macro t)) (condition-case nil (progn (undefined) 'messaged) (error 'signalled)))").unwrap();
         assert_eq!(got.display().unwrap(), "signalled");
+        let got = vm.eval_source(
+            "(let ((defining-kbd-macro nil) (last-command-event ?x) (current-prefix-arg 4) (prefix-arg 4)) \
+               (undefined) prefix-arg)"
+        ).unwrap();
+        assert_eq!(got.display().unwrap(), "nil");
+        let got = vm.eval_source(
+            "(let ((defining-kbd-macro nil) (last-command-event 'down-mouse-1) (current-prefix-arg 4) (prefix-arg nil)) \
+               (undefined) prefix-arg)"
+        ).unwrap();
+        assert_eq!(got.display().unwrap(), "4");
     }
 
     /// A key hint's face reaches the echo area and what shows its messages.

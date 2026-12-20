@@ -113,7 +113,7 @@ pub(super) fn initialize_editing(vm: &mut Vm, search: &[std::path::PathBuf]) -> 
 /// GNU's editing functions romacs-editing.el calls, by the GNU library that
 /// defines each.
 pub(super) const GNU_EDITING: [(&str, &[&str]); 3] = [
-    ("subr", &["plusp", "add-to-history", "ignore", "string=", "undefined"]),
+    ("subr", &["zerop", "plusp", "add-to-history", "ignore", "string=", "event-modifiers", "undefined"]),
     ("files", &["files--ensure-directory", "make-directory"]),
     ("simple", &["mark", "set-mark", "push-mark", "pop-mark", "push-mark-command", "pop-to-mark-command",
                     "set-mark-command", "beginning-of-buffer", "kill-new", "current-kill", "backward-word",
