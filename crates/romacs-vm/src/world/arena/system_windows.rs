@@ -15,6 +15,7 @@
 use super::*;
 
 /// No range is reserved.
+#[must_use]
 pub fn reserved(_: usize, _: usize) -> bool {
     false
 }
@@ -54,6 +55,7 @@ pub(super) fn kernel_page() -> usize {
 /// when an allocator takes it, touched or not. The table copies to grow, as
 /// on Linux under an address-space limit. Temporary: a table that reserves
 /// its range and commits it in steps would neither move nor be charged.
+#[must_use]
 pub fn may_reserve() -> bool {
     false
 }

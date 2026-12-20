@@ -94,6 +94,7 @@ impl Isolates {
     /// In a zygote: reap each child whose pidfd is in READY and report its
     /// status to the spawner, which cannot reap a process it did not fork.
     /// Whether any was reaped.
+    #[cfg_attr(windows, expect(clippy::unused_self, reason = "Unix reaps forked children from self.forked"))]
     fn reap_forked(&mut self, ready: &[WaitSource]) -> bool {
         #[cfg(unix)]
         {

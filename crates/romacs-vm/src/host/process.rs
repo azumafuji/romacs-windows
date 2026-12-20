@@ -344,6 +344,9 @@ pub fn command(program: impl AsRef<OsStr>) -> io::Result<Command> {
 
 /// No Command: std could start the child, but nothing on Windows could yet
 /// stop it with its own children or end it with the session, as callers trust.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): refuses; starts nothing
 #[cfg(windows)]
 pub fn command(_: impl AsRef<OsStr>) -> io::Result<Command> {
@@ -417,6 +420,7 @@ pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
 /// failed: its wait then asks every tick.
 // HOST(acquisition): a wait source made
 #[cfg(windows)]
+#[must_use]
 pub fn pidfd_open(pid: i32) -> Option<crate::subprocess::endpoint::Endpoint> {
     use crate::subprocess::endpoint::{Endpoint, Registration};
     gate(|| format!("pidfd {pid}")).ok()?;
@@ -479,6 +483,9 @@ pub fn set_process_name(name: &str) -> io::Result<()> {
 }
 
 /// Name this process: refused. A Windows process has its executable's name.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): does nothing
 #[cfg(windows)]
 pub fn set_process_name(_: &str) -> io::Result<()> {
@@ -497,6 +504,9 @@ pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 }
 
 /// A pipe: refused.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): does nothing
 #[cfg(windows)]
 pub fn pipe() -> io::Result<(crate::subprocess::endpoint::Endpoint, crate::subprocess::endpoint::Endpoint)> {
@@ -611,7 +621,7 @@ pub fn command_line_max() -> i64 {
     match sys::sysconf(libc::_SC_ARG_MAX) { n if n > 0 => n / 4, _ => 4096 }
 }
 
-/// The characters any command line can hold: CreateProcess takes 32,767
+/// The characters any command line can hold: `CreateProcess` takes 32,767
 /// UTF-16 units, a NUL among them, and a character is one or two.
 // HOST(pure): a process, user or system query
 #[cfg(windows)]
@@ -678,6 +688,9 @@ pub fn open_tty(name: &[u8]) -> io::Result<OwnedFd> {
 }
 
 /// A wakeup counter: refused.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): does nothing
 #[cfg(windows)]
 pub fn eventfd() -> io::Result<crate::subprocess::endpoint::Endpoint> {

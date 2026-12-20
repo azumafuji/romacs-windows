@@ -113,10 +113,10 @@ fn windows_locale(item: Item, name: Option<&[u16]>) -> Option<Info> {
     }
 }
 
-/// sysdep.c str_collate on Windows: the character codes A and B, each read
+/// sysdep.c `str_collate` on Windows: the character codes A and B, each read
 /// up to its first NUL, compared in LOCALE (a locale's name), else the
-/// environment's (`LC_COLLATE`); IGNORE_CASE compares without case. The "C"
-/// locale compares codes, ASCII's letters lowered when IGNORE_CASE, as
+/// environment's (`LC_COLLATE`); `IGNORE_CASE` compares without case. The "C"
+/// locale compares codes, ASCII's letters lowered when `IGNORE_CASE`, as
 /// glibc's does. The errors are GNU's messages.
 pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&CStr>, ignore_case: bool) -> Result<Ordering, String> {
     let chosen = match locale {

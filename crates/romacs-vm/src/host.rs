@@ -216,6 +216,7 @@ pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
 /// never another file's name in its place.
 // HOST(pure): makes a path in memory
 #[cfg(windows)]
+#[expect(clippy::needless_pass_by_value, reason = "matches the Unix file_path signature, which takes ownership of the bytes")]
 pub(crate) fn file_path(name: Vec<u8>) -> io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     crate::host::file_names::to_windows(&name)

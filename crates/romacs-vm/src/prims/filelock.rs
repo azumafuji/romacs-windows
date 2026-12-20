@@ -199,6 +199,7 @@ fn release(cx: &mut Leaf<'_>, path: &Path, local_host: &[u8], file: Value) -> Ne
     unlocked(cx, file, result)
 }
 /// After unlocking FILE: an error but "missing" goes to `userlock--handle-unlock-error`.
+#[cfg_attr(windows, expect(clippy::unnecessary_wraps, reason = "returns Next to match unlock callers"))]
 fn unlocked(cx: &mut Leaf<'_>, file: Value, result: std::io::Result<()>) -> Next {
     if let Err(e) = result && host::c_number(&e) != Some(libc::ENOENT) {
         let Fault::Signal(condition, data) = io_fault(cx, "Unlocking file", file, &e) else { unreachable!() };
@@ -392,6 +393,7 @@ fn let_go(path: &Path) -> std::io::Result<()> {
     }
 }
 #[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "matches Unix held_by_us signature")]
 fn held_by_us(_: &mut Leaf<'_>, path: &Path) -> std::result::Result<bool, Fault> {
     Ok(matches!(judge(path, None, false), Ok(Seen::Ours(_))))
 }
@@ -477,6 +479,7 @@ fn why_not(taken: bool, why: &str) -> String {
 /// Windows: no lock made for FILE, as WHY says: one message (decision 4),
 /// and editing goes on without a lock, as in GNU, which says nothing.
 #[cfg(windows)]
+#[expect(clippy::unnecessary_wraps, reason = "returns Next to match lock callers")]
 fn not_locked(cx: &mut Leaf<'_>, file: Value, why: &str) -> Next {
     let format = cx.string("Could not lock %s, so other editors are not warned: %s");
     let why = cx.string(why);

@@ -248,6 +248,7 @@ pub fn drain_isolate_wake() {
 /// No worker is interrupted on Windows yet, so no wait has a wake of its own.
 // HOST(pure): does nothing
 #[cfg(windows)]
+#[must_use]
 pub fn isolate_wake_fd() -> Option<WaitSource> {
     None
 }
@@ -604,6 +605,7 @@ pub fn thread_id() -> i32 {
 /// The calling thread's id, Windows's unsigned number in as many bits.
 // HOST(pure): a process, user or system query
 #[cfg(windows)]
+#[must_use]
 pub fn thread_id() -> i32 {
     crate::host_calls::counted("tid", || sys::thread_id().cast_signed())
 }
@@ -684,30 +686,41 @@ pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
 // where one would be made, and never called where one is given.
 
 /// The two ends of a worker's socket: refused, so that no worker starts.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): does nothing
 #[cfg(windows)]
 pub fn socketpair() -> io::Result<(Endpoint, Endpoint)> {
     Err(unavailable("Worker VMs are"))
 }
 
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): refuses: no worker socket is made on Windows
 #[cfg(windows)]
 pub fn set_nonblocking(_: EndpointRef<'_>) -> io::Result<()> {
     Err(unavailable("Worker sockets are"))
 }
 
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): refuses: no worker socket is made on Windows
 #[cfg(windows)]
 pub fn send_packet(_: EndpointRef<'_>, _: &[u8], _: Option<EndpointRef<'_>>) -> io::Result<()> {
     Err(unavailable("Worker sockets are"))
 }
 
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): refuses: no worker socket is made on Windows
 #[cfg(windows)]
 pub fn recv_packet(_: EndpointRef<'_>, _: usize) -> io::Result<Option<(Vec<u8>, Vec<Endpoint>)>> {
     Err(unavailable("Worker sockets are"))
 }
 
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): refuses: no worker starts on Windows
 #[cfg(windows)]
 pub fn spawn_isolate(_: &Path, _: &[OsString], _: Endpoint) -> io::Result<i32> {
@@ -715,18 +728,25 @@ pub fn spawn_isolate(_: &Path, _: &[OsString], _: Endpoint) -> io::Result<i32> {
 }
 
 /// What keeps this process from a fork: that Windows has none.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): does nothing
 #[cfg(windows)]
 pub fn other_threads() -> io::Result<Vec<i32>> {
     Err(unavailable("Forked workers are"))
 }
 
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): does nothing
 #[cfg(windows)]
 pub fn fork_isolate() -> io::Result<i32> {
     Err(unavailable("Forked workers are"))
 }
 
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): does nothing
 #[cfg(windows)]
 pub fn forked_child_reset(_: i32) -> io::Result<()> {
@@ -736,10 +756,13 @@ pub fn forked_child_reset(_: i32) -> io::Result<()> {
 /// A forked worker's gate: none is made on Windows, so none opens.
 // HOST(pure): refuses: no worker is forked on Windows
 #[cfg(windows)]
+#[must_use]
 pub fn await_gate(_: Endpoint) -> bool {
     false
 }
 
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): refuses: no worker is forked on Windows
 #[cfg(windows)]
 pub fn open_gate(_: Endpoint) -> io::Result<()> {

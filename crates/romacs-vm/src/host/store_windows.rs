@@ -68,6 +68,11 @@ fn terms(how: StoreOpen) -> (u32, u32) {
 /// and only one that is this user's alone (`identity::private`), asked of
 /// the open file and whoever made it; truncated only then. One made here is
 /// private from the start.
+///
+/// # Errors
+/// Returns an error if creating, opening, checking, or truncating the file
+/// fails, including when PATH is a link, not a regular file, or not private
+/// to this user.
 // HOST(acquisition): opens a world store file as HOW, which may create it
 pub fn open_store_file(path: impl AsRef<Path>, how: StoreOpen) -> io::Result<File> {
     let path = path.as_ref();

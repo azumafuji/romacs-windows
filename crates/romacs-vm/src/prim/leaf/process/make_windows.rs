@@ -24,13 +24,13 @@ impl Leaf<'_> {
     fn source(&mut self, key: std::io::Result<crate::subprocess::endpoint::WaitSource>, doing: &str) -> Result<Endpoint> {
         key.map(|key| Endpoint::Source(Registration(key))).map_err(|e| self.file_errno(doing, &e))
     }
-    /// create_process: spawn ARGV (encoded strings, the program's absolute
+    /// `create_process`: spawn ARGV (encoded strings, the program's absolute
     /// name first) with ENV in DIR, on pipes; STDERRPROC's pipe takes the
     /// child's standard error, else its output does. VERBATIM: the program
     /// is a shell Lisp names, a switch and one command taken as written.
     pub(crate) fn process_spawn(&mut self, proc: Value, argv: &[Vec<u8>], env: &[Vec<u8>], dir: &[u8], stderrproc: Value, verbatim: bool) -> Out {
         self.process(proc)?;
-        let Some((program, args)) = argv.split_first() else { return Err(Fault::Error("No program to run".into())) };
+        let Some((program, rest)) = argv.split_first() else { return Err(Fault::Error("No program to run".into())) };
         let input = proc_windows::pipe(false).map_err(|e| self.file_errno("Creating pipe", &e))?;
         let output = proc_windows::pipe(true).map_err(|e| self.file_errno("Creating pipe", &e))?;
         let error = self.stderr_end(stderrproc)?;
@@ -42,7 +42,7 @@ impl Leaf<'_> {
         let run = self.intern("run");
         self.process_mut(proc).set(Slot::Status, run);
         let stdio = [&input.theirs, &output.theirs, error.as_ref().unwrap_or(&output.theirs)];
-        let spec = proc_windows::Spawn { program, args, env, dir, stdio, verbatim };
+        let spec = proc_windows::Spawn { program, args: rest, env, dir, stdio, verbatim };
         let (pid, exit) = proc_windows::spawn(&spec).map_err(|e| self.file_errno("Spawning child process", &e))?;
         // The child's ends close here once it has its own, so the end of its output can come.
         drop((input.theirs, output.theirs, error));
@@ -78,7 +78,7 @@ impl Leaf<'_> {
         }).transpose().map_err(|e| self.file_errno("Creating pipe", &e))?;
         Ok(match end { Some(Endpoint::Handle(handle)) => Some(handle), _ => None })
     }
-    /// create_pty: refused. Where Unix has no terminal to give, the process
+    /// `create_pty`: refused. Where Unix has no terminal to give, the process
     /// is made without one; here that would pass for a process.
     pub(crate) fn process_pty_only(&mut self, proc: Value) -> Out {
         self.process(proc)?;
@@ -100,12 +100,12 @@ impl Leaf<'_> {
         Ok(proc)
     }
     /// make-network-process's socket: refused, a :nowait one too, which a
-    /// `failed' status would pass off as a connection that was tried.
+    /// `failed` status would pass off as a connection that was tried.
     pub(crate) fn process_network(&mut self, proc: Value, server: bool, _: bool, _: Target, contact: Value) -> Out {
         self.process(proc)?;
         Err(self.refused(if server { "make server process failed" } else { "make client process failed" }, "Network connections are", contact))
     }
-    /// call_process's child, as Unix's (`make_unix.rs`): ARGV with ENV in
+    /// `call_process`'s child, as Unix's (`make_unix.rs`): ARGV with ENV in
     /// DIR reading INFILE (a Lisp name, `null-device` too), its output to a
     /// pipe, the null device or a file made anew, its errors with it or to
     /// their own; in a job of its own. Its pid and output pipe; or None when
@@ -155,12 +155,13 @@ impl Leaf<'_> {
             CallOutput::Output => None,
         })
     }
-    /// process_send_signal: SIGNO to PROC's child, if it runs, through what
+    /// `process_send_signal`: SIGNO to PROC's child, if it runs, through what
     /// Windows has for it (`subprocess::signal`); a signal with no
     /// counterpart, or an interrupt no console carries, is an error, never
     /// done another way.
     pub(crate) fn process_send_signal(&mut self, proc: Value, signo: i32, _: Value) -> Out {
         self.signal_target(proc)?;
+        #[expect(clippy::cast_possible_truncation, reason = "p.pid is stored from an i32 child pid")]
         let (pid, alive) = { let p = self.process(proc)?; (p.pid as i32, p.alive) };
         if alive && let Err(error) = sp::signal(pid, signo) {
             if error.kind() == std::io::ErrorKind::Unsupported { return Err(Fault::Error(error.to_string())); }
@@ -172,6 +173,7 @@ impl Leaf<'_> {
     /// aborted (a write in flight cancelled), its exit left to the reaper.
     pub(crate) fn process_kill_for_delete(&mut self, proc: Value) -> Result<bool> {
         self.process_mut(proc).raw_status = None;
+        #[expect(clippy::cast_possible_truncation, reason = "p.pid is stored from an i32 child pid")]
         let (alive, pid) = { let p = self.process(proc)?; (p.alive, p.pid as i32) };
         if alive {
             self.process_mut(proc).alive = false;
@@ -192,7 +194,7 @@ impl Leaf<'_> {
         self.process_tick(proc);
         Ok(true)
     }
-    /// Fset_process_window_size: nil, as on Unix for a process with no
+    /// `Fset_process_window_size`: nil, as on Unix for a process with no
     /// terminal.
     pub(crate) fn process_window_size(&mut self, proc: Value, _: u16, _: u16) -> Out {
         self.process(proc)?;

@@ -90,6 +90,7 @@ pub(super) fn prune(current: World) {
 
 /// Windows: never called, as no world exists ([`World`]).
 #[cfg(windows)]
+#[expect(clippy::needless_pass_by_value, reason = "matches the Unix prune signature")]
 pub(super) fn prune(current: World) {
     match current {}
 }

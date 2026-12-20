@@ -284,6 +284,9 @@ pub fn stall_sample_watch() -> io::Result<()> {
 }
 
 /// Refused: nothing on Windows reads another thread's state yet.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): keeps nothing
 #[cfg(windows)]
 pub fn stall_sample_watch() -> io::Result<()> {

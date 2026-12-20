@@ -53,6 +53,10 @@ pub fn lookup_addresses(name: &str, family: Family, numeric: bool) -> Result<Vec
 
 /// NAME's IP addresses of FAMILY as Windows's resolver gives them to std;
 /// NUMERIC asks nobody.  Err is why there are none.
+///
+/// # Errors
+/// Returns a message on world-build refusal, an invalid numeric address when
+/// NUMERIC is set, a resolver error, or when no address matches FAMILY.
 // HOST(block): asks the resolver, which can wait on a DNS server
 #[cfg(windows)]
 pub fn lookup_addresses(name: &str, family: Family, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {

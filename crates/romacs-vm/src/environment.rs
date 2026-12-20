@@ -40,7 +40,7 @@ pub(crate) fn names_home_directory(value: &[u8]) -> bool {
 /// callproc.c `init_callproc_1`: `decode_env_path ("PATH", default_PATH, false)`.
 /// An unset or empty PATH uses the Linux default; an empty component is ".".
 /// GNU appends its own libexec helper directory; Romacs installs none.
-/// On Windows PATH is parted by `;', has no default, and each directory is
+/// On Windows PATH is parted by `;`, has no default, and each directory is
 /// written as Lisp writes names (`file_names::lisp_form`).
 fn exec_path(path: Option<&[u8]>) -> Vec<Vec<u8>> {
     let windows = cfg!(windows);
@@ -78,7 +78,7 @@ pub(crate) fn multibyte(bytes: &[u8]) -> bool {
 }
 
 impl Vm {
-    /// Lisp's string for the file name BYTES, as DECODE_FILE makes it:
+    /// Lisp's string for the file name BYTES, as `DECODE_FILE` makes it:
     /// unibyte when ASCII, else multibyte with each byte that is no UTF-8 a
     /// raw-byte character (`prims::fileio::file_name_value`). No byte is
     /// lost, so the name finds the file it came from.

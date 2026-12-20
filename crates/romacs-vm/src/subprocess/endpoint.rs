@@ -63,8 +63,8 @@ pub(crate) const WRITABLE: i16 = libc::POLLOUT;
 pub(crate) const BROKEN: i16 = libc::POLLERR | libc::POLLHUP;
 /// The event a wait asks of a source it reads, and the one of a source it
 /// writes: bits of Romacs's own, which no Windows call is given. (1, 2 and 4
-/// are also WSAPoll's `POLLERR`, `POLLHUP` and `POLLNVAL`: a waiter that
-/// asks WSAPoll translates them, never passes them on.)
+/// are also `WSAPoll`'s `POLLERR`, `POLLHUP` and `POLLNVAL`: a waiter that
+/// asks `WSAPoll` translates them, never passes them on.)
 #[cfg(windows)]
 pub(crate) const READABLE: i16 = 1;
 #[cfg(windows)]

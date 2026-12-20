@@ -72,7 +72,7 @@ pub enum Liveness {
 #[must_use]
 pub fn process_state(pid: i64) -> Liveness {
     let Some(pid) = u32::try_from(pid).ok().filter(|&pid| pid != 0) else { return Liveness::Unsupported };
-    let denied = |error: &io::Error| error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
+    let denied = |error: &io::Error| error.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed());
     match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
         Ok(process) => state_of(&process, pid, true),
         Err(error) if denied(&error) => match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
@@ -80,7 +80,7 @@ pub fn process_state(pid: i64) -> Liveness {
             Err(error) if denied(&error) => Liveness::Denied,
             Err(_) => Liveness::Unknown,
         },
-        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => Liveness::Dead,
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER.cast_signed()) => Liveness::Dead,
         Err(_) => Liveness::Unknown,
     }
 }
@@ -205,7 +205,7 @@ pub fn read_lock(path: &Path) -> io::Result<Option<HeldLock>> {
 pub fn hold_lock(path: &Path) -> io::Result<Option<HeldLock>> {
     gate(|| format!("hold lock {}", super::bytes(path)))?;
     let read = FILE_READ_DATA | FILE_READ_ATTRIBUTES;
-    let is = |opened: &io::Result<File>, code: u32| opened.as_ref().err().and_then(io::Error::raw_os_error) == Some(code as i32);
+    let is = |opened: &io::Result<File>, code: u32| opened.as_ref().err().and_then(io::Error::raw_os_error) == Some(code.cast_signed());
     let (mut opened, mut kept) = (open_lock(path, read | DELETE, FILE_SHARE_READ), None);
     if is(&opened, ERROR_ACCESS_DENIED) { (opened, kept) = (open_lock(path, read, FILE_SHARE_READ), Some(libc::EACCES)); }
     if is(&opened, ERROR_SHARING_VIOLATION) {
@@ -226,7 +226,7 @@ fn open_lock(path: &Path, rights: u32, share: u32) -> io::Result<File> {
 fn lock_file(path: &Path, opened: io::Result<File>, kept: Option<i32>) -> io::Result<Option<HeldLock>> {
     match opened {
         Ok(file) => Ok(Some(HeldLock { id: file_id(&file).ok(), created: created(&file)?, file, path: path.to_owned(), kept })),
-        Err(error) if matches!(error.raw_os_error(), Some(n) if n == ERROR_FILE_NOT_FOUND as i32 || n == ERROR_PATH_NOT_FOUND as i32) => Ok(None),
+        Err(error) if matches!(error.raw_os_error(), Some(n) if n == ERROR_FILE_NOT_FOUND.cast_signed() || n == ERROR_PATH_NOT_FOUND.cast_signed()) => Ok(None),
         Err(error) if c_number(&error) == Some(libc::ENOTDIR) => Ok(None),
         Err(error) => Err(error),
     }

@@ -290,7 +290,7 @@ fn for_year(zone: &DYNAMIC_TIME_ZONE_INFORMATION, year: u16) -> io::Result<YearR
     // SAFETY: ZONE is only read; INFO is a live local the call fills.
     if unsafe { GetTimeZoneInformationForYear(year, zone, &raw mut info) } != 0 { return Ok(rule_of(&info)); }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32) { return Err(error); }
+    if error.raw_os_error() != Some(ERROR_FILE_NOT_FOUND.cast_signed()) { return Err(error); }
     Ok(rule_of(&TIME_ZONE_INFORMATION {
         Bias: zone.Bias, StandardName: zone.StandardName, StandardDate: zone.StandardDate, StandardBias: zone.StandardBias,
         DaylightName: zone.DaylightName, DaylightDate: zone.DaylightDate, DaylightBias: zone.DaylightBias,
@@ -357,17 +357,17 @@ fn key(zone: &DYNAMIC_TIME_ZONE_INFORMATION) -> &[u16] {
 /// year, as Windows then shows.
 fn combined(named: Option<(&Icu, &str)>, zone: &DYNAMIC_TIME_ZONE_INFORMATION) -> io::Result<ZoneTable> {
     let since = named.and_then(|(icu, _)| icu.data_year());
-    let names = match (named, since) { (Some((icu, iana)), Some(year)) => icu.names(iana, year), _ => Names::default() };
+    let labels = match (named, since) { (Some((icu, iana)), Some(year)) => icu.names(iana, year), _ => Names::default() };
     if zone.DynamicDaylightTimeDisabled {
         // Windows's standard offset now, as Windows shows every time then.
         let standard = -i64::from(zone.Bias + zone.StandardBias) * 60;
-        return Ok(ZoneTable::fixed(ZoneAt { offset: standard, name: names.name(standard, false), dst: false }));
+        return Ok(ZoneTable::fixed(ZoneAt { offset: standard, name: labels.name(standard, false), dst: false }));
     }
     // Without ICU's past, Windows's rules from 1900: Windows gives its first rule for years before its own first.
     let start = since.unwrap_or(1900);
     let year = |year: i64| for_year(zone, u16::try_from(year).unwrap_or(2099));
     let rules: Vec<YearRule> = (start..=2099).map(year).collect::<io::Result<_>>()?;
-    let (windows, until) = windows_changes(&rules, start, Some(&year(start - 1)?), &names);
+    let (windows, until) = windows_changes(&rules, start, Some(&year(start - 1)?), &labels);
     let begins = windows.first().map_or(i64::MAX, |(at, _)| *at);
     let (first, mut changes) = match (named, since) {
         // ICU's past up to when the data year begins by Windows's rule.
@@ -378,7 +378,7 @@ fn combined(named: Option<(&Icu, &str)>, zone: &DYNAMIC_TIME_ZONE_INFORMATION) -
         if changes.last().map_or(&first, |(_, last)| last) != &now { changes.push((at, now)); }
     }
     let last = rules.last().copied();
-    Ok(ZoneTable { first, changes, until, years: last.map(|last| Years { first: 2100, rules: vec![last], names }) })
+    Ok(ZoneTable { first, changes, until, years: last.map(|last| Years { first: 2100, rules: vec![last], names: labels }) })
 }
 
 /// The zone of Windows's own whose database name ICU gives as ID: none for
@@ -414,13 +414,10 @@ pub fn named_zone(name: &str) -> io::Result<Option<Arc<ZoneTable>>> {
     let Some(id) = icu.canonical(name) else { return Ok(None) };
     if let Some(table) = KEPT.lock().unwrap_or_else(PoisonError::into_inner).get(&id) { return Ok(Some(table.clone())); }
     // Not held while it is made: two asking at once may both make it, and the last kept is as good as the first.
-    let table = Arc::new(match windows_zone_of(icu, &id) {
-        Some(zone) => combined(Some((icu, &id)), &zone)?,
-        None => {
-            // Past this, the zone's last rule repeats: 400 years of it (`at`) hold every pattern of the Gregorian calendar.
-            let (first, changes) = icu.table(&id, HORIZON)?;
-            ZoneTable { first, changes, until: i64::MAX, years: None }
-        }
+    let table = Arc::new(if let Some(zone) = windows_zone_of(icu, &id) { combined(Some((icu, &id)), &zone)? } else {
+        // Past this, the zone's last rule repeats: 400 years of it (`at`) hold every pattern of the Gregorian calendar.
+        let (first, changes) = icu.table(&id, HORIZON)?;
+        ZoneTable { first, changes, until: i64::MAX, years: None }
     });
     KEPT.lock().unwrap_or_else(PoisonError::into_inner).insert(id, table.clone());
     Ok(Some(table))

@@ -49,6 +49,7 @@ impl Leaf<'_> {
     /// `romacs-surface-connect-stream` PATH: connect to the local socket
     /// PATH and attach the connection to the display as a stream of
     /// pictures; its id.
+    #[cfg_attr(windows, expect(clippy::unused_self, reason = "Unix attaches the socket stream to the display via self.vm"))]
     pub(crate) fn surface_connect_stream(&mut self, path: Value) -> Out {
         #[cfg(windows)]
         {

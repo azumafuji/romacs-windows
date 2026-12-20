@@ -148,6 +148,7 @@ impl Pool {
     }
 
     #[cfg(windows)]
+    #[expect(clippy::unused_self, reason = "matches the Unix start signature")]
     pub(crate) fn start<T: Send + 'static>(&self, _work: impl FnOnce(Stop<'_>) -> T + Send + 'static, _panicked: fn() -> T)
                                            -> std::io::Result<Ticket<T>> {
         Err(crate::host::unavailable("Worker jobs are"))

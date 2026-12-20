@@ -20,6 +20,7 @@ impl Sid {
     }
     /// S-1-5-PARTS, a name of Windows's own.
     fn windows(parts: &[u32]) -> Self {
+        #[expect(clippy::cast_possible_truncation, reason = "private helper; Windows SIDs hold at most 15 subauthorities")]
         let mut bytes = vec![1, parts.len() as u8, 0, 0, 0, 0, 0, 5];
         bytes.extend(parts.iter().flat_map(|part| part.to_le_bytes()));
         Self(bytes)
@@ -244,10 +245,10 @@ impl Rules {
         // First, where no denial after it takes what ME had in spite of it.
         let mut kept = vec![];
         for place in [Place::Here, Place::Files, Place::Directories] {
-            let lost = may(me, &list, place, can)? & !may(me, &cut, place, can)?;
-            if lost == 0 { continue; }
+            let missing = may(me, &list, place, can)? & !may(me, &cut, place, can)?;
+            if missing == 0 { continue; }
             if place != Place::Here && list.iter().any(|entry| place.has(entry) && entry.flags() & ONE_LEVEL != 0) { return Err(Why::Unwritable.into()); }
-            kept.push(Entry::Allow { flags: place.flags(), rights: lost, sid: me.clone() });
+            kept.push(Entry::Allow { flags: place.flags(), rights: missing, sid: me.clone() });
         }
         kept.extend(cut);
         Ok(Some(Change { descriptor: descriptor(None, &kept)?, takes }))
@@ -420,20 +421,23 @@ fn descriptor(owner: Option<&Sid>, list: &[Entry]) -> Result<Vec<u32>, Why> {
             Entry::Other(kind) => return Err(Why::Unknown(*kind)),
         };
         entries.extend([kind, *flags]);
-        entries.extend((8 + sid.bytes().len() as u16).to_le_bytes());
+        let ace_size = u16::try_from(8 + sid.bytes().len()).map_err(|_| Why::Unwritable)?;
+        entries.extend(ace_size.to_le_bytes());
         entries.extend(rights.to_le_bytes());
         entries.extend(sid.bytes());
     }
     let size = u16::try_from(8 + entries.len()).map_err(|_| Why::Unwritable)?;
     let owner = owner.map_or(&[][..], Sid::bytes);
-    let places = [if owner.is_empty() { 0 } else { 20 }, 0, 0, 20 + owner.len() as u32];
+    let dacl_at = u32::try_from(20 + owner.len()).map_err(|_| Why::Unwritable)?;
+    let places = [if owner.is_empty() { 0 } else { 20 }, 0, 0, dacl_at];
     let mut bytes = vec![1, 0];
     bytes.extend((RELATIVE | PRESENT | PROTECTED).to_le_bytes());
     bytes.extend(places.iter().flat_map(|at| at.to_le_bytes()));
     bytes.extend(owner);
     bytes.extend([2, 0]);
     bytes.extend(size.to_le_bytes());
-    bytes.extend((list.len() as u32).to_le_bytes());
+    let count = u32::try_from(list.len()).map_err(|_| Why::Unwritable)?;
+    bytes.extend(count.to_le_bytes());
     bytes.extend(entries);
     Ok(bytes.chunks_exact(4).map(|word| u32::from_ne_bytes([word[0], word[1], word[2], word[3]])).collect())
 }

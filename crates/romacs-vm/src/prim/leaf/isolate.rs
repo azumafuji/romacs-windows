@@ -173,6 +173,7 @@ impl Leaf<'_> {
     /// What worker preparation compares files by: refused, as std has no
     /// file's identity here and only a worker asks.
     #[cfg(windows)]
+    #[expect(clippy::unused_self, reason = "matches the Unix isolate_stamp signature")]
     pub(crate) fn isolate_stamp(&mut self, _: Value) -> Out {
         Err(Fault::Error("Worker VMs are not available on Windows yet".into()))
     }

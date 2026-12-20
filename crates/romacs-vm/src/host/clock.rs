@@ -93,6 +93,7 @@ pub fn clock_ticks_per_second() -> u64 {
 /// What Windows counts a process's times in: 100 ns, a FILETIME's unit.
 // HOST(pure): a clock, a meter or entropy: a query
 #[cfg(windows)]
+#[must_use]
 pub fn clock_ticks_per_second() -> u64 {
     sys::TICKS_PER_SECOND
 }
@@ -292,6 +293,7 @@ pub fn page_size() -> u64 {
 /// The memory page size in bytes.
 // HOST(pure): a clock, a meter or entropy: a query
 #[cfg(windows)]
+#[must_use]
 pub fn page_size() -> u64 {
     sys::page_size()
 }
@@ -387,6 +389,9 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
 pub struct RandomSource(());
 
 /// The system's random source, which never blocks.
+///
+/// # Errors
+/// Cannot fail on Windows.
 // HOST(pure): opens nothing: each read asks the system
 #[cfg(windows)]
 pub fn random_source() -> io::Result<RandomSource> {
@@ -399,6 +404,9 @@ pub fn random_source() -> io::Result<RandomSource> {
 #[cfg(windows)]
 impl RandomSource {
     /// BYTES filled, or an error and none of them to be used.
+    ///
+    /// # Errors
+    /// Returns any error from the system random source.
     // HOST(pure): a clock, a meter or entropy: a query
     pub fn read_exact(&mut self, bytes: &mut [u8]) -> io::Result<()> {
         sys::random(bytes)
@@ -477,6 +485,9 @@ fn running_check(clock: sys::ThreadCpuClock) -> io::Result<impl Fn() -> Option<b
 
 /// No sampler: a thread's processor time moves by the clock interrupt on
 /// Windows, so two reads say nothing of whether it runs.
+///
+/// # Errors
+/// Always returns an unavailable error on Windows.
 // HOST(pure): starts nothing
 #[cfg(windows)]
 pub fn cpu_sampler(_: u64, _: std::sync::Arc<std::sync::atomic::AtomicU64>) -> io::Result<std::sync::mpsc::Sender<()>> {

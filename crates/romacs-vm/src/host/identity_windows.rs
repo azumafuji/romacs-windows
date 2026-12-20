@@ -77,9 +77,11 @@ impl FileId {
 // HOST(pure): a stat
 pub fn file_id(file: &File) -> io::Result<FileId> {
     let mut id = FILE_ID_INFO::default();
+    #[expect(clippy::cast_possible_truncation, reason = "FILE_ID_INFO is a small fixed Windows struct")]
+    let info_size = size_of::<FILE_ID_INFO>() as u32;
     // UNSAFE(std's volume and file numbers are unstable, and the file's 64 bits of 128)
     // SAFETY: FILE keeps its handle open; ID is a live local of the size given, which the call fills.
-    status(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileIdInfo, (&raw mut id).cast(), size_of::<FILE_ID_INFO>() as u32) })?;
+    status(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileIdInfo, (&raw mut id).cast(), info_size) })?;
     let number = id.FileId.Identifier;
     if number == [0; 16] || number == [0xFF; 16] {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "This file system gives files no number"));
@@ -111,7 +113,7 @@ pub(in super::super) fn same_directory(a: &Path, b: &Path) -> io::Result<bool> {
 /// is not closed (`GetCurrentThreadEffectiveToken`, an inline function of
 /// Windows's headers).
 fn effective_token() -> HANDLE {
-    std::ptr::without_provenance_mut(-6_isize as usize)
+    std::ptr::without_provenance_mut((-6_isize).cast_unsigned())
 }
 
 /// The user the calling thread acts as, whom Windows asks when it opens a
@@ -125,10 +127,14 @@ pub fn me() -> io::Result<Sid> {
     // identifier, of 68 bytes at most.
     let mut user = [0_u64; 16];
     let mut length = 0;
+    #[expect(clippy::cast_possible_truncation, reason = "user buffer is [u64; 16] (128 bytes)")]
+    let user_size = size_of_val(&user) as u32;
     // UNSAFE(std has no user: GetTokenInformation is a system call)
     // SAFETY: the token is the pseudo handle above; USER is a live local, aligned as a pointer and of the size given, which the call fills.
-    status(unsafe { GetTokenInformation(effective_token(), TokenUser, user.as_mut_ptr().cast(), size_of_val(&user) as u32, &mut length) })?;
-    let place = (user[0] as usize).checked_sub(user.as_ptr() as usize);
+    status(unsafe { GetTokenInformation(effective_token(), TokenUser, user.as_mut_ptr().cast(), user_size, &raw mut length) })?;
+    #[expect(clippy::cast_possible_truncation, reason = "PSID pointer at offset 0 fits in usize")]
+    let sid_ptr = user[0] as usize;
+    let place = sid_ptr.checked_sub(user.as_ptr() as usize);
     let bytes: Vec<u8> = user.iter().flat_map(|word| word.to_ne_bytes()).collect();
     place.and_then(|place| Sid::read(bytes.get(place..)?)).ok_or_else(|| damaged("a user"))
 }
@@ -159,10 +165,10 @@ pub fn own_account() -> io::Result<Account> {
 pub fn name_of(sid: &Sid) -> Option<String> {
     let mut words = aligned(sid.bytes());
     let (mut name, mut domain) = (vec![0_u16; 257], vec![0_u16; 257]);
-    let (mut length, mut domain_length, mut kind) = (name.len() as u32, domain.len() as u32, 0);
+    let (mut length, mut domain_length, mut kind) = (u32::try_from(name.len()).ok()?, u32::try_from(domain.len()).ok()?, 0);
     // UNSAFE(std has no account names: LookupAccountSidW is a system call)
     // SAFETY: WORDS holds a whole identifier; the buffers are live and of the lengths given; null asks this machine.
-    status(unsafe { LookupAccountSidW(std::ptr::null(), words.as_mut_ptr().cast(), name.as_mut_ptr(), &mut length, domain.as_mut_ptr(), &mut domain_length, &mut kind) }).ok()?;
+    status(unsafe { LookupAccountSidW(std::ptr::null(), words.as_mut_ptr().cast(), name.as_mut_ptr(), &raw mut length, domain.as_mut_ptr(), &raw mut domain_length, &raw mut kind) }).ok()?;
     name.get(..length as usize).and_then(|units| String::from_utf16(units).ok()).filter(|name| !name.is_empty())
 }
 
@@ -184,11 +190,12 @@ fn rules(file: &File) -> io::Result<Rules> {
 fn descriptor(file: &File, what: u32) -> io::Result<Vec<u8>> {
     let mut words = vec![0_u32; 128];
     loop {
-        let (size, mut needed) = (size_of_val(words.as_slice()) as u32, 0);
+        let size = u32::try_from(size_of_val(words.as_slice())).map_err(|_| damaged("a file's access rules"))?;
+        let mut needed = 0;
         // UNSAFE(std has no owner or rules: GetKernelObjectSecurity is a system call)
         // SAFETY: FILE keeps its handle open; WORDS is a live buffer, aligned for a descriptor and of the size given.
         let told = status(unsafe {
-            GetKernelObjectSecurity(file.as_raw_handle(), what, words.as_mut_ptr().cast(), size, &mut needed)
+            GetKernelObjectSecurity(file.as_raw_handle(), what, words.as_mut_ptr().cast(), size, &raw mut needed)
         });
         match told {
             // What it filled, and nothing of the buffer past it.
@@ -196,7 +203,7 @@ fn descriptor(file: &File, what: u32) -> io::Result<Vec<u8>> {
                 return Ok(words.iter().flat_map(|word| word.to_ne_bytes()).take(needed as usize).collect());
             }
             Ok(()) => return Err(damaged("a file's access rules")),
-            Err(error) if error.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32) && needed > size => words.resize(needed.div_ceil(4) as usize, 0),
+            Err(error) if error.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER.cast_signed()) && needed > size => words.resize(needed.div_ceil(4) as usize, 0),
             Err(error) => return Err(error),
         }
     }
@@ -294,19 +301,19 @@ fn token() -> io::Result<OwnedHandle> {
     let rights = TOKEN_QUERY | TOKEN_DUPLICATE;
     // UNSAFE(std has no tokens: OpenThreadToken is a system call)
     // SAFETY: the pseudo handle names this thread; ACTING is a live local the call fills.
-    if let Err(error) = status(unsafe { OpenThreadToken(GetCurrentThread(), rights, 1, &mut acting) }) {
+    if let Err(error) = status(unsafe { OpenThreadToken(GetCurrentThread(), rights, 1, &raw mut acting) }) {
         // The thread acts as nobody else: as its process.
         if error.raw_os_error() != Some(ERROR_NO_TOKEN.cast_signed()) { return Err(error); }
         // UNSAFE(std has no tokens: OpenProcessToken is a system call)
         // SAFETY: the pseudo handle names this process; ACTING is a live local the call fills.
-        status(unsafe { OpenProcessToken(GetCurrentProcess(), rights, &mut acting) })?;
+        status(unsafe { OpenProcessToken(GetCurrentProcess(), rights, &raw mut acting) })?;
     }
     // UNSAFE(a handle Windows returned is owned by what from_raw_handle makes of it)
     // SAFETY: ACTING was just opened, and nothing else owns it.
     let acting = unsafe { OwnedHandle::from_raw_handle(acting) };
     // UNSAFE(std has no tokens: DuplicateToken is a system call)
     // SAFETY: ACTING keeps its handle open; ASKING is a live local the call fills.
-    status(unsafe { DuplicateToken(acting.as_raw_handle(), SecurityIdentification, &mut asking) })?;
+    status(unsafe { DuplicateToken(acting.as_raw_handle(), SecurityIdentification, &raw mut asking) })?;
     // UNSAFE(a handle Windows returned is owned by what from_raw_handle makes of it)
     // SAFETY: ASKING was just opened, and nothing else owns it.
     Ok(unsafe { OwnedHandle::from_raw_handle(asking) })
@@ -320,10 +327,12 @@ fn may(token: &OwnedHandle, mut question: Vec<u32>) -> io::Result<u32> {
     let general = GENERIC_MAPPING {
         GenericRead: FILE_GENERIC_READ, GenericWrite: FILE_GENERIC_WRITE, GenericExecute: FILE_GENERIC_EXECUTE, GenericAll: rules::ALL,
     };
-    let (mut used, mut length, mut granted, mut any) = (PRIVILEGE_SET::default(), size_of::<PRIVILEGE_SET>() as u32, 0, 0);
+    #[expect(clippy::cast_possible_truncation, reason = "PRIVILEGE_SET is a small fixed Windows struct")]
+    let mut length = size_of::<PRIVILEGE_SET>() as u32;
+    let (mut used, mut granted, mut any) = (PRIVILEGE_SET::default(), 0, 0);
     // UNSAFE(std has no access rules: AccessCheck is a system call)
     // SAFETY: QUESTION is a whole descriptor, with an owner and a group; TOKEN keeps its handle open; the rest are live locals, USED of the length given.
-    status(unsafe { AccessCheck(question.as_mut_ptr().cast(), token.as_raw_handle(), EVERY, &general, &mut used, &mut length, &mut granted, &mut any) })?;
+    status(unsafe { AccessCheck(question.as_mut_ptr().cast(), token.as_raw_handle(), EVERY, &raw const general, &raw mut used, &raw mut length, &raw mut granted, &raw mut any) })?;
     Ok(if any == 0 { 0 } else { granted })
 }
 
@@ -355,7 +364,7 @@ fn worked_out(file: &File) -> io::Result<Allocated> {
     // UNSAFE(std has no access rules: GetSecurityInfo is a system call)
     // SAFETY: FILE keeps its handle open; null asks for no part alone; DESCRIPTOR is a live place, which owns what it is given.
     let told = unsafe {
-        GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, none.cast(), none.cast(), none.cast(), none.cast(), &mut descriptor.0)
+        GetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, none.cast(), none.cast(), none.cast(), none.cast(), &raw mut descriptor.0)
     };
     if told == 0 { Ok(descriptor) } else { Err(io::Error::from_raw_os_error(told.cast_signed())) }
 }
@@ -374,7 +383,7 @@ pub(in super::super) fn has_own_rules(file: &File) -> bool {
     })
 }
 
-/// FILE's access rules as text, which `set_rules_text' reads (SDDL): its
+/// FILE's access rules as text, which `set_rules_text` reads (SDDL): its
 /// list alone, not its owner.
 // HOST(pure): a stat, a listing or a path query
 pub(in super::super) fn rules_text(file: &File) -> io::Result<String> {
@@ -384,7 +393,7 @@ pub(in super::super) fn rules_text(file: &File) -> io::Result<String> {
     // UNSAFE(std has no access rules: the conversion is a system call)
     // SAFETY: DESCRIPTOR is a whole one; TEXT is a live place, which owns what it is given.
     status(unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor.0, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, (&raw mut text.0).cast(), &mut length)
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor.0, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, (&raw mut text.0).cast(), &raw mut length)
     })?;
     // UNSAFE(Windows gives the text as a pointer and a length)
     // SAFETY: TEXT holds LENGTH units, its NUL among them, and lives to the end of this function.
@@ -392,7 +401,7 @@ pub(in super::super) fn rules_text(file: &File) -> io::Result<String> {
     String::from_utf16(units).map(|text| text.trim_end_matches('\0').to_owned()).map_err(|_| damaged("access rules as text"))
 }
 
-/// Give FILE the access rules TEXT, as `rules_text' wrote them, and ask
+/// Give FILE the access rules TEXT, as `rules_text` wrote them, and ask
 /// whether it has them. What was read off a file is put back as it was, so
 /// this may let others in, as a mode never does; but a text with no list,
 /// which lets everyone do everything, or of no file is refused. If the file
@@ -418,7 +427,7 @@ fn described(text: &str) -> io::Result<Allocated> {
     let mut descriptor = Allocated(std::ptr::null_mut());
     // UNSAFE(std has no access rules: the conversion is a system call)
     // SAFETY: UNITS ends in NUL; DESCRIPTOR is a live place, which owns what it is given.
-    status(unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(units.as_ptr(), SDDL_REVISION_1, &mut descriptor.0, std::ptr::null_mut()) })?;
+    status(unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(units.as_ptr(), SDDL_REVISION_1, &raw mut descriptor.0, std::ptr::null_mut()) })?;
     Ok(descriptor)
 }
 
@@ -497,13 +506,14 @@ pub(in super::super) fn is_link(attributes: &std::fs::Metadata) -> bool {
     attributes.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-/// The path of the open FILE from its volume's own name, `\\?\Volume{..}\'.
+/// The path of the open FILE from its volume's own name, `\\?\Volume{..}\`.
 fn own_path(file: &File) -> io::Result<PathBuf> {
     let mut units = vec![0_u16; 512];
     loop {
+        let capacity = u32::try_from(units.len()).map_err(|_| damaged("a path"))?;
         // UNSAFE(std has no path of a handle: GetFinalPathNameByHandleW is a system call)
         // SAFETY: FILE keeps its handle open; UNITS is a live buffer of the length given.
-        let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), units.as_mut_ptr(), units.len() as u32, VOLUME_NAME_GUID) } as usize;
+        let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), units.as_mut_ptr(), capacity, VOLUME_NAME_GUID) } as usize;
         // The path's length, or, when it does not fit, the room it needs.
         match length {
             0 => return Err(io::Error::last_os_error()),
@@ -718,13 +728,15 @@ pub(in super::super) fn may_clear_read_only(file: &File) -> io::Result<()> {
 pub(in super::super) fn take_folder_rules(file: &File) -> io::Result<()> {
     let before = rules_text(file)?;
     let mut empty = ACL::default();
+    #[expect(clippy::cast_possible_truncation, reason = "ACL header is a small fixed Windows struct")]
+    let acl_size = size_of::<ACL>() as u32;
     // UNSAFE(std has no access rules: InitializeAcl is a system call)
     // SAFETY: EMPTY is a live ACL of the size given, which the call fills.
-    status(unsafe { InitializeAcl(&mut empty, size_of::<ACL>() as u32, ACL_REVISION) })?;
+    status(unsafe { InitializeAcl(&raw mut empty, acl_size, ACL_REVISION) })?;
     let (follow, none) = (DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, std::ptr::null_mut());
     // UNSAFE(only SetSecurityInfo works out what a directory gives a file: a system call)
     // SAFETY: FILE keeps its handle open; EMPTY outlives the call; the parts not set are null.
-    let told = unsafe { SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, follow, none, none, &empty, std::ptr::null()) };
+    let told = unsafe { SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT, follow, none, none, &raw const empty, std::ptr::null()) };
     if told != 0 { return Err(io::Error::from_raw_os_error(told.cast_signed())); }
     if has_own_rules(file) { set_rules_text(file, &before)?; }
     Ok(())
@@ -733,9 +745,10 @@ pub(in super::super) fn take_folder_rules(file: &File) -> io::Result<()> {
 /// What Windows says of the open FILE in CLASS, a struct of type T.
 fn by_handle<T: Default>(file: &File, class: i32) -> io::Result<T> {
     let mut info = T::default();
+    let size = u32::try_from(size_of::<T>()).map_err(|_| damaged("file information"))?;
     // UNSAFE(std has no change time, link count or reparse tag of a file: GetFileInformationByHandleEx is a system call)
     // SAFETY: FILE keeps its handle open; INFO is a live T of the size given, and CLASS is the class T answers.
-    status(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class, (&raw mut info).cast(), size_of::<T>() as u32) })?;
+    status(unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class, (&raw mut info).cast(), size) })?;
     Ok(info)
 }
 

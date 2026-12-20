@@ -473,7 +473,7 @@ impl Vm {
         }
         collected
     }
-    /// `collect_marked'. No mark twin checks what it freed, as one is a fork;
+    /// `collect_marked`. No mark twin checks what it freed, as one is a fork;
     /// a process that asks for the check is told once that it does not run.
     #[cfg(windows)]
     fn collect_twinned(&mut self, roots: &mut [Value], until_key: bool) -> bool {

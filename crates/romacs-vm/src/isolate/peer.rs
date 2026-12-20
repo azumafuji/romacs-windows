@@ -206,6 +206,7 @@ impl Peer {
     }
 
     #[cfg(windows)]
+    #[expect(clippy::unused_self, reason = "matches the Unix report_fork signature")]
     pub(super) fn report_fork(&self, _id: u64, _pid: i32, _pidfd: Option<EndpointRef<'_>>) -> io::Result<()> {
         Err(invalid("fork reports are not available on Windows"))
     }

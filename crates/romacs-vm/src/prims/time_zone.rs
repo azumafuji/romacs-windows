@@ -99,7 +99,7 @@ impl ZoneRule {
             #[cfg(windows)]
             ZoneRule::Windows(table) => {
                 let crate::host::ZoneAt { offset, name, dst } = table.at(seconds);
-                Ok(Zone { offset, name, dst })
+                Ok(Zone { name, offset, dst })
             }
         }
     }

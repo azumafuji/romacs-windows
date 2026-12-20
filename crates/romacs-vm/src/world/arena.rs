@@ -707,9 +707,11 @@ fn kernel_page() -> usize {
 }
 
 #[cfg(windows)]
+#[must_use]
 pub fn adopt(_file: &std::fs::File) -> Restore { Restore::Map }
 
 #[cfg(windows)]
+#[must_use]
 pub fn executable_guard() -> Guard { Guard::None }
 
 #[cfg(windows)]
@@ -717,12 +719,15 @@ pub fn executable_guard() -> Guard { Guard::None }
 pub fn heap_file() -> Option<Result<romacs_allocator::file_heap::Stats, romacs_allocator::file_heap::Refused>> { None }
 
 #[cfg(windows)]
+#[must_use]
 pub fn map_failure() -> Option<(&'static str, i32, bool)> { Some(("no arena", 0, false)) }
 
 #[cfg(windows)]
+#[must_use]
 pub fn mapped_image() -> Option<ImageFields> { None }
 
 #[cfg(windows)]
+#[must_use]
 pub fn restore_outcome() -> Restore { Restore::None }
 
 /// What a restore made of the range the builder's executable lay in. An

@@ -536,7 +536,7 @@ pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8;
 
 /// SOURCE's content digest, of what it holds now. No memo is kept: one is
 /// sound on Unix because no program sets a file's change time, and on
-/// Windows any that may write the file may set it (FILE_BASIC_INFO), so
+/// Windows any that may write the file may set it (`FILE_BASIC_INFO`), so
 /// other content could be given the old one's times.
 #[cfg(windows)]
 pub(crate) fn source_digest(_: &Path, source: &Path) -> std::io::Result<[u8; 32]> {

@@ -350,6 +350,9 @@ impl Input {
 
     /// Whether this file is FILE: the same volume and file number. Unix asks
     /// device and inode of `stat`.
+    ///
+    /// # Errors
+    /// Returns any error querying the identity of either file.
     // HOST(pure): an fstat of each
     #[cfg(windows)]
     pub fn same_as(&self, file: &File) -> io::Result<bool> {
@@ -358,6 +361,9 @@ impl Input {
 
     /// This file's mode bits, as `file-modes` gives them, worked out from its
     /// rules (`identity::mode_of`), PATH its name. Unix reads `stat`'s.
+    ///
+    /// # Errors
+    /// Returns any error querying the file's access rules.
     // HOST(pure): an fstat
     #[cfg(windows)]
     pub fn mode(&self, path: &Path) -> io::Result<u32> {
@@ -616,6 +622,10 @@ pub fn case_sensitive(directory: &Path) -> io::Result<bool> {
 }
 
 /// sync(2): every pending disk update, the whole system's.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error from syncing
+/// disks.
 // HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
 pub fn sync_all() -> io::Result<()> {
     gate(|| "sync".into())?;
@@ -625,6 +635,10 @@ pub fn sync_all() -> io::Result<()> {
 // File write effects.
 
 /// PATH opened with OPTIONS for writing only: reads go through `Input`.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error opening PATH
+/// for writing.
 // HOST(acquisition): opens PATH for writing, which may create it
 pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
     wrote(path.as_ref());
@@ -633,12 +647,16 @@ pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<
 }
 
 /// GNU copy-file's fast paths: share SOURCE's extents with DEST, else
-/// copy_file_range until it stops. False leaves the rest to read+write.
+/// `copy_file_range` until it stops. False leaves the rest to read+write.
 // HOST(escape): changes an output file's content
+#[must_use]
 pub fn clone_file(dest: &File, source: &Input) -> bool {
     side::clone_file(dest, &source.0)
 }
 
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error creating or
+/// writing the file.
 // HOST(acquisition): writes a whole file, creating it when absent (`write-region` to a new file)
 pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
     wrote(path.as_ref());
@@ -646,6 +664,9 @@ pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
     crate::host_calls::counted("write", || side::write(path.as_ref(), data.as_ref()))
 }
 
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error checking the
+/// destination or renaming.
 // HOST(escape): a rename or delete others see
 pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     wrote(from.as_ref());
@@ -656,12 +677,19 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 }
 
 /// fsync the directory DIR, so a rename into it survives a host crash.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error opening or
+/// syncing DIR.
 // HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
 pub fn sync_dir(dir: impl AsRef<Path>) -> io::Result<()> {
     gate(|| format!("sync directory {}", bytes(dir.as_ref())))?;
     side::sync_dir(dir.as_ref())
 }
 
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error removing the
+/// file.
 // HOST(escape): a rename or delete others see
 pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
@@ -669,6 +697,9 @@ pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
     crate::host_calls::counted("remove-file", || side::remove_file(path.as_ref()))
 }
 
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error removing the
+/// directory.
 // HOST(escape): a rename or delete others see
 pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
@@ -677,6 +708,10 @@ pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
 }
 
 /// mkdir with MODE before the umask.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error creating the
+/// directory or applying MODE.
 // HOST(acquisition): makes a file or directory name
 pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
     wrote(path.as_ref());
@@ -684,6 +719,9 @@ pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
     crate::host_calls::counted("mkdir", || side::create_dir(path.as_ref(), mode))
 }
 
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error creating any
+/// missing directory component.
 // HOST(acquisition): makes a file or directory name
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     wrote(path.as_ref());
@@ -691,6 +729,9 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     crate::host_calls::counted("mkdir-all", || side::create_dir_all(path.as_ref()))
 }
 
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error checking the
+/// destination or creating the hard link.
 // HOST(acquisition): makes a file or directory name
 pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
@@ -699,6 +740,9 @@ pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Resu
     crate::host_calls::counted("link", || std::fs::hard_link(&original, &link))
 }
 
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error checking the
+/// destination or creating the symlink.
 // HOST(acquisition): makes a file or directory name
 pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
     wrote(link.as_ref());
@@ -709,11 +753,16 @@ pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<(
 
 /// ftruncate FILE to empty: `copy-file`'s replacement of an existing
 /// output, through the descriptor its caller checked (not the path).
+///
+/// # Errors
+/// Returns any error truncating FILE.
 // HOST(escape): changes an output file's content
 pub fn truncate(file: &File) -> io::Result<()> {
     crate::host_calls::counted("ftruncate", || file.set_len(0))
 }
 
+/// # Errors
+/// Returns any error from `fchown`.
 // HOST(escape): changes a file's metadata others see
 pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
     crate::host_calls::counted("fchown", || side::fchown(file, uid, gid))
@@ -721,6 +770,10 @@ pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()>
 
 /// fchmodat: PATH's mode bits, a symlink's own under NOFOLLOW. On Windows a
 /// mode only ever takes rights away (`fs_windows.rs`).
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error decoding PATH
+/// or changing its mode.
 // HOST(escape): changes a file's metadata others see
 pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
     wrote(&side::named(path)?);
@@ -740,7 +793,11 @@ pub fn private_file(path: &Path) -> io::Result<bool> {
     crate::host_calls::counted("private", || side::private_file(path))
 }
 
-/// renameat2 with RENAME_NOREPLACE: EEXIST rather than replace TO.
+/// renameat2 with `RENAME_NOREPLACE`: EEXIST rather than replace TO.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error decoding or
+/// checking TO, or renaming (including `EEXIST` if TO exists).
 // HOST(escape): a rename or delete others see
 pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
     wrote(&side::named(to)?);
@@ -751,6 +808,10 @@ pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
 
 /// utimensat: both of PATH's times set to TIME (seconds, nanoseconds), or
 /// now; a symlink's own under NOFOLLOW.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error decoding PATH
+/// or setting its times.
 // HOST(escape): changes a file's metadata others see
 pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::Result<()> {
     wrote(&side::named(path)?);
@@ -760,6 +821,10 @@ pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::R
 
 /// mkostemp: a new close-on-exec file named TEMPLATE with its trailing
 /// XXXXXX replaced, and that name.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates any error creating the
+/// temporary file.
 // HOST(acquisition): makes a file or directory name
 pub fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
     gate(|| format!("temporary file {}", bytes(template)))?;

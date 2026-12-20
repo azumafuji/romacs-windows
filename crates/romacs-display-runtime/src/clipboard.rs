@@ -38,6 +38,7 @@ pub(crate) struct ClipboardService {
 }
 
 impl ClipboardService {
+    #[cfg_attr(not(target_os = "linux"), expect(clippy::needless_pass_by_value, reason = "Linux Wayland backend takes ownership of the display handle"))]
     pub(crate) fn for_display(display: OwnedDisplayHandle, answers: Sender<crate::thread_comm::Fact>) -> Result<Self, String> {
         std::cfg_select! {
             target_os = "linux" => {

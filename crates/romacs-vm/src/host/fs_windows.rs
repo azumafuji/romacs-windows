@@ -127,6 +127,9 @@ pub(super) fn fchown(_: &File, _: Option<u32>, _: Option<u32>) -> io::Result<()>
 static UMASK: AtomicU32 = AtomicU32::new(0o022);
 
 /// The process umask.
+///
+/// # Errors
+/// Never fails on Windows: the mask is held by this process.
 // HOST(pure): reads a number this process keeps
 pub fn umask() -> io::Result<u32> {
     Ok(UMASK.load(Ordering::SeqCst))
@@ -255,7 +258,7 @@ pub(super) fn private_file(path: &Path) -> io::Result<bool> {
     identity::is_private(&open(path, READ_CONTROL | FILE_READ_ATTRIBUTES, false)?)
 }
 
-/// FILE_CS_FLAG_CASE_SENSITIVE_DIR (winnt.h): the directory tells names
+/// `FILE_CS_FLAG_CASE_SENSITIVE_DIR` (winnt.h): the directory tells names
 /// apart by case.
 const CASE_SENSITIVE_DIR: u32 = 1;
 
@@ -269,6 +272,7 @@ pub fn case_sensitive(dir: &Path) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     let dir = open(dir, FILE_READ_ATTRIBUTES, false)?;
     let mut info = FILE_CASE_SENSITIVE_INFO { Flags: 0 };
+    #[expect(clippy::cast_possible_truncation, reason = "FILE_CASE_SENSITIVE_INFO is a small fixed Windows struct")]
     let size = std::mem::size_of::<FILE_CASE_SENSITIVE_INFO>() as u32;
     // UNSAFE(std has no case rule of a directory: GetFileInformationByHandleEx is a system call)
     // SAFETY: DIR keeps its handle open; INFO is a live struct of the size given.
@@ -310,8 +314,8 @@ pub(super) fn create_dir_all(path: &Path) -> io::Result<()> {
 /// A new file named TEMPLATE with its trailing XXXXXX replaced, this user's
 /// alone, and that name.
 pub(super) fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
-    creatable(template)?;
     const LETTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    creatable(template)?;
     let mut name: Vec<u16> = template.as_os_str().encode_wide().collect();
     let Some(stem) = name.len().checked_sub(6).filter(|&stem| name[stem..].iter().all(|&unit| unit == u16::from(b'X'))) else {
         return Err(c_error(libc::EINVAL));
@@ -504,13 +508,10 @@ pub fn replace_file_by(new: &Path, file: &Path, backup: Option<&Path>, read_only
     // The marks ReplaceFileW would stop at are lifted, the old backup's first; whatever happens next, each comes back.
     let lifted = ready.old_backup.map_or(Ok(()), |id| sys::mark(&ready.backup, id, false))
         .and_then(|()| if ready.closed { sys::mark(file, ready.old_id, false) } else { Ok(()) });
-    let outcome = match lifted {
-        Err(error) => Err(unchanged(error)),
-        Ok(()) => {
-            let tried = replace(file, new, &ready.backup);
-            let seen = [file, ready.backup.as_path(), new].map(|path| sys::found(path, ready.old_id, ready.new_id));
-            settle(file, new, &ready, seen, tried)
-        }
+    let outcome = if let Err(error) = lifted { Err(unchanged(error)) } else {
+        let tried = replace(file, new, &ready.backup);
+        let seen = [file, ready.backup.as_path(), new].map(|path| sys::found(path, ready.old_id, ready.new_id));
+        settle(file, new, &ready, seen, tried)
     };
     // A spare backup that is to go once all is done is not marked first; every other surviving file is, each tried.
     let spare_goes = outcome.is_ok() && ready.spare;
@@ -587,7 +588,7 @@ fn prepare(new: &Path, file: &Path, backup: Option<&Path>, read_only_ok: bool) -
 }
 
 /// The identity of an older backup at BACKUP with the read-only mark, which
-/// ReplaceFileW would not replace: Some where its mark may be lifted, as
+/// `ReplaceFileW` would not replace: Some where its mark may be lifted, as
 /// any other (`may_clear_read_only`); an error where it may not.
 fn read_only_backup(backup: &Path) -> io::Result<Option<identity::FileId>> {
     let held = match open(backup, READ_CONTROL | FILE_READ_ATTRIBUTES, true) {
@@ -601,7 +602,7 @@ fn read_only_backup(backup: &Path) -> io::Result<Option<identity::FileId>> {
 }
 
 /// The read-only mark back on the old or the new file at FILE's name, and at
-/// the backup's unless not BACKUP_TOO; each tried. What fails, or whose
+/// the backup's unless not `BACKUP_TOO`; each tried. What fails, or whose
 /// identity cannot be told, is said.
 fn remark(ready: &Ready, file: &Path, backup_too: bool) -> Vec<String> {
     let names: &[&Path] = if backup_too { &[file, ready.backup.as_path()] } else { &[file] };
@@ -703,7 +704,7 @@ fn put_back(file: &Path, ready: &Ready, tried: &io::Result<()>) -> Failed {
     }
 }
 
-/// Whether a copy of the open SOURCE, named SOURCE_PATH, to TARGET can keep
+/// Whether a copy of the open SOURCE, named `SOURCE_PATH`, to TARGET can keep
 /// its named streams: an error, before anything is written, where SOURCE has
 /// some and TARGET's folder's volume keeps none. No stream is dropped in
 /// silence.
@@ -721,8 +722,8 @@ pub fn streams_fit(source: &super::Input, source_path: &Path, target: &Path) -> 
         shown(source_path), listed.join(", "), shown(target))))
 }
 
-/// The named streams of the open SOURCE, named SOURCE_PATH, written to the
-/// open TARGET, named TARGET_PATH, each whole, as Windows's own copy carries
+/// The named streams of the open SOURCE, named `SOURCE_PATH`, written to the
+/// open TARGET, named `TARGET_PATH`, each whole, as Windows's own copy carries
 /// them (the mark of a download among them). Each is opened by its name and
 /// then shown, by identity, to be a stream of the very file already open,
 /// before it is read or emptied.
@@ -756,6 +757,9 @@ pub fn copy_streams(source: &super::Input, source_path: &Path, target: &File, ta
 /// The access rules of the file PATH names, following a link, as text
 /// (`identity::rules_text`), for `set_access_rules` to put on another. A
 /// keyed probe, the place of `posix_acl`.
+///
+/// # Errors
+/// The open's and the query's own.
 // HOST(pure): a stat, a listing or a path query
 pub fn access_rules(path: &Path) -> io::Result<String> {
     let result = crate::host_calls::counted("acl", || open(path, READ_CONTROL, false).and_then(|file| identity::rules_text(&file)));
@@ -768,6 +772,9 @@ pub fn access_rules(path: &Path) -> io::Result<String> {
 /// Give the file PATH names the access rules RULES, which `access_rules`
 /// read: just these, be they wider than its own. An error unless it then
 /// has them.
+///
+/// # Errors
+/// The gate's, the open's, and `identity::set_rules_text`'s own.
 // HOST(escape): changes a file's metadata others see
 pub fn set_access_rules(path: &Path, rules: &str) -> io::Result<()> {
     gate(|| format!("set ACL of {}", bytes(path)))?;

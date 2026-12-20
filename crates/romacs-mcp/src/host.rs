@@ -118,11 +118,11 @@ fn parse(args: Vec<String>) -> Result<Config, String> {
             _ => return Err(USAGE.into()),
         }
     }
-    let argv: Vec<String> = args.collect();
+    let command: Vec<String> = args.collect();
     let socket = if stdio { socket.is_none().then_some(None) } else { socket.filter(|s| s.is_absolute()).map(Some) };
     match (dir, socket) {
-        (Some(dir), Some(socket)) if argv.is_empty() == notes_only =>
-            Ok(Config { dir, socket, input, note, input_images, input_tag, ring, log, seq_floor, notes_only, argv }),
+        (Some(dir), Some(socket)) if command.is_empty() == notes_only =>
+            Ok(Config { dir, socket, input, note, input_images, input_tag, ring, log, seq_floor, notes_only, argv: command }),
         _ => Err(USAGE.into()),
     }
 }

@@ -24,7 +24,7 @@ const SIGNALS: [(i32, &str); 4] = [(HUP, "HUP"), (INT, "INT"), (KILL, "KILL"), (
 const CONTROL_C_EXIT: u32 = 0xC000_013A;
 
 impl Drop for Table {
-    /// shut_down_emacs's kill_buffer_processes at the VM's end: each live
+    /// `shut_down_emacs`'s `kill_buffer_processes` at the VM's end: each live
     /// child's job ends what it holds, as Unix hangs up a live child's
     /// group, a `call-process` child's too (`end_waits`), and the deleted
     /// children's handles close.
@@ -70,7 +70,7 @@ pub(crate) fn exited(pid: i32) -> bool {
     u32::try_from(pid).map_or(true, proc_windows::exited_now)
 }
 
-/// child_status_changed: PID's exit code once it exited, taken; None while
+/// `child_status_changed`: PID's exit code once it exited, taken; None while
 /// it runs. Windows gives no stop and no continuation.
 pub(crate) fn wait_status(pid: i32, _: bool) -> Option<i32> {
     let code = proc_windows::ended(u32::try_from(pid).ok()?)?;
@@ -207,7 +207,7 @@ fn no_source() -> io::Error {
     crate::host::c_error(libc::EBADF)
 }
 
-/// emacs_read: bytes, Ok(0) at the end, "would block" while none came.
+/// `emacs_read`: bytes, Ok(0) at the end, "would block" while none came.
 pub(crate) fn read(fd: EndpointRef<'_>, buf: &mut [u8]) -> io::Result<usize> {
     match fd {
         Endpoint::Source(source) => proc_windows::read(source.0, buf),
