@@ -637,16 +637,21 @@ Return the reply's decoded payload and whether it is an error."
                                              (equal (plist-get e :key) (plist-get req :key)))
                                            after)
                                  :state)))))
-      ;; Interleaving 2: a separate OS process holds flock(2) on the sibling
-      ;; lockfile; a concurrent write times out cleanly, then succeeds as soon
-      ;; as the lock holder is hard-killed with SIGKILL (no stale lock).
+      ;; Interleaving 2: a separate OS process holds the sibling lockfile
+      ;; (flock(2); Windows msvcrt byte-range lock); a concurrent write times
+      ;; out cleanly, then succeeds as soon as the lock holder is hard-killed
+      ;; with SIGKILL/TerminateProcess (no stale lock).
       (let* ((snap (gnosis-inbox--read file))
              (out "")
+             (holder (if (eq system-type 'windows-nt)
+                         (concat "import msvcrt, sys, time\n"
+                                 "f = open(sys.argv[1], 'a+b')\nf.seek(0)\n"
+                                 "msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\n"
+                                 "print('LOCKED', flush=True)\ntime.sleep(60)\n")
+                       "import fcntl, sys, time; f=open(sys.argv[1],'a+'); fcntl.flock(f, fcntl.LOCK_EX); print('LOCKED', flush=True); time.sleep(60)"))
              (proc (make-process
                     :name "gnosis-lock-holder"
-                    :command (list "python3" "-c"
-                                   "import fcntl, sys, time; f=open(sys.argv[1],'a+'); fcntl.flock(f, fcntl.LOCK_EX); print('LOCKED', flush=True); time.sleep(60)"
-                                   lock)
+                    :command (list "python3" "-c" holder lock)
                     :filter (lambda (_p chunk) (setq out (concat out chunk)))
                     :noquery t)))
         (unwind-protect
