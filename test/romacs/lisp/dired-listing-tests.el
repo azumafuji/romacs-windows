@@ -4,6 +4,12 @@
 (require 'dired)
 (require 'ert)
 
+(defun dired-listing-tests--sh ()
+  "A POSIX shell accepting `-c', or nil when the host has none."
+  (if (eq system-type 'windows-nt)
+      (or (executable-find "sh") (executable-find "bash"))
+    "/bin/sh"))
+
 (defun dired-listing-tests--snapshot (dir switches &optional inherited)
   (let ((dired-free-space nil)
         (dired-make-directory-clickable nil)
@@ -41,13 +47,20 @@
     (should (= point old-point))))
 
 (ert-deftest dired-listing-native-filename-offsets ()
-  (let ((dir (make-temp-file "dired-offsets-" t)))
+  (let* ((dir (make-temp-file "dired-offsets-" t))
+         (windows (eq system-type 'windows-nt)))
     (unwind-protect
         (progn
-          (dolist (name '("a-é.txt" "b-\rname" "c-\nname" "z-later"))
+          ;; Windows names cannot hold CR or LF, ACLs do not model #o755, and
+          ;; an unprivileged user cannot make a link; still check multibyte
+          ;; and space offsets there.
+          (dolist (name (if windows
+                            '("a-é.txt" "b space.txt" "z-later")
+                          '("a-é.txt" "b-\rname" "c-\nname" "z-later")))
             (write-region "x" nil (expand-file-name name dir) nil 'silent))
-          (set-file-modes (expand-file-name "z-later" dir) #o755)
-          (make-symbolic-link "a-é.txt" (expand-file-name "l-link" dir))
+          (unless windows
+            (set-file-modes (expand-file-name "z-later" dir) #o755)
+            (make-symbolic-link "a-é.txt" (expand-file-name "l-link" dir)))
           (dired-listing-tests--compare dir "-alF"))
       (delete-directory dir t))))
 
@@ -63,6 +76,9 @@
       (delete-directory dir t))))
 
 (ert-deftest dired-listing-native-declines-invalid-utf8 ()
+  ;; Windows file names are Unicode (UTF-16/WTF-8); invalid UTF-8 bytes
+  ;; cannot name a file there.
+  (skip-unless (not (eq system-type 'windows-nt)))
   (let ((dir (make-temp-file "dired-byte-name-" t)))
     (unwind-protect
         (let ((name (expand-file-name (concat "bad-" (unibyte-string 255)) dir)))
@@ -80,23 +96,25 @@
                "  total 0\n//DIRED-OPTIONS// --quoting-style=literal\n" 'utf-8-dos)))
 
 (ert-deftest dired-listing-capture-keeps-stderr-fallback ()
-  (let ((error-file (make-temp-file "dired-stderr-"))
-        (raw "  total 0\n//DIRED-OPTIONS// --quoting-style=literal\n")
-        (insert-directory-program "/bin/sh")
-        (coding-system-for-read 'no-conversion))
-    (unwind-protect
-        (progn
-          (with-temp-buffer
-            (should-not
-             (files--insert-dired-output
-              (list "-c" "printf '%s' \"$1\"; printf warning >&2" "dired-test" raw)
-              error-file 'utf-8-unix))
-            (should (equal (buffer-string) raw))
-            (should (= (point) (point-max))))
-          (with-temp-buffer
-            (insert-file-contents error-file)
-            (should (equal (buffer-string) "warning"))))
-      (delete-file error-file))))
+  (let ((sh (dired-listing-tests--sh)))
+    (skip-unless sh)
+    (let ((error-file (make-temp-file "dired-stderr-"))
+          (raw "  total 0\n//DIRED-OPTIONS// --quoting-style=literal\n")
+          (insert-directory-program sh)
+          (coding-system-for-read 'no-conversion))
+      (unwind-protect
+          (progn
+            (with-temp-buffer
+              (should-not
+               (files--insert-dired-output
+                (list "-c" "printf '%s' \"$1\"; printf warning >&2" "dired-test" raw)
+                error-file 'utf-8-unix))
+              (should (equal (buffer-string) raw))
+              (should (= (point) (point-max))))
+            (with-temp-buffer
+              (insert-file-contents error-file)
+              (should (equal (buffer-string) "warning"))))
+        (delete-file error-file)))))
 
 (ert-deftest dired-listing-observers-use-inherited-path ()
   (let ((dir (make-temp-file "dired-observer-" t))
@@ -105,7 +123,13 @@
     (unwind-protect
         (progn
           (write-region "x" nil (expand-file-name "first" dir) nil 'silent)
-          (write-region "x" nil (expand-file-name "zz-blob-é\r-tail.txt" dir) nil 'silent)
+          ;; Windows names cannot hold CR.
+          (write-region "x" nil (expand-file-name
+                                 (if (eq system-type 'windows-nt)
+                                     "zz-blob-é-tail.txt"
+                                   "zz-blob-é\r-tail.txt")
+                                 dir)
+                        nil 'silent)
           (cl-letf (((symbol-function 'romacs--decode-dired-listing)
                      (lambda (&rest args)
                        (cl-incf calls)
@@ -131,28 +155,30 @@
       (delete-directory dir t))))
 
 (ert-deftest dired-listing-partial-output-on-quit ()
-  (let ((error-file (make-temp-file "dired-stderr-"))
-        (partial (string-to-multibyte (concat "partial-" (unibyte-string 255))))
-        (insert-directory-program "/bin/sh")
-        (coding-system-for-read 'no-conversion)
-        (run (symbol-function 'call-process))
-        capture)
-    (unwind-protect
-        (cl-letf (((symbol-function 'call-process)
-                   (lambda (&rest args)
-                     (setq capture (car (nth 2 args)))
-                     (should (eql (apply run args) 0))
-                     (signal 'quit nil))))
-          (with-temp-buffer
-            (insert "prefix")
-            (should (eq 'quit (condition-case nil
-                                  (files--insert-dired-output
-                                   '("-c" "printf 'partial-\\377'")
-                                   error-file 'utf-8-unix)
-                                (quit 'quit))))
-            (should (equal (buffer-string) (concat "prefix" partial)))
-            (should (= (point) (point-max)))
-            (should-not (buffer-live-p capture))))
-      (delete-file error-file))))
+  (let ((sh (dired-listing-tests--sh)))
+    (skip-unless sh)
+    (let ((error-file (make-temp-file "dired-stderr-"))
+          (partial (string-to-multibyte (concat "partial-" (unibyte-string 255))))
+          (insert-directory-program sh)
+          (coding-system-for-read 'no-conversion)
+          (run (symbol-function 'call-process))
+          capture)
+      (unwind-protect
+          (cl-letf (((symbol-function 'call-process)
+                     (lambda (&rest args)
+                       (setq capture (car (nth 2 args)))
+                       (should (eql (apply run args) 0))
+                       (signal 'quit nil))))
+            (with-temp-buffer
+              (insert "prefix")
+              (should (eq 'quit (condition-case nil
+                                    (files--insert-dired-output
+                                     '("-c" "printf 'partial-\\377'")
+                                     error-file 'utf-8-unix)
+                                  (quit 'quit))))
+              (should (equal (buffer-string) (concat "prefix" partial)))
+              (should (= (point) (point-max)))
+              (should-not (buffer-live-p capture))))
+        (delete-file error-file)))))
 
 ;;; dired-listing-tests.el ends here

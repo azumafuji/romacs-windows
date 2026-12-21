@@ -15,34 +15,51 @@
       (goto-char (point-min))
       (read (current-buffer)))))
 
+(defun romacs-dired-tests--symlinks-p (dir)
+  "Whether this host lets the test make a symbolic link in DIR."
+  (let ((target (expand-file-name "link-target-probe" dir))
+        (link (expand-file-name "link-probe" dir)))
+    (write-region "" nil target nil 'silent)
+    (unwind-protect
+        (condition-case nil
+            (progn (make-symbolic-link target link) t)
+          (file-error nil))
+      (ignore-errors (delete-file link))
+      (delete-file target))))
+
 (ert-deftest romacs-dired-link-and-target-have-distinct-properties ()
   (let ((dir (make-temp-file "romacs-dired-" t)))
     (unwind-protect
         (progn
-          (make-directory (expand-file-name "a\nλ" dir))
-          (make-symbolic-link "a\nλ" (expand-file-name "b\tlink" dir))
-          (make-symbolic-link "absent" (expand-file-name "c" dir))
-          (should
-           (equal (romacs-dired-tests--workspace
-                   `(progn
-                      (dired ,dir)
-                      (dired-goto-file "b\tlink")
-                      (dired-revert)
-                      (list (equal (dired-get-filename t) "b\tlink")
-                            (get-text-property (point) 'face)
-                            (get-text-property (point) 'dired-filename)
-                            (progn (search-forward " -> ")
-                                   (get-text-property (point) 'face))
-                            (get-text-property (point) 'dired-filename)
-                            (progn (dired-goto-file "c")
-                                   (get-text-property (point) 'face)))))
-                  '(t dired-symlink t dired-directory nil dired-broken-symlink))))
+          (skip-unless (romacs-dired-tests--symlinks-p dir))
+          ;; Windows names cannot hold newlines or tabs.
+          (let ((dir-name (if (eq system-type 'windows-nt) "a λ" "a\nλ"))
+                (link-name (if (eq system-type 'windows-nt) "b link" "b\tlink")))
+            (make-directory (expand-file-name dir-name dir))
+            (make-symbolic-link dir-name (expand-file-name link-name dir))
+            (make-symbolic-link "absent" (expand-file-name "c" dir))
+            (should
+             (equal (romacs-dired-tests--workspace
+                     `(progn
+                        (dired ,dir)
+                        (dired-goto-file ,link-name)
+                        (dired-revert)
+                        (list (equal (dired-get-filename t) ,link-name)
+                              (get-text-property (point) 'face)
+                              (get-text-property (point) 'dired-filename)
+                              (progn (search-forward " -> ")
+                                     (get-text-property (point) 'face))
+                              (get-text-property (point) 'dired-filename)
+                              (progn (dired-goto-file "c")
+                                     (get-text-property (point) 'face)))))
+                    '(t dired-symlink t dired-directory nil dired-broken-symlink)))))
       (delete-directory dir t))))
 
 (ert-deftest romacs-dired-literal-tilde-entries ()
   (let ((dir (make-temp-file "romacs-dired-" t)))
     (unwind-protect
         (progn
+          (skip-unless (romacs-dired-tests--symlinks-p dir))
           (write-region "bare" nil (file-name-concat dir "~") nil 'silent)
           (write-region "login" nil (file-name-concat dir "~root") nil 'silent)
           (make-symbolic-link "~" (file-name-concat dir "link"))
@@ -64,6 +81,7 @@
          (target (file-name-concat dir "~")))
     (unwind-protect
         (progn
+          (skip-unless (romacs-dired-tests--symlinks-p dir))
           (write-region "gone" nil target nil 'silent)
           (make-symbolic-link "~" (file-name-concat dir "link"))
           (should

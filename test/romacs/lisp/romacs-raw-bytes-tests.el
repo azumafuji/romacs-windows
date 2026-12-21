@@ -195,21 +195,24 @@ multibyte, so expectations compare against this."
 the file whose name has those bytes."
   (should (equal (string-to-multibyte (symbol-name (intern (encode-coding-string (string ?a #x3fffe9) 'utf-8))))
                  (rb "a\351")))
-  (let* ((dir (make-temp-file "raw-dir" t))
-         (raw (concat (file-name-as-directory dir) raw-bytes-test-e9 "x.txt")))
-    (unwind-protect
-        (progn
-          (with-temp-file raw (insert "raw name\n"))
-          (should (equal (directory-files dir nil "txt") (list (concat raw-bytes-test-e9 "x.txt"))))
-          (should (file-exists-p raw))
-          (should (= (file-attribute-size (file-attributes raw)) 9))
-          (should (equal (with-temp-buffer (insert-file-contents raw) (buffer-string)) "raw name\n"))
-          (should (equal (file-name-all-completions (string #x3fffe9) dir)
-                         (list (concat raw-bytes-test-e9 "x.txt"))))
-          (rename-file raw (concat (file-name-as-directory dir) "renamed-" raw-bytes-test-e9 ".txt"))
-          (should (equal (directory-files dir nil "txt")
-                         (list (concat "renamed-" raw-bytes-test-e9 ".txt")))))
-      (delete-directory dir t))))
+  ;; Windows file names are Unicode (UTF-16/WTF-8); raw non-UTF-8 bytes
+  ;; cannot name a file there.
+  (unless (eq system-type 'windows-nt)
+    (let* ((dir (make-temp-file "raw-dir" t))
+           (raw (concat (file-name-as-directory dir) raw-bytes-test-e9 "x.txt")))
+      (unwind-protect
+          (progn
+            (with-temp-file raw (insert "raw name\n"))
+            (should (equal (directory-files dir nil "txt") (list (concat raw-bytes-test-e9 "x.txt"))))
+            (should (file-exists-p raw))
+            (should (= (file-attribute-size (file-attributes raw)) 9))
+            (should (equal (with-temp-buffer (insert-file-contents raw) (buffer-string)) "raw name\n"))
+            (should (equal (file-name-all-completions (string #x3fffe9) dir)
+                           (list (concat raw-bytes-test-e9 "x.txt"))))
+            (rename-file raw (concat (file-name-as-directory dir) "renamed-" raw-bytes-test-e9 ".txt"))
+            (should (equal (directory-files dir nil "txt")
+                           (list (concat "renamed-" raw-bytes-test-e9 ".txt")))))
+        (delete-directory dir t)))))
 
 (provide 'romacs-raw-bytes-tests)
 ;;; romacs-raw-bytes-tests.el ends here

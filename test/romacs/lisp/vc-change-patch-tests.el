@@ -23,7 +23,12 @@
 ;; it short, to "x" for "x<TAB>y.txt", a file of the same lines here.
 (ert-deftest vc-status-stages-hunks-of-awkward-paths ()
   (vc-status-tests--with-repo
-    (let ((files '("x\ty.txt" "n\nl.txt" "ü x.txt" "q\"\\.txt")))
+    (let ((files (if (eq system-type 'windows-nt)
+                     ;; Windows names cannot hold tabs, newlines, double
+                     ;; quotes or backslashes; spaces, Unicode and a quote
+                     ;; still need a faithful patch header.
+                     '("x y.txt" "n l.txt" "ü x.txt" "q'quote.txt")
+                   '("x\ty.txt" "n\nl.txt" "ü x.txt" "q\"\\.txt"))))
       (dolist (file (cons "x" files)) (vc-status-tests--write root file "1\n2\n"))
       (vc-status-tests--git root "add" "-A")
       (vc-status-tests--git root "commit" "-q" "-m" "paths")
