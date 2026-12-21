@@ -2400,6 +2400,10 @@ renamed to `new_name'."
             (yes-or-no-p (format "Create destination dir `%s'? " dir)))
         (dired-create-directory dir))))
 
+(defun dired--symlink-copy-refusal-p (err)
+  "Return non-nil when ERR reports Windows refused a symbolic link."
+  (string-match-p "SeCreateSymbolicLinkPrivilege" (error-message-string err)))
+
 (defun dired-copy-file-recursive (from to ok-flag &optional
                                        preserve-time top recursive
                                        dereference)
@@ -2417,7 +2421,17 @@ renamed to `new_name'."
 	  (if (and (not dereference)
                    (stringp (file-attribute-type attrs)))
 	      ;; It is a symlink
-	      (make-symbolic-link (file-attribute-type attrs) to ok-flag)
+	      (condition-case err
+		  (make-symbolic-link (file-attribute-type attrs) to ok-flag)
+		(file-error
+		 (if (dired--symlink-copy-refusal-p err)
+		     (signal 'file-error
+			     (append
+			      (list "Copying symbolic link"
+				    (concat (nth 2 err)
+					    " To copy the link target instead, set `dired-copy-dereference' to t."))
+			      (nthcdr 3 err)))
+		   (signal (car err) (cdr err)))))
             (dired-maybe-create-dirs (file-name-directory to))
 	    (copy-file from to ok-flag preserve-time))
 	(file-date-error
@@ -2845,6 +2859,9 @@ Optional arg HOW-TO determines how to treat the target.
 		       target-dir op-symbol arg rfn-list defaults))))
 	   (into-dir
             (progn
+              ;; Check the chosen target: remote targets keep their handler.
+              (when (memq op-symbol '(symlink relsymlink))
+                (romacs-symbolic-link-check target))
               (when
                   (or
                    (not dired-one-file)
@@ -3182,6 +3199,7 @@ results in
           file2 (expand-file-name file2)
           len1 (length file1)
           len2 (length file2))
+    (romacs-symbolic-link-check file2)
     ;; Find common initial file name components:
     (let (next)
       (while (and (setq next (string-search "/" file1 index))
@@ -3314,12 +3332,17 @@ Type \\`SPC' or \\`y' to %s one match, \\`DEL' or \\`n' to skip to next,
 		  (dired-log "%s: %s did not match regexp %s\n"
 			     operation (file-name-nondirectory from) regexp))))))
 	 rename-regexp-query)
+    (when (memq file-creator '(make-symbolic-link dired-make-relative-symlink))
+      (romacs-symbolic-link-check
+       (if fn-list (file-name-directory (car fn-list)) default-directory)))
     (dired-create-files
      file-creator operation fn-list regexp-name-constructor marker-char)))
 
 (defun dired-mark-read-regexp (operation)
   ;; Prompt user about performing OPERATION.
   ;; Read and return list of: regexp newname arg whole-name.
+  (when (member operation '("SymLink" "RelSymLink"))
+    (romacs-symbolic-link-check default-directory))
   (let* ((whole-name
 	  (equal 0 (prefix-numeric-value current-prefix-arg)))
 	 (arg

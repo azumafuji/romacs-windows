@@ -5548,6 +5548,8 @@ Ask means pop up a menu for the user to select one of copy, move or link."
 	       (concat (dired-current-directory)
 		       (file-name-nondirectory from)))))
     (when from
+      (when (eq action 'link)
+        (romacs-symbolic-link-check to))
       (cond ((eq action 'ask)
 	     (dired-dnd-do-ask-action uri))
 	    ;; If copying a directory and dired-recursive-copies is

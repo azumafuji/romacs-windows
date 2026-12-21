@@ -935,6 +935,7 @@ If OLD, return the old target.  If MOVE, move point before it."
 (defun wdired-do-symlink-changes ()
   (let ((changes nil)
 	(errors 0)
+        (pending nil)
 	link-to-ori link-to-new link-from)
     (goto-char (point-max))
     (while (setq link-to-new (wdired-get-previous-link))
@@ -944,11 +945,23 @@ If OLD, return the old target.  If MOVE, move point before it."
         (setq changes t)
         (if (equal link-to-new "") ;empty filename!
             (setq link-to-new (null-device)))
+        (push (list link-from link-to-new) pending)))
+    (setq pending (nreverse pending))
+    (dolist (change pending)
+      (romacs-symbolic-link-check (car change)))
+    (dolist (change pending)
+      (let ((link-from (car change))
+            (link-to-new (cadr change)))
         (condition-case err
-            (progn
-              (delete-file link-from)
-              (make-symbolic-link
-               (substitute-in-file-name link-to-new) link-from))
+            (let ((replacement (make-temp-name (concat link-from ".wdired-"))))
+              (unwind-protect
+                  (progn
+                    (make-symbolic-link
+                     (substitute-in-file-name link-to-new) replacement)
+                    (rename-file replacement link-from t))
+                (when (or (file-symlink-p replacement)
+                          (file-exists-p replacement))
+                  (ignore-errors (delete-file replacement)))))
           (error
            (setq errors (1+ errors))
            (dired-log "Link `%s' to `%s' failed:\n%s\n"
