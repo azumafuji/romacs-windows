@@ -274,7 +274,7 @@ came in."
         (puthash name now romacs-agent--models-probes))
       (when-let* ((stamp (romacs-agent--models-stamp instance)))
         (let ((file (romacs-agent--models-file name)))
-          (make-directory (file-name-directory file) t)
+          (romacs-agent--private-directory (file-name-directory file))
           (romacs-agent--write-json
            file (romacs-mcp--object
                  "stamp" stamp

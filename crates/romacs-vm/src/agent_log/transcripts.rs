@@ -294,7 +294,7 @@ pub fn scan_transcripts<S: BuildHasher>(
             TranscriptHarness::Codex => discover_codex(&place.dir, limit),
         };
         for (path, size, mtime) in files {
-            let path_str = path.to_string_lossy().into_owned();
+            let path_str = crate::host::lisp_text(path.as_os_str());
             let slot = slots.len();
             if cache.get(&path_str).is_some_and(|&(cs, cm)| cs == size && cm.to_bits() == mtime.to_bits()) {
                 slots.push(Some(ScannedTranscript {

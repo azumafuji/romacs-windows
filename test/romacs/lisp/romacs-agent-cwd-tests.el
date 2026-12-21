@@ -57,12 +57,15 @@ no longer does; `notes' collects what it journals."
 (ert-deftest romacs-agent-cwd-nearest-directory ()
   "The directory itself while it is there, else its nearest parent that
 is, else the root."
-  (let ((there '("/a" "/a/b/c")))
+  (let ((a (expand-file-name "/a"))
+        (abc (expand-file-name "/a/b/c"))
+        (there (list (expand-file-name "/a") (expand-file-name "/a/b/c"))))
     (cl-flet ((exists (dir) (member dir there)))
-      (should (equal (romacs-agent--nearest-directory "/a/b/c/" #'exists) "/a/b/c"))
-      (should (equal (romacs-agent--nearest-directory "/a/b/c/d/e" #'exists) "/a/b/c"))
-      (should (equal (romacs-agent--nearest-directory "/a/x/y" #'exists) "/a"))
-      (should (equal (romacs-agent--nearest-directory "/z/y" #'ignore) "/")))))
+      (should (equal (romacs-agent--nearest-directory "/a/b/c/" #'exists) abc))
+      (should (equal (romacs-agent--nearest-directory "/a/b/c/d/e" #'exists) abc))
+      (should (equal (romacs-agent--nearest-directory "/a/x/y" #'exists) a))
+      (should (equal (romacs-agent--nearest-directory "/z/y" #'ignore)
+                     (expand-file-name "/"))))))
 
 (ert-deftest romacs-agent-cwd-note ()
   "The note names both directories and ends its line: the message it
@@ -86,8 +89,12 @@ not follow."
 (ert-deftest romacs-agent-cwd-claude-project ()
   "Claude Code's project of a directory: every character but an ASCII
 letter or digit a hyphen, as its projects/ directory names show."
-  (should (equal (romacs-agent--claude-project "/home/u/.cache/x_y.z/")
-                 "-home-u--cache-x-y-z")))
+  (let ((want (if (eq system-type 'windows-nt)
+                  ;; The expanded drive's colon is a hyphen too.
+                  (concat (substring (expand-file-name "/") 0 1)
+                          "--home-u--cache-x-y-z")
+                "-home-u--cache-x-y-z")))
+    (should (equal (romacs-agent--claude-project "/home/u/.cache/x_y.z/") want))))
 
 ;;; Moving
 

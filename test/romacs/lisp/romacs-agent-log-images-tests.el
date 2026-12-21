@@ -31,12 +31,17 @@ reads none)."
 (ert-deftest romacs-agent-log-images-link-is-markdown ()
   ;; A link names the file where it is; a name with a space goes in
   ;; angle brackets, and every link reads back as the file it names.
-  (should (equal (romacs-agent-log-images-link "/p/Screenshots/a.png") "[image](/p/Screenshots/a.png)"))
-  (should (equal (romacs-agent-log-images-link "/p/a b.JPG") "[image](</p/a b.JPG>)"))
-  (should (equal (romacs-agent-log-images-link "/p/notes.org") "[file](/p/notes.org)"))
+  (should (equal (romacs-agent-log-images-link "/p/Screenshots/a.png")
+                 (format "[image](%s)" (expand-file-name "/p/Screenshots/a.png"))))
+  (should (equal (romacs-agent-log-images-link "/p/a b.JPG")
+                 (format "[image](<%s>)" (expand-file-name "/p/a b.JPG"))))
+  (should (equal (romacs-agent-log-images-link "/p/notes.org")
+                 (format "[file](%s)" (expand-file-name "/p/notes.org"))))
   (let ((text (concat "see " (romacs-agent-log-images-link "/p/a b.png") " and [x](/q/c.webp), not (/r/d.png) "
                       "[t](/s/e.txt) [u](/s/f.png")))
-    (should (equal (mapcar #'cl-third (romacs-agent-log-images-links text)) '("/p/a b.png" "/q/c.webp")))))
+    (should (equal (mapcar #'cl-third (romacs-agent-log-images-links text))
+                   (list (expand-file-name "/p/a b.png")
+                         (expand-file-name "/q/c.webp"))))))
 
 (ert-deftest romacs-agent-log-images-a-message-shows-its-images ()
   ;; A sent message keeps its text; a link shows as its file's name, and
@@ -140,6 +145,7 @@ directory `saved' under `dir', and `done' the file it gave, read by `take'."
 
 (ert-deftest romacs-agent-log-images-the-clipboard-s-screenshot-is-its-file ()
   ;; An image copied as it was saved is the saved file: nothing is copied.
+  (skip-unless (not (eq system-type 'windows-nt))) ; wl-paste and cmp through sh
   (romacs-agent-log-images-tests--clipboard
     (let ((older (expand-file-name "screenshot-1.png" saved))
           (same (expand-file-name "screenshot-2.png" saved)))
@@ -150,6 +156,7 @@ directory `saved' under `dir', and `done' the file it gave, read by `take'."
       (should-not (directory-files (romacs-attach-staging-directory) nil "\\`clipboard-")))))
 
 (ert-deftest romacs-agent-log-images-a-clipboard-image-of-no-file-is-saved-once ()
+  (skip-unless (not (eq system-type 'windows-nt))) ; wl-paste and cmp through sh
   ;; An image no recent file has is saved once in the save directory,
   ;; named by the time; the next take of it is that file.
   (romacs-agent-log-images-tests--clipboard

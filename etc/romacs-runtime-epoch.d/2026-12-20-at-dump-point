@@ -1,0 +1,1 @@
+The bootstrap calls romacs--at-dump-point so a source boot starts its write history at GNU's dump point, as a restored world does.

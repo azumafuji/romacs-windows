@@ -40,10 +40,11 @@ fn as_path(bytes: &[u8]) -> Option<std::path::PathBuf> {
 
 /// Whether a visit may be found by its file's number: `files.el`'s
 /// `buffer-file-numbers-unique`, as GNU's Lisp asks before it looks. Void
-/// (`files.el` not loaded), its default there: t, but nil on Windows.
+/// (`files.el` not loaded), its default: t, since the host identifies a
+/// file by its volume and file number on every system.
 fn numbers_unique(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let symbol = cx.intern("buffer-file-numbers-unique");
-    Ok(cx.variable_value(symbol)?.map_or(cfg!(unix), |value| value != Value::NIL))
+    Ok(cx.variable_value(symbol)?.map_or(true, |value| value != Value::NIL))
 }
 /// Whether GNU would call a handler of NAME for OPERATION.
 fn selected(cx: &mut Leaf<'_>, name: Value, operation: &str) -> std::result::Result<bool, Fault> {

@@ -62,7 +62,7 @@ stands in the way of what it logs."
     (cl-loop for (name value) on details by #'cddr
              do (puthash (substring (symbol-name name) 1) (romacs-agent-issues--value value) fields))
     (puthash "details" fields object)
-    (make-directory (file-name-directory file) t)
+    (romacs-agent--private-directory (file-name-directory file))
     (when (> (or (file-attribute-size (file-attributes file)) 0) romacs-agent-issues--limit)
       (rename-file file (concat file ".1") t))
     (let ((coding-system-for-write 'utf-8-unix))

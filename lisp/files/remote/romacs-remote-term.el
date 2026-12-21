@@ -75,9 +75,9 @@ This is the plain session, ending with its link."
          (port (nth 3 parts))
          (local (let ((l (nth 4 parts))) (if (string-empty-p l) "~" l)))
          (sh-cmd (format "cd %s 2>/dev/null; exec %s -l"
-                         (shell-quote-argument local)
+                         (shell-quote-argument local t)
                          (if (and (stringp shell) (not (string-empty-p shell)))
-                             (shell-quote-argument shell)
+                             (shell-quote-argument shell t)
                            "${SHELL:-/bin/sh}"))))
     (pcase method
       ((or "docker" "podman")

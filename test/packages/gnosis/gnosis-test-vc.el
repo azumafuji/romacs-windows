@@ -22,7 +22,8 @@
           (process-connection-type nil)
           (process-environment
            (append (list "GIT_CONFIG_NOSYSTEM=1"
-                         (concat "GIT_CONFIG_GLOBAL=" null-device))
+                         (concat "GIT_CONFIG_GLOBAL="
+                                 (if (eq system-type 'windows-nt) "/dev/null" null-device)))
                    (cl-remove-if
                     (lambda (entry) (string-prefix-p "GIT_" entry))
                     process-environment)))

@@ -85,7 +85,8 @@
 
 (ert-deftest romacs-agent-term-open-preserves-focus-by-default ()
   "`term_open' keeps focus unchanged and launches `command' via wrapper script."
-  (let* ((other (generate-new-buffer "*agent-term-stay*"))
+  (let* ((cwd (file-name-as-directory (make-temp-file "romacs-term-cwd-" t)))
+         (other (generate-new-buffer "*agent-term-stay*"))
          (sent nil)
          (created-args nil)
          (script-contents nil)
@@ -105,7 +106,7 @@
                   ((symbol-function 'romacs--term-send) (lambda (s bytes) (push (cons s bytes) sent)))
                   ((symbol-function 'romacs--term-close) #'ignore))
           (let ((res (romacs-agent-term--open
-                      (romacs-mcp--object "name" "*agent-bg-term*" "cwd" "/tmp"
+                      (romacs-mcp--object "name" "*agent-bg-term*" "cwd" cwd
                                           "shell" "/bin/sh" "command" "echo hi" "cols" 90 "rows" 25))))
             (setq opened-buf (get-buffer (gethash "buffer" res)))
             (should (buffer-live-p opened-buf))
@@ -116,10 +117,14 @@
             (should (eq (gethash "running" res) t))
             ;; Launched via wrapper script (no racing `romacs--term-send').
             (should-not sent)
-            (should (equal (cdr created-args) '("/tmp/" 90 25)))
+            (should (equal (cdr created-args) (list cwd 90 25)))
             (should (stringp script-contents))
-            (should (string-search "/bin/sh -c echo\\ hi" script-contents))))
+            ;; A script for /bin/sh, so its arguments are quoted POSIXly.
+            (should (string-search
+                     (mapconcat (lambda (arg) (shell-quote-argument arg t)) '("/bin/sh" "-c" "echo hi") " ")
+                     script-contents))))
       (romacs-agent-term-tests--kill (list other opened-buf))
+      (delete-directory cwd t)
       (when (and created-args (stringp (car created-args)))
         (should-not (file-exists-p (car created-args)))))))
 

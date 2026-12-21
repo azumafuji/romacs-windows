@@ -60,7 +60,7 @@ start launched, its manifest written."
       (should (equal (cadr (member "--session-id" argv)) (romacs-agent-id fork)))
       (should (equal (cadr (member "--model" argv)) "m"))
       (should (equal (cadr (member "--effort" argv)) "high"))
-      (should (equal (romacs-agent-cwd fork) "/work/p"))
+      (should (equal (romacs-agent-cwd fork) (expand-file-name "/work/p")))
       (should (equal (romacs-agent-title fork) "Plan (fork)"))
       (should (equal (gethash "provider" manifest) "claude"))
       (should (equal (gethash "forkedFrom" (gethash "options" manifest)) (romacs-agent-id source)))

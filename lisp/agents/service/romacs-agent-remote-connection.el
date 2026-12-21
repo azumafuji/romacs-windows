@@ -135,9 +135,7 @@ temporary name, 17, after it), or when ssh would read its name otherwise
   (let ((dir (expand-file-name "ssh" (romacs-agent--runtime-root))))
     (when (and (<= (+ (string-bytes dir) 1 40 17) romacs-agent-remote--socket-path-most)
                (not (string-match-p "[[:space:]%\"'$\\]" dir)))
-      (make-directory dir t)
-      (set-file-modes dir #o700)
-      dir)))
+      (romacs-agent--private-directory dir))))
 
 (defconst romacs-agent-remote--owner-socket
   "\"$XDG_RUNTIME_DIR\"/romacs/agents/service/service-relay.sock"

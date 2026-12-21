@@ -161,7 +161,8 @@
   "A resume request becomes a command line kept, never run, across desktop."
   (romacs-term-events-tests--with-terminal
     (romacs-term--apply-event (current-buffer) '(:resume (:argv ("vim" "my notes") :directory "/tmp/")))
-    (should (equal romacs-term-resume-command "vim my\\ notes"))
+    (should (equal romacs-term-resume-command
+                   (mapconcat #'shell-quote-argument '("vim" "my notes") " ")))
     (should (equal romacs-term-resume-directory "/tmp/"))
     (romacs-term--apply-event (current-buffer) '(:resume (:command "claude --resume x")))
     (should (equal romacs-term-resume-command "claude --resume x"))

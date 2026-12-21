@@ -112,7 +112,12 @@ turns, and its journal's file; a state root of its own."
                (command (romacs-agent--host-command session '("claude") nil nil)))
            (should (cl-search floor command :test #'equal))
            (should-not (member "--store" command))
-           (cl-letf (((symbol-function 'make-process) (lambda (&rest args) (setq command (plist-get args :command)) nil))
+           (cl-letf (((symbol-function 'make-process)
+                      (lambda (&rest args) (setq command (plist-get args :command)) nil))
+                     ;; Windows starts the notes-only host with call-process.
+                     ((symbol-function 'call-process)
+                      (lambda (program _infile _destination _display &rest args)
+                        (setq command (cons program args)) 0))
                      ((symbol-function 'romacs-agent--notes-connect) #'ignore))
              (romacs-agent--launch-notes session))
            (should (cl-search floor command :test #'equal))
@@ -293,6 +298,8 @@ turns, and its journal's file; a state root of its own."
   ;; Its store there but not readable: an old chat's load and its host's
   ;; numbering say so, never an empty session numbered from 1.
   (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  ;; Windows has no mode 0: a file stays readable by its owner.
+  (skip-unless (not (eq system-type 'windows-nt)))
   (let ((romacs-agent-store--db nil) (romacs-agent-store--id-sets nil))
     (romacs-agent-events-tests--with-session
      3

@@ -60,6 +60,17 @@ fn romacs_subr_effect(cx, subr: Value) {
     })
 }}
 
+/// FILE's path in the source tree with `/` separators: a defsubr's
+/// `file!()` can carry Windows backslashes or the build's absolute prefix.
+fn source_tree_path(file: &str) -> String {
+    let slashed = file.replace('\\', "/");
+    let at = slashed.find("/crates/").map_or_else(
+        || slashed.find("crates/"),
+        |i| Some(i + 1),
+    );
+    at.map_or(slashed.clone(), |i| slashed[i..].to_owned())
+}
+
 // Where Rust defines OBJECT, as help-fns.el's `help-C-file-name' finds a
 // DEFUN or DEFVAR in GNU's DOC file: for KIND `defvar', OBJECT a symbol
 // Rust forwards (its C_VARIABLES entry); else OBJECT a primitive (its
@@ -70,15 +81,15 @@ fn romacs_subr_effect(cx, subr: Value) {
 defsubr! { name = "romacs--rust-definition", gnu = "romacs:help", effect = Reads,
 fn romacs_rust_definition(cx, object: Value, kind: Value) {
     let defvar = cx.intern("defvar");
-    let found: Option<(&str, Option<u32>, String)> = if kind == defvar {
+    let found: Option<(String, Option<u32>, String)> = if kind == defvar {
         let name = cx.symbol_name(object)?;
-        crate::prim::VARIABLE_SITES.iter().find(|v| v.0 == name).map(|&(_, file, line, text)| (file, Some(line), text.to_owned()))
+        crate::prim::VARIABLE_SITES.iter().find(|v| v.0 == name)
+            .map(|&(_, file, line, text)| (source_tree_path(file), Some(line), text.to_owned()))
     } else {
         match object.index_if(6).and_then(crate::prim::descriptor) {
-            // A defsubr's file!() is the path its module was included by:
-            // from the crate on.
-            Some(crate::prim::Descriptor::Generated(d)) => Some((d.file.rfind("crates/romacs-vm/").map_or(d.file, |i| &d.file[i..]), Some(d.line), format!("name = \"{}\"", d.name))),
-            Some(crate::prim::Descriptor::Legacy(p)) => Some((crate::PRIMITIVES_FILE,
+            Some(crate::prim::Descriptor::Generated(d)) =>
+                Some((source_tree_path(d.file), Some(d.line), format!("name = \"{}\"", d.name))),
+            Some(crate::prim::Descriptor::Legacy(p)) => Some((source_tree_path(crate::PRIMITIVES_FILE),
                 Some(crate::prim::LEGACY_SITES[p as usize]), format!("{p:?} = {:?}", p.name()))),
             None => None,
         }

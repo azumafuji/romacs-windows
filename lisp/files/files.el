@@ -214,8 +214,9 @@ This tuple of numbers uniquely identifies the file.
 If the buffer is visiting a new file, the value is nil.")
 (put 'buffer-file-number 'permanent-local t)
 
-(defvar buffer-file-numbers-unique (not (memq system-type '(windows-nt)))
-  "Non-nil means that `buffer-file-number' uniquely identifies files.")
+(defvar buffer-file-numbers-unique t
+  "Non-nil means that `buffer-file-number' uniquely identifies files.
+Romacs has unique file identifiers on Windows too, from NTFS file IDs.")
 
 (defvar-local buffer-file-read-only nil
   "Non-nil if visited file was read-only when visited.")

@@ -122,7 +122,7 @@ Signal an error unless MODE is `external', `child' or `keeper'."
   (if (and (stringp runtime-dir) (not (string-empty-p runtime-dir)))
       (list (expand-file-name "romacs" runtime-dir)
             (expand-file-name "romacs/services" runtime-dir))
-    (let ((root (format "/tmp/romacs-%s" uid)))
+    (let ((root (expand-file-name (format "/tmp/romacs-%s" uid))))
       (list root (expand-file-name "services" root)))))
 
 (defun romacs-service-core-socket-path (spec runtime-dir uid &optional option-val env-val)

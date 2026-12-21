@@ -39,7 +39,8 @@ The wrapper ignores any flags appended by the terminal helper (such as `-i')."
   (let ((file (make-temp-file "romacs-term-cmd-"))
         (ok nil))
     (unwind-protect
-        (let ((cmd (mapconcat #'shell-quote-argument (cons program args) " ")))
+        (let ((cmd (mapconcat (lambda (arg) (shell-quote-argument arg t))
+                              (cons program args) " ")))
           (with-temp-file file
             (insert "#!/bin/sh\nrm -f -- \"$0\"\nexec " cmd "\n"))
           (set-file-modes file #o700)

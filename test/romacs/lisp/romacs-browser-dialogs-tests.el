@@ -19,6 +19,7 @@
 (require 'romacs-browser-downloads)
 
 (declare-function romacs-browser--call "prims/browser.rs" (id method params &optional timeout))
+(declare-function romacs-browser-status "prims/browser.rs" ())
 
 (defconst romacs-browser-dialogs-tests--stub
   (expand-file-name "romacs-browser-resources/stub-helper.py"
@@ -128,8 +129,10 @@ helper takes it."
       (should (equal (funcall ask '(:type confirm :origin "https://a.example/" :message "Sure?")) '(t)))
       (should (equal (funcall ask '(:type prompt :origin "" :message "Name?" :default "x")) '(t "typed")))
       (should (equal (funcall ask '(:type before-unload :message "" :reload nil)) '(t)))
-      (should (equal (funcall ask '(:type file :mode open :title "" :default "" :accept (".txt"))) '(t "/tmp/a.txt")))
-      (should (equal (funcall ask '(:type file :mode folder :title "" :default "" :accept nil)) '(t "/tmp/")))
+      (should (equal (funcall ask '(:type file :mode open :title "" :default "" :accept (".txt")))
+                     (list t (expand-file-name "/tmp/a.txt"))))
+      (should (equal (funcall ask '(:type file :mode folder :title "" :default "" :accept nil))
+                     (list t (expand-file-name "/tmp/"))))
       (should (equal (funcall ask '(:type auth :origin "http://h/" :host "h" :port 80 :realm "r" :scheme "basic" :proxy nil))
                      '(t "ann" "pw")))
       (should (equal (funcall ask '(:type unknown)) '(nil))))))
@@ -219,6 +222,9 @@ end are said, its progress shows in the badge while it runs."
 reaches the queue as a `prompt' event, and the refusal a session with no
 user gives reaches the helper; a download's path does too, and its end
 is recorded."
+  (skip-unless
+   (not (equal (plist-get (romacs-browser-status) :error)
+               "No browser service in this session")))
   (let* ((dir (make-temp-file "romacs-browser-dialogs" t))
          (cef (expand-file-name "cef" dir))
          (log (expand-file-name "requests" dir))

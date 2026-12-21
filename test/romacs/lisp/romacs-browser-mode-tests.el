@@ -18,6 +18,7 @@
 (declare-function romacs-browser--key "prims/browser.rs" (id event &optional editing))
 (declare-function romacs-browser--text "prims/browser.rs" (id string))
 (declare-function romacs-browser-page-state "prims/browser.rs" (id))
+(declare-function romacs-browser-status "prims/browser.rs" ())
 (declare-function romacs-browser--bind-surface "prims/browser.rs" (id))
 (declare-function romacs-browser--unbind-surface "prims/browser.rs" (id surface))
 
@@ -588,11 +589,18 @@ set in, and the ruler shows over a derived float and gives it back."
                     (file-name-directory (or load-file-name buffer-file-name)))
   "The stand-in helper, which logs the view requests it gets.")
 
+(defun romacs-browser-tests--service-p ()
+  "Whether this session has a browser service."
+  (not (equal (plist-get (romacs-browser-status) :error)
+              "No browser service in this session")))
+
 (defmacro romacs-browser-tests--with-stub (&rest body)
   "Run BODY on a fresh stand-in helper whose view requests go to the file
 `log'; `dir' is a temporary directory."
   (declare (indent 0))
-  `(let* ((dir (make-temp-file "romacs-browser-view-tests" t))
+  `(progn
+     (skip-unless (romacs-browser-tests--service-p))
+     (let* ((dir (make-temp-file "romacs-browser-view-tests" t))
           (log (expand-file-name "requests" dir))
           (cef (expand-file-name "cef" dir))
           (romacs-browser-helper-program romacs-browser-tests--stub)
@@ -605,7 +613,7 @@ set in, and the ruler shows over a derived float and gives it back."
      (unwind-protect (progn ,@body)
        (romacs-browser-shutdown)
        (romacs-browser--take-events)
-       (delete-directory dir t))))
+       (delete-directory dir t)))))
 
 (defun romacs-browser-tests--logged (log line)
   "Whether the stand-in's LOG gets LINE within 10 seconds."
@@ -930,6 +938,7 @@ the history in it; skip without CEF."
           (romacs-browser--history nil)
           (romacs-browser--history-cells (make-hash-table :test #'equal))
           (romacs-browser--history-loaded nil))
+     (skip-unless (romacs-browser-tests--service-p))
      (unless (file-exists-p "/usr/lib/cef/libcef.so") (ert-skip "no CEF at /usr/lib/cef"))
      (unless romacs-browser-helper-program (ert-skip "no browser helper (ROMACS_BROWSER_TEST_HELPER)"))
      (romacs-browser-shutdown)

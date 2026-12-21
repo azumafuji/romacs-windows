@@ -131,7 +131,10 @@ impl Vm {
                 self.initial_string(&text)
             }
             Init::SystemName => prim::prims::sysname::initial_value(self),
-            Init::SourceDirectory => match crate::host::source_directory().and_then(|dir| dir.to_str().map(|d| format!("{}/", d.trim_end_matches('/')))) {
+            Init::SourceDirectory => match crate::host::source_directory()
+                .and_then(|dir| crate::host::exact_text(dir.as_os_str()).ok())
+                .map(|d| format!("{}/", d.trim_end_matches('/')))
+            {
                 Some(text) => self.initial_string(&text),
                 None => Value::NIL,
             },
@@ -151,7 +154,8 @@ impl Vm {
             Init::OsRelease => self.initial_string(&crate::host::os_release()),
             Init::CommandLineMax => Value::integer(crate::host::command_line_max()).expect("a length is a fixnum"),
             Init::RuntimeFile(name, slash) => {
-                let text = format!("{}{}", crate::host::runtime_root().join(name).display(), if slash { "/" } else { "" });
+                let root = crate::host::runtime_root().join(name);
+                let text = format!("{}{}", crate::host::lisp_text(root.as_os_str()), if slash { "/" } else { "" });
                 self.initial_string(&text)
             }
             Init::Invocation(name) => self.initial_string(&invocation(name)),

@@ -279,7 +279,7 @@ BODY sees `visited', the files visited, and `pages', the pages gone to."
   (let (urls)
     (cl-letf (((symbol-function 'romacs-browser-browse-url) (lambda (url &rest _) (push url urls))))
       (org-romacs-open-html "/tmp/a page.html" "/tmp/a page.html"))
-    (should (equal urls '("file:///tmp/a%20page.html"))))
+    (should (equal urls (list (browse-url-file-url (expand-file-name "/tmp/a page.html"))))))
   (romacs-org-native-tests--viewing 'html-mode
     (cl-letf (((symbol-function 'romacs-browser-browse-url) nil))
       (org-romacs-open-html "/tmp/a.html" "/tmp/a.html"))
@@ -305,7 +305,7 @@ BODY sees `visited', the files visited, and `pages', the pages gone to."
           (cl-letf (((symbol-function 'romacs-browser-browse-url)
                      (lambda (url &rest _) (push url urls))))
             (org-open-file html))
-          (should (equal urls (list (concat "file://" html)))))
+          (should (equal urls (list (browse-url-file-url html)))))
       (delete-directory directory t))))
 
 ;;; romacs-org-native-tests.el ends here

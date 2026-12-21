@@ -55,7 +55,8 @@ files to it (a batch world loads no bundled autoloads)."
 
 (ert-deftest lean-mode-toolchain-from-elans-state ()
   (should (equal (lean-toolchain--from-state lean-mode-tests--state)
-                 '(:status ready :name "leanprover/lean4:v4.36.0" :bin "/e/v4.36.0/bin")))
+                 (list :status 'ready :name "leanprover/lean4:v4.36.0"
+                       :bin (expand-file-name "/e/v4.36.0/bin"))))
   ;; A pin elan resolves but has not installed is missing, by its name.
   (let ((old '((toolchains (installed . [((resolved_name . "leanprover/lean4:v4.36.0") (path . "/e/v4.36.0"))])
                            (resolved_active (live (Ok . "leanprover/lean4:v4.9.0")))))))
@@ -106,18 +107,26 @@ files to it (a batch world loads no bundled autoloads)."
       (should (= started 0)))))
 
 (ert-deftest lean-mode-agent-gets-the-pinned-toolchains-beam-or-a-note ()
-  (lean-mode-tests--project '(("lakefile.toml" . "") ("bin/lean-beam-mcp" . ""))
-    (set-file-modes "bin/lean-beam-mcp" #o755)
+  (lean-mode-tests--project '(("lakefile.toml" . "")
+                              ("bin/lean-beam-mcp" . "") ("bin/lean-beam-mcp.exe" . ""))
+    ;; Windows ACLs cannot add execute rights; a .exe is executable there.
+    (unless (eq system-type 'windows-nt) (set-file-modes "bin/lean-beam-mcp" #o755))
     (let ((ready (list :status 'ready :name "leanprover/lean4:v4.36.0" :bin (expand-file-name "bin")))
           (root (directory-file-name default-directory)))
       (cl-letf (((symbol-function 'lean-toolchain) (lambda (_dir) ready)))
         (let ((extras (lean-agent-session-extras default-directory)))
           (should (equal (plist-get extras :mcp-servers)
-                         `(("lean-beam" :command ,(expand-file-name "bin/lean-beam-mcp")))))
+                         (list (list "lean-beam" :command
+                                     (expand-file-name
+                                      (if (eq system-type 'windows-nt)
+                                          "bin/lean-beam-mcp.exe"
+                                        "bin/lean-beam-mcp"))))))
           ;; The agent is told the root its calls name.
           (should (string-match-p (regexp-quote (format "{\"root\":%S}" root)) (plist-get extras :note)))))
       ;; An older toolchain, with no beam: the agent is told to use Lake.
-      (delete-file "bin/lean-beam-mcp")
+      (delete-file (if (eq system-type 'windows-nt)
+                       "bin/lean-beam-mcp.exe"
+                     "bin/lean-beam-mcp"))
       (cl-letf (((symbol-function 'lean-toolchain) (lambda (_dir) ready)))
         (let ((note (plist-get (lean-agent-session-extras default-directory) :note)))
           (should (string-match-p (regexp-quote root) note))

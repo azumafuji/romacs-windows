@@ -243,7 +243,7 @@
   (with-current-buffer buf
     (if (eq kind 'mode)
         (text-mode)
-      (set-visited-file-name "/nonexistent/keymap-popup-owned" t))
+      (set-visited-file-name (expand-file-name "/nonexistent/keymap-popup-owned") t))
     (let ((inhibit-read-only t))
       (erase-buffer)
       (insert "Foreign draft"))))
@@ -256,7 +256,7 @@
     (should (buffer-modified-p))
     (if (eq kind 'mode)
         (should (eq major-mode 'text-mode))
-      (should (equal buffer-file-name "/nonexistent/keymap-popup-owned")))
+      (should (equal buffer-file-name (expand-file-name "/nonexistent/keymap-popup-owned"))))
     (should-not keymap-popup--session)
     (dolist (hook '(kill-buffer-hook change-major-mode-hook
                    after-set-visited-file-name-hook))
@@ -399,7 +399,7 @@
           (with-current-buffer buf
             (if (eq kind 'mode)
                 (text-mode)
-              (set-visited-file-name "/nonexistent/keymap-popup-owned" t))
+              (set-visited-file-name (expand-file-name "/nonexistent/keymap-popup-owned") t))
             (let ((inhibit-read-only t))
               (erase-buffer)
               (insert "Repurposed text")))

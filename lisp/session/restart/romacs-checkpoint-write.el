@@ -146,9 +146,17 @@ permission for group or others."
   "FILE's text, or nil when it cannot be read."
   (ignore-errors (with-temp-buffer (insert-file-contents file) (buffer-string))))
 
+(defun romacs-checkpoint--start-ticks (attributes)
+  "Start time in ATTRIBUTES, a `process-attributes' alist, as a string, or nil."
+  (when-let* ((start (alist-get 'start attributes))
+              (ticks (car (time-convert start 10000000))))
+    (and (integerp ticks) (number-to-string ticks))))
+
 (defun romacs-checkpoint--proc-start (pid)
-  "PID's start time in clock ticks since boot, as a string, or nil."
-  (plist-get (romacs-checkpoint--parse-stat (romacs-checkpoint--read-file (format "/proc/%d/stat" pid))) :start))
+  "PID's start time in clock ticks since boot, as a string, or nil.
+Windows has no /proc: it reads the start from `process-attributes'."
+  (or (plist-get (romacs-checkpoint--parse-stat (romacs-checkpoint--read-file (format "/proc/%d/stat" pid))) :start)
+      (and (natnump pid) (romacs-checkpoint--start-ticks (process-attributes pid)))))
 
 (defun romacs-checkpoint--boot-id ()
   "This boot's id, or nil."

@@ -124,7 +124,9 @@ leads (`romacs-agent--term-detached'); detached, it shares its cgroup."
   "Whether SESSION's harness still works for something after its turn: a
 shell it started runs among its processes."
   (when-let* ((pid (romacs-agent--host-pid session)))
-    (cl-some (lambda (p) (member (alist-get 'comm (process-attributes p)) romacs-agent-tools--shells))
+    (cl-some (lambda (p)
+               (let ((comm (alist-get 'comm (process-attributes p))))
+                 (member (and comm (file-name-sans-extension comm)) romacs-agent-tools--shells)))
              (romacs-agent-tools--processes (romacs-agent-unit session) pid))))
 
 (defconst romacs-agent-tools--reap-every 60
@@ -245,13 +247,18 @@ attached late (loaded when asked for) whose replay raised no turn end."
 
 (defun romacs-agent-tools--start-time (pid)
   "When process PID started, in clock ticks since boot: field 22 of its
-`/proc/PID/stat', as its supervisor keeps its own (`startTime'), or nil."
-  (ignore-errors
-    (with-temp-buffer
-      (insert-file-contents (format "/proc/%d/stat" pid))
-      (goto-char (point-max))
-      (search-backward ")")
-      (string-to-number (nth 19 (split-string (buffer-substring (1+ (point)) (point-max))))))))
+`/proc/PID/stat', as its supervisor keeps its own (`startTime'), or nil.
+On Windows, its creation time in nanoseconds, as `process-attributes'
+reports `start'."
+  (or (ignore-errors
+        (with-temp-buffer
+          (insert-file-contents (format "/proc/%d/stat" pid))
+          (goto-char (point-max))
+          (search-backward ")")
+          (string-to-number (nth 19 (split-string (buffer-substring (1+ (point)) (point-max)))))))
+      (when (eq system-type 'windows-nt)
+        (let ((start (alist-get 'start (process-attributes pid))))
+          (and (consp start) (integerp (car start)) (car start))))))
 
 (defun romacs-agent-tools--host-pid-p (pid host socket)
   "Whether PID is still the supervisor its HOST record (`host.json') names,

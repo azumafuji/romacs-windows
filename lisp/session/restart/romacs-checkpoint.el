@@ -110,9 +110,10 @@ the checkpoint's text's; else `conflict-beside'."
   "Whether PID is alive here, a zombie, and its start, as
 \(:alive FLAG :zombie FLAG :proc-start TICKS)."
   (let* ((stat (romacs-checkpoint--parse-stat (romacs-checkpoint--read-file (format "/proc/%d/stat" pid))))
-         (state (if stat (plist-get stat :state)
-                  (alist-get 'state (and (natnump pid) (process-attributes pid))))))
-    (list :alive (and state t) :zombie (equal state "Z") :proc-start (plist-get stat :start))))
+         (attributes (and (natnump pid) (process-attributes pid)))
+         (state (if stat (plist-get stat :state) (alist-get 'state attributes))))
+    (list :alive (and state t) :zombie (equal state "Z")
+          :proc-start (or (plist-get stat :start) (romacs-checkpoint--start-ticks attributes)))))
 
 (defun romacs-checkpoint--parse-header (bytes)
   "Where the form of the session image whose first BYTES, a unibyte string,

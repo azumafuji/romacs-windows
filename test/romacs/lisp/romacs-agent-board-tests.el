@@ -163,7 +163,8 @@ STATE AGE &rest FIELDS), and `rows' the board's rows for a VIEW plist."
       (let* ((sub (cadr (split-string (romacs-agent-board--line (car rendered) 80) "\n")))
              (pos (string-search "rust/romacs" sub)))
         (should pos)
-        (should (equal (get-text-property pos 'help-echo sub) "/work/rust/romacs"))))))
+        (should (equal (get-text-property pos 'help-echo sub)
+                       (expand-file-name "/work/rust/romacs")))))))
 
 (ert-deftest romacs-agent-board-parent-drilldown-lists-children-flat ()
   (romacs-agent-board-tests--with

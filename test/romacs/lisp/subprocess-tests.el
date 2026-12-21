@@ -38,7 +38,7 @@
       (should (zerop (call-process "printf" nil '(t nil) nil "%s" "λ")))
       (should (equal (buffer-string) "λ"))
       (should (equal subprocess-tests--lookups
-                     '((call-process "printf" "/dev/null" (t nil) nil "%s" "λ")))))))
+                     `((call-process "printf" ,null-device (t nil) nil "%s" "λ")))))))
 
 (ert-deftest subprocess-region-separates-two-file-destinations ()
   (let ((out (make-temp-file "stdout"))

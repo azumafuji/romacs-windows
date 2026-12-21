@@ -71,6 +71,14 @@ The comparison ignores the directory and the case."
 
 ;;;; Coding-systems, locales, etc.
 
+;; Romacs draws Unicode on every frame and has no tty frontend.  GNU's
+;; Windows locale step sets the terminal coding from the console codepage
+;; (mule-cmds.el) only when C defined `w32-ansi-code-page', which this
+;; build does not; UTF-8 keeps terminal-coding-system and
+;; char-displayable-p honest for Unicode text.
+(setq default-terminal-coding-system 'utf-8)
+(set-terminal-coding-system-internal 'utf-8 nil)
+
 ;; Override setting chosen at startup.
 (defun w32-set-default-process-coding-system ()
   "Decode processes' output with DOS line ends, and encode their input with

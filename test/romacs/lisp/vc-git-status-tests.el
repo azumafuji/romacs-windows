@@ -99,7 +99,7 @@ space, a tracked path that starts like a rename's score; untracked files.")
           (should (eq (vc-git-status-operation dir) 'am))
           ;; A linked worktree's git directory is where its .git file points.
           (write-region "gitdir: /r/.git/worktrees/w\n" nil (expand-file-name ".git" dir))
-          (should (equal (vc-git--status-git-dir dir) "/r/.git/worktrees/w")))
+          (should (equal (vc-git--status-git-dir dir) (expand-file-name "/r/.git/worktrees/w"))))
       (delete-directory dir t))))
 
 ;;;; Against a repository

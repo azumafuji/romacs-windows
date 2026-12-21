@@ -1005,7 +1005,8 @@ Beta's romacs--read-key-sequence fails to dispatch the help command in this batc
       (let ((status (apply #'call-process executable nil '(t t) nil
                            (append args (list "-Q" "--batch" "-l" command-loop-tests--file
                                               "-f" "command-loop-tests--batch-top-level")))))
-        (should (= status 255))
+        ;; Windows reports the process's whole exit code: -1, not 255.
+        (should (= status (if (eq system-type 'windows-nt) -1 255)))
         (should (equal (split-string (buffer-string) "\n" t)
                        '("No recursive edit is in progress"
                          "KILL ((post nil 1) my-top (post my-top 0))")))))))
@@ -1080,6 +1081,8 @@ enables a minor mode during the wait for the next key changes nothing."
 
 (ert-deftest command-loop-tests-user-signal-during-timed-batch-read ()
   "A timed batch read dispatches a signal arriving after its first check."
+  ;; Windows has no SIGUSR1: signal-process knows only INT, HUP, KILL, TERM.
+  (skip-unless (not (eq system-type 'windows-nt)))
   (command-loop-tests--with-input nil
     (let* ((seen nil)
            (special-event-map (make-sparse-keymap))

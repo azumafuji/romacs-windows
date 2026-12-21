@@ -13,8 +13,10 @@
 (require 'ert)
 
 (defun process-stderr-tests--fds ()
-  "How many descriptors this process has open."
-  (length (directory-files "/proc/self/fd" nil "\\`[0-9]")))
+  "How many descriptors this process has open; 0 where /proc shows none."
+  (if (file-directory-p "/proc/self/fd")
+      (length (directory-files "/proc/self/fd" nil "\\`[0-9]"))
+    0))
 
 (defun process-stderr-tests--failed (contact)
   "Fail to start CONTACT's child; the error, and the processes and

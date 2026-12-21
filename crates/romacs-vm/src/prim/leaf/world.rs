@@ -6,6 +6,16 @@ impl Leaf<'_> {
         self.vm.startup_phase(on);
     }
 
+    /// GNU's dump point, reached by a process that does not dump: its
+    /// slots' write history starts clear, as a captured world's does
+    /// (`world::image`), so a session booted from source sees only its own
+    /// writes as written, as one restored from a world does.
+    pub(crate) fn at_dump_point(&mut self) {
+        if !crate::host::dumping() {
+            self.vm.slots.clear_written_since_restore();
+        }
+    }
+
     /// `symbol-plist`: a read of every property of SYMBOL, which startup
     /// makes an input.
     pub(crate) fn observed_symbol_plist(&mut self, symbol: Value) -> crate::prim::Out {

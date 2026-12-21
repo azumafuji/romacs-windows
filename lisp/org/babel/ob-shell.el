@@ -372,7 +372,7 @@ return the value of the last statement in BODY."
 		        stdin-file
                         (current-buffer)
                         nil
-                        (list shell-command-switch
+                        (list (org-babel--shell-command-switch shell-file-name)
                               (concat (file-local-name script-file)  " " (format "%s" cmdline)))))
 		(buffer-string))))
 	   (session			; session evaluation

@@ -361,7 +361,7 @@ impl Vm {
             return Ok(());
         }
         if !self.feature_present(feature)? {
-            return Err(format!("feature was not provided: {} by {}", self.display(feature)?, path.display()));
+            return Err(format!("feature was not provided: {} by {}", self.display(feature)?, crate::host::lisp_text(path.as_os_str())));
         }
         self.set_rooted(out.0, out.1, self.rooted(args, 0));
         Ok(())

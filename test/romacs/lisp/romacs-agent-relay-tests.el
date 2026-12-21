@@ -8,7 +8,7 @@
 
 (defun romacs-agent-relay-tests--with-runtime (body)
   "Call BODY with the path of a private runtime and session state."
-  (let* ((root (make-temp-file "/var/tmp/p2-" t))
+  (let* ((root (make-temp-file (expand-file-name "p2-" temporary-file-directory) t))
          (process-environment (copy-sequence process-environment))
          (romacs-agent--sessions (make-hash-table :test #'equal))
          (romacs-mcp--listener nil)
@@ -29,6 +29,14 @@
     (make-directory dir t)
     (puthash id session romacs-agent--sessions)
     session))
+
+(defun romacs-agent-relay-tests--set-route (path target)
+  "Point route PATH at socket TARGET, as this platform keeps routes."
+  (make-directory (file-name-directory path) t)
+  (if (eq system-type 'windows-nt)
+      (let ((coding-system-for-write 'utf-8-unix))
+        (with-temp-file path (insert "romacs-route\n" target "\n")))
+    (make-symbolic-link target path t)))
 
 (defun romacs-agent-relay-tests--wait (predicate)
   "Service process output until PREDICATE succeeds or time expires."
@@ -56,7 +64,7 @@
 (defun romacs-agent-relay-tests--check-detach (session detach)
   "Invoke DETACH and check that only SESSION's MCP peers close."
   (let ((route (romacs-agent--route session)))
-    (should (equal (file-symlink-p route) (romacs-agent--own-socket)))
+    (should (equal (romacs-agent--route-target route) (romacs-agent--own-socket)))
     (romacs-agent-relay-tests--with-peers
      route (romacs-agent-id session)
      (lambda (first second other)
@@ -97,7 +105,7 @@
        (romacs-agent-relay-tests--with-supervisor
         session
         (lambda (peer)
-          (should-not (file-symlink-p route))
+          (should-not (romacs-agent--route-target route))
           (process-send-string peer "{\"attached\":\"kept\"}\n")
           (romacs-agent-relay-tests--wait (lambda () (romacs-agent-caught-up session)))
           (romacs-agent-relay-tests--check-detach
@@ -193,13 +201,13 @@
              (romacs-agent--kept draining dead)
              (process-put dead 'draining t)
              (delete-process dead)
-             (make-symbolic-link other (romacs-agent--route elsewhere))
+             (romacs-agent-relay-tests--set-route (romacs-agent--route elsewhere) other)
              (should (equal (seq-filter #'romacs-agent--attached-p '("kept" "pending" "draining" "elsewhere"))
                             '("kept")))
              (romacs-mcp-stop)
              (romacs-mcp-start new)
              (romacs-agent--route-attached)
-             (should (equal (mapcar (lambda (session) (file-symlink-p (romacs-agent--route session)))
+             (should (equal (mapcar (lambda (session) (romacs-agent--route-target (romacs-agent--route session)))
                                     (list kept pending draining elsewhere))
                             (list new old old other))))
          (mapc #'delete-process (list live unacknowledged dead listener)))))))
@@ -244,10 +252,10 @@
                (romacs-agent--route-here session)
                (if (eq kind 'live)
                    (progn
-                     (should-not (file-symlink-p socket))
+                     (should-not (romacs-agent--route-target socket))
                      (should (equal identity (romacs-mcp--socket-id socket)))
                      (should (romacs-agent--listening-p socket)))
-                 (should (equal (file-symlink-p socket) (romacs-agent--own-socket)))
+                 (should (equal (romacs-agent--route-target socket) (romacs-agent--own-socket)))
                  (should (romacs-agent--listening-p socket)))))
          (when listener (delete-process listener)))))))
 

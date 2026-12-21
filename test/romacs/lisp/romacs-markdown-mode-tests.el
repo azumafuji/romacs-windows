@@ -501,7 +501,8 @@ for has redisplay draw them again."
             (insert "line1\nline2\nline3 abcdef\nline4\n"))
           (save-window-excursion
             ;; file:// with percent-encoded space and #L3C5 anchor
-            (romacs-markdown-open-link (concat "file://" (expand-file-name "hello%20world.txt" dir) "#L3C5"))
+            (romacs-markdown-open-link (concat "file://" (if (eq system-type 'windows-nt) "/" "")
+                            (expand-file-name "hello%20world.txt" dir) "#L3C5"))
             (setq buf (current-buffer))
             (should (equal (file-truename (buffer-file-name)) (file-truename file)))
             (should (= (line-number-at-pos) 3))
@@ -629,7 +630,8 @@ for has redisplay draw them again."
             (should-error (romacs-markdown-open-link (concat "file://example.com" readme "#L2C5"))
                           :type 'user-error)
             ;; S9: mixed literal Unicode + percent-escaped UTF-8 decodes cleanly.
-            (romacs-markdown-open-link (concat "file://" (expand-file-name "☃%C3%A9.txt" dir) "#L2"))
+            (romacs-markdown-open-link (concat "file://" (if (eq system-type 'windows-nt) "/" "")
+                            (expand-file-name "☃%C3%A9.txt" dir) "#L2"))
             (push (current-buffer) bufs)
             (should (equal (file-truename (buffer-file-name)) (file-truename uni)))
             (should (= (line-number-at-pos) 2))))

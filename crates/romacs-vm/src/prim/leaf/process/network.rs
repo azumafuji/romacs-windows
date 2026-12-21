@@ -93,7 +93,7 @@ fn local_socket(path: Vec<u8>, server: bool, nowait: bool) -> Result<Socket, Ope
     let path_len = file.to_str().map_or(LOCAL_SOCKET_PATH_MAX + 1, |s| host::proc_windows::strip_extended(s).len());
     if path_len > LOCAL_SOCKET_PATH_MAX {
         return Err(OpenError::Name(format!("Service name too long: {} ({path_len} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
-                                           file.display())));
+                                           host::lisp_text(file.as_os_str()))));
     }
     let (fd, remote) = if server {
         let listener = host::listen_local(file).map_err(OpenError::Bind)?;

@@ -38,8 +38,10 @@
   "Git ARGS in DIR; its output."
   (with-temp-buffer
     (let ((default-directory dir))
+      ;; Checkouts keep the LF bytes written here, as on Unix, whatever
+      ;; the machine's core.autocrlf says.
       (unless (zerop (apply #'call-process "git" nil t nil "-c" "user.name=Romacs test" "-c" "user.email=test@example.invalid"
-                            "-c" "commit.gpgsign=false" args))
+                            "-c" "commit.gpgsign=false" "-c" "core.autocrlf=false" args))
         (error "git %S failed: %s" args (buffer-string))))
     (string-trim (buffer-string))))
 
@@ -1117,7 +1119,11 @@ reader; the report."
   ;; other goes.
   (let* ((top (file-name-as-directory (make-temp-file "romacs-live-prune-" t)))
          ;; A quote in the store's path: an image prints it escaped.
-         (romacs-live-directory (expand-file-name "the \"live\" store/" top))
+         (romacs-live-directory (expand-file-name (if (eq system-type 'windows-nt)
+                                                      ;; Windows names cannot hold a quote.
+                                                      "the live store/"
+                                                    "the \"live\" store/")
+                                                  top))
          (warm-restart-directory (expand-file-name "images/" top))
          (process-environment (cons (concat "XDG_STATE_HOME=" (expand-file-name "state" top)) process-environment))
          (blob (lambda (c) (make-string 40 c)))
@@ -1188,7 +1194,7 @@ reader; the report."
               ((symbol-function 'romacs-live-start)
                (lambda (source &rest _) (setq captured source))))
       (romacs-live-mcp-update args)
-      (should (equal captured '(:kind files :files ("/tmp/repo/lisp/a.el" "/tmp/abs.el")))))))
+      (should (equal captured (list :kind 'files :files (mapcar #'expand-file-name '("/tmp/repo/lisp/a.el" "/tmp/abs.el"))))))))
 
 (provide 'romacs-live-tests)
 ;;; romacs-live-tests.el ends here

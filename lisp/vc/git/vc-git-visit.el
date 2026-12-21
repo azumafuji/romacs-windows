@@ -49,7 +49,7 @@ Return plist (:state STATE :oid-seen BOOL :oid OID
           (let ((val (substring token 14)))
             ;; Both porcelain sentinels are legal branch names.  Ask
             ;; symbolic-ref to distinguish them from the real states.
-            (unless (member val '("(null)" "(detached)"))
+            (unless (member (downcase val) '("(null)" "(detached)"))
               (setq symref-seen t symref val))))
          (t
           ;; A rename or copy consumes the next token as its old path.

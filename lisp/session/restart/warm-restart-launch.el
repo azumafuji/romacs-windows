@@ -46,11 +46,15 @@ choose how a session starts, without files, forms or an image."
 
 (defun warm-restart--argv ()
   "This process's command line."
-  (with-temp-buffer
-    (set-buffer-multibyte nil)
-    (insert-file-contents-literally "/proc/self/cmdline")
-    (mapcar (lambda (arg) (decode-coding-string arg 'utf-8))
-            (split-string (buffer-string) "\0" t))))
+  (if (file-readable-p "/proc/self/cmdline")
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (insert-file-contents-literally "/proc/self/cmdline")
+        (mapcar (lambda (arg) (decode-coding-string arg 'utf-8))
+                (split-string (buffer-string) "\0" t)))
+    ;; No procfs (Windows): the command line this session was given.
+    (or command-line-args
+        (list (expand-file-name invocation-name invocation-directory)))))
 
 (defun romacs-restart--command ()
   "The successor's program and arguments, and whether it chooses its runtime."

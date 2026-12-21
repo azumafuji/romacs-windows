@@ -229,6 +229,10 @@ at the end and, after each step, a digest of its text and properties."
         (insert "\n")))))
 
 (ert-deftest romacs-agent-log-draws-as-it-did ()
+  ;; The goldens print turn end times in UTC+2; fix the rule so every
+  ;; machine, whatever its zone, reads them alike.
+  (set-time-zone-rule "Etc/GMT-2")
+  (unwind-protect
   (let ((goldens (with-temp-buffer
                    (insert-file-contents romacs-agent-log-golden-tests--goldens-file)
                    (let (all) (condition-case nil (while t (push (read (current-buffer)) all)) (end-of-file))
@@ -241,7 +245,8 @@ at the end and, after each step, a digest of its text and properties."
         (should (equal (list name (length want-digests)) (list name (length steps))))
         ;; The first step that draws otherwise, named.
         (cl-loop for step in steps for digest in digests for want in want-digests
-                 do (should (equal (list name step digest) (list name step want))))))))
+                 do (should (equal (list name step digest) (list name step want)))))))
+    (set-time-zone-rule nil)))
 
 (provide 'romacs-agent-log-golden-tests)
 ;;; romacs-agent-log-golden-tests.el ends here

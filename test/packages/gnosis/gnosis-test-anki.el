@@ -1252,7 +1252,7 @@ and explanation; SKIPPED counts rejected items, or one for an empty note."
           (seq-remove (lambda (entry) (string-prefix-p "GIT_" entry))
                       process-environment)))
      (setenv "GIT_CONFIG_NOSYSTEM" "1")
-     (setenv "GIT_CONFIG_GLOBAL" null-device)
+     (setenv "GIT_CONFIG_GLOBAL" (if (eq system-type 'windows-nt) "/dev/null" null-device))
      (setenv "GIT_AUTHOR_NAME" "Gnosis Test")
      (setenv "GIT_AUTHOR_EMAIL" "test@example.invalid")
      (setenv "GIT_COMMITTER_NAME" "Gnosis Test")

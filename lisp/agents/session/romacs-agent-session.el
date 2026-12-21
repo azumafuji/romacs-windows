@@ -119,8 +119,7 @@ known, with its private directory."
                          :dir (expand-file-name id (romacs-agent--state-root))
                          :host-socket (romacs-agent--host-socket id)
                          fields)))
-    (make-directory (romacs-agent-dir session) t)
-    (set-file-modes (romacs-agent-dir session) #o700)
+    (romacs-agent--private-directory (romacs-agent-dir session))
     (puthash id session romacs-agent--sessions)
     (romacs-agent--index session)
     session))
@@ -143,10 +142,10 @@ THREAD itself as their id."
 
 (defun romacs-agent--import-create (id harness thread transcript cwd title provider config-dir options)
   "Create and launch a newly imported session ID, cleaning up on early failure."
-  (make-directory (romacs-agent--state-root) t)
+  (romacs-agent--private-directory (romacs-agent--state-root))
   (let ((dir (expand-file-name id (romacs-agent--state-root))) (session nil))
     ;; Made once: a second server importing it meanwhile is told so.
-    (condition-case nil (make-directory dir)
+    (condition-case nil (with-file-modes #o700 (make-directory dir))
       (file-already-exists (user-error "Another Romacs is resuming this conversation: try again")))
     (unwind-protect
         (progn

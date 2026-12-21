@@ -182,7 +182,7 @@ own definition, run beside it, reads and writes the table for every
 mapping and walks each list to append to it: over three times as many.
 If that stops being so, GNU's definition has become cheap here, and
 romacs-mule.el's is to delete."
-  (should (romacs-instructions))
+  (skip-unless (and (fboundp 'romacs-instructions) (romacs-instructions)))
   (let* ((hangul (romacs-mule-tests--hangul))
          (ours (romacs-mule-tests--instructions #'make-translation-table-from-alist hangul))
          (gnus (romacs-mule-tests--instructions

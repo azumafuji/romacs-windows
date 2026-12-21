@@ -128,6 +128,8 @@ did not pass."
      :command (romacs-live-test--command tree module logs)
      :filter (lambda (_process lines)
                (dolist (line lines)
+                 ;; Windows pipes keep a line's CR; the runner's lines end in LF.
+                 (setq line (string-trim-right line "\r"))
                  ;; The runner's own word that the library has no suites.
                  (when (string-match-p "No suites selected" line) (setq none t))
                  (setf (plist-get run :result) (romacs-live-test--parse line (plist-get run :result)))

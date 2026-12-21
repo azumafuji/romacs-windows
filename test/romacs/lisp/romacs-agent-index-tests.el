@@ -402,7 +402,7 @@
         (romacs-agent-board--redraw t)
         (should (equal (cl-loop for row in (romacs-list-shown-rows)
                                 when (eq (plist-get row :kind) 'thread) collect (plist-get row :cwd))
-                       '("/work/new" "/work/old")))))))
+                       (list (expand-file-name "/work/new") (expand-file-name "/work/old"))))))))
 
 (ert-deftest romacs-agent-index-window-keeps-waiting-child-and-older-waiting-root ()
   "Attention-first window returns waiting children and older waiting roots; default board stays root-only."
@@ -430,7 +430,7 @@
                                     when (eq (plist-get row :kind) 'thread) collect (plist-get row :cwd))))
                 (should-not (cl-find (romacs-agent-id child) (romacs-list-shown-rows)
                                      :key (lambda (r) (plist-get r :id)) :test #'equal))
-                (should (equal (car order) "/work/needs-approval")))))
+                (should (equal (car order) (expand-file-name "/work/needs-approval"))))))
         (mapc #'delete-process procs)))))
 
 (ert-deftest romacs-agent-index-watcher-and-archive-gate ()
@@ -484,7 +484,7 @@
           (let ((projects (cl-loop for row in (romacs-list-shown-rows)
                                    when (eq (plist-get row :kind) 'thread) collect (plist-get row :cwd))))
             (should (= scans 1))
-            (should (equal projects '("/work/older-unsettled")))
+            (should (equal projects (list (expand-file-name "/work/older-unsettled"))))
             (should (= romacs-agent-board--more-sessions 0))))))))
 
 (ert-deftest romacs-agent-index-pre-ring-display-time-and-host-watermark ()

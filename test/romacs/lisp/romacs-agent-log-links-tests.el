@@ -44,7 +44,8 @@
           (with-temp-file file (insert "a\nb\nc\nd\n"))
           (let ((default-directory dir))
             (romacs-agent-log-links-tests--with 80
-              (reply (format "Check [sample](file://%s#L3-L4), [rel](sample.el:2), [web](https://example.org), and [other](conversation://S99).\n" file))
+              (reply (format "Check [sample](file://%s%s#L3-L4), [rel](sample.el:2), [web](https://example.org), and [other](conversation://S99).\n"
+                      (if (eq system-type 'windows-nt) "/" "") file))
               ;; RET on file:// link opens at line 3 in another window.
               (goto-char (point-min))
               (search-forward "sample")

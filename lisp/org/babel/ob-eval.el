@@ -103,10 +103,11 @@ input-file.  ERROR-BUFFER is the name of the file which
 `org-babel-eval' has created to use for any error messages that are
 returned."
 
-  (let ((input-file (org-babel-temp-file "ob-input-"))
-	(error-file (if error-buffer (org-babel-temp-file "ob-error-") nil))
-	(shell-file-name (org-babel--get-shell-file-name))
-	exit-status)
+  (let* ((input-file (org-babel-temp-file "ob-input-"))
+	 (error-file (if error-buffer (org-babel-temp-file "ob-error-") nil))
+	 (shell-file-name (org-babel--get-shell-file-name))
+	 (shell-command-switch (org-babel--shell-command-switch shell-file-name))
+	 exit-status)
     ;; we always call this with 'replace, remove conditional
     ;; Replace specified region with output from command.
     (org-babel--write-temp-buffer-input-file input-file)
@@ -163,6 +164,16 @@ Unfortunately, `executable-find' does not support file name
 handlers.  Therefore, we could use it in the local case only."
   (if (executable-find shell-file-name 'respect-remote)
       shell-file-name "/bin/sh"))
+
+(defun org-babel--shell-command-switch (shell)
+  "Return the switch SHELL takes for one command string.
+On Windows only a system shell takes `shell-command-switch' (/c);
+a POSIX shell named by a block (sh, bash) takes -c."
+  (if (and (eq system-type 'windows-nt)
+           (not (and (fboundp 'w32-system-shell-p)
+                     (w32-system-shell-p shell))))
+      "-c"
+    shell-command-switch))
 
 (provide 'ob-eval)
 

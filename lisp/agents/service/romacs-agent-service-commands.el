@@ -86,7 +86,7 @@ Drops expired entries older than BEFORE and caps at
               (romacs-agent-store--require-owner)
               (setq dropped (romacs-agent-service--commands-evict before))
               (let ((file (romacs-agent-service--commands-file)))
-                (make-directory (file-name-directory file) t)
+                (romacs-agent--private-directory (file-name-directory file))
                 (romacs-agent--write-json
                  file (cons :raw (concat "{" (string-join (hash-table-values romacs-agent-service--commands-json) ",") "}")))
                 (setq romacs-agent-service--commands-empty (zerop (hash-table-count romacs-agent-service--commands))

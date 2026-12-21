@@ -85,8 +85,7 @@ those are its proxies, which download a toolchain they lack."
 has one, else nil."
   (when (eq (plist-get toolchain :status) 'ready)
     (if-let* ((bin (plist-get toolchain :bin)))
-        (let ((file (expand-file-name name bin)))
-          (and (file-executable-p file) file))
+        (locate-file name (list bin) exec-suffixes #'file-executable-p)
       (executable-find name))))
 
 (defun lean-toolchain-problem (toolchain)

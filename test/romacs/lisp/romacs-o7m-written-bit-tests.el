@@ -34,7 +34,10 @@
   (let* ((before (romacs-o7m-bit-tests--state 'romacs-o7m-bit-filter))
          (process (make-process
                    :name "o7m-written-filter" :noquery t :connection-type 'pipe
-                   :command '("/bin/echo" "o7m-output")
+                   :command (if (eq system-type 'windows-nt)
+                                (list "python3" "-c"
+                                      "import sys; sys.stdout.buffer.write(b'o7m-output\\n')")
+                              '("/bin/echo" "o7m-output"))
                    :filter (lambda (_process output)
                              (set 'romacs-o7m-bit-filter output)))))
     (unwind-protect

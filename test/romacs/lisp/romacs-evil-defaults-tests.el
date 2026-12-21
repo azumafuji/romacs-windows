@@ -254,6 +254,7 @@
   (romacs-evil-defaults-tests--call-clean
    (lambda ()
      (romacs-evil-defaults-enable)
+     (require 'man)
      (when (executable-find "man")
        (require 'man)
        (let ((Man-prefer-synchronous-call t)

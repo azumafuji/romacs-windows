@@ -97,7 +97,8 @@ commit before it given TEXT as its message, read from the next of FILES,
 each (MESSAGE . EXPECTED), by a commit the plan runs.  It runs only while
 HEAD is ID's rewrite, its author, date and message as EXPECTED holds
 them; else it says so and leaves HEAD alone."
-  (let ((git (shell-quote-argument vc-git-program)))
+  ;; Git runs exec lines with sh, also on Windows: plan them POSIX-quoted.
+  (let ((git (shell-quote-argument vc-git-program t)))
     (mapconcat (lambda (item)
                  (pcase item
                    (`(message ,_ ,id)
@@ -105,10 +106,10 @@ them; else it says so and leaves HEAD alone."
                       (format (concat "exec if [ \"$(%s log -1 --date=raw %s HEAD)\" = \"$(cat %s)\" ]; "
                                       "then %s commit --amend --only --allow-empty --quiet --file=%s; "
                                       "else echo %s; fi\n")
-                              git (shell-quote-argument vc-git--rebase-ident-format) (shell-quote-argument expected)
-                              git (shell-quote-argument message)
+                              git (shell-quote-argument vc-git--rebase-ident-format t) (shell-quote-argument expected t)
+                              git (shell-quote-argument message t)
                               (shell-quote-argument (format "New message of %s left out: HEAD is not its commit"
-                                                            (substring id 0 (min 7 (length id))))))))
+                                                            (substring id 0 (min 7 (length id)))) t))))
                    (`(,action ,id) (format "%s %s\n" action id))))
                todo "")))
 

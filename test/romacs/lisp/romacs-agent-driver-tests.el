@@ -109,7 +109,11 @@ detached fallback)."
   "The harness HARNESS's launch in CALLS: its environment holds no parent
 harness's, orchestrator's or editor launch variable, and its command
 line's `env' sets only its own configuration variable."
-  (let* ((launch (cl-find-if (lambda (call) (member (car call) '("setsid" "systemd-run"))) calls :from-end nil))
+  (let* ((launch (cl-find-if (lambda (call)
+                               (or (member (car call) '("setsid" "systemd-run"))
+                                   (and (eq system-type 'windows-nt)
+                                        (string-match-p "romacs-agent-host" (car call)))))
+                             calls :from-end nil))
          (environment (nth 2 launch))
          (args (nth 1 launch))
          (env-words (let ((tail (member "env" args))) (seq-take tail 3)))
@@ -132,8 +136,10 @@ line's `env' sets only its own configuration variable."
           (romacs-agent--launch session (romacs-agent--argv session nil))
           (let* ((launch (romacs-agent-driver-test--check calls harness config-dir))
                  (args (nth 1 launch)))
-            (should (equal (car launch) (if systemd "systemd-run" "setsid")))
-            (when systemd
+            (if (eq system-type 'windows-nt)
+                (should (string-match-p "romacs-agent-host" (car launch)))
+              (should (equal (car launch) (if systemd "systemd-run" "setsid"))))
+            (when (and systemd (not (eq system-type 'windows-nt)))
               ;; The unit unsets them from the user manager's environment
               ;; too, and is given none of them by name.
               (let ((unset (cl-find-if (lambda (a) (string-prefix-p "--property=UnsetEnvironment=" a)) args)))
@@ -195,7 +201,7 @@ line's `env' sets only its own configuration variable."
    (let ((romacs-agent--sessions (make-hash-table :test #'equal))
          (written nil))
     (load romacs-agent-driver-test--fakerpc nil t)
-    (let ((session (romacs-agent--make :id "rpc-test" :harness 'fakerpc :cwd "/tmp")))
+    (let ((session (romacs-agent--make :id "rpc-test" :harness 'fakerpc :cwd temporary-file-directory)))
       (puthash "rpc-test" session romacs-agent--sessions)
       (cl-letf (((symbol-function 'romacs-agent--line) (lambda (_ object) (push object written)))
                 ((symbol-function 'process-live-p) (lambda (_) t)))
@@ -263,7 +269,7 @@ line's `env' sets only its own configuration variable."
   (romacs-agent-driver-test--registry
    (load romacs-agent-driver-test--fakerpc nil t)
    (let ((romacs-agent--sessions (make-hash-table :test #'equal)) (written nil))
-     (let ((session (romacs-agent--make :id "rpc-sent" :harness 'fakerpc :cwd "/tmp" :state 'idle)))
+     (let ((session (romacs-agent--make :id "rpc-sent" :harness 'fakerpc :cwd temporary-file-directory :state 'idle)))
        (puthash "rpc-sent" session romacs-agent--sessions)
        (setf (romacs-agent-driver-state session) (list :ready t))
        (cl-letf (((symbol-function 'romacs-agent--line) (lambda (_ object &rest _) (push object written)))
@@ -283,7 +289,7 @@ line's `env' sets only its own configuration variable."
   (romacs-agent-driver-test--registry
    (load romacs-agent-driver-test--fakerpc nil t)
    (let ((romacs-agent--sessions (make-hash-table :test #'equal)) (written nil))
-     (let ((session (romacs-agent--make :id "rpc-own" :harness 'fakerpc :cwd "/tmp" :state 'idle
+     (let ((session (romacs-agent--make :id "rpc-own" :harness 'fakerpc :cwd temporary-file-directory :state 'idle
                                         :input-seq 3 :done-seq 4 :completed-seq 4 :own-turn "renew-note")))
        (puthash "rpc-own" session romacs-agent--sessions)
        (setf (romacs-agent-driver-state session) (list :ready t :compact-turn t))
@@ -306,7 +312,7 @@ line's `env' sets only its own configuration variable."
   (romacs-agent-driver-test--registry
    (load romacs-agent-driver-test--fakerpc nil t)
    (let ((romacs-agent--sessions (make-hash-table :test #'equal)) (written nil))
-     (let ((session (romacs-agent--make :id "rpc-replay" :harness 'fakerpc :cwd "/tmp" :state 'idle
+     (let ((session (romacs-agent--make :id "rpc-replay" :harness 'fakerpc :cwd temporary-file-directory :state 'idle
                                         :answering "earlier")))
        (puthash "rpc-replay" session romacs-agent--sessions)
        (setf (romacs-agent-driver-state session) (list :ready t))
@@ -333,7 +339,7 @@ line's `env' sets only its own configuration variable."
    (dolist (case '(prompt none unwanted held))
      (let ((romacs-agent--sessions (make-hash-table :test #'equal))
            (written nil) (states nil))
-       (let ((session (romacs-agent--make :id "rpc-ready" :harness 'fakerpc :cwd "/tmp" :state 'starting)))
+       (let ((session (romacs-agent--make :id "rpc-ready" :harness 'fakerpc :cwd temporary-file-directory :state 'starting)))
          (puthash "rpc-ready" session romacs-agent--sessions)
          (pcase case
            ('prompt (romacs-agent--enqueue session (romacs-agent-item "hello")))

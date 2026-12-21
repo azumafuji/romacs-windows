@@ -255,7 +255,11 @@ fn make_temp_name(cx, prefix: Value) {
             if byte[0] < 248 { suffix.push(TEMP_LETTERS[usize::from(byte[0] % 62)]); }
         }
         let mut candidate = text.as_bytes().to_vec(); candidate.extend(suffix);
-        let path = std::str::from_utf8(&candidate).expect("UTF-8 prefix plus ASCII suffix");
+        // A name the host cannot represent names no existing file: Windows
+        // names with a character no file may hold are free candidates.
+        let Ok(path) = host::file_path(candidate.clone()) else {
+            return Ok(cx.make_string(candidate, !text.is_ascii()));
+        };
         match host::symlink_metadata(path) {
             Ok(_) => {}
             Err(e) if crate::host::c_number(&e) == Some(libc::ENOENT) => {

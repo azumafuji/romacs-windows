@@ -469,7 +469,7 @@ It never opens, initializes, resumes, replaces or updates a session."
 (defun gnosis-agent--history-page (connection limit cursor kind)
   "Read one history page from CONNECTION with LIMIT, CURSOR and KIND."
   (let* ((gnosis-db connection)
-         (database (nth 2 (assoc 0 (sqlite-select connection "PRAGMA database_list"))))
+         (database (gnosis-db--file-path connection))
          (owner (or (gethash connection gnosis-agent--history-owners)
                     (puthash connection (gnosis-scheduler-event-id) gnosis-agent--history-owners)))
          (epoch (gnosis-agent--history-epoch connection))
@@ -547,7 +547,7 @@ Use `json-serialize' with :false-object :false and :null-object nil."
       (when (and policy (not (plist-get policy :consecutive)))
         (setq policy (plist-put policy :consecutive :false)))
       (list :api-version 1 :session-id session-id :mode (if practice "practice" "due")
-            :database (nth 2 (assoc 0 (sqlite-select (gnosis--ensure-db) "PRAGMA database_list")))
+            :database (gnosis-db--file-path (gnosis--ensure-db))
             :status (cond ((gnosis-review-state-cancelled-p state) "cancelled")
                           ((equal gnosis-review--running session-id) "running")
                           ((null (gnosis-review--work-p state)) "completed")

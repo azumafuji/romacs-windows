@@ -539,7 +539,7 @@ user number."
   (let ((file (expand-file-name (format "%s.%s" id kind) (romacs-agent--marks-dir))))
     (if on
         (unless (file-exists-p file)
-          (make-directory (file-name-directory file) t)
+          (romacs-agent--private-directory (file-name-directory file))
           (write-region "" nil file nil 'silent))
       (when (file-exists-p file) (delete-file file)))))
 

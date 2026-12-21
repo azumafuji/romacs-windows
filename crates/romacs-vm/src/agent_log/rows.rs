@@ -530,7 +530,7 @@ fn read_dir_row(
     };
     let state = derive_state(root_fd, id, &manifest, valid.as_ref(), journal_stamp.is_some(), rel, buf);
     let last_time = row_display_time(root_fd, id, &manifest, valid.as_ref().map(|(s, _)| s), journal_stamp, rel);
-    let dir = root.join(id).to_string_lossy().into_owned();
+    let dir = crate::host::lisp_text(root.join(id).as_os_str());
     build_row(id, dir, &manifest, valid.as_ref().map(|(s, _)| s), state.to_owned(), last_time)
 }
 

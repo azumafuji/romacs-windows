@@ -23,17 +23,18 @@
   "Socket path resolution obeys user option > env > default private dir."
   (let ((spec (romacs-service-core-make-spec 'jabber '(:socket-env "ROMACS_JABBER_SOCKET"))))
     (should (equal (romacs-service-core-socket-dir "/run/user/1000" 1000)
-                   "/run/user/1000/romacs/services"))
+                   (expand-file-name "/run/user/1000/romacs/services")))
     (should (equal (romacs-service-core-socket-dir "" 1000)
-                   "/tmp/romacs-1000/services"))
+                   (expand-file-name "/tmp/romacs-1000/services")))
     (should (equal (romacs-service-core-private-ancestors "" 1000)
-                   '("/tmp/romacs-1000" "/tmp/romacs-1000/services")))
+                   (list (expand-file-name "/tmp/romacs-1000")
+                         (expand-file-name "/tmp/romacs-1000/services"))))
     (should (equal (romacs-service-core-socket-path spec "/run/user/1000" 1000 nil nil)
-                   "/run/user/1000/romacs/services/jabber.sock"))
+                   (expand-file-name "/run/user/1000/romacs/services/jabber.sock")))
     (should (equal (romacs-service-core-socket-path spec "/run/user/1000" 1000 nil "/tmp/env.sock")
-                   "/tmp/env.sock"))
+                   (expand-file-name "/tmp/env.sock")))
     (should (equal (romacs-service-core-socket-path spec "/run/user/1000" 1000 "/tmp/opt.sock" "/tmp/env.sock")
-                   "/tmp/opt.sock"))))
+                   (expand-file-name "/tmp/opt.sock")))))
 
 (ert-deftest romacs-service-core-program-candidates-order ()
   "Program candidates follow option > PATH > XDG data dirs with deduplication."
@@ -41,10 +42,10 @@
          (got (romacs-service-core-program-candidates
                spec "/opt/custom/jabber" "/usr/bin/romacs-jabber-server"
                '("/home/u/.local/share" "/usr/share"))))
-    (should (equal got '("/opt/custom/jabber"
-                         "/usr/bin/romacs-jabber-server"
-                         "/home/u/.local/share/romacs/services/romacs-jabber-server"
-                         "/usr/share/romacs/services/romacs-jabber-server")))))
+    (should (equal got (list (expand-file-name "/opt/custom/jabber")
+                             "/usr/bin/romacs-jabber-server"
+                             (expand-file-name "/home/u/.local/share/romacs/services/romacs-jabber-server")
+                             (expand-file-name "/usr/share/romacs/services/romacs-jabber-server"))))))
 
 (ert-deftest romacs-service-core-wire-encode-parse-and-classify ()
   "Wire encoding enforces limits; classification rejects malformed replies."

@@ -68,9 +68,14 @@
                (kill-buffer buf))))))))
 
 (defun romacs-term-compat-tests--run-wrapper (script)
-  "Execute wrapper SCRIPT with `-i' (as the helper does) and return output."
+  "Execute wrapper SCRIPT with `-i' (as the helper does) and return output.
+On Windows the wrapper is a POSIX shell script, so run it with `sh'."
   (with-temp-buffer
-    (let ((status (call-process script nil t nil "-i")))
+    (let* ((sh (and (eq system-type 'windows-nt)
+                    (or (executable-find "sh") (executable-find "bash"))))
+           (status (if sh
+                       (call-process sh nil t nil script "-i")
+                     (call-process script nil t nil "-i"))))
       (should (eql status 0))
       (buffer-string))))
 
@@ -91,55 +96,62 @@
   (should (get 'ansi-term 'byte-obsolete-info)))
 
 (ert-deftest romacs-term-compat-term-and-ansi-term-split-args-and-allocate-fresh ()
-  (romacs-term-compat-tests--with-stub calls
-    (let ((default-directory "/tmp/")
-          (plain (get-buffer-create "*custom*")))
-      (push plain created)
-      (let* ((buf1 (with-no-warnings (term "/bin/sh -c 'printf ok'")))
-             (script1 (plist-get (car calls) :shell)))
-        (push buf1 created)
-        (should (eq (buffer-local-value 'major-mode buf1) 'romacs-term-mode))
-        (should (equal (plist-get (car calls) :dir) "/tmp/"))
-        (should (equal (romacs-term-compat-tests--run-wrapper script1) "ok"))
-        (should-not (file-exists-p script1)))
-      ;; Non-terminal `*custom*' must stay intact; `ansi-term' allocates a unique name.
-      (let* ((buf2 (with-no-warnings (ansi-term "/bin/sh -c 'printf hi'" "custom")))
-             (script2 (plist-get (car calls) :shell)))
-        (push buf2 created)
-        (should (buffer-live-p plain))
-        (should-not (eq buf2 plain))
-        (should (string-prefix-p "*custom*<" (buffer-name buf2)))
-        (should (eq (buffer-local-value 'major-mode buf2) 'romacs-term-mode))
-        (should (equal (romacs-term-compat-tests--run-wrapper script2) "hi"))
-        (should-not (file-exists-p script2)))
-      (let* ((buf3 (with-no-warnings (ansi-term "/bin/sh" "*already*"))))
-        (push buf3 created)
-        (should (equal (buffer-name buf3) "*already*"))))))
+  (let ((temp-dir (file-name-as-directory (make-temp-file "romacs-term-cwd-" t))))
+    (unwind-protect
+        (romacs-term-compat-tests--with-stub calls
+          (let ((default-directory temp-dir)
+                (plain (get-buffer-create "*custom*")))
+            (push plain created)
+            (let* ((buf1 (with-no-warnings (term "/bin/sh -c 'printf ok'")))
+                   (script1 (plist-get (car calls) :shell)))
+              (push buf1 created)
+              (should (eq (buffer-local-value 'major-mode buf1) 'romacs-term-mode))
+              (should (equal (plist-get (car calls) :dir) temp-dir))
+              (should (equal (romacs-term-compat-tests--run-wrapper script1) "ok"))
+              (should-not (file-exists-p script1)))
+            ;; Non-terminal `*custom*' must stay intact; `ansi-term' allocates a unique name.
+            (let* ((buf2 (with-no-warnings (ansi-term "/bin/sh -c 'printf hi'" "custom")))
+                   (script2 (plist-get (car calls) :shell)))
+              (push buf2 created)
+              (should (buffer-live-p plain))
+              (should-not (eq buf2 plain))
+              (should (string-prefix-p "*custom*<" (buffer-name buf2)))
+              (should (eq (buffer-local-value 'major-mode buf2) 'romacs-term-mode))
+              (should (equal (romacs-term-compat-tests--run-wrapper script2) "hi"))
+              (should-not (file-exists-p script2)))
+            (let* ((buf3 (with-no-warnings (ansi-term "/bin/sh" "*already*"))))
+              (push buf3 created)
+              (should (equal (buffer-name buf3) "*already*")))))
+      (ignore-errors (delete-directory temp-dir t)))))
 
 (ert-deftest romacs-term-compat-wrapper-strips-i-quotes-argv-and-self-removes ()
-  (let ((probe (make-temp-file "romacs-term-probe-")))
+  (let ((probe (make-temp-file "romacs-term-probe-"))
+        (temp-dir (file-name-as-directory (make-temp-file "romacs-term-cwd-" t))))
     (unwind-protect
         (progn
           (with-temp-file probe
             (insert "#!/bin/sh\nprintf 'argc=%d\\n' \"$#\"\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done\n"))
           (set-file-modes probe #o700)
           (romacs-term-compat-tests--with-stub calls
-            (let* ((default-directory "/tmp/")
+            (let* ((default-directory temp-dir)
                    (b0 (romacs-term-run-command "*zero*" probe))
                    (s0 (plist-get (car calls) :shell)))
               (push b0 created)
               (should (file-exists-p s0))
-              (should (equal (logand (file-modes s0) #o700) #o700))
+              ;; Windows has no executable mode bit: the private wrapper is 0600.
+              (should (equal (logand (file-modes s0) #o700)
+                             (if (eq system-type 'windows-nt) #o600 #o700)))
               (should (equal (romacs-term-compat-tests--run-wrapper s0) "argc=0\n"))
               (should-not (file-exists-p s0)))
-            (let* ((default-directory "/tmp/")
+            (let* ((default-directory temp-dir)
                    (b1 (romacs-term-run-command "*args*" probe "hello world" "a'b" "$HOME"))
                    (s1 (plist-get (car calls) :shell)))
               (push b1 created)
               (should (equal (romacs-term-compat-tests--run-wrapper s1)
                              "argc=3\n[hello world]\n[a'b]\n[$HOME]\n"))
               (should-not (file-exists-p s1)))))
-      (ignore-errors (delete-file probe)))))
+      (ignore-errors (delete-file probe))
+      (ignore-errors (delete-directory temp-dir t)))))
 
 (ert-deftest romacs-term-compat-wrapper-cleans-up-on-errors-attach-failure-and-kill ()
   (let ((temp-dir (make-temp-file "romacs-term-cleanup-" t)))
@@ -181,8 +193,10 @@
 (ert-deftest romacs-term-compat-migrated-callers-dispatch-and-preserve-buffer ()
   (should (equal (default-value 'eshell-term-name) "xterm-256color"))
   (should-not (featurep 'term))
-  (romacs-term-compat-tests--with-stub calls
-    (let ((default-directory "/tmp/"))
+  (let ((temp-dir (file-name-as-directory (make-temp-file "romacs-term-cwd-" t))))
+    (unwind-protect
+        (romacs-term-compat-tests--with-stub calls
+          (let ((default-directory temp-dir))
       ;; `eshell-exec-visual' must keep Eshell as current buffer and return nil.
       (with-temp-buffer
         (let ((eshell-buf (current-buffer)))
@@ -203,7 +217,7 @@
         (push b1 created)
         (should (equal (buffer-name b1) "*alice@example.com*"))
         (should (eq (buffer-local-value 'major-mode b1) 'romacs-term-mode))
-        (should (string-match-p "exec .*telnet example\\.com 23\n\\'"
+        (should (string-match-p "exec .*telnet\\(?:\\.exe\\)? example\\.com 23\n\\'"
                                 (romacs-term-compat-tests--read-file s1))))
       ;; `browse-url-text-emacs' preserves browser, extra args, and URL.
       (let ((browse-url-text-browser "lynx")
@@ -214,11 +228,12 @@
           (should (equal (buffer-name b2) "*lynx*"))
           (should (eq (buffer-local-value 'major-mode b2) 'romacs-term-mode))
           (should (string-suffix-p
-                   (concat " " (mapconcat #'shell-quote-argument
+                   (concat " " (mapconcat (lambda (arg) (shell-quote-argument arg t))
                                           '("-dump" "-nolist" "https://example.com/a?b=1")
                                           " ")
                            "\n")
-                   (romacs-term-compat-tests--read-file s2))))))))
+                   (romacs-term-compat-tests--read-file s2)))))))
+      (ignore-errors (delete-directory temp-dir t)))))
 
 (ert-deftest romacs-term-compat-mm-display-external-needsterm-in-batch ()
   ;; In non-GUI batch (`window-system' nil), `mm-display-external' with

@@ -94,9 +94,15 @@ whose start it records (or :start-time), and :harness, its harness's pid."
 
 (defun romacs-agent-marks-reap-tests--host (id)
   "A process standing for session ID's supervisor: its command names its
-socket, as a supervisor's does."
+socket, as a supervisor's does, and on Windows it starts a child whose
+parent pid is its own, as a supervisor's harness does."
   (let* ((socket (romacs-agent--host-socket id))
-         (process (make-process :name "romacs-reap-host" :noquery t :command (list "sh" "-c" "sleep 30; :" socket)))
+         (process (make-process :name "romacs-reap-host" :noquery t
+                                :command (if (eq system-type 'windows-nt)
+                                             (list "python3" "-c"
+                                                   "import subprocess, time; subprocess.Popen(['sleep', '30']); time.sleep(30)"
+                                                   socket)
+                                           (list "sh" "-c" "sleep 30; :" socket))))
          (end (+ (float-time) 5)))
     ;; Once it runs its own command, not the editor's it forked from.
     (while (and (not (string-search socket (or (alist-get 'args (process-attributes (process-id process))) "")))
@@ -396,12 +402,19 @@ those with a message kept waiting, \"kept\"."
       ;; Another file put in its place, of its size and time: its inode tells.
       (romacs-agent-marks-reap-tests--old-store new '("x") '("x"))
       (set-file-times new (file-attribute-modification-time (file-attributes file)))
+      (when (eq system-type 'windows-nt)
+        ;; Windows refuses replacing a file another handle has open: let the
+        ;; reader go so another store can be put under its name.
+        (sqlite-close db))
       (rename-file new file t)
       (should (equal (nthcdr 3 (romacs-agent-store--version)) (nthcdr 3 version)))
       (should (romacs-agent-events-p x))
       (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-store-queued "x")) '("kept")))
       (should-not (eq (romacs-agent-store--open) db))
       ;; Gone: none read, none kept open (its queue, read, is its own now).
+      (when (eq system-type 'windows-nt)
+        ;; As above, the store's reader is let go before its file is removed.
+        (sqlite-close (cdr romacs-agent-store--db)))
       (delete-file file)
       (should-not (romacs-agent-events-p x))
       (should-not (romacs-agent-store--open))
@@ -826,11 +839,13 @@ its watch's ticks.  It runs in `romacs-agent-marks-reap-tests--with'."
 
 (defun romacs-agent-marks-reap-tests--pid-of (text)
   "The pid of the process group leader whose command names TEXT, waited
-for, or nil."
+for, or nil: on Windows, where no process group is reported, any process
+whose command names TEXT."
   (let ((end (+ (float-time) 5)) (found nil))
     (while (and (not (setq found (cl-find-if (lambda (pid)
                                                (let ((attributes (process-attributes pid)))
-                                                 (and (eql (alist-get 'pgrp attributes) pid)
+                                                 (and (or (eq system-type 'windows-nt)
+                                                          (eql (alist-get 'pgrp attributes) pid))
                                                       (string-search text (or (alist-get 'args attributes) "")))))
                                              (list-system-processes))))
                 (< (float-time) end))
@@ -857,18 +872,28 @@ for, or nil."
 (ert-deftest romacs-agent-marks-reap-a-detached-host-ends-with-its-whole-tree ()
   ;; A supervisor run detached leads its own process group, as `setsid'
   ;; starts it: what its harness started (an MCP server, its grandchild)
-  ;; ends with it, and nothing outside its group is touched.
+  ;; ends with it, and nothing outside its group is touched.  On Windows
+  ;; the supervisor's job is that group.
   (romacs-agent-marks-reap-tests--with
     (let* ((b romacs-agent-marks-reap-tests--b)
            (socket (romacs-agent--host-socket b))
            (stranger (car (push (make-process :name "romacs-reap-other" :command '("sleep" "30") :noquery t)
                                 children)))
-           ;; Through pipes, as its launch runs it: no terminal to hang up.
-           (host (progn (push (make-process :name "romacs-reap-setsid" :noquery t :connection-type 'pipe
-                                            :command (list "setsid" "--fork" "sh" "-c"
-                                                           "sh -c 'sleep 30 & wait' & wait" socket))
-                              children)
-                        (romacs-agent-marks-reap-tests--pid-of socket)))
+           (host (progn
+                   ;; Through pipes, as its launch runs it: no terminal to hang up.
+                   (push (if (eq system-type 'windows-nt)
+                             (let* ((server "import time; time.sleep(30)")
+                                    (harness (format "import subprocess, time; subprocess.Popen(['python3', '-c', %S]); time.sleep(30)"
+                                                     server))
+                                    (code (format "import subprocess, time; subprocess.Popen(['python3', '-c', %S]); time.sleep(30)"
+                                                  harness)))
+                               (make-process :name "romacs-reap-job" :noquery t :connection-type 'pipe
+                                             :command (list "python3" "-c" code socket)))
+                           (make-process :name "romacs-reap-setsid" :noquery t :connection-type 'pipe
+                                         :command (list "setsid" "--fork" "sh" "-c"
+                                                        "sh -c 'sleep 30 & wait' & wait" socket)))
+                         children)
+                   (romacs-agent-marks-reap-tests--pid-of socket)))
            (harness (and host (romacs-agent-marks-reap-tests--child-of host)))
            (server (and harness (romacs-agent-marks-reap-tests--child-of harness))))
       (unwind-protect
@@ -884,12 +909,15 @@ for, or nil."
             (should-not systemctl))
         ;; Left running by a failure: its group, while it is still this one.
         (when (and host (string-search socket (or (alist-get 'args (process-attributes host)) "")))
-          (signal-process (- host) 'KILL))))))
+          (if (eq system-type 'windows-nt)
+              (ignore-errors (signal-process host 'KILL))
+            (signal-process (- host) 'KILL)))))))
 
 (ert-deftest romacs-agent-marks-reap-a-detached-host-s-reparented-shell-keeps-it ()
   ;; A shell its harness started through a subshell that exited is no
   ;; descendant of its supervisor any more, but still in the process
   ;; group a stop would end: work goes on, and it is not stopped.
+  (skip-unless (not (eq system-type 'windows-nt))) ; no process groups: a reparented shell is no ppid descendant
   (let ((working-p (symbol-function 'romacs-agent-tools--working-p)))
     (romacs-agent-marks-reap-tests--with
       (let* ((b romacs-agent-marks-reap-tests--b)

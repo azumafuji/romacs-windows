@@ -19,7 +19,8 @@
     (make-directory (expand-file-name "tools" tree))
     (with-temp-file (expand-file-name "tools/dev-check" tree)
       (insert (format "#!/bin/sh\necho \"args:$*\"\necho \"target:$CARGO_TARGET_DIR\"\necho \"in:$(pwd -P)\"\nexit %d\n" status)))
-    (set-file-modes (expand-file-name "tools/dev-check" tree) #o755)
+    (unless (eq system-type 'windows-nt)
+      (set-file-modes (expand-file-name "tools/dev-check" tree) #o755))
     tree))
 
 (defmacro romacs-mcp-dev-tests--starting (started &rest body)
@@ -34,6 +35,7 @@ ENVIRONMENT) put in STARTED instead of run."
   "The check starts as a unit of its own tree, in the tree, with the trunk,
 the target and the tests switch it was given; the answer names the unit
 and the report at once."
+  (skip-unless (not (eq system-type 'windows-nt))) ; systemd --user units
   (let ((tree (romacs-mcp-dev-tests--tree 1)) (romacs-mcp-dev-watch-function nil))
     (unwind-protect
         (romacs-mcp-dev-tests--starting started
@@ -56,6 +58,7 @@ and the report at once."
 
 (ert-deftest romacs-mcp-dev-tests-a-task-calling-is-told-and-given-the-report ()
   "Give the watch callback the launched invocation, including a missing ID."
+  (skip-unless (not (eq system-type 'windows-nt))) ; systemd --user units
   (let* ((tree (romacs-mcp-dev-tests--tree 0)) (watched nil)
          (romacs-mcp-dev-watch-function
           (lambda (unit report invocation) (setq watched (list unit report invocation)))))
@@ -88,7 +91,8 @@ refuses are left out."
                      "--property=StandardError=inherit"
                      "--property=RuntimeDirectory=unit-exit"
                      "--property=RuntimeDirectoryPreserve=yes"
-                     "--property=ExecStopPost=-:/bin/sh -c 'd=\"$RUNTIME_DIRECTORY\"; echo \"$SERVICE_RESULT $EXIT_CODE $EXIT_STATUS $INVOCATION_ID\" > \"$d/.$$.tmp\" && exec \"$1\" -f \"$d/.$$.tmp\" \"$d/u.service\"' sh \"/test tools/mv\""
+                     ,(concat "--property=ExecStopPost=-:/bin/sh -c 'd=\"$RUNTIME_DIRECTORY\"; echo \"$SERVICE_RESULT $EXIT_CODE $EXIT_STATUS $INVOCATION_ID\" > \"$d/.$$.tmp\" && exec \"$1\" -f \"$d/.$$.tmp\" \"$d/u.service\"' sh "
+                              (prin1-to-string (expand-file-name "/test tools/mv")))
                      ,(concat "--property=UnsetEnvironment=" (string-join (romacs--launch-markers) " "))
                      "--setenv=A=1" "--" "/t/tools/dev-check" "--binary" "/b$x")))))
 
@@ -106,6 +110,7 @@ refuses are left out."
 
 (ert-deftest romacs-mcp-dev-tests-launch-captures-invocation-or-reports-refusal ()
   "Capture the launched invocation or report systemd-run's refusal."
+  (skip-unless (not (eq system-type 'windows-nt))) ; systemd-run and sh scripts
   (let* ((bin (make-temp-file "romacs-mcp-dev-tests-bin-" t))
          (calls (expand-file-name "calls" bin))
          (report (expand-file-name "reports/u.txt" bin))

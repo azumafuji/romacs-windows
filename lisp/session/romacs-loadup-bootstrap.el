@@ -652,8 +652,10 @@ These are `custom-delayed-init-variables' as the preloaded files left it.")
 ;; per-process steps.  A batch world is built so (`romacs--dumping'): it
 ;; holds loadup alone, nothing of its builder's HOME, per-user directory or
 ;; locale, and each restored process takes the steps itself
-;; (`romacs-world-restart').
+;; (`romacs-world-restart').  A process that does not dump starts its write
+;; history here, as a restored world's starts (`romacs--at-dump-point').
 (unless (romacs--dumping)
+  (romacs--at-dump-point)
   (romacs-batch-startup))
 
 (provide 'romacs-loadup-bootstrap)

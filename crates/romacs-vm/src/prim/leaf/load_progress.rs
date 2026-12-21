@@ -7,7 +7,7 @@ impl Leaf<'_> {
     /// as (FILE LINE ORDINAL BYTE).
     pub(crate) fn loads_in_progress(&mut self) -> Out {
         let entered: Vec<(String, usize, usize, usize)> = self.vm.loads_entered()
-            .map(|(file, line, ordinal, byte)| (file.to_string_lossy().into_owned(), line, ordinal, byte))
+            .map(|(file, line, ordinal, byte)| (crate::host::lisp_text(file.as_os_str()), line, ordinal, byte))
             .collect();
         let mut loads = Vec::with_capacity(entered.len());
         for (file, line, ordinal, byte) in entered {

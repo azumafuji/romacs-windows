@@ -28,7 +28,7 @@
                     ((symbol-function 'browse-url)
                      (lambda (url &rest _) (push url browsed))))
             (romacs-markdown-open-link "atlas.pdf#page=13" dir)
-            (romacs-markdown-open-link (format "file://%s#page=42" pdf) dir)
+            (romacs-markdown-open-link (format "file://%s%s#page=42" (if (eq system-type 'windows-nt) "/" "") pdf) dir)
             (should-not browsed)
             (should (equal (nreverse opened)
                            (list (format "%s::13" pdf) (format "%s::42" pdf))))))

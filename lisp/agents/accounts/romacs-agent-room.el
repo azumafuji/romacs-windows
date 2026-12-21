@@ -87,7 +87,7 @@ writer's, taken over."
 (defun romacs-agent--take-lock (lock)
   "Take LOCK, a directory made atomically, its parent made first; one
 older than 10 s is a crashed writer's, taken over.  Whether it was got."
-  (make-directory (file-name-directory lock) t)
+  (romacs-agent--private-directory (file-name-directory lock))
   (let ((made (file-attribute-modification-time (file-attributes lock))))
     (when (and made (> (float-time (time-since made)) 10)) (ignore-errors (delete-directory lock))))
   (condition-case nil (progn (make-directory lock) t) (file-already-exists nil)))
@@ -108,7 +108,7 @@ wrote there meanwhile, under its lock: each account's newer limits win."
       (puthash name (romacs-agent--room-merged (romacs-agent-usage-upgrade (gethash name romacs-agent--room)) room)
                romacs-agent--room))
     (maphash (lambda (name room) (push (cons name room) rows)) romacs-agent--room)
-    (make-directory (file-name-directory file) t)
+    (romacs-agent--private-directory (file-name-directory file))
     (romacs-mcp-write-private file (lambda () (prin1 rows (current-buffer))))))
 
 (defvar romacs-agent-room-functions nil

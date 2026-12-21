@@ -1202,9 +1202,15 @@ error event raised on a session, newest first, and `sent' each line written."
       (romacs-agent-store--release-owner)
       (let* ((lock-file (expand-file-name "owner.lock" root))
              (ready (make-temp-file "romacs-lock-ready-"))
-             (proc (start-process "lock-holder" nil "python3" "-c"
-                                  "import fcntl, sys, time\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nopen(sys.argv[2], 'w').write('ok')\ntime.sleep(30)\n"
-                                  lock-file ready)))
+             ;; Windows has no fcntl: msvcrt.locking takes a byte-range lock
+             ;; that conflicts with the store's File::try_lock.
+             (holder (if (eq system-type 'windows-nt)
+                         (concat "import msvcrt, sys, time\n"
+                                 "f = open(sys.argv[1], 'a+b')\nf.seek(0)\n"
+                                 "msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\n"
+                                 "open(sys.argv[2], 'w').write('ok')\ntime.sleep(30)\n")
+                       "import fcntl, sys, time\nf = open(sys.argv[1], 'a+')\nfcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nopen(sys.argv[2], 'w').write('ok')\ntime.sleep(30)\n"))
+             (proc (start-process "lock-holder" nil "python3" "-c" holder lock-file ready)))
         (unwind-protect
             (progn
               (let ((deadline (+ (float-time) 5.0)))

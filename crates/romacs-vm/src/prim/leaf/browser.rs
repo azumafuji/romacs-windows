@@ -57,8 +57,16 @@ impl Leaf<'_> {
     /// runtime among DIRS, or nil.
     pub(crate) fn browser_cef_runtime(&mut self, dirs: Value) -> Out {
         let dirs = self.browser_dirs(dirs)?;
-        let found = self.vm.ui.with_browser(|host| host.cef_runtime(&dirs)).map_err(Fault::Error)?;
+        // A session with no browser service has no CEF runtime to find.
+        let found = self.vm.ui.with_browser(|host| host.cef_runtime(&dirs)).ok().flatten();
         Ok(found.map_or(Value::NIL, |dir| self.browser_text(&dir.to_string_lossy())))
+    }
+
+    /// `romacs-browser--shutdown`: end the helper; a session with no
+    /// browser service has none to end.
+    pub(crate) fn browser_shutdown(&mut self) -> Out {
+        let _ = self.vm.ui.with_browser(|host| host.shutdown());
+        Ok(Value::NIL)
     }
 
     /// `romacs-browser--open`'s PLIST: `:cef-path`, `:profile`, `:helper`.

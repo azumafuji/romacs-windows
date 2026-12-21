@@ -169,6 +169,10 @@ is `xdg', unsets `ROMACS_BROWSER_LOG' and binds `XDG_STATE_HOME' inside `dir'."
 
 (ert-deftest romacs-browser-log-records-stub-helper-launch-stderr-and-exit ()
   "Service records helper launch, live stderr lines, and exit status in an isolated 0600 log."
+  (skip-unless
+   (and (fboundp 'romacs-browser-status)
+        (not (equal (plist-get (romacs-browser-status) :error)
+                    "No browser service in this session"))))
   (romacs-browser-log-tests--with-temp-log override
     (let* ((cef (expand-file-name "cef" dir))
            (page-file (expand-file-name "index.html" dir)))

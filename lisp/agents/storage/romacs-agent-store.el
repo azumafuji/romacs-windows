@@ -228,7 +228,7 @@ from the bytes before alone, or nil."
   (let ((sorted (sort (copy-sequence items)
                       (lambda (a b) (< (or (romacs-agent-item-position a) 0)
                                        (or (romacs-agent-item-position b) 0))))))
-    (make-directory (file-name-directory file) t)
+    (romacs-agent--private-directory (file-name-directory file))
     (romacs-agent--write-json file (vconcat (mapcar #'romacs-agent-store--item-object sorted)))))
 
 (defun romacs-agent-store--queued-read-file (id file)

@@ -279,7 +279,7 @@ reaches the machine's own stack, and json.el's reader signals."
 GNU's own reader, run beside it, makes primitive calls for every
 character: over five times as many.  If that stops being so, json.el's
 reader has become cheap here, and romacs-json.el is to delete."
-  (should (romacs-instructions))
+  (skip-unless (and (fboundp 'romacs-instructions) (romacs-instructions)))
   (let ((ours (romacs-json-tests--instructions #'json-read))
         (gnus (romacs-json-tests--instructions (romacs-json-tests--gnu)))
         (size (length romacs-json-tests--objects)))

@@ -141,15 +141,16 @@
 (ert-deftest change-native-warm-restart-edit-locks-its-file ()
   (skip-unless (fboundp 'romacs--insert-printed))
   (with-temp-buffer
-    (let ((locked nil))
-      (setq buffer-file-name "/tmp/change-native-lock.el"
-            buffer-file-truename "/tmp/change-native-lock.el")
+    (let ((locked nil)
+          (file (expand-file-name "change-native-lock.el" temporary-file-directory)))
+      (setq buffer-file-name file
+            buffer-file-truename file)
       (insert "abc")
       (set-buffer-modified-p t)
       (setq-local warm-restart-lock-pending t)
       (cl-letf (((symbol-function 'lock-file) (lambda (file) (push file locked))))
         (funcall (byte-compile (lambda () (insert "x") (insert "y")))))
-      (should (equal locked '("/tmp/change-native-lock.el")))
+      (should (equal locked (list file)))
       (should-not (local-variable-p 'warm-restart-lock-pending))
       (setq buffer-file-name nil))))
 

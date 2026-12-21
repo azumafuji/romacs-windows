@@ -240,7 +240,7 @@ No content is written by this read.  Use explicit results to inspect answers."
                                     (equal (gnosis-review-state-launch-token state)
                                            (plist-get r :token)))) gnosis-agent--launches)))
     (list :api-version 1 :session-id session-id :mode "agent-review"
-          :database (nth 2 (assoc 0 (sqlite-select gnosis-db "PRAGMA database_list")))
+          :database (gnosis-db--file-path gnosis-db)
           :status (cond ((gnosis-review-state-cancelled-p state) "cancelled")
                         ((equal gnosis-review--running session-id) "running")
                         ((not (gnosis-review--work-p state)) "completed")

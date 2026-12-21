@@ -253,7 +253,7 @@ neither delivery nor the caller, whose buffer and match data are kept."
 (defun gnosis-review--state-file (state)
   "Return the database filename of STATE's own connection, or nil."
   (when-let* ((db (and state (gnosis-review-state-database state))))
-    (ignore-errors (nth 2 (assoc 0 (sqlite-select db "PRAGMA database_list"))))))
+    (ignore-errors (gnosis-db--file-path db))))
 
 (defun gnosis-review--state-kind (state id)
   "Return the lowercase kind of thema ID in STATE's own database, or nil.
@@ -3073,9 +3073,7 @@ Call only after checking the committed checkpoint and its original owner."
     (list :api-version 1 :mode (if (gnosis-review-state-agent-review state)
                                  "agent-review" "practice")
           :session-id (copy-sequence (gnosis-review-state-session-id state))
-          :database (nth 2 (assoc 0 (sqlite-select
-                                    (gnosis-review-state-database state)
-                                    "PRAGMA database_list")))
+          :database (gnosis-db--file-path (gnosis-review-state-database state))
           :connection (gnosis-review-state-database state))))
 
 (defun gnosis-review--notify-completion (event)

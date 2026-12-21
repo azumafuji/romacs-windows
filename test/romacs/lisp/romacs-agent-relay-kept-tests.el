@@ -32,20 +32,20 @@
            (progn
              (romacs-agent--before-launch pending)
              (romacs-agent--before-launch failed)
-             (should (equal (file-symlink-p pending-route) (romacs-agent--own-socket)))
-             (should (equal (file-symlink-p failed-route) (romacs-agent--own-socket)))
+             (should (equal (romacs-agent--route-target pending-route) (romacs-agent--own-socket)))
+             (should (equal (romacs-agent--route-target failed-route) (romacs-agent--own-socket)))
              (delete-process
               (make-network-process :name "failed-supervisor" :family 'local :server t :noquery t
                                     :service (romacs-agent-host-socket failed)))
              (should (file-exists-p (romacs-agent-host-socket failed)))
              (write-region "" nil (expand-file-name "journal.jsonl" (romacs-agent-dir failed)) nil 'silent)
-             (make-symbolic-link other failed-route t)
+             (romacs-agent-relay-tests--set-route failed-route other)
              (cl-letf (((symbol-function 'romacs-agent--reattach-later) #'ignore))
                (should-not (romacs-agent--connect failed 0 nil)))
-             (should (equal (file-symlink-p failed-route) other))
+             (should (equal (romacs-agent--route-target failed-route) other))
              (should (process-live-p listener))
              (romacs-agent-relay-kept-tests--promote root)
-             (should (equal (mapcar #'file-symlink-p (list pending-route failed-route))
+             (should (equal (mapcar #'romacs-agent--route-target (list pending-route failed-route))
                             (list (romacs-agent--own-socket) other))))
          (delete-process listener))))))
 
@@ -103,14 +103,14 @@
         (lambda (peer)
           (process-send-string peer "{\"attached\":\"kept\"}\n")
           (romacs-agent-relay-tests--wait (lambda () (romacs-agent-caught-up session)))
-          (should (equal (file-symlink-p route) (romacs-agent--own-socket)))
+          (should (equal (romacs-agent--route-target route) (romacs-agent--own-socket)))
           (let ((connection (romacs-agent-connection session)))
             (load (locate-library "romacs-agent.el") nil t t)
             (should (eq connection (romacs-agent-connection session)))
             (should (process-live-p connection))
             (should (process-get connection 'romacs-agent-kept))
             (let ((socket (romacs-agent-relay-kept-tests--promote root)))
-              (should (equal (file-symlink-p route) socket))))))))))
+              (should (equal (romacs-agent--route-target route) socket))))))))))
 
 (ert-deftest romacs-agent-relay-kept-dead-connection-still-draining ()
   (romacs-agent-relay-kept-tests--with-runtime
@@ -123,7 +123,7 @@
         (lambda (peer)
           (process-send-string peer "{\"attached\":\"kept\"}\n")
           (romacs-agent-relay-tests--wait (lambda () (romacs-agent-caught-up session)))
-          (should (equal (file-symlink-p route) old))
+          (should (equal (romacs-agent--route-target route) old))
           (let ((connection (romacs-agent-connection session)))
             (process-put connection 'drain-timer t)
             (romacs-agent--filter connection '("{\"seq\":1}"))
@@ -133,7 +133,7 @@
             (should-not (process-live-p connection))
             (should (romacs-agent--output-waits-p connection))
             (romacs-agent-relay-kept-tests--promote root)
-            (should (equal (file-symlink-p route) old)))))))))
+            (should (equal (romacs-agent--route-target route) old)))))))))
 
 (ert-deftest romacs-agent-relay-kept-notes-host-replay-releases-route ()
   (romacs-agent-relay-kept-tests--with-runtime
@@ -146,7 +146,7 @@
         (lambda (peer)
           (process-send-string peer "{\"seq\":1}\n")
           (romacs-agent-relay-tests--wait (lambda () (= (romacs-agent-seq session) 1)))
-          (should (equal (file-symlink-p route) old))
+          (should (equal (romacs-agent--route-target route) old))
           (let ((connection (romacs-agent-connection session)))
             (cl-letf (((symbol-function 'run-at-time)
                        (lambda (_delay _repeat function &rest _args)
@@ -156,7 +156,7 @@
             (should-not (romacs-agent-connection session))
             (should-not (process-live-p connection))
             (romacs-agent-relay-kept-tests--promote root)
-            (should (equal (file-symlink-p route) old)))))))))
+            (should (equal (romacs-agent--route-target route) old)))))))))
 
 (ert-deftest romacs-agent-relay-kept-promotion-repairs-failed-route-write ()
   (romacs-agent-relay-kept-tests--with-runtime
@@ -176,9 +176,9 @@
             (should (process-live-p connection))
             (should (process-get connection 'romacs-agent-kept))
             (delete-file directory)
-            (should-not (file-symlink-p route))
+            (should-not (romacs-agent--route-target route))
             (let ((socket (romacs-agent-relay-kept-tests--promote root)))
-              (should (equal (file-symlink-p route) socket))))))))))
+              (should (equal (romacs-agent--route-target route) socket))))))))))
 
 (provide 'romacs-agent-relay-kept-tests)
 ;;; romacs-agent-relay-kept-tests.el ends here

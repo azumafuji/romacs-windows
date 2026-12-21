@@ -61,6 +61,11 @@
 (defconst romacs-browser-tests--stub (expand-file-name "stub-helper.py" romacs-browser-tests--resources)
   "The stand-in helper.")
 
+(defun romacs-browser-tests--service-p ()
+  "Whether this session has a browser service."
+  (not (equal (plist-get (romacs-browser-status) :error)
+              "No browser service in this session")))
+
 (defun romacs-browser-tests--cef-helper ()
   "The real helper to test, or nil."
   (let* ((named (getenv "ROMACS_BROWSER_TEST_HELPER"))
@@ -91,7 +96,9 @@
   "Run BODY with the browser on KIND, `stub' or `cef', in a fresh helper.
 BODY sees `dir', a temporary directory."
   (declare (indent 1))
-  `(let* ((dir (make-temp-file "romacs-browser-tests" t))
+  `(progn
+     (skip-unless (romacs-browser-tests--service-p))
+     (let* ((dir (make-temp-file "romacs-browser-tests" t))
           (romacs-browser-helper-program
            (if (eq ,kind 'stub) romacs-browser-tests--stub (romacs-browser-tests--cef-helper)))
           (romacs-browser-cef-path
@@ -110,7 +117,7 @@ BODY sees `dir', a temporary directory."
          (romacs-browser-shutdown)
          (dolist (page opened) (ignore-errors (romacs-browser--close page)))
          (romacs--browser-dispatch)
-         (delete-directory dir t)))))
+         (delete-directory dir t))))))
 
 (defmacro romacs-browser-tests--deftest (name doc &rest body)
   "Define NAME-stub and NAME-cef, each with DOC, running BODY on that browser."

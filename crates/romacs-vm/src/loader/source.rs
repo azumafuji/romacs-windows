@@ -152,9 +152,9 @@ impl Vm {
         }
         let named = expanded_path(path)?;
         let path = crate::host::canonicalize(&named)
-            .map_err(|e| format!("file missing: {}: {e}", path.display()))?;
+            .map_err(|e| format!("file missing: {}: {e}", crate::host::lisp_text(path.as_os_str())))?;
         if self.loader.active.paths.len() >= 128 {
-            return Err(format!("recursive source load: {}", path.display()));
+            return Err(format!("recursive source load: {}", crate::host::lisp_text(path.as_os_str())));
         }
         // The signal lists the canonical file and every active load, innermost first.
         if self.loader.active.paths.iter().filter(|active| **active == path).nth(3).is_some() {
@@ -167,7 +167,7 @@ impl Vm {
             let condition = self.intern("error");
             let data = self.list_value(&data);
             self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
-            return Err(format!("Recursive load: {}", path.display()));
+            return Err(format!("Recursive load: {}", crate::host::lisp_text(path.as_os_str())));
         }
         let busy = self.loading_file(&path);
         Ok((named, path, busy))
@@ -193,13 +193,13 @@ impl Vm {
     }
     /// PATH's text as GNU internal multibyte bytes.
     fn source_for_load(&mut self, path: &Path) -> Result<Vec<u8>> {
-        let bytes = crate::host::read_file(path).map_err(|e| format!("file error: {}: {e}", path.display()))?;
+        let bytes = crate::host::read_file(path).map_err(|e| format!("file error: {}: {e}", crate::host::lisp_text(path.as_os_str())))?;
         if crate::host::mode() == crate::host::Mode::Record {
             note_loaded(path);
         }
-        match decode_source(&bytes).map_err(|e| format!("{}: {e}", path.display()))? {
+        match decode_source(&bytes).map_err(|e| format!("{}: {e}", crate::host::lisp_text(path.as_os_str())))? {
             Some(source) => Ok(source),
-            None => self.detected_source(&bytes).map_err(|e| format!("{}: {e}", path.display())),
+            None => self.detected_source(&bytes).map_err(|e| format!("{}: {e}", crate::host::lisp_text(path.as_os_str()))),
         }
     }
 }
@@ -233,7 +233,7 @@ pub(crate) fn find_source(roots: &[String], path: &Path, nosuffix: bool) -> Opti
 /// An absolute file name with `.' and `..' resolved lexically, as
 /// expand-file-name would leave openp's result.
 fn expanded_path(path: &Path) -> Result<String> {
-    let absolute = crate::host::absolute(path).map_err(|e| format!("file missing: {}: {e}", path.display()))?;
+    let absolute = crate::host::absolute(path).map_err(|e| format!("file missing: {}: {e}", crate::host::lisp_text(path.as_os_str())))?;
     let mut parts: Vec<std::path::Component> = vec![];
     for part in absolute.components() {
         match part {

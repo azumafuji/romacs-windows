@@ -90,6 +90,8 @@ rolls back by the line (revert REQUEST)."
              (ignore #'file)
              (put "a.txt" "one\n") (put "b.txt" "keep\n")
              (romacs-agent-rollback-tests--git repo "init" "-q")
+             ;; Keep the fixture's LF files as written on every platform.
+             (romacs-agent-rollback-tests--git repo "config" "core.autocrlf" "false")
              (romacs-agent-rollback-tests--git repo "add" ".")
              (romacs-agent-rollback-tests--git repo "-c" "commit.gpgsign=false" "-c" "user.name=t" "-c" "user.email=t@t"
                                                "commit" "-q" "-m" "first")

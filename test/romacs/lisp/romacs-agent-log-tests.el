@@ -1008,7 +1008,8 @@ decoration, left out of the entry's copy; none trails its message."
         (romacs-agent-chat-rollback))
       (should (equal asked 4)))
     (romacs-agent-menu--link "/tmp/shot one.png")
-    (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max)) "[image](</tmp/shot one.png>)"))))
+    (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max))
+                   (format "[image](<%s>)" (expand-file-name "/tmp/shot one.png"))))))
 
 (ert-deftest romacs-agent-log-prompt-motion-lands-on-its-turn ()
   ;; Prompt motion lands on a prompt's first character, its leading blank
@@ -2009,10 +2010,11 @@ none when dropped.")
                    (romacs-agent--draft-written (romacs-agent-item-id item))
                    item)))
         (call-interactively (keymap-lookup romacs-agent-log-mode-map "C-c C-a"))
-        (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max)) "[file](/tmp/notes.org)"))
+        (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max))
+                       (format "[file](%s)" (expand-file-name "/tmp/notes.org"))))
         (goto-char (point-min))
         (call-interactively (keymap-lookup romacs-agent-log-mode-map "C-c C-s"))
-        (should (equal sent "[file](/tmp/notes.org)"))
+        (should (equal sent (format "[file](%s)" (expand-file-name "/tmp/notes.org"))))
         (romacs-agent-log-tests--answered)
         (should (= romacs-agent-log--input (point-max)))
         (call-interactively (keymap-lookup romacs-agent-log-mode-map "C-c C-r"))
@@ -2033,7 +2035,8 @@ none when dropped.")
                  (funcall then "/pictures/Screenshots/shot.png"))))
       (call-interactively (keymap-lookup romacs-agent-log-mode-map "C-c C-a"))
       (should (equal (buffer-substring-no-properties romacs-agent-log--input (point-max))
-                     "see [image](/pictures/Screenshots/shot.png)")))))
+                     (format "see [image](%s)"
+                             (expand-file-name "/pictures/Screenshots/shot.png")))))))
 
 ;;; A command's output
 

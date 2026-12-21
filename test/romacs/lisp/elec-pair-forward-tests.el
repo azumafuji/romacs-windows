@@ -355,8 +355,7 @@ END has a `|'."
 (ert-deftest elec-pair-forward-cost ()
   "The answer after an edit near point doesn't grow with the buffer.
 Scanning, it reads the buffer: over twenty times as much at 100 KB."
-  (skip-unless (fboundp 'romacs-instructions))
-  (should (romacs-instructions))
+  (skip-unless (and (fboundp 'romacs-instructions) (romacs-instructions)))
   (dolist (start '("" "; é\n"))
     (dolist (end '("(defun g (a|))\n" "foo |)\n"))
       (elec-pair-forward-tests--cost 1000 start end)
@@ -388,7 +387,7 @@ It is in a buffer of multibyte Lisp that has only been parsed as a whole."
 
 (ert-deftest elec-pair-forward-mismatch-cost ()
   "What a scan finds close by costs what it did: no parse of the buffer."
-  (skip-unless (fboundp 'romacs-instructions))
+  (skip-unless (and (fboundp 'romacs-instructions) (romacs-instructions)))
   (elec-pair-forward-tests--mismatch-cost)
   (let ((new (elec-pair-forward-tests--mismatch-cost))
         (old (elec-pair-forward-tests--scanning

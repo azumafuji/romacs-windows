@@ -18,3 +18,14 @@ defsubr! { name = "romacs--dumping", gnu = "loadup.el:607", effect = Reads,
 fn dumping(_cx) -> Value {
     if crate::host::dumping() { Value::TRUE } else { Value::NIL }
 }}
+
+// Romacs-only. GNU's dump point, reached by a process that does not dump
+// (`romacs--dumping' nil): what loadup defined is the session's own from
+// here, as a restored world's is, so `romacs--written-p' and the native
+// twins see only later writes. romacs-loadup-bootstrap.el calls it before
+// the startup steps. Returns nil.
+defsubr! { name = "romacs--at-dump-point", gnu = "loadup.el:607", effect = Global,
+fn at_dump_point(cx) -> Value {
+    cx.at_dump_point();
+    Value::NIL
+}}

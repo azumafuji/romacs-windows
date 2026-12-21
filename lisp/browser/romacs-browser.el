@@ -48,7 +48,9 @@
         (expand-file-name "romacs/cef"
                           (let ((data (getenv "XDG_DATA_HOME")))
                             ;; XDG: a relative value is invalid and ignored.
-                            (if (and data (string-prefix-p "/" data))
+                            (if (and data
+                                     (file-name-absolute-p data)
+                                     (not (string-prefix-p "~" data)))
                                 data
                               "~/.local/share"))))
   "Directories to look for a CEF runtime in, in order.

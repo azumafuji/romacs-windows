@@ -177,10 +177,12 @@
                 (should (eq (vc-state f1) 'edited)))
               ;; Mode-only change (chmod +x) is detected.
               (vc-git-visit-tests--git "checkout" "-q" "--" "a.txt")
-              (set-file-modes f1 #o755)
-              (with-current-buffer (car r1)
-                (vc-refresh-state)
-                (should (eq (vc-state f1) 'edited))))
+              ;; Windows has no executable file mode to change.
+              (unless (eq system-type 'windows-nt)
+                (set-file-modes f1 #o755)
+                (with-current-buffer (car r1)
+                  (vc-refresh-state)
+                  (should (eq (vc-state f1) 'edited)))))
           (kill-buffer (car r1)))))))
 
 (ert-deftest vc-git-visit-literal-detached-branch ()

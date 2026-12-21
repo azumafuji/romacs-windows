@@ -137,7 +137,7 @@ fn romacs_browser_cef_runtime(cx, dirs: Value) { cx.browser_cef_runtime(dirs) }}
 // End the browser helper: every page is dead, each with a `dead' event,
 // and the next page starts another.
 defsubr! { name = "romacs-browser--shutdown", gnu = "romacs:browser", effect = Global,
-fn romacs_browser_shutdown(cx) { cx.browser_do(|host| { host.shutdown(); Ok(()) }) }}
+fn romacs_browser_shutdown(cx) { cx.browser_shutdown() }}
 
 // The browser helper: (:running BOOL :starting BOOL :pages N :cef-dir DIR
 // :cef-version VERSION :note TEXT :headless TEXT :paints N :paints-dropped N

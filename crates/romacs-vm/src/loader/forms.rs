@@ -126,7 +126,7 @@ impl File {
             return Ok(());
         };
         let text = self.text(path, pos);
-        let site = format!("{}: line {} form {}: {}", path.display(), pos.line, pos.ordinal,
+        let site = format!("{}: line {} form {}: {}", crate::host::lisp_text(path.as_os_str()), pos.line, pos.ordinal,
                               text.trim().chars().take(180).collect::<String>());
         let message = format!("{site}: {error}");
         m.leaf((step, error, text), |vm, (step, error, text)| vm.loader.finish_step(step, Some((error, text))));
@@ -143,7 +143,7 @@ fn read_failed(m: &mut Mx<'_, '_, Vm>, file: usize, path: &Path, source: &[u8], 
         let step = vm.loader.enter_step(file, ordinal, byte, line);
         vm.loader.finish_step(step, Some((error, String::new())));
     });
-    format!("{}: line {line} form {ordinal}: reader: {error}", path.display())
+    format!("{}: line {line} form {ordinal}: reader: {error}", crate::host::lisp_text(path.as_os_str()))
 }
 
 /// Only file bytes, compiled input and offsets survive a call here. The

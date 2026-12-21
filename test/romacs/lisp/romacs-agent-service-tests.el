@@ -865,7 +865,9 @@ itself."
     (unwind-protect
         (cl-letf (((symbol-function 'romacs-agent-index-unloaded) #'ignore))
           (make-directory (romacs-agent--runtime-root) t)
-          (set-file-modes (romacs-agent--runtime-root) #o755)
+          ;; Windows cannot open a directory to others by a file mode.
+          (unless (eq system-type 'windows-nt)
+            (set-file-modes (romacs-agent--runtime-root) #o755))
           (should (equal (romacs-agent-service-start) (romacs-agent-service-socket)))
           (should (file-exists-p (romacs-agent-service-socket))))
       (romacs-agent-service-stop)
@@ -1395,13 +1397,18 @@ connected the way a machine is, and the one the board shows."
   ;; A command's pipes carry the protocol as a socket does (`ssh HOST
   ;; romacs-relay stdio'): what it says on stderr stays out of the stream,
   ;; and its exit ends the connection.
-  (let* ((stderr (generate-new-buffer " *rsv-stderr*")) (ended nil)
-         (romacs-agent-client-ended-functions (list (lambda (client) (setq ended client))))
-         (client (romacs-agent-client-connect
+  (let* ((stderr (generate-new-buffer " *rsv-stderr*")) (ended nil) (client nil)
+         ;; A connection an earlier test let go may end in this one's wait:
+         ;; only this client's own end counts.
+         (romacs-agent-client-ended-functions
+          (list (lambda (ended-client)
+                  (when (eq ended-client client) (setq ended ended-client))))))
+    ;; One binding for CLIENT: the hook above compares against it.
+    (setq client (romacs-agent-client-connect
                   (list "sh" "-c" (concat "echo 'Warning: Permanently added' >&2; read hello; "
                                           "echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":"
                                           "{\"version\":[1,1],\"server\":{\"generation\":\"g\"}}}'; read watch"))
-                  stderr)))
+                  stderr))
     (unwind-protect
         (let ((deadline (+ (float-time) 5)))
           (while (and (not ended) (< (float-time) deadline)) (accept-process-output nil 0.02))
@@ -1417,8 +1424,9 @@ connected the way a machine is, and the one the board shows."
   (require 'romacs-agent-remote)
   (let ((romacs-agent-remote-ssh "ssh") (romacs-agent-remote-relay-command "romacs-relay"))
     (should (equal (romacs-agent-remote--ssh-command '(:ssh "me@box" :relay "~/bin/romacs-relay") "/run/r/ssh")
-                   (append '("ssh") romacs-agent-remote--ssh-options romacs-agent-remote--master-options
-                           '("-o" "ControlPath=/run/r/ssh/%C" "--" "me@box" "~/bin/romacs-relay" "stdio"))))
+                   (append (list "ssh") romacs-agent-remote--ssh-options romacs-agent-remote--master-options
+                           (list "-o" (concat "ControlPath=" (expand-file-name "%C" "/run/r/ssh"))
+                                 "--" "me@box" "~/bin/romacs-relay" "stdio"))))
     (should (equal (last (romacs-agent-remote--ssh-command '(:ssh "box") "/run/r/ssh") 2) '("romacs-relay" "stdio")))
     ;; No place for a master's socket: none.
     (should (member "ControlPath=none" (romacs-agent-remote--ssh-command '(:ssh "box") nil)))
