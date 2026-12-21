@@ -1443,6 +1443,17 @@ Tip: You can use this expansion of remote identifier components
   (when-let* ((handler (find-file-name-handler file 'file-remote-p)))
     (funcall handler 'file-remote-p file identification connected)))
 
+(defun romacs-symbolic-link-check (&optional link)
+  "Return non-nil if creating a symbolic link to LINK is permitted.
+On Windows, probe whether this user may create a local symbolic link and
+signal `user-error' with the host's message when refused.  Remote and
+handled names are left to their file-name handler; other systems always
+permit symbolic links."
+  (if (and (eq system-type 'windows-nt)
+           (fboundp 'romacs-symbolic-link--check-windows))
+      (romacs-symbolic-link--check-windows link)
+    t))
+
 ;; Probably this entire variable should be obsolete now, in favor of
 ;; something Tramp-related (?).  It is not used in many places.
 (defcustom remote-shell-program "ssh"

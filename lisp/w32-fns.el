@@ -103,6 +103,55 @@ Unix ones; cmdproxy and plink take DOS line ends both ways."
 ;; session's coding systems (mule-cmds.el).
 (w32-set-default-process-coding-system)
 
+;;;; Symbolic links
+
+(defun romacs-symbolic-link--handled-p (link)
+  "Return non-nil when LINK is remote or has a file-name handler.
+A relative LINK also checks `default-directory', which places it."
+  (and link
+       (or (file-remote-p link)
+           (find-file-name-handler link 'make-symbolic-link)
+           (and (not (file-name-absolute-p link))
+                (or (file-remote-p default-directory)
+                    (find-file-name-handler default-directory
+                                            'make-symbolic-link))))))
+
+(defun romacs-symbolic-link--probe ()
+  "Probe whether this Windows user may create local symbolic links.
+Signal `user-error' with the host's message when Windows refuses the probe
+for lack of privilege; leave other failures for the real operation."
+  (let ((target (condition-case nil
+                    (make-temp-file "romacs-symlink-check-")
+                  (error nil))))
+    (when target
+      (let ((link (concat target "-link"))
+            created)
+        (unwind-protect
+            (condition-case err
+                (progn
+                  (make-symbolic-link target link)
+                  (setq created t))
+              (file-error
+               (let ((words (and (eq (car err) 'file-error)
+                                 (nth 2 err))))
+                 (when (and (stringp words)
+                            (string-match-p "SeCreateSymbolicLinkPrivilege"
+                                            words))
+                   (user-error "%s" words))))
+              (error nil))
+          (when created (ignore-errors (delete-file link)))
+          (ignore-errors (delete-file target)))))))
+
+(defun romacs-symbolic-link--check-windows (&optional link)
+  "Check local symbolic-link creation for LINK on Windows.
+Return t for a remote or handled LINK, or when the probe cannot run; the
+real operation reports its own error then.  Otherwise probe this user's
+privilege and signal `user-error' with the host's message on refusal."
+  (unless (or (romacs-symbolic-link--handled-p link)
+              (romacs-symbolic-link--handled-p temporary-file-directory))
+    (romacs-symbolic-link--probe))
+  t)
+
 (provide 'w32-fns)
 
 ;;; w32-fns.el ends here
