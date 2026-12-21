@@ -63,24 +63,60 @@ time, as two reads in the same clock tick would."
 ;; fix; one it made goes with its stderr buffer, one it was given makes it
 ;; no buffer.
 (ert-deftest jsonrpc-framing-a-pty-is-refused-with-its-fix ()
-  (let* ((made nil)
-         (err (should-error
-               (make-instance 'jsonrpc-process-connection :name "jsonrpc-framing-pty"
-                              :process (lambda () (setq made (make-process :name "jsonrpc-framing-pty"
-                                                                           :command '("sleep" "5")
-                                                                           :connection-type 'pty :noquery t)))))))
-    (should (string-match-p ":connection-type 'pipe" (error-message-string err)))
-    (should-not (process-live-p made))
-    (should-not (get-buffer "*jsonrpc-framing-pty stderr*"))
-    (should-not (get-buffer " *jsonrpc-framing-pty stderr*")))
-  (let ((given (make-process :name "jsonrpc-framing-given" :command '("sleep" "5")
-                             :connection-type 'pty :noquery t)))
-    (unwind-protect
-        (progn
-          (should-error (make-instance 'jsonrpc-process-connection :name "jsonrpc-framing-given" :process given))
-          (should (process-live-p given))
-          (should-not (get-buffer "*jsonrpc-framing-given stderr*")))
-      (delete-process given))))
+  (if (eq system-type 'windows-nt)
+      ;; Windows has no pty: a process asked for one is made on a pipe, so
+      ;; the connection accepts and frames it as any pipe.
+      (let ((made nil) (given nil) (made-conn nil) (given-conn nil))
+        (unwind-protect
+            (progn
+              (setq made-conn
+                    (make-instance 'jsonrpc-process-connection :name "jsonrpc-framing-pty"
+                                   :process (lambda ()
+                                              (setq made (make-process
+                                                          :name "jsonrpc-framing-pty"
+                                                          :command '("sleep" "5")
+                                                          :connection-type 'pty :noquery t)))))
+              (should (process-live-p made))
+              (should-not (process-tty-name made))
+              (should (eq (jsonrpc--process made-conn) made))
+              (should (eq (car (process-framing made)) 'content-length))
+              (should (equal (jsonrpc-stderr-buffer made-conn)
+                             (get-buffer " *jsonrpc-framing-pty stderr*")))
+              (should-not (get-buffer "*jsonrpc-framing-pty stderr*"))
+              (setq given (make-process :name "jsonrpc-framing-given"
+                                        :command '("sleep" "5")
+                                        :connection-type 'pty :noquery t))
+              (setq given-conn
+                    (make-instance 'jsonrpc-process-connection :name "jsonrpc-framing-given"
+                                   :process given))
+              (should (eq (jsonrpc--process given-conn) given))
+              (should (process-live-p given))
+              (should (eq (car (process-framing given)) 'content-length))
+              (should (equal (jsonrpc-stderr-buffer given-conn)
+                             (get-buffer " *jsonrpc-framing-given stderr*")))
+              (should-not (get-buffer "*jsonrpc-framing-given stderr*")))
+          (when made-conn (jsonrpc-shutdown made-conn t))
+          (when given-conn (jsonrpc-shutdown given-conn t))
+          (when (process-live-p made) (delete-process made))
+          (when (process-live-p given) (delete-process given))))
+    (let* ((made nil)
+           (err (should-error
+                 (make-instance 'jsonrpc-process-connection :name "jsonrpc-framing-pty"
+                                :process (lambda () (setq made (make-process :name "jsonrpc-framing-pty"
+                                                                             :command '("sleep" "5")
+                                                                             :connection-type 'pty :noquery t)))))))
+      (should (string-match-p ":connection-type 'pipe" (error-message-string err)))
+      (should-not (process-live-p made))
+      (should-not (get-buffer "*jsonrpc-framing-pty stderr*"))
+      (should-not (get-buffer " *jsonrpc-framing-pty stderr*")))
+    (let ((given (make-process :name "jsonrpc-framing-given" :command '("sleep" "5")
+                               :connection-type 'pty :noquery t)))
+      (unwind-protect
+          (progn
+            (should-error (make-instance 'jsonrpc-process-connection :name "jsonrpc-framing-given" :process given))
+            (should (process-live-p given))
+            (should-not (get-buffer "*jsonrpc-framing-given stderr*")))
+        (delete-process given)))))
 
 ;; Over `romacs-remote' a server gets the connection type it asks for: a
 ;; pipe carries JSON-RPC framed as a local one's, and a pty is refused with

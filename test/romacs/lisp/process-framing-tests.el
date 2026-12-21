@@ -193,10 +193,19 @@ PROCESS, a listener, has no output of its own to wait for."
   (let ((process (make-process :name "process-framing-pty" :command '("sleep" "5")
                                :noquery t :connection-type 'pty)))
     (unwind-protect
-        (progn
-          (should (string-match-p "pty" (cadr (should-error (set-process-framing process 'lines)))))
-          (should-not (set-process-framing process nil))
-          (should-not (process-framing process)))
+        (if (eq system-type 'windows-nt)
+            ;; Windows has no pty: a process asked for one is made on pipes,
+            ;; which can be framed.
+            (progn
+              (should-not (process-tty-name process))
+              (should-not (set-process-framing process 'lines))
+              (should (eq (car (process-framing process)) 'lines))
+              (should-not (set-process-framing process nil))
+              (should-not (process-framing process)))
+          (progn
+            (should (string-match-p "pty" (cadr (should-error (set-process-framing process 'lines)))))
+            (should-not (set-process-framing process nil))
+            (should-not (process-framing process))))
       (delete-process process))))
 
 (ert-deftest process-framing-off-in-a-body-gives-back-its-header ()
