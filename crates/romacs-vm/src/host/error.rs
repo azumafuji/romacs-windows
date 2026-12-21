@@ -7,6 +7,8 @@
 //! error with C's numbers through `c_number` alone, and makes one from a C
 //! number with `c_error`, which never passes it off as Windows's. The error
 //! itself goes on as it was made: its own number, its source and its kind.
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
 use std::io;
 
 /// The C number ERROR stands for, None when it stands for none.
@@ -33,8 +35,8 @@ pub fn c_error(number: i32) -> io::Error {
 #[cfg(windows)]
 #[must_use]
 pub fn c_number(error: &io::Error) -> Option<i32> {
-    if let Some(&CError(number)) = error.get_ref().and_then(|source| source.downcast_ref()) {
-        return Some(number);
+    if let Some(why) = error.get_ref().and_then(|source| source.downcast_ref::<CError>()) {
+        return Some(why.number);
     }
     match error.raw_os_error() {
         Some(number) => of_windows(number),
@@ -53,7 +55,16 @@ pub fn c_number(error: &io::Error) -> Option<i32> {
 #[cfg(windows)]
 #[must_use]
 pub fn c_error(number: i32) -> io::Error {
-    io::Error::new(kind(number), CError(number))
+    io::Error::new(kind(number), CError { number, words: None })
+}
+
+/// The error C calls NUMBER, in the words WORDS, for a failure Romacs finds
+/// itself: its kind and condition by NUMBER, its words for people.
+// HOST(pure): makes an error in memory
+#[cfg(windows)]
+#[must_use]
+pub(super) fn c_error_words(number: i32, words: &'static str) -> io::Error {
+    io::Error::new(kind(number), CError { number, words: Some(words) })
 }
 
 /// ERROR in the words Lisp is given: its own, without std's number.
@@ -84,21 +95,44 @@ fn own_words(error: &io::Error) -> String {
     text.rsplit_once(" (os error ").map_or(text.as_str(), |(words, _)| words).to_owned()
 }
 
-/// C's number NUMBER as an error's source.
+/// C's number NUMBER as an error's source, in its own words if given.
 #[cfg(windows)]
 #[derive(Debug)]
-struct CError(i32);
+struct CError {
+    number: i32,
+    words: Option<&'static str>,
+}
 
 #[cfg(windows)]
 impl std::fmt::Display for CError {
     // HOST(pure): writes a text in memory
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&error_text(self.0))
+        match self.words {
+            Some(words) => f.write_str(words),
+            None => f.write_str(&error_text(self.number)),
+        }
     }
 }
 
 #[cfg(windows)]
 impl std::error::Error for CError {}
+
+/// What a Windows user may do when their token may not create a symbolic link.
+#[cfg(windows)]
+const SYMLINK_PRIVILEGE_WORDS: &str = "Creating symbolic links on Windows requires Developer Mode or the 'Create symbolic links' user right (SeCreateSymbolicLinkPrivilege). Enable Developer Mode in Windows Settings, grant the user right in Local Security Policy, or run Romacs elevated.";
+
+/// ERROR as Lisp should hear it when Windows refuses a symbolic link for want
+/// of privilege; any other error is left as Windows gave it.
+// HOST(pure): makes an error in memory
+#[cfg(windows)]
+#[must_use]
+pub(super) fn symlink_error(error: io::Error) -> io::Error {
+    if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD.cast_signed()) {
+        c_error_words(libc::EPERM, SYMLINK_PRIVILEGE_WORDS)
+    } else {
+        error
+    }
+}
 
 /// The C number that says what Windows's NUMBER does, None where C has no
 /// such error. Winsock's numbers, from 10004 up, map to their POSIX
@@ -329,5 +363,23 @@ mod tests {
         assert_eq!((c_number(&used), used.raw_os_error()), (Some(libc::EBUSY), Some(32)));
         assert!(words(&used) != "Device or resource busy" && !words(&used).contains("os error"), "{}", words(&used));
         assert_eq!(words(&io::Error::from_raw_os_error(3)), "No such file or directory");
+    }
+
+    /// A symlink privilege refusal tells the user what to enable and still
+    /// carries EPERM; other errors keep their own words.
+    #[cfg(windows)]
+    #[test]
+    fn symlink_privilege_refusal_has_actionable_words() {
+        let refused = symlink_error(io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD.cast_signed()));
+        assert_eq!(c_number(&refused), Some(libc::EPERM));
+        assert_eq!((refused.kind(), refused.raw_os_error()), (io::ErrorKind::PermissionDenied, None));
+        assert_eq!(words(&refused), SYMLINK_PRIVILEGE_WORDS);
+        assert_eq!(refused.to_string(), SYMLINK_PRIVILEGE_WORDS);
+        assert!(SYMLINK_PRIVILEGE_WORDS.contains("Developer Mode"));
+        assert!(SYMLINK_PRIVILEGE_WORDS.contains("SeCreateSymbolicLinkPrivilege"));
+        let worded = c_error_words(libc::EACCES, "custom words");
+        assert_eq!((c_number(&worded), words(&worded).as_str()), (Some(libc::EACCES), "custom words"));
+        let missing = symlink_error(io::Error::from_raw_os_error(3));
+        assert_eq!((c_number(&missing), words(&missing).as_str()), (Some(libc::ENOENT), "No such file or directory"));
     }
 }

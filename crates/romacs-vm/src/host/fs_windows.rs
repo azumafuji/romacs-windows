@@ -22,7 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_WRITE_DATA, FileCaseSensitiveInfo, GetFileInformationByHandleEx, READ_CONTROL, WRITE_DAC,
 };
 
-use super::super::error::{c_error, c_number};
+use super::super::error::{c_error, c_number, symlink_error};
 use super::super::identity::{self, Others};
 use super::super::record::{building, errno, gate, probed};
 use super::super::{bytes, file_path, sys, unavailable};
@@ -429,7 +429,8 @@ pub(super) fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     let parted = |unit: u16| if unit == u16::from(b'/') { u16::from(b'\\') } else { unit };
     let text = PathBuf::from(OsString::from_wide(&target.as_os_str().encode_wide().map(parted).collect::<Vec<_>>()));
     let there = link.parent().map_or_else(|| text.clone(), |dir| dir.join(&text));
-    if there.is_dir() { std::os::windows::fs::symlink_dir(text, link) } else { std::os::windows::fs::symlink_file(text, link) }
+    let made = if there.is_dir() { std::os::windows::fs::symlink_dir(text, link) } else { std::os::windows::fs::symlink_file(text, link) };
+    made.map_err(symlink_error)
 }
 
 // Modes and identity of open files.
